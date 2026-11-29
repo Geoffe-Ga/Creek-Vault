@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`POST /v1/classifications` can classify just the caller's own journal entries
+  (contract 0.40, #2182).** The new optional `journal_external_ids` (1 to 100
+  journal ids) resolves through the journal ledger, inside the caller's own
+  namespace, and the pass visits only those fragments: the rest of
+  `01-Fragments` is never listed or parsed. A consumer can now classify the one
+  entry its writer finished without holding the content lock across a
+  13k-fragment walk (incident 2026-11-29). Unknown ids are skipped silently,
+  the response stays counts only, a scoped pass writes no vault-wide stage-log
+  line, and an `llm` scoped job persists its scope. `run_classify` and
+  `classify_tool` take the matching `fragment_ids`. 0.39 stays served.
+
 - **The bulk embeddings pass holds its vectors as one float32 matrix (#2179).**
   Every vector used to be a Python `list[float]`, at about 32 bytes per float
   against 4, and the pass held several such copies at once. On the

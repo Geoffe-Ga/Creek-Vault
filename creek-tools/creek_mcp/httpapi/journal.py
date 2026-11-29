@@ -57,7 +57,6 @@ from creek.purge.engine import PurgeEngine
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek.vault.writer import INDEX_FILENAME, PROVENANCE_FILENAME, VaultWriter
 from creek_mcp.api.models import (
-    MAX_EXTERNAL_ID_CHARS,
     OK_STATUS,
     ErrorCode,
     JournalAction,
@@ -65,6 +64,7 @@ from creek_mcp.api.models import (
     JournalUpsertResponse,
     JournalWithdrawResponse,
     WireTierCeiling,
+    addressable_journal_id,
 )
 from creek_mcp.api.routes import CEILING_HEADER
 from creek_mcp.audit import MCPAuditLog
@@ -82,19 +82,12 @@ from creek_mcp.tools.journal import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from starlette.requests import Request
     from starlette.responses import Response
 
     from creek_mcp.httpapi.context import RequestContext
-
-REPLACEMENT_CHARACTER: Final[str] = "�"
-"""U+FFFD, the marker that a path segment did not survive URL decoding.
-
-Its presence means the client's bytes and the server's string already differ, so
-the id the client would address the entry by is not the id the entry was written
-under. That is an idempotency key that silently does not work, which is worse
-than a refusal.
-"""
 
 _BLANK_CALL_REASON: Final[str] = "content and external_id are required"
 """``_validated_entry_tier``'s malformed-call refusal, verbatim."""
@@ -197,11 +190,7 @@ def admissible_external_id(raw: str) -> bool:
         entirely of printable characters: a control byte would reach both the
         staged frontmatter and the audit trail.
     """
-    if not raw.strip() or len(raw) > MAX_EXTERNAL_ID_CHARS:
-        return False
-    if REPLACEMENT_CHARACTER in raw:
-        return False
-    return raw.isprintable()
+    return addressable_journal_id(raw)
 
 
 async def _parsed_body(request: Request) -> JournalUpsertRequest | None:
@@ -450,6 +439,52 @@ def _fragment_ids_for_source(vault: Path, staged: Path) -> tuple[list[str], bool
             return sorted(found), False
         found.add(fragment_id)
     return sorted(found), True
+
+
+def journal_fragment_ids(
+    vault: Path,
+    consumer: str,
+    external_ids: Iterable[str],
+    *,
+    allow_legacy: bool,
+) -> list[str]:
+    """Return the fragment ids *consumer*'s own journal entries became (#2182).
+
+    The scope behind a classification pass that names journal entries. Each
+    id resolves to its stable staged path inside the consumer's namespace —
+    and, when *allow_legacy* (one configured consumer, so the unscoped pre-0.16
+    location can only be its own), the legacy path too — and from there
+    through the journal ledger alone. Nothing under ``01-Fragments`` is listed
+    or parsed: that walk is exactly what a scoped pass exists to avoid, and the
+    ledger is where every ingest that wrote an entry recorded it.
+
+    An id with no ledger record contributes nothing and is not reported, so
+    the result says no more about the vault than the caller already knew.
+
+    Args:
+        vault: The vault root.
+        consumer: The authenticated consumer whose namespace is searched.
+        external_ids: The caller's own journal ids.
+        allow_legacy: Whether the unscoped pre-0.16 path also belongs to
+            this caller.
+
+    Returns:
+        The distinct fragment ids, sorted.
+    """
+    ledger = ledger_for_source(_SOURCE_TYPE, vault)
+    if ledger is None:
+        return []
+    found: set[str] = set()
+    for external_id in external_ids:
+        staged = [journal_staged_path(vault, external_id, consumer_scope=consumer)]
+        if allow_legacy:
+            staged.append(journal_staged_path(vault, external_id))
+        for path in staged:
+            source_key = derive_source_key(str(path), vault)
+            found.update(
+                record.fragment_id for _, record in ledger.records_for(source_key)
+            )
+    return sorted(found)
 
 
 def _has_ledger_residue(vault: Path, fragment_ids: list[str], source_key: str) -> bool:

@@ -49,6 +49,7 @@ from creek_mcp.stage_recording import record_pass, utc_now
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from pathlib import Path
 
     from creek._pacing import CpuPacer
@@ -226,6 +227,7 @@ def _rules_fallback(
     consumer: str,
     reason: str,
     pacer: CpuPacer | None = None,
+    fragment_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Run the ``rules`` pass in place of an unavailable ``llm`` one.
 
@@ -238,6 +240,7 @@ def _rules_fallback(
         reason: Why the ``llm`` pass was unavailable — the fixed
             :data:`LLM_PROVIDER_UNAVAILABLE_REASON`, never the engine's text.
         pacer: Passed through to the rules pass.
+        fragment_ids: Passed through to the rules pass.
 
     Returns:
         The rules pass's result, marked with ``fallback_from`` and
@@ -252,6 +255,7 @@ def _rules_fallback(
         privacy_tier_ceiling=privacy_tier_ceiling,
         consumer=consumer,
         pacer=pacer,
+        fragment_ids=fragment_ids,
     )
     if result.get("status") == "ok":
         result["fallback_from"] = LLM_METHOD
@@ -309,6 +313,7 @@ def classify_tool(
     request_key: RequestKey | None = None,
     fallback_to_rules: bool = False,
     pacer: CpuPacer | None = None,
+    fragment_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Run one classify pass and record it in the stage log (#2124).
 
@@ -318,7 +323,9 @@ def classify_tool(
     the ``04-Praxis`` page post-pass (#2122) both run inside classify, and a
     page-write error joins the pass's ``errors`` — with the outcome the
     caller is about to be told, so ``GET /v1/pipeline/status`` reads what ran
-    rather than inferring it. An unknown method records nothing.
+    rather than inferring it. An unknown method records nothing, and neither
+    does a pass scoped by *fragment_ids* (#2182): a stage line says the stage
+    ran over the vault, and a scoped pass did not.
 
     Args:
         vault_path: Vault root to classify.
@@ -332,6 +339,8 @@ def classify_tool(
             available.
         pacer: Holds the pass to a CPU duty cycle, or ``None`` to run it
             unpaced.
+        fragment_ids: Classify only these fragments, or ``None`` for the
+            whole vault (#2182).
 
     Returns:
         :func:`_classify_pass`'s result, unchanged.
@@ -347,7 +356,10 @@ def classify_tool(
         request_key=request_key,
         fallback_to_rules=fallback_to_rules,
         pacer=pacer,
+        fragment_ids=fragment_ids,
     )
+    if fragment_ids is not None:
+        return result
     record_pass(
         vault_path,
         _CLASSIFY_STAGES,
@@ -369,6 +381,7 @@ def _classify_pass(
     request_key: RequestKey | None = None,
     fallback_to_rules: bool = False,
     pacer: CpuPacer | None = None,
+    fragment_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Run the chosen classifier and return per-method counts.
 
@@ -424,6 +437,8 @@ def _classify_pass(
             every fragment, or ``None``. The ``/v1`` job worker passes one on
             a managed vault, whose shared core a flat-out pass would drain
             (incident 2026-11-29).
+        fragment_ids: Classify only these fragments, or ``None`` for every
+            fragment (#2182); see :func:`run_classify`.
 
     Returns:
         A structured result: per-method counts on success, or a
@@ -452,6 +467,7 @@ def _classify_pass(
             retier=retier,
             request_scoped=request_scoped,
             pacer=pacer,
+            fragment_ids=fragment_ids,
         )
     except LLMProviderUnavailableError as exc:
         # The engine refuses to iterate when the configured LLM provider is
@@ -471,6 +487,7 @@ def _classify_pass(
                 consumer=consumer,
                 reason=LLM_PROVIDER_UNAVAILABLE_REASON,
                 pacer=pacer,
+                fragment_ids=fragment_ids,
             )
         return refusal_response(
             tool=TOOL_NAME,

@@ -286,7 +286,7 @@ it is serialised to disk and would go stale if a tier-only rewrite
 """
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Collection, Iterator
 
     from creek._pacing import CpuPacer
     from creek.classify.llm.base import LLMProvider
@@ -726,6 +726,7 @@ def run_classify(
     retier: bool = False,
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
+    fragment_ids: Collection[str] | None = None,
 ) -> ClassifySummary:
     """Classify a vault inside its shared load-to-write mutation boundary.
 
@@ -745,6 +746,11 @@ def run_classify(
             fragments (ADR-0015), or ``None`` for the configured routing.
         pacer: Consulted after every fragment to hold the pass to a CPU duty
             cycle, or ``None`` to run unpaced (see :mod:`creek._pacing`).
+        fragment_ids: Classify only these fragments, or ``None`` for every
+            fragment under ``01-Fragments`` (#2182). Each id is looked up
+            through the vault's id index *inside* the content lock, so the
+            rest of the corpus is never listed or parsed, and an id a
+            withdrawal removed first is simply absent.
 
     Returns:
         A :class:`ClassifySummary` reporting per-method counts.
@@ -767,7 +773,34 @@ def run_classify(
             retier=retier,
             request_scoped=request_scoped,
             pacer=pacer,
+            fragment_ids=fragment_ids,
         )
+
+
+def _fragment_files(
+    vault_path: Path, fragments_root: Path, fragment_ids: Collection[str] | None
+) -> list[Path]:
+    """Return the fragment files one pass visits, sorted.
+
+    The whole of ``01-Fragments`` when *fragment_ids* is ``None``; otherwise
+    each id's live file through :meth:`VaultWriter.find_fragment`, which reads
+    the per-directory id index rather than parsing fragments, so a scoped pass
+    over a large corpus opens only what it names (#2182). An id with no live
+    file is dropped.
+
+    Args:
+        vault_path: Vault root.
+        fragments_root: ``<vault>/01-Fragments``.
+        fragment_ids: The ids to visit, or ``None`` for all.
+
+    Returns:
+        The distinct files to classify, in path order.
+    """
+    if fragment_ids is None:
+        return sorted(fragments_root.rglob("*.md"))
+    writer = VaultWriter(vault_path=vault_path)
+    found = (writer.find_fragment(fragment_id) for fragment_id in set(fragment_ids))
+    return sorted({path for path in found if path is not None})
 
 
 def _run_classify_with_content_lock_held(
@@ -779,6 +812,7 @@ def _run_classify_with_content_lock_held(
     retier: bool = False,
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
+    fragment_ids: Collection[str] | None = None,
 ) -> ClassifySummary:
     """Implement :func:`run_classify` while its content lock is held.
 
@@ -799,6 +833,7 @@ def _run_classify_with_content_lock_held(
             hand is a decision only the operator can take.
         request_scoped: See :func:`run_classify`.
         pacer: See :func:`run_classify`.
+        fragment_ids: See :func:`run_classify`.
 
     Returns:
         A :class:`ClassifySummary` reporting per-method counts.
@@ -860,7 +895,7 @@ def _run_classify_with_content_lock_held(
     if vault_writer is not None:
         workers = 1
 
-    files = sorted(fragments_root.rglob("*.md"))
+    files = _fragment_files(vault_path, fragments_root, fragment_ids)
     process_one = partial(
         _process_file,
         method=method,

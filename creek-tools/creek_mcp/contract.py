@@ -20,8 +20,22 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.39.0"
+CONTRACT_VERSION: Final[str] = "0.40.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.40.0 (#2182): ``POST /v1/classifications`` can be scoped to the caller's own
+journal entries. ``ClassificationRequest`` gains the optional
+``journal_external_ids`` (1 to 100 ids a ``PUT /v1/journal-entries`` could have
+been made under). They resolve only inside the caller's own journal namespace
+(the unscoped pre-0.16 location too when one consumer is configured), through
+the journal ledger, and the pass visits only those fragments: nothing else
+under ``01-Fragments`` is listed or parsed. An id that resolves to nothing is
+skipped silently and the response stays counts only, so the scope is not an
+enumeration primitive. A scoped pass appends no ``classified`` /
+``praxis_scanned`` stage-log line, and an ``llm`` one persists its resolved
+scope on the durable job. A caller declaring an earlier minor that sends the
+field is refused ``invalid_request``. No route, response model, status or
+error code moves; ``0.39`` stays served.
 
 0.39.0: every essay writing path reports its end-state voice rating, the one
 0.38 gave ``creek.revoice``. ``creek.draft``, ``creek.author`` and

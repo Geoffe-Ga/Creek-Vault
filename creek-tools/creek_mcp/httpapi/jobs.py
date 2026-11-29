@@ -90,6 +90,14 @@ class StoredJob(BaseModel):
     it is a closed code, never text, and names only a failure the caller can
     remedy. Optional so records written before the field existed still load.
     """
+    fragment_ids: list[str] | None = None
+    """The fragments a scoped classification visits, or ``None`` for all (#2182).
+
+    Resolved from the caller's own journal ids at admission and persisted, so a
+    job reclaimed after a restart runs over the same scope rather than widening
+    to the whole vault. Never projected onto ``/v1/jobs``. Optional so records
+    written before the field existed still load, as whole-vault passes.
+    """
 
 
 def _directory(vault: Path) -> Path:
@@ -135,8 +143,9 @@ def create_job(
     retier: bool,
     ceiling: str,
     worker_id: str,
+    fragment_ids: list[str] | None = None,
 ) -> StoredJob:
-    """Durably create and return one queued job."""
+    """Durably create and return one queued job, scoped by *fragment_ids* if given."""
     record = StoredJob(
         job_id=str(uuid4()),
         consumer=consumer,
@@ -146,6 +155,7 @@ def create_job(
         ceiling=ceiling,
         state=JobState.QUEUED,
         worker_id=worker_id,
+        fragment_ids=fragment_ids,
     )
     with vault_lock(_lock_path(vault)):
         _write(vault, record)
