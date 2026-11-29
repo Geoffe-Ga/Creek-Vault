@@ -1156,6 +1156,25 @@ class EmbeddingLinker:
             frag.id: [float(x) for x in vectors[i]] for i, frag in enumerate(to_embed)
         }
 
+    def admitted(self, fragments: Sequence[Fragment]) -> int:
+        """Return how many of *fragments* this linker's route may answer.
+
+        The local route answers every fragment. A non-local route answers
+        only the fragments its chokepoint does not refuse by tier, so a batch
+        that comes back short of this count is a route that stopped — not a
+        batch of tiers it was never allowed to see.
+
+        Args:
+            fragments: Fragments about to be embedded.
+
+        Returns:
+            The number of vectors a route that did not stop would return.
+        """
+        if self._embedder is None:
+            return len(fragments)
+        embedder = self._embedder
+        return sum(not embedder.refuses(f.privacy_tier) for f in fragments)
+
     def _route_embeddings(self, fragments: list[Fragment]) -> dict[str, list[float]]:
         """Embed *fragments* through the non-local route, each with its own tier.
 
