@@ -37,6 +37,7 @@ from rich.console import Console
 
 from creek._containment import EscapingSymlinkError
 from creek.clean.filters.discord import DiscordFilter, DiscordFilterConfig
+from creek.ingest._detection import discord_messages_dir
 from creek.ingest.base import (
     Ingestor,
     IngestResult,
@@ -350,6 +351,8 @@ class DiscordIngestor(Ingestor):
             source_path/messages/{channel_id}/messages.json
             source_path/messages/{channel_id}/channel.json
 
+        A package from 2024 on names the folder ``Messages/``; either is read.
+
         Args:
             source_path: Root directory of the Discord data export.
 
@@ -357,8 +360,8 @@ class DiscordIngestor(Ingestor):
             A list of ``RawDocument`` objects, one per channel.
         """
         docs: list[RawDocument] = []
-        messages_dir = source_path / "messages"
-        if not messages_dir.is_dir():
+        messages_dir = discord_messages_dir(source_path)
+        if messages_dir is None:
             return docs
 
         for channel_dir in sorted(messages_dir.iterdir()):

@@ -63,7 +63,11 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
-from creek.ingest._detection import POSTS_CSV_FILENAME, extract_post_id
+from creek.ingest._detection import (
+    POSTS_CSV_FILENAME,
+    discord_messages_dir,
+    extract_post_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -451,7 +455,8 @@ def _looks_like_discord(directory: Path) -> bool:
     """Report whether *directory* is a Discord export root.
 
     Mirrors :meth:`creek.ingest.discord.DiscordIngestor.discover` exactly —
-    ``messages/<channel>/messages.json`` — rather than approximating it, so a
+    ``messages/<channel>/messages.json``, or ``Messages/…`` in a package from
+    2024 on — rather than approximating it, so a
     directory this answers ``True`` for is one that ingestor really walks.
 
     Args:
@@ -460,8 +465,8 @@ def _looks_like_discord(directory: Path) -> bool:
     Returns:
         ``True`` when at least one channel directory holds ``messages.json``.
     """
-    messages = directory / "messages"
-    if not messages.is_dir():
+    messages = discord_messages_dir(directory)
+    if messages is None:
         return False
     return any(
         (channel / "messages.json").is_file()
