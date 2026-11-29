@@ -413,6 +413,29 @@ class TestDiscordIngestorDiscover:
         assert len(docs) == 1
         assert docs[0].path.name == "messages.json"
 
+    def test_discover_reads_a_current_capitalised_messages_folder(
+        self, tmp_path: Path
+    ) -> None:
+        """A package from 2024 on names the folder ``Messages/`` (#2171).
+
+        Asserting the on-disk name, not just a count, keeps this meaningful on
+        a case-insensitive file system, where ``tmp_path / "messages"`` would
+        resolve to ``Messages/`` anyway and hide the defect.
+        """
+        channel = tmp_path / "Messages" / "c1180597047787802686"
+        channel.mkdir(parents=True)
+        (channel / "messages.json").write_text(
+            json.dumps(
+                [{"ID": 1, "Timestamp": "2024-03-01 10:00:00", "Contents": "hello"}]
+            ),
+            encoding="utf-8",
+        )
+
+        docs = DiscordIngestor().discover(tmp_path)
+
+        assert len(docs) == 1
+        assert docs[0].path.parent.parent.name == "Messages"
+
     def test_discover_multiple_channels(self, tmp_path: Path) -> None:
         """Should find messages.json in multiple channel directories."""
         _create_channel_dir(tmp_path, channel_id="ch-1", channel_name="general")

@@ -260,7 +260,7 @@ def discord_channel_messages(channel_name: str = "riverbank") -> list[dict[str, 
     ]
 
 
-def discord_archive(*, prefix: str = "") -> bytes:
+def discord_archive(*, prefix: str = "", folder: str = "messages") -> bytes:
     """Return a ``.zip`` holding a Discord data export.
 
     Two channel directories under ``messages/``, each with the ``messages.json``
@@ -270,6 +270,8 @@ def discord_archive(*, prefix: str = "") -> bytes:
     Args:
         prefix: Optional directory the export is nested under — the real
             Discord download nests everything under ``package/``.
+        folder: The channels' parent folder. A package from 2024 on names
+            it ``Messages`` (#2171).
 
     Returns:
         The archive's bytes.
@@ -287,7 +289,7 @@ def discord_archive(*, prefix: str = "") -> bytes:
             }
             for step in range(3)
         ]
-        base = f"{prefix}messages/{channel_id}"
+        base = f"{prefix}{folder}/{channel_id}"
         members[f"{base}/messages.json"] = json.dumps(messages).encode()
         members[f"{base}/channel.json"] = json.dumps(
             {"id": channel_id, "name": channel_name, "type": "text"}
