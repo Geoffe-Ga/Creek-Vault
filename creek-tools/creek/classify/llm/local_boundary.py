@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import ssl
+from functools import lru_cache
 from ipaddress import ip_address
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
@@ -42,6 +43,9 @@ if TYPE_CHECKING:
 
 LOOPBACK_ONLY_ENV: Final[str] = "CREEK_OLLAMA_LOOPBACK_ONLY"
 """Process flag that confines every Ollama dial to a loopback endpoint."""
+
+_TRUST_CACHE_SIZE: Final[int] = 8
+"""Distinct CA mappings kept: one per environment a process has seen."""
 
 _DISABLED_VALUES: Final[frozenset[str]] = frozenset({"", "0"})
 _LOOPBACK_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
@@ -174,7 +178,58 @@ def ollama_client(
     )
 
 
-def environment_ca_trust() -> ssl.SSLContext | bool:
+@lru_cache(maxsize=_TRUST_CACHE_SIZE)
+def _trust_context(cafile: str, capath: str, *, httpx_default: bool) -> ssl.SSLContext:
+    """Build one verifying client context for a CA mapping, at most once.
+
+    Building a context parses a whole CA bundle. On the managed-vault image
+    (OpenSSL 3.0) that measured ~70 ms of CPU per build, and every model
+    dial used to pay it — on a 6.25%-baseline shared core, more than a
+    second of wall time per fragment (incident 2026-11-29, R3). A client
+    context is safe to share across threads and connections, so one is built
+    per distinct mapping and reused. The cache is keyed by the environment's
+    *values*, so changing ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` takes effect on
+    the next dial; editing a bundle's bytes in place needs a restart.
+
+    Args:
+        cafile: ``SSL_CERT_FILE``, or ``""``.
+        capath: ``SSL_CERT_DIR``, or ``""``.
+        httpx_default: With neither set, ``True`` uses httpx's own default
+            (its certifi bundle), ``False`` the interpreter's default roots.
+
+    Returns:
+        A context with ``CERT_REQUIRED`` and hostname checking.
+    """
+    if cafile:
+        return ssl.create_default_context(cafile=cafile)
+    if capath:
+        return ssl.create_default_context(capath=capath)
+    if httpx_default:
+        return httpx.create_ssl_context(trust_env=False)
+    return ssl.create_default_context()
+
+
+def environment_trust_context(*, httpx_default: bool) -> ssl.SSLContext:
+    """Return the shared context for this environment's CA mapping.
+
+    ``SSL_CERT_FILE`` wins over ``SSL_CERT_DIR``, as httpx maps them under
+    ``trust_env=True``; with neither set, *httpx_default* picks the roots.
+
+    Args:
+        httpx_default: ``True`` for httpx's certifi default, ``False`` for
+            the interpreter's default roots.
+
+    Returns:
+        The cached context (see :func:`_trust_context`).
+    """
+    return _trust_context(
+        os.environ.get("SSL_CERT_FILE", ""),
+        os.environ.get("SSL_CERT_DIR", ""),
+        httpx_default=httpx_default,
+    )
+
+
+def environment_ca_trust() -> ssl.SSLContext:
     """Return the CA trust a proxy-free client verifies TLS against.
 
     Shared by every client that sets ``trust_env=False``: the Ollama boundary
@@ -184,16 +239,15 @@ def environment_ca_trust() -> ssl.SSLContext | bool:
     ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``, which would silently break an HTTPS
     Ollama whose private CA is trusted that way. So that trust is rebuilt
     here, mapped exactly as httpx does under ``trust_env=True``: the file wins
-    over the directory, and with neither set httpx's certifi default applies.
-    ``.netrc`` credentials are deliberately not read.
+    over the directory, and with neither set httpx's own certifi default
+    applies. ``.netrc`` credentials are deliberately not read.
+
+    The context is built once and shared (:func:`_trust_context`). Returning
+    ``True`` for the certifi default, as this once did, made httpx build a
+    fresh context inside every per-call ``httpx.Client`` — the same bundle
+    parse, once per fragment.
     """
-    cafile = os.environ.get("SSL_CERT_FILE", "")
-    if cafile:
-        return ssl.create_default_context(cafile=cafile)
-    capath = os.environ.get("SSL_CERT_DIR", "")
-    if capath:
-        return ssl.create_default_context(capath=capath)
-    return True
+    return environment_trust_context(httpx_default=True)
 
 
 def ollama_get(config: LLMConfig, path: str, *, timeout: float) -> httpx.Response:

@@ -51,6 +51,7 @@ from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from creek._pacing import CpuPacer
     from creek.classify.llm.request_key import RequestKey
 
 TOOL_NAME = "creek.classify"
@@ -224,6 +225,7 @@ def _rules_fallback(
     privacy_tier_ceiling: TierCeiling,
     consumer: str,
     reason: str,
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Any]:
     """Run the ``rules`` pass in place of an unavailable ``llm`` one.
 
@@ -235,6 +237,7 @@ def _rules_fallback(
         consumer: Passed through to the rules pass.
         reason: Why the ``llm`` pass was unavailable — the fixed
             :data:`LLM_PROVIDER_UNAVAILABLE_REASON`, never the engine's text.
+        pacer: Passed through to the rules pass.
 
     Returns:
         The rules pass's result, marked with ``fallback_from`` and
@@ -248,6 +251,7 @@ def _rules_fallback(
         retier=retier,
         privacy_tier_ceiling=privacy_tier_ceiling,
         consumer=consumer,
+        pacer=pacer,
     )
     if result.get("status") == "ok":
         result["fallback_from"] = LLM_METHOD
@@ -304,6 +308,7 @@ def classify_tool(
     consumer: str = "unknown",
     request_key: RequestKey | None = None,
     fallback_to_rules: bool = False,
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Any]:
     """Run one classify pass and record it in the stage log (#2124).
 
@@ -325,6 +330,8 @@ def classify_tool(
         request_key: A writer's request-scoped key, or ``None``.
         fallback_to_rules: Run ``rules`` when no ``llm`` classifier is
             available.
+        pacer: Holds the pass to a CPU duty cycle, or ``None`` to run it
+            unpaced.
 
     Returns:
         :func:`_classify_pass`'s result, unchanged.
@@ -339,6 +346,7 @@ def classify_tool(
         consumer=consumer,
         request_key=request_key,
         fallback_to_rules=fallback_to_rules,
+        pacer=pacer,
     )
     record_pass(
         vault_path,
@@ -360,6 +368,7 @@ def _classify_pass(
     consumer: str = "unknown",
     request_key: RequestKey | None = None,
     fallback_to_rules: bool = False,
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Any]:
     """Run the chosen classifier and return per-method counts.
 
@@ -411,6 +420,10 @@ def _classify_pass(
             that actually ran. Set by the ``/v1`` job worker on a managed
             vault, which ships no local model and refuses cloud consent: there
             a keyless ``llm`` job could otherwise never classify anything.
+        pacer: A :class:`~creek._pacing.CpuPacer` the engine consults after
+            every fragment, or ``None``. The ``/v1`` job worker passes one on
+            a managed vault, whose shared core a flat-out pass would drain
+            (incident 2026-11-29).
 
     Returns:
         A structured result: per-method counts on success, or a
@@ -438,6 +451,7 @@ def _classify_pass(
             force=force,
             retier=retier,
             request_scoped=request_scoped,
+            pacer=pacer,
         )
     except LLMProviderUnavailableError as exc:
         # The engine refuses to iterate when the configured LLM provider is
@@ -456,6 +470,7 @@ def _classify_pass(
                 privacy_tier_ceiling=privacy_tier_ceiling,
                 consumer=consumer,
                 reason=LLM_PROVIDER_UNAVAILABLE_REASON,
+                pacer=pacer,
             )
         return refusal_response(
             tool=TOOL_NAME,

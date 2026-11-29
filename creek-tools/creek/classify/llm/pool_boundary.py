@@ -56,7 +56,6 @@ import json
 import os
 import secrets
 import socket
-import ssl
 import threading
 import time
 from contextlib import contextmanager
@@ -66,6 +65,7 @@ from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from creek.classify.llm.consent import is_managed_vault
+from creek.classify.llm.local_boundary import environment_trust_context
 from creek.classify.llm.pool_meter import (
     CREEK_RUN_POOL_VENDOR,
     PoolCallKind,
@@ -74,6 +74,7 @@ from creek.classify.llm.pool_meter import (
 )
 
 if TYPE_CHECKING:
+    import ssl
     from collections.abc import Iterator, Mapping
     from urllib.parse import SplitResult
 
@@ -594,14 +595,14 @@ def _pool_verify() -> ssl.SSLContext:
     boundary, so an operator-supplied private CA is honoured identically on
     both boundaries. Neither variable can redirect the dial — only widen what
     certificate the pinned host may present.
+
+    The context is built once per CA mapping and shared by every dial
+    (:func:`~creek.classify.llm.local_boundary.environment_trust_context`):
+    building one per dial cost ~70 ms of CPU on the managed-vault image —
+    the largest single CPU cost of a pool-routed classify pass (incident
+    2026-11-29, R3).
     """
-    cafile = os.environ.get("SSL_CERT_FILE", "")
-    if cafile:
-        return ssl.create_default_context(cafile=cafile)
-    capath = os.environ.get("SSL_CERT_DIR", "")
-    if capath:
-        return ssl.create_default_context(capath=capath)
-    return ssl.create_default_context()
+    return environment_trust_context(httpx_default=False)
 
 
 def _encode(payload: Mapping[str, object] | None) -> bytes | None:
