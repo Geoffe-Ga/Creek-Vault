@@ -19,7 +19,7 @@ import importlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Protocol, TypeVar
 
 import frontmatter
 
@@ -66,6 +66,17 @@ _CACHE_STACK_MODULES: tuple[str, ...] = ("numpy", "pyarrow.parquet")
 
 Both ship in the ``embeddings-cache`` extra, which the managed image installs
 without the local model (#1904).
+"""
+
+EMBEDDING_CHECKPOINT_BATCH: Final[int] = 256
+"""Fragments embedded between two cache checkpoints of the bulk pass.
+
+The parquet is rewritten after every batch rather than once at the end, so a
+pass killed, timed out or restarted part-way keeps every finished batch and a
+retry embeds only what is left. Before this, a cold pass over a ~13k-fragment
+vault persisted nothing until the last vector, and no retry ever converged.
+Each checkpoint rewrites the whole cache, so the batch trades rewrite cost
+against the work an interruption can lose.
 """
 
 
@@ -725,27 +736,91 @@ def _load_or_compute_embeddings(
     cached = _safe_load_cache(linker, cache_path)
     fresh_ids = _ids_with_fresh_cache(fragments, cached)
 
-    new_vectors = linker.generate_embeddings(fragments, existing_ids=fresh_ids)
+    new_vectors, persisted = _embed_with_checkpoints(
+        linker, fragments, cached, fresh_ids, cache_path
+    )
 
     embeddings: dict[str, list[float]] = {
         frag.id: cached[frag.id].vector for frag in fragments if frag.id in fresh_ids
     }
     embeddings.update(new_vectors)
 
-    persisted = _persist_cache(
-        linker,
-        fragments,
-        cached,
-        new_vectors,
-        fresh_ids,
-        cache_path,
-    )
     return EmbeddingPass(
         vectors=embeddings,
         computed=len(new_vectors),
         reused=len(fresh_ids),
         persisted=persisted,
     )
+
+
+def _checkpoint_batches(
+    fragments: list[Fragment], fresh_ids: set[str]
+) -> list[list[Fragment]]:
+    """Split the fragments still needing a vector into checkpoint batches.
+
+    A fully warm run is one batch of the whole corpus — every fragment is
+    skipped, nothing is embedded, and the cache is still rewritten once, as
+    it always was (#1337).
+
+    Args:
+        fragments: All fragments in this run.
+        fresh_ids: Fragment IDs whose cached vector is still valid.
+
+    Returns:
+        Batches of at most :data:`EMBEDDING_CHECKPOINT_BATCH` fragments.
+    """
+    pending = [frag for frag in fragments if frag.id not in fresh_ids]
+    if not pending:
+        return [fragments]
+    size = EMBEDDING_CHECKPOINT_BATCH
+    return [pending[start : start + size] for start in range(0, len(pending), size)]
+
+
+def _embed_with_checkpoints(
+    linker: EmbeddingLinker,
+    fragments: list[Fragment],
+    cached: dict[str, CachedEmbedding],
+    fresh_ids: set[str],
+    cache_path: Path,
+) -> tuple[dict[str, list[float]], int]:
+    """Embed the cache misses batch by batch, persisting after every batch.
+
+    An exception from the route or the model propagates exactly as before,
+    but every batch finished before it is already on disk, so the retry
+    resumes from there instead of from zero. A non-local route that comes
+    back short of what it was allowed to answer has stopped — the pool stops
+    at its first failed request — so the pass ends there rather than dialling
+    it once per remaining batch; what it did answer is kept.
+
+    Args:
+        linker: Linker bound to the current embeddings config and route.
+        fragments: All fragments in this run.
+        cached: Cache entries loaded from disk before this run.
+        fresh_ids: Fragment IDs whose cached vector is still valid.
+        cache_path: Embedding cache path.
+
+    Returns:
+        The vectors computed this run, and the rows the last checkpoint
+        landed on disk.
+    """
+    new_vectors: dict[str, list[float]] = {}
+    persisted = 0
+    for batch in _checkpoint_batches(fragments, fresh_ids):
+        vectors = linker.generate_embeddings(batch, existing_ids=fresh_ids)
+        new_vectors.update(vectors)
+        persisted = _persist_cache(
+            linker, fragments, cached, new_vectors, fresh_ids, cache_path
+        )
+        if len(vectors) < linker.admitted(
+            [frag for frag in batch if frag.id not in fresh_ids]
+        ):
+            logger.warning(
+                "Embedding route stopped answering after %d new vector(s); "
+                "the rest are left for the next pass.",
+                len(new_vectors),
+            )
+            break
+    return new_vectors, persisted
 
 
 def _require_cache_stack() -> None:
