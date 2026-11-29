@@ -56,7 +56,7 @@ from creek.models import Eddy
 from creek.time import effective_authored_at, effective_authored_date
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from datetime import date
 
     from creek.link.segments import SegmentationConfig
@@ -254,7 +254,7 @@ class EddyDetector:
 
     def __init__(
         self,
-        embeddings: dict[str, list[float]] | None = None,
+        embeddings: Mapping[str, list[float]] | None = None,
         *,
         eps: float = _DEFAULT_EPS,
         min_samples: int = _DEFAULT_MIN_SAMPLES,
@@ -289,7 +289,7 @@ class EddyDetector:
                 a bare detector segments Discord and email exactly as the
                 configured pipeline does.
         """
-        self.embeddings: dict[str, list[float]] = embeddings or {}
+        self.embeddings: Mapping[str, list[float]] = embeddings or {}
         self.eps = eps
         self.min_samples = min_samples
         self.correlation_threshold = correlation_threshold
@@ -303,7 +303,7 @@ class EddyDetector:
     @classmethod
     def from_linking_config(
         cls,
-        embeddings: dict[str, list[float]] | None,
+        embeddings: Mapping[str, list[float]] | None,
         config: LinkingConfig,
     ) -> EddyDetector:
         """Build a detector wired to the vault's linking configuration.

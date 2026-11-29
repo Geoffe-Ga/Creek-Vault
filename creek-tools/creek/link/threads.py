@@ -38,7 +38,7 @@ from creek.models import Frequency, Thread, ThreadStatus
 from creek.time import effective_authored_at, effective_authored_date, now_la
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from creek.link.segments import SegmentationConfig
     from creek.models import Fragment
@@ -210,7 +210,7 @@ class ThreadDetector:
 
     def __init__(
         self,
-        embeddings: dict[str, list[float]] | None = None,
+        embeddings: Mapping[str, list[float]] | None = None,
         *,
         window_days: int = _DEFAULT_WINDOW_DAYS,
         similarity_threshold: float = _DEFAULT_SIMILARITY_THRESHOLD,
@@ -250,7 +250,7 @@ class ThreadDetector:
             segmentation: Message-stream segmentation settings. Defaults
                 to :class:`creek.config.LinkingConfig`'s own defaults.
         """
-        self.embeddings: dict[str, list[float]] = embeddings or {}
+        self.embeddings: Mapping[str, list[float]] = embeddings or {}
         self.window_days = window_days
         self.similarity_threshold = similarity_threshold
         self.merge_jaccard = merge_jaccard
@@ -266,7 +266,7 @@ class ThreadDetector:
     @classmethod
     def from_linking_config(
         cls,
-        embeddings: dict[str, list[float]] | None,
+        embeddings: Mapping[str, list[float]] | None,
         config: LinkingConfig,
         *,
         now: datetime | None = None,

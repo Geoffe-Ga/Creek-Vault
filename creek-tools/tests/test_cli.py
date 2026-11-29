@@ -1649,7 +1649,7 @@ def test_link_embeddings_cache_write_failure_is_admitted(tmp_path: Path) -> None
     cache_path = _seed_embeddings_vault(vault, count=_SEEDED_FRAGMENTS)
 
     with patch(
-        "creek.link.embeddings.EmbeddingLinker.save_cache",
+        "creek.link.embeddings.EmbeddingLinker.save_cache_matrix",
         side_effect=OSError("disk full"),
     ):
         exit_code, output = _run_link_embeddings(vault)

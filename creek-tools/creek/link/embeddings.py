@@ -21,6 +21,7 @@ recorded reads as the local route, which is the only route that existed.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import logging
 from contextlib import AbstractContextManager, nullcontext
@@ -32,6 +33,15 @@ from pydantic import BaseModel
 
 from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
+from creek.link.vector_matrix import (
+    CACHE_ROW_GROUP_ROWS,
+    CacheRowMeta,
+    EmbeddingMatrix,
+    GrowingMatrix,
+    cache_table,
+    iter_cache_vectors,
+    read_cache_meta,
+)
 
 # FragmentLevel is a Literal alias that Pydantic resolves at class-creation
 # time when building ``Resonance``'s field schema; moving it under
@@ -41,13 +51,14 @@ from creek.models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from pathlib import Path
 
     import numpy as np
     from numpy.typing import NDArray
     from sentence_transformers import SentenceTransformer as SentenceTransformerType
 
+    from creek._pacing import CpuPacer
     from creek.config import EmbeddingsConfig
     from creek.models import Fragment
 
@@ -129,16 +140,55 @@ class EmbeddingSpace:
             this space pins, the row recorded the same value — and, for a
             pinned dimensionality, the vector really has that length.
         """
-        if row.route != self.route or row.model_name != self.model:
+        return self.admits_meta(
+            route=row.route,
+            model_name=row.model_name,
+            dimensions=row.dimensions,
+            similarity_threshold=row.similarity_threshold,
+        ) and self.admits_length(len(row.vector))
+
+    def admits_meta(
+        self,
+        *,
+        route: str,
+        model_name: str,
+        dimensions: int | None,
+        similarity_threshold: float | None,
+    ) -> bool:
+        """Apply every fact of :meth:`admits` except the vector's real length.
+
+        The matrix reader (#2179) judges a row's metadata before it decodes
+        any vector, then the length once per block via :meth:`admits_length`;
+        together the two are exactly :meth:`admits`.
+
+        Args:
+            route: The row's recorded route.
+            model_name: The row's recorded model.
+            dimensions: The row's recorded dimensionality, or ``None``.
+            similarity_threshold: The row's recorded threshold, or ``None``.
+
+        Returns:
+            Whether the recorded facts place the row in this space.
+        """
+        if route != self.route or model_name != self.model:
             return False
-        if self.dimensions is not None and (
-            row.dimensions != self.dimensions or len(row.vector) != self.dimensions
-        ):
+        if self.dimensions is not None and dimensions != self.dimensions:
             return False
         return (
             self.similarity_threshold is None
-            or row.similarity_threshold == self.similarity_threshold
+            or similarity_threshold == self.similarity_threshold
         )
+
+    def admits_length(self, vector_length: int) -> bool:
+        """Return whether a vector of *vector_length* floats fits this space.
+
+        Args:
+            vector_length: The vector's actual length.
+
+        Returns:
+            ``True`` unless this space pins another dimensionality.
+        """
+        return self.dimensions is None or vector_length == self.dimensions
 
 
 class TextEmbedder(Protocol):
@@ -274,14 +324,40 @@ def _cached_row(row: Mapping[str, Any]) -> CachedEmbedding:
     Returns:
         The typed entry.
     """
+    meta = _cache_row_meta(row)
+    return CachedEmbedding(
+        fragment_id=meta.fragment_id,
+        content_hash=meta.content_hash,
+        model_name=meta.model_name,
+        vector=[float(x) for x in row["embedding"]],
+        computed_at=meta.computed_at,
+        route=meta.route,
+        dimensions=meta.dimensions,
+        similarity_threshold=meta.similarity_threshold,
+    )
+
+
+def _cache_row_meta(row: Mapping[str, Any]) -> CacheRowMeta:
+    """Return one parquet row's metadata, applying the legacy defaults.
+
+    Shared by the list reader (:func:`_cached_row`) and the matrix reader
+    (#2179), so both read a legacy row identically: a parquet written before
+    #1904 has no ``route``/``dimensions``/``similarity_threshold`` columns,
+    and such a row is a local-route row with neither fact recorded.
+
+    Args:
+        row: One row's metadata columns, as plain values.
+
+    Returns:
+        The row's :class:`~creek.link.vector_matrix.CacheRowMeta`.
+    """
     computed_at = row["computed_at"]
     if computed_at.tzinfo is None:
         computed_at = computed_at.replace(tzinfo=UTC)
-    return CachedEmbedding(
+    return CacheRowMeta(
         fragment_id=row["fragment_id"],
         content_hash=row["content_hash"],
         model_name=row["model_name"],
-        vector=[float(x) for x in row["embedding"]],
         computed_at=computed_at,
         route=row.get("route") or LOCAL_EMBEDDING_ROUTE,
         dimensions=row.get("dimensions"),
@@ -814,6 +890,12 @@ class _ResonanceScan:
     sibling_positions: dict[str, tuple[str, int]]
     levels: dict[str, FragmentLevel]
     sibling_skip_window: int
+    pacer: CpuPacer | None = None
+
+    def pace(self) -> None:
+        """Consult the pass's CPU pacer, if any, between row-blocks (#2179)."""
+        if self.pacer is not None:
+            self.pacer.pace()
 
 
 @dataclass
@@ -878,6 +960,7 @@ def _resonances_exact(
                     continue
                 yield i, j, float(row[j])
         del block_sims
+        scan.pace()
 
 
 def _resonances_topk(
@@ -932,6 +1015,7 @@ def _resonances_topk(
                     continue
                 picked.append((lo, hi, float(row[j])))
         del block_sims
+        scan.pace()
     # Tuples sort lexicographically; (lo, hi) keys are unique (deduped via
     # ``seen``), so this yields ascending (i, j) order without a key.
     picked.sort()
@@ -1345,6 +1429,212 @@ class EmbeddingLinker:
         logger.info("Loaded %d embedding cache row(s) from %s", len(result), path)
         return result
 
+    def load_cache_into(
+        self,
+        path: Path,
+        store: GrowingMatrix,
+        keep: Callable[[CacheRowMeta], bool] | None = None,
+    ) -> dict[str, CacheRowMeta]:
+        """Copy the admitted cache rows *keep* accepts straight into *store*.
+
+        The bulk pass's reader (#2179). The metadata is read first, without
+        the vectors, so the rows to keep are known before any vector is
+        decoded; the ``embedding`` column is then streamed a batch at a time
+        and only the kept rows are copied into the caller's matrix. The
+        whole column never exists in memory at once — not as Python lists,
+        and not as one decoded Arrow buffer either.
+
+        A row is admitted under exactly :meth:`load_cache`'s rule, and when an
+        id appears twice the later row wins, as it does there. Reads every
+        parquet :meth:`save_cache` or :meth:`save_cache_matrix` has written,
+        a legacy pre-#1904 one included.
+
+        Args:
+            path: The cache parquet.
+            store: The matrix the kept rows are appended to, in file order.
+            keep: Narrows the admitted rows further (the bulk pass keeps only
+                rows still fresh for their fragment), or ``None`` for all.
+
+        Returns:
+            Fragment ID to metadata, for exactly the rows appended. Empty
+            when the file is missing, or on a non-local route whose host has
+            no parquet reader.
+
+        Raises:
+            ValueError: When the cache is malformed (a row with no vector, or
+                rows of unequal length) — read by the caller as unreadable.
+        """
+        if not path.exists():
+            return {}
+        try:
+            importlib.import_module("pyarrow.parquet")
+        except ImportError:
+            if self._embedder is None:
+                raise
+            logger.warning("No parquet reader on this host; embedding live only")
+            return {}
+
+        metas = [_cache_row_meta(row) for row in read_cache_meta(path)]
+        wanted = set(self._admitted_rows(metas, keep).values())
+        taken = self._stream_rows(path, metas, wanted, store)
+        logger.info("Loaded %d embedding cache row(s) from %s", len(taken), path)
+        return taken
+
+    def _stream_rows(
+        self,
+        path: Path,
+        metas: Sequence[CacheRowMeta],
+        wanted: set[int],
+        store: GrowingMatrix,
+    ) -> dict[str, CacheRowMeta]:
+        """Copy the *wanted* file rows' vectors into *store*, a block at a time.
+
+        Args:
+            path: The cache parquet.
+            metas: Every row's metadata, in file order.
+            wanted: The file rows to copy.
+            store: The matrix the rows are appended to.
+
+        Returns:
+            Fragment ID to metadata, for exactly the rows appended.
+
+        Raises:
+            ValueError: When the cache is malformed.
+        """
+        taken: dict[str, CacheRowMeta] = {}
+        for first, block in iter_cache_vectors(path):
+            if not self.space.admits_length(block.shape[1]):
+                break
+            rows = [i for i in range(first, first + len(block)) if i in wanted]
+            if rows:
+                store.extend(
+                    [metas[i].fragment_id for i in rows],
+                    block[[i - first for i in rows]],
+                )
+                taken.update((metas[i].fragment_id, metas[i]) for i in rows)
+        return taken
+
+    def _admitted_rows(
+        self,
+        metas: Sequence[CacheRowMeta],
+        keep: Callable[[CacheRowMeta], bool] | None,
+    ) -> dict[str, int]:
+        """Return the row number to read for each admitted id, the last winning.
+
+        The vector-length half of the space rule needs the vectors, so it is
+        applied while streaming them (:meth:`EmbeddingSpace.admits_length`).
+
+        Args:
+            metas: Every row's metadata, in file order.
+            keep: The caller's further filter, or ``None``.
+
+        Returns:
+            Fragment ID to the file row to copy.
+        """
+        space = self.space
+        chosen: dict[str, int] = {}
+        skipped = 0
+        for i, meta in enumerate(metas):
+            if not space.admits_meta(
+                route=meta.route,
+                model_name=meta.model_name,
+                dimensions=meta.dimensions,
+                similarity_threshold=meta.similarity_threshold,
+            ):
+                skipped += 1
+                continue
+            chosen.pop(meta.fragment_id, None)
+            chosen[meta.fragment_id] = i
+        if skipped:
+            logger.info(
+                "Discarded %d cached embedding(s) from other vector space(s); "
+                "active model is '%s'",
+                skipped,
+                space.model,
+            )
+        if keep is None:
+            return chosen
+        # The caller's filter judges each id's *winning* row, so a stale later
+        # row is not rescued by a fresh earlier one — as in :meth:`load_cache`.
+        return {fid: i for fid, i in chosen.items() if keep(metas[i])}
+
+    def save_cache_matrix(
+        self,
+        metas: Sequence[CacheRowMeta],
+        matrix: NDArray[np.float32],
+        path: Path,
+    ) -> int:
+        """Persist rows held as a matrix, in :meth:`save_cache`'s exact format.
+
+        Same lock, same withdrawn-fragment filter and same staged
+        ``os.replace`` as :meth:`save_cache`; only the representation the
+        rows arrive in differs (#2179).
+
+        Args:
+            metas: One metadata row per matrix row.
+            matrix: ``(len(metas), d)`` float32 vectors.
+            path: Destination parquet; parent dirs must already exist.
+
+        Returns:
+            The number of rows written.
+        """
+        import pyarrow.parquet as pq  # lazy: pyarrow lives in the [embeddings] extra
+
+        vault = _cache_vault(path)
+        with _cache_lock(path):
+            rows = list(range(len(metas)))
+            if vault is not None:
+                withdrawn = _withdrawn_fragment_ids(vault)
+                rows = [i for i in rows if metas[i].fragment_id not in withdrawn]
+            if len(rows) == len(metas):
+                table = cache_table(metas, matrix)
+            else:
+                table = cache_table([metas[i] for i in rows], matrix[rows])
+            with atomic_replace_path(path) as staged:
+                # Bounded row groups: the writer encodes one group at a time,
+                # and the streaming reader decodes one at a time (#2179).
+                pq.write_table(
+                    table,
+                    staged,
+                    compression="snappy",
+                    row_group_size=CACHE_ROW_GROUP_ROWS,
+                )
+        logger.info("Saved %d embedding cache row(s) to %s", len(rows), path)
+        return len(rows)
+
+    def cache_metas(
+        self,
+        fragments: Sequence[Fragment],
+        *,
+        dimensions: int,
+        computed_at: datetime,
+    ) -> list[CacheRowMeta]:
+        """Return the cache metadata for vectors just computed for *fragments*.
+
+        The matrix twin of :meth:`build_cache_entries`, field for field.
+
+        Args:
+            fragments: The fragments embedded, in the vectors' row order.
+            dimensions: The vectors' length, recorded on every row.
+            computed_at: When the vectors were produced.
+
+        Returns:
+            One :class:`CacheRowMeta` per fragment.
+        """
+        space = self.space
+        return [
+            CacheRowMeta(
+                fragment_id=frag.id,
+                content_hash=content_hash_for_text(fragment_embedding_text(frag)),
+                model_name=space.model,
+                computed_at=computed_at,
+                route=space.route,
+                dimensions=dimensions,
+                similarity_threshold=self.config.similarity_threshold,
+            )
+            for frag in fragments
+        ]
+
     def build_cache_entries(
         self,
         fragments: list[Fragment],
@@ -1382,7 +1672,7 @@ class EmbeddingLinker:
 
     def find_resonances(
         self,
-        embeddings: dict[str, list[float]],
+        embeddings: Mapping[str, list[float]],
         fragments: Mapping[str, Fragment] | None = None,
         *,
         sibling_skip_window: int = 2,
@@ -1442,10 +1732,12 @@ class EmbeddingLinker:
 
     def count_resonances(
         self,
-        embeddings: dict[str, list[float]],
+        embeddings: Mapping[str, list[float]],
         fragments: Mapping[str, Fragment] | None = None,
         *,
         sibling_skip_window: int = 2,
+        pacer: CpuPacer | None = None,
+        consume: bool = False,
     ) -> int:
         """Count the resonances :meth:`find_resonances` would return.
 
@@ -1470,11 +1762,20 @@ class EmbeddingLinker:
             sibling_skip_window: Adjacent-sibling suppression radius;
                 ``0`` disables sibling suppression (ancestor suppression
                 still applies).
+            pacer: Consulted after every row-block, to hold the scan to a
+                CPU duty cycle on a managed vault; ``None`` runs unpaced.
+            consume: When *embeddings* is an
+                :class:`~creek.link.vector_matrix.EmbeddingMatrix` the caller
+                is finished with, normalise its rows in place rather than into
+                a second full-size copy (#2179). The matrix is left
+                L2-normalised. Ignored for any other mapping.
 
         Returns:
             The number of qualifying resonance edges.
         """
-        scan = self._prepare_scan(embeddings, fragments, sibling_skip_window)
+        scan = self._prepare_scan(
+            embeddings, fragments, sibling_skip_window, pacer=pacer, consume=consume
+        )
         if scan is None:
             return 0
 
@@ -1485,9 +1786,12 @@ class EmbeddingLinker:
 
     def _prepare_scan(
         self,
-        embeddings: dict[str, list[float]],
+        embeddings: Mapping[str, list[float]],
         fragments: Mapping[str, Fragment] | None,
         sibling_skip_window: int,
+        *,
+        pacer: CpuPacer | None = None,
+        consume: bool = False,
     ) -> _ResonanceScan | None:
         """Derive the inputs both resonance entry points traverse.
 
@@ -1500,6 +1804,8 @@ class EmbeddingLinker:
             embeddings: Mapping of fragment IDs to their embedding vectors.
             fragments: Optional mapping of fragment ID to :class:`Fragment`.
             sibling_skip_window: Adjacent-sibling suppression radius.
+            pacer: The scan's CPU pacer, or ``None``.
+            consume: Normalise an :class:`EmbeddingMatrix` in place.
 
         Returns:
             A :class:`_ResonanceScan`, or ``None`` when fewer than two
@@ -1518,10 +1824,20 @@ class EmbeddingLinker:
 
         import numpy as np  # lazy: numpy lives in the [embeddings] extra
 
-        vectors = np.array([embeddings[id_] for id_ in ids], dtype=np.float32)
+        # An :class:`EmbeddingMatrix` already is the stacked float32 matrix;
+        # rebuilding it from per-id lists would box every float again (#2179).
+        vectors = (
+            embeddings.matrix
+            if isinstance(embeddings, EmbeddingMatrix)
+            else np.array([embeddings[id_] for id_ in ids], dtype=np.float32)
+        )
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         norms = np.maximum(norms, 1e-10)
-        normalized = vectors / norms
+        if consume and isinstance(embeddings, EmbeddingMatrix):
+            # Same float32 division, written over the caller's own rows.
+            normalized = np.divide(vectors, norms, out=vectors)
+        else:
+            normalized = vectors / norms
 
         ancestors, sibling_positions = _hierarchy_index(fragments)
         return _ResonanceScan(
@@ -1532,6 +1848,7 @@ class EmbeddingLinker:
             sibling_positions=sibling_positions,
             levels=_level_lookup(ids, fragments),
             sibling_skip_window=sibling_skip_window,
+            pacer=pacer,
         )
 
     def _scan_pairs(
