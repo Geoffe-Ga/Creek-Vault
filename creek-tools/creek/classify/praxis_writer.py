@@ -54,6 +54,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from creek.models import Fragment
@@ -222,12 +223,18 @@ def derived_fragment_ids(vault_path: Path) -> set[str]:
     return found
 
 
-def _explicit_candidates(vault_path: Path, skip: set[str]) -> list[Path]:
+def _explicit_candidates(
+    vault_path: Path, skip: set[str], known: Iterable[Path] | None = None
+) -> list[Path]:
     """Return the fragment files whose header says ``explicit``, header-only.
 
     Args:
         vault_path: Vault root.
         skip: Fragment ids that already have a page.
+        known: The files a caller already knows are ``explicit`` — a classify
+            pass that just wrote them. ``None`` rescans the whole corpus.
+            Either way a file outside the fragments root is dropped, and an
+            id that already has a page is skipped by :func:`_write_one`.
 
     Returns:
         Sorted fragment paths worth loading in full.
@@ -236,6 +243,8 @@ def _explicit_candidates(vault_path: Path, skip: set[str]) -> list[Path]:
     if not root.is_dir():
         return []
     resolved_root = root.resolve(strict=False)
+    if known is not None:
+        return sorted(p for p in known if not escaping_child(p, resolved_root))
     candidates: list[Path] = []
     for path in sorted(root.rglob("*.md")):
         if escaping_child(path, resolved_root):
@@ -281,7 +290,9 @@ def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
     return fragment.id
 
 
-def write_praxis_pages(vault_path: Path) -> PraxisWriteSummary:
+def write_praxis_pages(
+    vault_path: Path, *, candidates: Iterable[Path] | None = None
+) -> PraxisWriteSummary:
     """Write a proposed ``04-Praxis`` page for every explicit fragment lacking one.
 
     The caller must hold the vault content-mutation lock
@@ -291,13 +302,16 @@ def write_praxis_pages(vault_path: Path) -> PraxisWriteSummary:
 
     Args:
         vault_path: Vault root.
+        candidates: The fragment files already known to be ``explicit``, so
+            the corpus is not re-read header by header to find them; ``None``
+            (every caller but a classify pass) rescans it.
 
     Returns:
         How many pages were written and which sources failed.
     """
     done = derived_fragment_ids(vault_path)
-    candidates = _explicit_candidates(vault_path, done)
-    if not candidates:
+    found = _explicit_candidates(vault_path, done, candidates)
+    if not found:
         return PraxisWriteSummary(written=0, errors=())
     try:
         writer = VaultWriter(vault_path=vault_path)
@@ -307,12 +321,12 @@ def write_praxis_pages(vault_path: Path) -> PraxisWriteSummary:
         # the scaffold, so this is a skipped stage, not a failed pass.
         logger.warning(
             "Skipping %d praxis page(s): vault layout incomplete; run `creek init`.",
-            len(candidates),
+            len(found),
         )
         return PraxisWriteSummary(written=0, errors=())
     written = 0
     errors: list[str] = []
-    for path in candidates:
+    for path in found:
         try:
             if _write_one(writer, path, done) is not None:
                 written += 1

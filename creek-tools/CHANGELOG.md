@@ -9,6 +9,23 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A whole-vault classify pass fits a managed vault's shared core
+  (incident 2026-11-29).** Three pieces of repeated work are removed, and CPU
+  per fragment on the production image drops from 15.9 ms to 4.6 ms:
+  - The rules pre-pass regex-scanned each body once per keyword, about 950
+    scans per fragment (#2174).
+  - Every model dial rebuilt a TLS context, about 70 ms of CPU each on
+    OpenSSL 3.0 (#2175).
+  - The praxis post-pass re-parsed every fragment header after the loop
+    (#2176).
+
+  A `/v1` classification job on a managed vault is now held to 5% of one
+  core by `creek._pacing.CpuPacer`, below the `shared-cpu-1x` baseline of
+  6.25% (#2177). `POST /v1/uploads` sheds with the existing retryable
+  `503 temporarily_unavailable` + `Retry-After` when `MemAvailable` falls
+  below `CREEK_MIN_AVAILABLE_MEMORY_MB` (default 128; `0` disables) (#2178).
+  No wire change.
+
 - **Every essay writing path reports its end-state voice rating, and logs
   off-voice instead of refusing it (contract 0.39).** `creek.draft`,
   `creek.author` and `creek.mission` responses (and draft/author job results)

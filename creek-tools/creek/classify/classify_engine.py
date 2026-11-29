@@ -260,7 +260,7 @@ from creek.classify.rules import RuleClassifier
 from creek.classify.tags_pass import TAGS_KEY, apply_tags
 from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
-from creek.models import Fragment, Frequency, PrivacyTier
+from creek.models import Fragment, Frequency, PraxisPotential, PrivacyTier
 from creek.time import now_la
 from creek.vault.mutations import hold_content_mutation
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
@@ -288,11 +288,9 @@ it is serialised to disk and would go stale if a tier-only rewrite
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from creek._pacing import CpuPacer
     from creek.classify.llm.base import LLMProvider
     from creek.config import ClassificationConfig, CreekConfig, LLMConfig
-
-    # Annotation-only: the praxis verdict is compared, never constructed here.
-    from creek.models import PraxisPotential
 
 logger = logging.getLogger(__name__)
 
@@ -520,6 +518,28 @@ class _RunCounts:
     retiered: int = 0
     healed_unearned_llm: int = 0
     errors: list[str] = field(default_factory=list)
+    praxis_candidates: list[Path] = field(default_factory=list)
+    """Files this pass left marked ``explicit`` — the praxis post-pass's input.
+
+    Collected as the loop goes, so the post-pass does not re-read and
+    re-parse every fragment's header a second time (incident 2026-11-29, R3:
+    that rescan was ~44% of a classify pass's CPU). Only ``explicit`` files
+    are kept, never fragment content.
+    """
+
+
+def _note_praxis_candidate(
+    md_file: Path, praxis_potential: object, counts: _RunCounts
+) -> None:
+    """Remember *md_file* for the praxis post-pass when it is ``explicit``.
+
+    Args:
+        md_file: The fragment file as it stands on disk after this pass.
+        praxis_potential: The ``praxis_potential`` value that file now holds.
+        counts: Mutable per-run counters; mutated in place.
+    """
+    if praxis_potential == PraxisPotential.EXPLICIT.value:
+        counts.praxis_candidates.append(md_file)
 
 
 @dataclass(frozen=True)
@@ -705,6 +725,7 @@ def run_classify(
     force: bool,
     retier: bool = False,
     request_scoped: RequestScopedClassifier | None = None,
+    pacer: CpuPacer | None = None,
 ) -> ClassifySummary:
     """Classify a vault inside its shared load-to-write mutation boundary.
 
@@ -722,6 +743,8 @@ def run_classify(
         retier: Whether to apply the opt-in escalate-only retiering pass.
         request_scoped: A writer's request-scoped provider for OPEN/PERSONAL
             fragments (ADR-0015), or ``None`` for the configured routing.
+        pacer: Consulted after every fragment to hold the pass to a CPU duty
+            cycle, or ``None`` to run unpaced (see :mod:`creek._pacing`).
 
     Returns:
         A :class:`ClassifySummary` reporting per-method counts.
@@ -743,6 +766,7 @@ def run_classify(
             force=force,
             retier=retier,
             request_scoped=request_scoped,
+            pacer=pacer,
         )
 
 
@@ -754,6 +778,7 @@ def _run_classify_with_content_lock_held(
     force: bool,
     retier: bool = False,
     request_scoped: RequestScopedClassifier | None = None,
+    pacer: CpuPacer | None = None,
 ) -> ClassifySummary:
     """Implement :func:`run_classify` while its content lock is held.
 
@@ -773,6 +798,7 @@ def _run_classify_with_content_lock_held(
             default because re-deriving a tier the operator settled by
             hand is a decision only the operator can take.
         request_scoped: See :func:`run_classify`.
+        pacer: See :func:`run_classify`.
 
     Returns:
         A :class:`ClassifySummary` reporting per-method counts.
@@ -854,12 +880,17 @@ def _run_classify_with_content_lock_held(
         throttle=throttle,
         lock=threading.Lock(),
     )
-    _dispatch_files(files, process_one, workers=workers)
+    _dispatch_files(files, _paced(process_one, pacer), workers=workers)
     # Post-pass (#2122), still under the content lock ``run_classify`` holds:
     # materialise a 04-Praxis page for every explicit fragment lacking one.
     # Vault-wide rather than per-classified-fragment, so a vault whose
     # fragments the resume short-circuit preserved still backfills.
-    praxis = write_praxis_pages(vault_path)
+    # Re-atomization writes child fragments the loop never saw, so only that
+    # opt-in run still rescans the corpus for candidates.
+    praxis = write_praxis_pages(
+        vault_path,
+        candidates=None if vault_writer is not None else counts.praxis_candidates,
+    )
     counts.errors.extend(praxis.errors)
 
     return ClassifySummary(
@@ -1115,6 +1146,28 @@ def _degrades(tier_classifiers: TierClassifiers, classifier: LLMClassifier) -> b
     return (
         tier_classifiers.intimate_degrades and classifier is tier_classifiers.intimate
     )
+
+
+def _paced(
+    process_one: Callable[[Path], None], pacer: CpuPacer | None
+) -> Callable[[Path], None]:
+    """Return *process_one*, consulting *pacer* after every file when given.
+
+    Args:
+        process_one: Callback classifying and writing one file.
+        pacer: The run's pacer, or ``None``.
+
+    Returns:
+        *process_one* itself when there is no pacer.
+    """
+    if pacer is None:
+        return process_one
+
+    def _process_then_pace(md_file: Path) -> None:
+        process_one(md_file)
+        pacer.pace()
+
+    return _process_then_pace
 
 
 def _dispatch_files(
@@ -1397,6 +1450,9 @@ def _prepare_fragment(
     # same tier it would have had anyway.
     fragment, preserved = _resolve_resume(fragment, raw, counts, force=force)
     if preserved:
+        # The preserved writers touch only the tier and tags, so the value
+        # on disk is the one read.
+        _note_praxis_candidate(md_file, raw.get("praxis_potential"), counts)
         _backfill_preserved(
             md_file=md_file,
             fragment=fragment,
@@ -1731,7 +1787,9 @@ def _finalise_fragment_write(
         )
     except OSError as exc:
         counts.errors.append(f"failed to update {md_file}: {exc}")
+        _note_praxis_candidate(md_file, raw.get("praxis_potential"), counts)
         return
+    _note_praxis_candidate(md_file, new_fragment.praxis_potential, counts)
     counts.classified += 1
     # The two non-CLASSIFIED states are counted apart (#1356): both stamp
     # ``rules``, but "the rules were confident" means the run went well while

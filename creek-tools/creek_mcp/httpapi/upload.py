@@ -87,6 +87,7 @@ from creek_mcp.httpapi.deadline import write_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
 from creek_mcp.httpapi.generation import declared_minor_at_least
 from creek_mcp.httpapi.journal import admissible_external_id
+from creek_mcp.httpapi.memory_headroom import memory_headroom_low
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
@@ -428,6 +429,11 @@ async def handle_upload(request: Request) -> Response:
         The published response or refusal.
     """
     context = context_of(request.scope)
+    # Before the body is decoded: a vault about to run out of memory answers
+    # the retryable refusal a busy vault already does, rather than admitting
+    # the largest allocation any request makes into an OOM kill (2026-11-29).
+    if memory_headroom_low():
+        return error_response(ErrorCode.TEMPORARILY_UNAVAILABLE, context)
     parsed = await _parsed_body(request)
     if parsed is None or not admissible_external_id(parsed.external_id):
         return error_response(ErrorCode.INVALID_REQUEST, context)

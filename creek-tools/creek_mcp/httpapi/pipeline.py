@@ -86,6 +86,7 @@ from uuid import UUID
 from pydantic import BaseModel, ValidationError
 
 from creek._fslock import DEFAULT_LOCK_TIMEOUT_SECONDS
+from creek._pacing import MANAGED_VAULT_CPU_DUTY_CYCLE, CpuPacer
 from creek.classify.llm.consent import is_managed_vault
 from creek.classify.llm.providers import REQUEST_KEY_REJECTED_REASON
 from creek.classify.llm.request_key import InvalidRequestKeyError
@@ -528,6 +529,22 @@ _PipelineOutcome: TypeAlias = tuple[
 operator; and the closed code a caller is shown for a failure it can remedy."""
 
 
+def _job_pacer() -> CpuPacer | None:
+    """Return the CPU pacer a detached classification job runs under, or ``None``.
+
+    A managed vault's shared core is guaranteed 6.25% of one CPU; a job that
+    runs flat out drains its burst balance and starves every ``/v1`` request
+    behind it (incident 2026-11-29). A self-hosted vault keeps the unpaced
+    pass its operator sized the machine for.
+
+    Returns:
+        A fresh :class:`~creek._pacing.CpuPacer` on a managed vault.
+    """
+    if not is_managed_vault():
+        return None
+    return CpuPacer(MANAGED_VAULT_CPU_DUTY_CYCLE)
+
+
 def _classification_outcome(
     vault: Path, claimed: StoredJob, request_key: RequestKey | None
 ) -> _PipelineOutcome:
@@ -548,6 +565,7 @@ def _classification_outcome(
         consumer=claimed.consumer,
         request_key=request_key,
         fallback_to_rules=is_managed_vault(),
+        pacer=_job_pacer(),
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
