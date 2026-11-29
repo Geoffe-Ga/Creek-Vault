@@ -9,6 +9,27 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The bulk embeddings pass holds its vectors as one float32 matrix (#2179).**
+  Every vector used to be a Python `list[float]`, at about 32 bytes per float
+  against 4, and the pass held several such copies at once. On the
+  managed-vault image (1 GB, one CPU), peak RSS fell as follows:
+
+  | Fragments | Dimensions | Before | After |
+  |---|---|---|---|
+  | 3,000 | 2,560 | 798 MB | 345 MB |
+  | 13,000 | 1,024 | 1,061 MB | 451 MB |
+  | 13,000 | 2,560 | OOM-killed | 643 MB |
+
+  - The vectors live in one matrix (new `creek.link.vector_matrix`).
+  - The parquet cache streams into and out of that matrix in 1,024-row
+    groups.
+  - The resonance scan normalises the same matrix in place.
+  - The on-disk schema is unchanged. Older caches, including #2173
+    checkpoints and pre-#1904 files, load as they are. An older release
+    reads the new cache as it is.
+  - On a managed vault the `/v1` link job is paced by the same `CpuPacer`
+    as classification, after every embed batch and every scan block.
+
 - **A whole-vault classify pass fits a managed vault's shared core
   (incident 2026-11-29).** Three pieces of repeated work are removed, and CPU
   per fragment on the production image drops from 15.9 ms to 4.6 ms:

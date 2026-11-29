@@ -530,7 +530,10 @@ operator; and the closed code a caller is shown for a failure it can remedy."""
 
 
 def _job_pacer() -> CpuPacer | None:
-    """Return the CPU pacer a detached classification job runs under, or ``None``.
+    """Return the CPU pacer a detached pipeline job runs under, or ``None``.
+
+    Both job kinds take it: classification (#2177) and the embeddings link
+    stage, whose embed batches and resonance scan are CPU-bound too (#2179).
 
     A managed vault's shared core is guaranteed 6.25% of one CPU; a job that
     runs flat out drains its burst balance and starves every ``/v1`` request
@@ -588,6 +591,7 @@ def _link_outcome(vault: Path, claimed: StoredJob) -> _PipelineOutcome:
         method=claimed.method,
         privacy_tier_ceiling=TierCeiling(claimed.ceiling),
         consumer=claimed.consumer,
+        pacer=_job_pacer(),
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
