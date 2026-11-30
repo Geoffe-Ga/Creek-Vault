@@ -302,53 +302,6 @@ def test_run_classify_unreadable_file_records_error(tmp_path: Path) -> None:
     assert "disk full" in summary.errors[0]
 
 
-def test_run_classify_llm_skips_high_confidence(tmp_path: Path) -> None:
-    """High-confidence rule result is persisted with method='rules'.
-
-    When ``--method llm`` and the rule classifier produces a
-    confident answer, the LLM is short-circuited but the rule's
-    classification IS written back to disk — otherwise the operator's
-    work would be silently discarded and the fragment would re-enter
-    the review queue on every run.
-    """
-    import frontmatter
-
-    vault = tmp_path / "vault"
-    fragment = Fragment(
-        id="frag-skip00000000",
-        title="Confident already",
-        source=FragmentSource(platform=SourcePlatform.MARKDOWN),
-    )
-    file = _write_fragment(
-        vault=vault,
-        fragment=fragment,
-        body="Power dominance control conquest force aggression bold rage warrior",
-    )
-
-    config = CreekConfig()
-    config.classification.confidence_threshold = 0.0
-
-    with patch(
-        "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
-    ) as mock_llm:
-        summary = run_classify(
-            vault_path=vault,
-            config=config,
-            method="llm",
-            force=False,
-        )
-
-    mock_llm.assert_not_called()
-    assert summary.skipped_high_confidence >= 1
-    assert summary.classified == summary.skipped_high_confidence
-
-    # The rule-classified fragment must be persisted with the truthful
-    # provenance stamp, not the user's CLI choice.
-    reloaded = frontmatter.load(str(file))
-    assert reloaded["classification_method"] == "rules"
-    assert "classified_at" in reloaded.metadata
-
-
 def test_run_classify_total_only_counts_creek_fragments(tmp_path: Path) -> None:
     """``total`` excludes arbitrary markdown notes that share the directory.
 
@@ -1074,9 +1027,22 @@ def test_run_classify_llm_unavailable_raises_before_processing(
             force=False,
         )
 
-    # Fragments on disk are untouched — no spurious ``classification_method:
-    # llm`` stamp gets written when the LLM never actually ran.
-    assert file.read_text(encoding="utf-8") == original_text
+    # No classification is written when the LLM never actually ran: no
+    # spurious ``classification_method: llm`` stamp, no verdict. Since #2156
+    # the refusal still runs the escalate-only tier pass, so the untiered
+    # fragment's tier fields — and nothing else — may change.
+    import frontmatter
+
+    before = frontmatter.loads(original_text)
+    after = frontmatter.load(str(file))
+    assert after.content == before.content
+    assert "classification_method" not in after.metadata
+    changed = {
+        key
+        for key in set(before.metadata) | set(after.metadata)
+        if before.metadata.get(key) != after.metadata.get(key)
+    }
+    assert changed <= {"privacy_tier", "voice_proxy_eligible"}
 
 
 def test_run_classify_llm_unavailable_message_names_provider(

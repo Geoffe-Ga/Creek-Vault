@@ -520,7 +520,7 @@ _PIPELINE_TAGGED: Final[int] = 5
 _CLASSIFICATION_SUCCESS: Final[dict[str, Any]] = {
     "status": OK_STATUS,
     "tier_ceiling": WireTierCeiling.PERSONAL.value,
-    "method": ClassificationMethod.RULES.value,
+    "method": ClassificationMethod.LLM.value,
     "total": _PIPELINE_TOTAL,
     "classified": _PIPELINE_CLASSIFIED,
     "preserved_manual": _PIPELINE_PRESERVED,
@@ -530,12 +530,14 @@ _CLASSIFICATION_SUCCESS: Final[dict[str, Any]] = {
     "praxis_marked": 0,
     "tags_extracted": _PIPELINE_TAGGED,
     "complete": True,
+    "inference_source": INFERENCE_SOURCE_POOL_CREEK,
 }
 """A worked classification pass over a network-seeded vault.
 
-``inference_source`` is **absent**: ``method=rules`` calls no model, so there
-is no route to name. An ``llm`` pass carries it, inside
-``JobStatusResponse.result``.
+An ``llm`` pass, the only method since contract 0.42 (#2156), so it is what a
+client reads inside ``JobStatusResponse.result`` once its job succeeds; the
+route itself answers ``202``. ``inference_source`` names the route the model
+answered on (contract 0.19).
 
 ``privacy_tiers_assigned`` is **zero on purpose**, and it is the cell a
 consumer is most likely to misread as a failure. ``POST /v1/uploads`` requires

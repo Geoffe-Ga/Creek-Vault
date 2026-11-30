@@ -1056,18 +1056,6 @@ class TestClassificationProvenance:
         assert isinstance(result, dict)
         assert "inference_source" not in result
 
-    def test_a_rules_pass_names_no_route_because_no_model_ran(
-        self, stubbed: Path
-    ) -> None:
-        """``method=rules`` is synchronous and calls nothing, so it is unlabelled."""
-        with _client(stubbed) as http:
-            response = http.post(
-                CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-            )
-
-        assert response.status_code == HTTP_OK, response.text
-        assert "inference_source" not in response.json()
-
 
 # --------------------------------------------------------------------------- #
 # T20 — the order the cap is enforced in, at the unit it is enforced in

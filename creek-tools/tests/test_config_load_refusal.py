@@ -799,7 +799,6 @@ _LETTER_BODY: Final[dict[str, Any]] = {
 _V1_ROWS: Final[list[tuple[str, dict[str, Any]]]] = [
     (_LETTER_PATH, _LETTER_BODY),
     ("/v1/reading-recommendations", reading_request().model_dump(mode="json")),
-    (CLASSIFICATIONS_PATH, {"method": "rules"}),
     (LINKS_PATH, {"method": "temporal"}),
     (LINKS_PATH, {"method": "eddies"}),
 ]
@@ -815,7 +814,6 @@ _V1_ROWS: Final[list[tuple[str, dict[str, Any]]]] = [
     ids=[
         "letters",
         "reading-recommendations",
-        "classify-rules",
         "link-temporal",
         "link-eddies",
     ],

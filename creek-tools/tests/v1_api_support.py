@@ -24,12 +24,22 @@ from __future__ import annotations
 
 import base64
 import re
+import time
 from typing import TYPE_CHECKING, Any, Final
 
 from mcp.server.auth.provider import AccessToken
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from creek.classify.llm.orchestrator import LLMClassificationResult
+from creek.models import (
+    Confidence,
+    Frequency,
+    Mode,
+    Phase,
+    VoiceClassification,
+    VoiceRegister,
+)
 from creek_mcp import policy
 from creek_mcp.api.models import CONTRACT_MINOR, Capability
 from creek_mcp.httpapi.app import create_app
@@ -43,6 +53,8 @@ if TYPE_CHECKING:
     import httpx
     import pytest
     from starlette.applications import Starlette
+
+    from creek.models import Fragment
 
 # --------------------------------------------------------------------------- #
 # Wire vocabulary the ADR publishes as literals
@@ -448,8 +460,9 @@ VALID_UPLOAD_BODY: Final[dict[str, Any]] = {
 }
 """A body that validates against ``UploadRequest``."""
 
-VALID_CLASSIFICATION_BODY: Final[dict[str, Any]] = {"method": "rules"}
-"""A body that validates against ``ClassificationRequest``."""
+VALID_CLASSIFICATION_BODY: Final[dict[str, Any]] = {"method": "llm"}
+"""A body that validates against ``ClassificationRequest``: ``llm`` is the only
+method since contract 0.42 (#2156)."""
 
 VALID_LINK_BODY: Final[dict[str, Any]] = {"method": "temporal"}
 """A body that validates against ``LinkRequest``."""
@@ -758,3 +771,124 @@ def route_for(app: Starlette, path: str, method: str) -> Route:
             return route
     msg = f"no route mounted for {method} {path}"
     raise LookupError(msg)
+
+
+# --------------------------------------------------------------------------- #
+# A deterministic model, for the classification route (#2156)
+# --------------------------------------------------------------------------- #
+
+MODEL_FREQUENCY: Final[Frequency] = Frequency.F3
+"""The primary frequency :class:`FakeModel` answers for every fragment."""
+
+MODEL_PHASE: Final[Phase] = Phase.RISING
+"""The wavelength phase :class:`FakeModel` answers for every fragment."""
+
+MODEL_MODE: Final[Mode] = Mode.EXPRESS
+"""The wavelength mode :class:`FakeModel` answers for every fragment."""
+
+MODEL_VOICE: Final[VoiceClassification] = VoiceClassification(
+    voice_register=VoiceRegister.ANALYTICAL, confidence=Confidence.SETTLED
+)
+"""The voice :class:`FakeModel` answers: deliberately not an INTIMATE signal."""
+
+HTTP_ACCEPTED: Final[int] = 202
+"""The status a classification request is answered with: a job handle."""
+
+_JOB_DEADLINE_SECONDS: Final[float] = 10.0
+"""How long :func:`classify_over_v1` waits for a job to finish."""
+
+
+class FakeModel:
+    """Stands in for :class:`~creek.classify.llm.orchestrator.LLMClassifier`.
+
+    Since #2156 ``POST /v1/classifications`` is a model pass or nothing, so a
+    test that needs the route to classify needs a model. This one is
+    deterministic, reachable, and answers :data:`MODEL_FREQUENCY`,
+    :data:`MODEL_PHASE`, :data:`MODEL_MODE` and :data:`MODEL_VOICE` for every
+    fragment, whatever its body says. Install it with :func:`install_fake_model`.
+    """
+
+    def __init__(self, config: Any, **_kwargs: Any) -> None:
+        """Keep the stage config the engine resolved, as the real class does.
+
+        Args:
+            config: The resolved :class:`~creek.config.LLMConfig`.
+            **_kwargs: The engine's per-tier keywords, ignored.
+        """
+        self.config = config
+
+    @property
+    def available(self) -> bool:
+        """Always reachable."""
+        return True
+
+    def classify_with_reasoning(
+        self, fragment: Fragment, content: str = ""
+    ) -> LLMClassificationResult:
+        """Answer the fixed verdict.
+
+        Args:
+            fragment: The fragment as loaded.
+            content: Its body, unread.
+
+        Returns:
+            *fragment* with the fixed verdict on every axis above.
+        """
+        del content
+        answered = fragment.model_copy(
+            update={
+                "frequency": fragment.frequency.model_copy(
+                    update={"primary": MODEL_FREQUENCY}
+                ),
+                "wavelength": fragment.wavelength.model_copy(
+                    update={"phase": MODEL_PHASE, "mode": MODEL_MODE}
+                ),
+                "voice": MODEL_VOICE,
+            }
+        )
+        return LLMClassificationResult(fragment=answered, reasoning="")
+
+
+def install_fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every classification pass in this test use :class:`FakeModel`.
+
+    Args:
+        monkeypatch: Restores the real classifier at teardown.
+    """
+    monkeypatch.setattr("creek.classify.classify_engine.LLMClassifier", FakeModel)
+
+
+def classify_over_v1(
+    api: TestClient,
+    body: Mapping[str, Any] | None = None,
+    *,
+    request_headers: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run one ``llm`` classification job over ``/v1`` and return its terminal body.
+
+    Args:
+        api: The client.
+        body: Extra request fields beside ``method``, or ``None``.
+        request_headers: Headers for both calls, or :func:`headers`'s default.
+
+    Returns:
+        The terminal ``GET /v1/jobs/{job_id}`` body.
+
+    Raises:
+        AssertionError: When the request is not accepted or the job does not
+            finish within :data:`_JOB_DEADLINE_SECONDS`.
+    """
+    sent = dict(request_headers) if request_headers is not None else headers()
+    accepted = api.post(
+        CLASSIFICATIONS_PATH, json={"method": "llm", **(body or {})}, headers=sent
+    )
+    assert accepted.status_code == HTTP_ACCEPTED, accepted.text
+    job_id = accepted.json()["job_id"]
+    deadline = time.monotonic() + _JOB_DEADLINE_SECONDS
+    while time.monotonic() < deadline:
+        polled: dict[str, Any] = api.get(f"/v1/jobs/{job_id}", headers=sent).json()
+        if polled["state"] in {"succeeded", "failed"}:
+            return polled
+        time.sleep(0.01)
+    msg = f"classification job {job_id} did not finish"
+    raise AssertionError(msg)

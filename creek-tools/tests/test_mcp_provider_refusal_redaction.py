@@ -69,7 +69,7 @@ from creek_mcp.tools import author as author_mod
 from creek_mcp.tools import classify as classify_mod
 from creek_mcp.tools import compile as compile_mod
 from creek_mcp.tools import draft as draft_mod
-from creek_mcp.tools.classify import REQUEST_KEY_REJECTED_REASON, classify_tool
+from creek_mcp.tools.classify import REQUEST_KEY_REJECTED_REASON
 from tests.v1_api_support import seed_vault
 
 if TYPE_CHECKING:
@@ -404,37 +404,6 @@ def test_mcp_classify_refuses_provider_unavailability_without_its_text(
     assert structured["status"] == "refused"
     assert structured["reason"] == _classify_unavailable_reason()
     _assert_no_leak(answer, "ollama")
-    _assert_one_operator_record(caplog, _CLASSIFY_LOGGER, "LLMProviderUnavailableError")
-
-
-def test_classify_fallback_reason_is_the_fixed_constant(
-    vault: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A managed vault's rules fallback records the fixed reason, not the text."""
-    caplog.set_level(logging.WARNING, logger=_CLASSIFY_LOGGER)
-    engine = classify_mod.run_classify
-
-    def _llm_unavailable(**kwargs: Any) -> object:
-        """Refuse the ``llm`` pass and run the ``rules`` pass for real.
-
-        Args:
-            **kwargs: The engine's arguments.
-
-        Returns:
-            The real engine's summary for a ``rules`` pass.
-        """
-        if kwargs["method"] == "llm":
-            _unavailable()
-        return engine(**kwargs)
-
-    monkeypatch.setattr(classify_mod, "run_classify", _llm_unavailable)
-
-    result = classify_tool(vault_path=vault, method="llm", fallback_to_rules=True)
-
-    assert result["status"] == "ok"
-    assert result["fallback_from"] == "llm"
-    assert result["fallback_reason"] == _classify_unavailable_reason()
-    _assert_no_leak(result, "ollama")
     _assert_one_operator_record(caplog, _CLASSIFY_LOGGER, "LLMProviderUnavailableError")
 
 

@@ -19,6 +19,7 @@ from creek.classify.classify_engine import (
     LLMProviderUnavailableError,
     RequestScopedClassifier,
     run_classify,
+    tier_without_classifying,
 )
 from creek.classify.constants import LLM_METHOD
 from creek.classify.llm.providers import (
@@ -123,6 +124,46 @@ def _require_pinned_classifier(config: CreekConfig) -> None:
         raise unpinned
 
 
+def _require_pinned_or_tier(
+    config: CreekConfig,
+    *,
+    vault_path: Path,
+    force: bool,
+    retier: bool,
+    pacer: CpuPacer | None,
+    fragment_ids: Collection[str] | None,
+) -> None:
+    """Refuse an unpinned ``llm`` pass, after running the privacy gate (#2156).
+
+    :func:`_require_pinned_classifier` refuses before the engine runs, so
+    without this the refusal would skip the escalate-only tier pass the
+    engine's own refusal runs: the tier is not a model judgment and must not
+    wait for a model.
+
+    Args:
+        config: The classified vault's own configuration.
+        vault_path: Vault root.
+        force: The pass's ``force``.
+        retier: The pass's ``retier``.
+        pacer: The pass's CPU pacer, or ``None``.
+        fragment_ids: The pass's scope, or ``None``.
+
+    Raises:
+        LLMProviderUnavailableError: When the stage is not the pinned model.
+    """
+    try:
+        _require_pinned_classifier(config)
+    except LLMProviderUnavailableError:
+        tier_without_classifying(
+            vault_path=vault_path,
+            force=force,
+            retier=retier,
+            pacer=pacer,
+            fragment_ids=fragment_ids,
+        )
+        raise
+
+
 def _request_scoped_classifier(
     config: CreekConfig, request_key: RequestKey | None
 ) -> RequestScopedClassifier | None:
@@ -218,51 +259,6 @@ def _pass_inference_source(
     )
 
 
-def _rules_fallback(
-    *,
-    vault_path: Path,
-    force: bool,
-    retier: bool,
-    privacy_tier_ceiling: TierCeiling,
-    consumer: str,
-    reason: str,
-    pacer: CpuPacer | None = None,
-    fragment_ids: Collection[str] | None = None,
-) -> dict[str, Any]:
-    """Run the ``rules`` pass in place of an unavailable ``llm`` one.
-
-    Args:
-        vault_path: Vault root to classify.
-        force: Passed through to the rules pass.
-        retier: Passed through to the rules pass.
-        privacy_tier_ceiling: Passed through to the rules pass.
-        consumer: Passed through to the rules pass.
-        reason: Why the ``llm`` pass was unavailable — the fixed
-            :data:`LLM_PROVIDER_UNAVAILABLE_REASON`, never the engine's text.
-        pacer: Passed through to the rules pass.
-        fragment_ids: Passed through to the rules pass.
-
-    Returns:
-        The rules pass's result, marked with ``fallback_from`` and
-        ``fallback_reason`` on success; a rules refusal (a busy vault)
-        is returned unmarked, since nothing fell back.
-    """
-    result = _classify_pass(
-        vault_path=vault_path,
-        method="rules",
-        force=force,
-        retier=retier,
-        privacy_tier_ceiling=privacy_tier_ceiling,
-        consumer=consumer,
-        pacer=pacer,
-        fragment_ids=fragment_ids,
-    )
-    if result.get("status") == "ok":
-        result["fallback_from"] = LLM_METHOD
-        result["fallback_reason"] = reason
-    return result
-
-
 def _classifiable_config(
     vault_path: Path, method: str, ceiling: TierCeiling
 ) -> CreekConfig | dict[str, Any]:
@@ -311,7 +307,6 @@ def classify_tool(
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     request_key: RequestKey | None = None,
-    fallback_to_rules: bool = False,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
@@ -335,8 +330,6 @@ def classify_tool(
         privacy_tier_ceiling: Recorded for the audit trail.
         consumer: Who is calling, for the audit trail.
         request_key: A writer's request-scoped key, or ``None``.
-        fallback_to_rules: Run ``rules`` when no ``llm`` classifier is
-            available.
         pacer: Holds the pass to a CPU duty cycle, or ``None`` to run it
             unpaced.
         fragment_ids: Classify only these fragments, or ``None`` for the
@@ -354,7 +347,6 @@ def classify_tool(
         privacy_tier_ceiling=privacy_tier_ceiling,
         consumer=consumer,
         request_key=request_key,
-        fallback_to_rules=fallback_to_rules,
         pacer=pacer,
         fragment_ids=fragment_ids,
     )
@@ -379,7 +371,6 @@ def _classify_pass(
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     request_key: RequestKey | None = None,
-    fallback_to_rules: bool = False,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
@@ -426,13 +417,6 @@ def _classify_pass(
             fragments with the writer's provider; INTIMATE fragments still
             take the router's local route or are left unclassified. Never
             written to the audit record.
-        fallback_to_rules: When an ``llm`` pass has no available classifier,
-            run the model-free ``rules`` pass instead of refusing. The result
-            then carries ``fallback_from: "llm"`` and ``fallback_reason`` (the
-            refusal's fixed text), so the caller can report the classifier
-            that actually ran. Set by the ``/v1`` job worker on a managed
-            vault, which ships no local model and refuses cloud consent: there
-            a keyless ``llm`` job could otherwise never classify anything.
         pacer: A :class:`~creek._pacing.CpuPacer` the engine consults after
             every fragment, or ``None``. The ``/v1`` job worker passes one on
             a managed vault, whose shared core a flat-out pass would drain
@@ -458,7 +442,14 @@ def _classify_pass(
             else None
         )
         if method == LLM_METHOD and request_scoped is None:
-            _require_pinned_classifier(config)
+            _require_pinned_or_tier(
+                config,
+                vault_path=vault_path,
+                force=force,
+                retier=retier,
+                pacer=pacer,
+                fragment_ids=fragment_ids,
+            )
         summary = run_classify(
             vault_path=vault_path,
             config=config,
@@ -478,17 +469,9 @@ def _classify_pass(
         logger.exception(
             "classify refused as provider-unavailable: %s", type(exc).__name__
         )
-        if fallback_to_rules and method == LLM_METHOD:
-            return _rules_fallback(
-                vault_path=vault_path,
-                force=force,
-                retier=retier,
-                privacy_tier_ceiling=privacy_tier_ceiling,
-                consumer=consumer,
-                reason=LLM_PROVIDER_UNAVAILABLE_REASON,
-                pacer=pacer,
-                fragment_ids=fragment_ids,
-            )
+        # No rules pass stands in for the model (#2156): an ``llm`` pass with
+        # no classifier refuses, on a managed vault too. The engine has
+        # already run the escalate-only tier pass, which needs no model.
         return refusal_response(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
@@ -535,12 +518,11 @@ def _classify_pass(
         # operator. Surface them as a separate field so downstream
         # consumers can present the two reasons distinctly.
         "preserved_llm": summary.preserved_llm,
-        "skipped_high_confidence": summary.skipped_high_confidence,
-        # Issue #1356: the LLM-failed skips used to roll into the field above,
-        # so a run against a downed provider reported itself as a run in which
-        # the rules were confident. Surfaced separately because only this one
-        # tells the consumer the corpus is under-classified and the pass is
-        # worth repeating.
+        # Issue #1356 / #2156: fragments the model was asked about and
+        # answered nothing for. No verdict was written for them, so this tells
+        # the consumer the corpus is under-classified and the pass is worth
+        # repeating. (``skipped_high_confidence`` went with the rules
+        # short-circuit it counted.)
         "llm_call_failed": summary.llm_call_failed,
         # Issue #876: how many fragments this run gave a real privacy
         # tier. Surfaced separately from ``classified`` because the tier

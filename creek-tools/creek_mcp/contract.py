@@ -20,8 +20,27 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.41.0"
+CONTRACT_VERSION: Final[str] = "0.42.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.42.0 (#2156), **breaking**: classification is model-only (epic #2155: "I'd
+rather fail than pass on keywords and rules"). ``POST /v1/classifications``
+no longer runs a keyword pass: ``ClassificationMethod`` loses ``rules``,
+``ClassificationRequest.method`` loses its ``rules`` default and is required,
+and the route's only success is ``202`` with a job handle. A body naming
+``rules``, or naming no method, is refused ``422 invalid_request`` at every
+served minor — a code every vocabulary already holds — and nothing is
+written; this is the one change in the window that is not byte-identical for
+an older minor, taken on purpose rather than by narrowing the window. An
+``llm`` job sends every eligible fragment to the model: the rule classifier's
+keyword confidence no longer skips the call, and a failed call writes no
+verdict (the fragment keeps its previous classification, ``complete`` is
+false). A job with no model to run — a keyless job on a managed vault
+included, which until now silently ran ``rules`` and reported success —
+fails with ``failure_code: "inference_unavailable"`` (0.41); the escalate-only
+privacy-tier pass still runs first. ``creek.classify``'s MCP result loses
+``skipped_high_confidence``, and its ``llm_call_failed`` is no longer a
+subset of ``classified``. ``0.41`` stays served.
 
 0.41.0 (#2152): a pipeline pass that no inference route can run says so. The
 closed ``JobFailureCode`` on ``GET /v1/jobs/{job_id}`` (and on the ``jobs``

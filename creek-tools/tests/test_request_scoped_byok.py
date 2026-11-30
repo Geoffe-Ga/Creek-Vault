@@ -906,13 +906,13 @@ def test_an_llm_classification_job_uses_the_key_for_open_and_never_intimate(
 def test_a_keyless_llm_classification_on_a_managed_vault_dials_no_vendor(
     managed: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No key, no pinned model: no vendor is dialled; the rules pass runs.
+    """No key, no pinned model: no vendor is dialled, and the job fails.
 
-    Until the 2026-10-24 amendment to ADR-0015 this job failed outright, which
-    left every keyless managed vault permanently unclassified. The invariant
-    that matters -- nothing leaves for a vendor without the writer's key -- is
-    unchanged: the fallback is the model-free ``rules`` pass, and the job says
-    so by naming ``rules`` as the method that ran.
+    The 2026-10-24 amendment to ADR-0015 answered this job with the keyword
+    ``rules`` pass; #2156 withdrew that stand-in ("I'd rather fail than pass
+    on keywords and rules"). The invariant that matters -- nothing leaves for
+    a vendor without the writer's key -- is unchanged, and the job now says
+    why it could not run: ``inference_unavailable``.
     """
     vendor = _Vendor(monkeypatch)
     _fragment(managed, "open-note", _OPEN_BODY, "open")
@@ -923,8 +923,9 @@ def test_a_keyless_llm_classification_on_a_managed_vault_dials_no_vendor(
         )
         terminal = _await_job(http, accepted.json()["job_id"])
 
-    assert terminal["state"] == "succeeded"
-    assert terminal["result"]["method"] == "rules"
+    assert terminal["state"] == "failed"
+    assert terminal["result"] is None
+    assert terminal["failure_code"] == "inference_unavailable"
     assert vendor.requests == []
 
 

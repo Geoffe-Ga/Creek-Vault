@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.41.0",
+    "version": "0.42.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -2017,7 +2017,7 @@
     "/v1/classifications": {
       "post": {
         "operationId": "createClassification",
-        "summary": "Classify every fragment in the vault, idempotently.",
+        "summary": "Queue a model classification of the vault, idempotently.",
         "parameters": [
           {
             "name": "X-Creek-Contract-Version",
@@ -2057,18 +2057,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Classify every fragment in the vault, idempotently.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClassificationResponse"
-                }
-              }
-            }
-          },
           "202": {
-            "description": "Classify every fragment in the vault, idempotently.",
+            "description": "Queue a model classification of the vault, idempotently.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3429,9 +3419,8 @@
         "type": "object"
       },
       "ClassificationMethod": {
-        "description": "The classification methods ``POST /v1/classifications`` serves.\n\n``rules`` remains the bounded synchronous path. ``llm`` is accepted only\nthrough the durable job surface added at contract 0.14 (#1605), because a\npass can take minutes or hours. The detached worker still invokes the\nexisting classify tool, including ModelRouter's intimate-never-cloud gate.\n\nAttributes:\n    RULES: Keyword classification. No model, no key, no consent, no egress.\n    LLM: Model-backed classification, returned as a durable job handle.",
+        "description": "The classification methods ``POST /v1/classifications`` serves.\n\nOne, since contract 0.42 (#2156): ``llm``, accepted only through the\ndurable job surface added at contract 0.14 (#1605), because a pass can\ntake minutes or hours. The detached worker still invokes the existing\nclassify tool, including ModelRouter's intimate-never-cloud gate.\n\n``rules`` — keyword classification, the synchronous path from 0.10 to\n0.41 — is gone at every minor, a breaking change taken deliberately\n(epic #2155: \"I'd rather fail than pass on keywords and rules\"). A\ncaller whose vendored schema still names it is refused ``422\ninvalid_request`` for it, a code its vocabulary already holds; no keyword\npass is ever run in its place.\n\nAttributes:\n    LLM: Model-backed classification, returned as a durable job handle.",
         "enum": [
-          "rules",
           "llm"
         ],
         "title": "ClassificationMethod",
@@ -3625,7 +3614,7 @@
       },
       "ClassificationResponse": {
         "additionalProperties": false,
-        "description": "What one classification pass did, in counts alone (#1570).\n\n**Nothing here names a fragment.** No id, no path, no title, no excerpt,\nnot even an error string — the engine's per-fragment errors interpolate\nfile paths, so they are collapsed into :attr:`complete`. That is what makes\nit safe for this route to run over the *whole* vault while serving a caller\ncapped at ``personal``: the pass reads material above the ceiling on the\nhost, and reports nothing whatsoever about it.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`.\n    tier_ceiling: The ceiling the call ran at.\n    method: The classifier that ran, echoed so a client that sent an empty\n        body learns which default it got.\n    total: Creek fragments visited.\n    classified: Fragments whose frontmatter this run rewrote.\n    preserved_manual: Fragments left alone because an operator had stamped\n        them by hand.\n    preserved_llm: Fragments left alone by the resume short-circuit.\n    privacy_tiers_assigned: Fragments whose privacy tier this run derived.\n        **Zero is the expected answer for a network-seeded corpus**, and it\n        is not a failure: ``POST /v1/uploads`` requires an explicit tier\n        (#1497), so an uploaded fragment already carries the caller's\n        declared one and the tier pass does not own it. Only ``retier``\n        re-opens that case.\n    retiered: Subset of the above where an already-recorded tier was\n        replaced by a stricter one. Non-zero only under ``retier``.\n    praxis_marked: Fragments raised to a stronger praxis potential.\n    tags_extracted: Fragments that gained a hashtag ``tags`` entry.\n    complete: Whether every visited fragment was processed without error.\n        ``False`` means some were skipped, and — because the pass is\n        resumable — that the honest next step is to call again rather than\n        to treat the corpus as done. The *reasons* stay in the server log:\n        each one names the file it failed on.\n    inference_source: The route that answered, one of ``pool:creek``,\n        ``pool:attested:<vendor>``, ``request_key:<vendor>`` or ``local``\n        (ADR-0016 Decision 1 item 11). Since contract 0.19, and omitted\n        for a caller declaring an earlier minor. Also omitted — rather\n        than guessed — on an answer this vocabulary does not label, which\n        today is an operator's own cloud key on a self-hosted vault or an\n        attested enclave (unreadable, and still off-device), and on a pass\n        that called no model at all, such as ``method=rules``. The\n        consumer's use for the field is to notice a route it did not\n        expect, so a label the server cannot stand behind would be worse\n        than none.",
+        "description": "What one classification pass did, in counts alone (#1570).\n\n**Nothing here names a fragment.** No id, no path, no title, no excerpt,\nnot even an error string — the engine's per-fragment errors interpolate\nfile paths, so they are collapsed into :attr:`complete`. That is what makes\nit safe for this route to run over the *whole* vault while serving a caller\ncapped at ``personal``: the pass reads material above the ceiling on the\nhost, and reports nothing whatsoever about it.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`.\n    tier_ceiling: The ceiling the call ran at.\n    method: The classifier that ran: ``llm``, the only one since 0.42.\n    total: Creek fragments visited.\n    classified: Fragments whose classification the model wrote this run.\n        A fragment whose model call failed is not counted, and no verdict\n        is written for it (#2156); it makes :attr:`complete` false.\n    preserved_manual: Fragments left alone because an operator had stamped\n        them by hand.\n    preserved_llm: Fragments left alone by the resume short-circuit.\n    privacy_tiers_assigned: Fragments whose privacy tier this run derived.\n        **Zero is the expected answer for a network-seeded corpus**, and it\n        is not a failure: ``POST /v1/uploads`` requires an explicit tier\n        (#1497), so an uploaded fragment already carries the caller's\n        declared one and the tier pass does not own it. Only ``retier``\n        re-opens that case.\n    retiered: Subset of the above where an already-recorded tier was\n        replaced by a stricter one. Non-zero only under ``retier``.\n    praxis_marked: Fragments raised to a stronger praxis potential.\n    tags_extracted: Fragments that gained a hashtag ``tags`` entry.\n    complete: Whether every visited fragment was processed without error\n        and every model call returned a verdict.\n        ``False`` means some were skipped, and — because the pass is\n        resumable — that the honest next step is to call again rather than\n        to treat the corpus as done. The *reasons* stay in the server log:\n        each one names the file it failed on.\n    inference_source: The route that answered, one of ``pool:creek``,\n        ``pool:attested:<vendor>``, ``request_key:<vendor>`` or ``local``\n        (ADR-0016 Decision 1 item 11). Since contract 0.19, and omitted\n        for a caller declaring an earlier minor. Also omitted — rather\n        than guessed — on an answer this vocabulary does not label, which\n        today is an operator's own cloud key on a self-hosted vault or an\n        attested enclave (unreadable, and still off-device). The\n        consumer's use for the field is to notice a route it did not\n        expect, so a label the server cannot stand behind would be worse\n        than none.",
         "properties": {
           "status": {
             "const": "ok",
@@ -4749,12 +4738,11 @@
       },
       "ClassificationRequest": {
         "additionalProperties": false,
-        "description": "A classification pass, over the whole vault or the caller's own entries (#1570).\n\nThe default is the whole vault. The pass is idempotent and resumable —\n:func:`creek.classify.classify_engine.run_classify` short-circuits on the\n``classification_method`` stamp it already wrote — so \"classify everything\"\nconverges on retry.\n\nFrom contract 0.40 (#2182) a caller may instead name its **own** journal\nentries, by the ``external_id`` it wrote them under. That is still not a\nfragment selector: the ids resolve only inside the caller's own journal\nnamespace, through the journal ledger, so a caller can address nothing it\ndid not write, an id that resolves to nothing is skipped silently, and the\nresponse stays counts only. A caller-supplied *fragment* id list would be\nan enumeration primitive on a corpus this consumer cannot read; this is\nnot one.\n\nAttributes:\n    method: Which classifier to run. Defaults to the only served member so\n        the empty body — the request a consumer writes first — is the\n        correct one.\n    retier: Whether to also re-derive the privacy tier of fragments that\n        already carry a concrete one. Off by default, because re-deriving a\n        tier the operator settled by hand is the operator's decision. It is\n        the *only* way this surface can correct a consumer that declared\n        ``personal`` on intimate bytes at upload time, and it cannot loosen\n        anything: the engine merges the new verdict with\n        ``escalate``, so a recorded tier is replaced only by a stricter one\n        (#1106).\n    journal_external_ids: The caller's own journal entries to classify,\n        by ``external_id``, or absent for the whole vault. At most\n        :data:`MAX_SCOPED_JOURNAL_IDS`; served from\n        :data:`CLASSIFICATION_SCOPE_SINCE_MINOR`. A scoped pass walks only\n        the fragments those entries became and appends no vault-wide\n        stage-log line, so the pipeline status never reads it as having\n        covered the corpus.",
+        "description": "A classification pass, over the whole vault or the caller's own entries (#1570).\n\nThe default is the whole vault. The pass is idempotent and resumable —\n:func:`creek.classify.classify_engine.run_classify` short-circuits on the\n``classification_method`` stamp it already wrote — so \"classify everything\"\nconverges on retry.\n\nFrom contract 0.40 (#2182) a caller may instead name its **own** journal\nentries, by the ``external_id`` it wrote them under. That is still not a\nfragment selector: the ids resolve only inside the caller's own journal\nnamespace, through the journal ledger, so a caller can address nothing it\ndid not write, an id that resolves to nothing is skipped silently, and the\nresponse stays counts only. A caller-supplied *fragment* id list would be\nan enumeration primitive on a corpus this consumer cannot read; this is\nnot one.\n\nAttributes:\n    method: Which classifier to run. Required since contract 0.42\n        (#2156): its old default was ``rules``, and an empty body now\n        fails the schema rather than being read as a request for the\n        model, so no caller is sent to a model it did not name.\n    retier: Whether to also re-derive the privacy tier of fragments that\n        already carry a concrete one. Off by default, because re-deriving a\n        tier the operator settled by hand is the operator's decision. It is\n        the *only* way this surface can correct a consumer that declared\n        ``personal`` on intimate bytes at upload time, and it cannot loosen\n        anything: the engine merges the new verdict with\n        ``escalate``, so a recorded tier is replaced only by a stricter one\n        (#1106).\n    journal_external_ids: The caller's own journal entries to classify,\n        by ``external_id``, or absent for the whole vault. At most\n        :data:`MAX_SCOPED_JOURNAL_IDS`; served from\n        :data:`CLASSIFICATION_SCOPE_SINCE_MINOR`. A scoped pass walks only\n        the fragments those entries became and appends no vault-wide\n        stage-log line, so the pipeline status never reads it as having\n        covered the corpus.",
         "properties": {
           "method": {
             "$ref": "#/components/schemas/ClassificationMethod",
-            "default": "rules",
-            "description": "Classifier to run; llm is accepted as a durable job."
+            "description": "Classifier to run: llm, accepted as a durable job."
           },
           "retier": {
             "default": false,
@@ -4781,6 +4769,9 @@
             "title": "Journal External Ids"
           }
         },
+        "required": [
+          "method"
+        ],
         "title": "ClassificationRequest",
         "type": "object"
       },

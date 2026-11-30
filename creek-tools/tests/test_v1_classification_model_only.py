@@ -1,21 +1,21 @@
-"""A managed vault's LLM classification job falls back to rules, and says why.
+"""A modelless LLM classification job fails, says why, and writes no verdict.
 
 A managed vault ships with no local model and refuses cloud consent at boot, so
 an ``llm`` classification job that arrives without a writer's request-scoped
-key has no route at all. Before this module every such job ended ``failed``
-with a null result and nothing in the log: a production vault ran 64 of them
-and never classified a single fragment, while the model-free ``rules`` pass
-would have classified all of them.
+key has no route at all. Until #2156 such a job silently ran the keyword
+``rules`` pass instead and reported success. The owner's decision (epic #2155)
+reverses that: "I'd rather fail than pass on keywords and rules."
 
 Two behaviours are pinned here:
 
-* On a managed vault, an ``llm`` job whose classifier is unavailable runs the
-  ``rules`` pass instead and reports ``method: rules`` -- the field already
-  documents itself as "the classifier that ran". A self-hosted vault keeps the
-  old refusal: its operator configured a model and should hear that it is down.
+* An ``llm`` job whose classifier is unavailable fails with
+  ``failure_code: "inference_unavailable"`` on a managed vault and a
+  self-hosted one alike, classifies nothing and stamps nothing -- but the
+  escalate-only privacy-tier gate still runs, because it is not a model
+  judgment.
 * A failed job records *why* on its private on-disk record (``failure_reason``)
   -- the refusal's fixed text, an exception's type name, or a lost worker --
-  while the public ``/v1/jobs`` body stays exactly ``failed`` plus ``null``.
+  while the public ``/v1/jobs`` body carries only the closed code.
 
 The unreachable provider is real, not mocked: the vault config points Ollama at
 the TCP discard port, so the engine's own availability probe refuses.
@@ -23,6 +23,7 @@ the TCP discard port, so the engine's own availability probe refuses.
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from threading import Event
@@ -33,7 +34,9 @@ import pytest
 
 from creek.classify.classify_engine import LLM_PROVIDER_UNAVAILABLE_REASON
 from creek.classify.llm.consent import MANAGED_VAULT_ENV
-from creek.models import Frequency
+from creek.classify.llm.local_boundary import LOOPBACK_ONLY_ENV
+from creek.models import Frequency, PrivacyTier
+from creek_mcp.api.models import ClassificationMethod, ClassificationRequest
 from creek_mcp.httpapi import pipeline as pipeline_module
 from creek_mcp.httpapi.jobs import StoredJob
 from creek_mcp.tier_ceiling import TierCeiling
@@ -55,19 +58,32 @@ _UNREACHABLE_OLLAMA_CONFIG: Final[str] = (
 )
 """A vault config whose only model cannot be reached (port 9 is discard)."""
 
+HTTP_UNPROCESSABLE: Final[int] = 422
+"""The ``invalid_request`` status."""
+
 _F3_BODY: Final[str] = (
     "The team took power and dominance and control and conquest of the release.\n"
 )
 """Prose carrying four ``F3`` rules signals, so a rules pass yields a real value."""
 
 
-def _write_fragment(vault: Path, name: str, body: str = _F3_BODY) -> Path:
-    """Write one personal-tier fragment straight to disk.
+_RECOVERY_BODY: Final[str] = (
+    "ninety days of sobriety today and the walk home felt shorter, "
+    "my relapse last spring is still close enough to touch"
+)
+"""Prose the privacy heuristic reads as intimate on its own regex triggers."""
+
+
+def _write_fragment(
+    vault: Path, name: str, body: str = _F3_BODY, tier: str = "personal"
+) -> Path:
+    """Write one fragment straight to disk.
 
     Args:
         vault: The vault root.
         name: The fragment's file stem and id suffix.
         body: The fragment body.
+        tier: Its recorded privacy tier.
 
     Returns:
         The written path.
@@ -81,7 +97,7 @@ def _write_fragment(vault: Path, name: str, body: str = _F3_BODY) -> Path:
         id=f"frag-{name}",
         title=name,
         source={"platform": "markdown", "author": "self"},
-        privacy_tier="personal",
+        privacy_tier=tier,
     )
     target.write_text(frontmatter.dumps(post), encoding="utf-8")
     return target
@@ -170,14 +186,12 @@ def _api(vault: Path) -> Iterator[TestClient]:
 
 
 # --------------------------------------------------------------------------- #
-# The tool: fallback is opt-in and only for an unavailable classifier
+# The tool and the job runner: no rules pass stands in for the model
 # --------------------------------------------------------------------------- #
 
 
-def test_an_unavailable_llm_pass_is_still_refused_without_the_fallback(
-    vault: Path,
-) -> None:
-    """The default call keeps the refusal every existing consumer relies on."""
+def test_an_unavailable_llm_pass_is_refused(vault: Path) -> None:
+    """The tool refuses with the fixed reason and writes no verdict."""
     fragment = _write_fragment(vault, "plain")
 
     result = classify_tool(
@@ -186,64 +200,98 @@ def test_an_unavailable_llm_pass_is_still_refused_without_the_fallback(
 
     assert result["status"] == "refused"
     assert result["reason"] == LLM_PROVIDER_UNAVAILABLE_REASON
+    assert set(result) == {"status", "tool", "tier_ceiling", "reason"}
     assert _frequency_of(fragment) == Frequency.UNCLASSIFIED.value
+    assert "classification_method" not in frontmatter.load(str(fragment)).metadata
 
 
-def test_the_fallback_runs_the_rules_pass_and_says_so(vault: Path) -> None:
-    """An unavailable classifier under the fallback classifies with rules."""
-    fragment = _write_fragment(vault, "signal")
+def test_a_pin_mode_refusal_still_tiers(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model-pin refusal comes before the engine, and still runs the gate.
 
-    result = classify_tool(
-        vault_path=vault,
-        method="llm",
-        privacy_tier_ceiling=TierCeiling.PERSONAL,
-        fallback_to_rules=True,
-    )
-
-    assert result["status"] == "ok"
-    assert result["fallback_from"] == "llm"
-    assert result["fallback_reason"] == LLM_PROVIDER_UNAVAILABLE_REASON
-    assert result["classified"] == 1
-    assert result["inference_source"] is None
-    assert _frequency_of(fragment) == Frequency.F3.value
-    assert frontmatter.load(str(fragment)).metadata["classification_method"] == "rules"
-
-
-def test_a_successful_pass_carries_no_fallback_fields(vault: Path) -> None:
-    """A rules pass that needed no fallback keeps its exact key set."""
-    _write_fragment(vault, "signal")
+    Container mode (a managed vault) refuses an unpinned stage in the tool,
+    not the engine, so the tool must run the tier pass itself.
+    """
+    monkeypatch.setenv(LOOPBACK_ONLY_ENV, "1")
+    recovery = _write_fragment(vault, "recovery", _RECOVERY_BODY, tier="unclassified")
 
     result = classify_tool(
-        vault_path=vault,
-        method="rules",
-        privacy_tier_ceiling=TierCeiling.PERSONAL,
-        fallback_to_rules=True,
+        vault_path=vault, method="llm", privacy_tier_ceiling=TierCeiling.PERSONAL
     )
 
-    assert result["status"] == "ok"
-    assert "fallback_from" not in result
-    assert "fallback_reason" not in result
+    assert result["status"] == "refused"
+    assert result["reason"] == LLM_PROVIDER_UNAVAILABLE_REASON
+    metadata = frontmatter.load(str(recovery)).metadata
+    assert metadata["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert "classification_method" not in metadata
 
 
-# --------------------------------------------------------------------------- #
-# The job runner: managed vaults fall back, self-hosted vaults record why
-# --------------------------------------------------------------------------- #
+def test_the_tool_has_no_rules_fallback() -> None:
+    """``fallback_to_rules`` is gone, so no caller can opt back into it."""
+    assert "fallback_to_rules" not in inspect.signature(classify_tool).parameters
 
 
-def test_a_managed_vault_llm_job_classifies_with_rules(
+def test_a_managed_vault_llm_job_fails_inference_unavailable(
     api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The production failure: a keyless ``llm`` job on a managed vault."""
+    """The keyless job a managed vault used to answer with keywords now fails.
+
+    Nothing is classified or stamped, and the untiered recovery fragment is
+    still tiered ``intimate`` by the refusal's own tier pass.
+    """
     monkeypatch.setenv(MANAGED_VAULT_ENV, "1")
-    fragment = _write_fragment(vault, "signal")
+    signal = _write_fragment(vault, "signal")
+    recovery = _write_fragment(vault, "recovery", _RECOVERY_BODY, tier="unclassified")
 
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
-    body = _await_terminal(api, accepted.json()["job_id"])
+    job_id = accepted.json()["job_id"]
+    body = _await_terminal(api, job_id)
 
-    assert body["state"] == "succeeded"
-    assert body["result"]["method"] == "rules"
-    assert body["result"]["classified"] == 1
-    assert _frequency_of(fragment) == Frequency.F3.value
+    assert body == {
+        "status": "ok",
+        "job_id": job_id,
+        "state": "failed",
+        "result": None,
+        "failure_code": "inference_unavailable",
+    }
+    assert _stored_job(vault, job_id)["failure_reason"] == (
+        f"refused: {LLM_PROVIDER_UNAVAILABLE_REASON}"
+    )
+    for path in (signal, recovery):
+        assert _frequency_of(path) == Frequency.UNCLASSIFIED.value
+        assert "classification_method" not in frontmatter.load(str(path)).metadata
+    recovered = frontmatter.load(str(recovery)).metadata
+    assert recovered["privacy_tier"] == PrivacyTier.INTIMATE.value
+
+
+@pytest.mark.parametrize("minor", ["0.42", "0.41", "0.14", "0.10"])
+@pytest.mark.parametrize(
+    "body", [{"method": "rules"}, {}, {"method": "rules", "retier": True}]
+)
+def test_the_route_no_longer_runs_a_rules_pass(
+    api: TestClient, vault: Path, minor: str, body: dict[str, Any]
+) -> None:
+    """``rules``, or no method at all, is refused at every served minor.
+
+    A ``0.10`` to ``0.41`` caller's schema still names ``rules`` (and once
+    defaulted to it); it is refused with the ``422 invalid_request`` its
+    vocabulary already has, never a keyword pass, and nothing is written.
+    """
+    fragment = _write_fragment(vault, "signal")
+    before = fragment.read_bytes()
+
+    response = api.post(CLASSIFICATIONS_PATH, json=body, headers=headers(minor=minor))
+
+    assert response.status_code == HTTP_UNPROCESSABLE
+    assert response.json()["code"] == "invalid_request"
+    assert fragment.read_bytes() == before
+
+
+def test_llm_is_the_only_published_method() -> None:
+    """The wire enum names the model pass and nothing else."""
+    assert [method.value for method in ClassificationMethod] == ["llm"]
+    assert ClassificationRequest.model_fields["method"].is_required()
 
 
 def test_a_self_hosted_vault_llm_job_fails_and_records_the_refusal(

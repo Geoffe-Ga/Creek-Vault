@@ -60,12 +60,13 @@ from creek.vault.folder_writers import ONTOLOGY_FOLDERS
 from creek_mcp.api.models import PipelineStage
 from tests.e2e import ontology_corpus as corpus
 from tests.v1_api_support import (
-    CLASSIFICATIONS_PATH,
     LINKS_PATH,
     PIPELINE_STATUS_PATH,
     UPLOAD_PATH,
     build_app,
+    classify_over_v1,
     headers,
+    install_fake_model,
 )
 
 if TYPE_CHECKING:
@@ -270,9 +271,15 @@ def _ingest(run: _Run) -> None:
 
 
 def _classify(run: _Run) -> None:
-    """Classify by rules over ``/v1``; the praxis post-pass files pages."""
-    body = run.post(CLASSIFICATIONS_PATH, {"method": "rules"}, _HTTP_OK)
-    assert body["complete"] is True, body
+    """Classify over ``/v1``; the praxis post-pass files pages.
+
+    An ``llm`` job, the only classification method since contract 0.42
+    (#2156), on the deterministic fake model.
+    """
+    install_fake_model(run.monkeypatch)
+    terminal = classify_over_v1(run.api, request_headers=headers(ceiling=_CEILING))
+    assert terminal["state"] == "succeeded", terminal
+    assert terminal["result"]["complete"] is True, terminal
 
 
 def _link_eddies(run: _Run) -> None:

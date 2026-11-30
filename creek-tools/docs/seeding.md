@@ -538,9 +538,11 @@ running over an unclassified corpus. Two more routes finish the job, and both
 are ordinary `/v1` calls needing no shell access on the vault host:
 
 ```console
-POST /v1/classifications  {"method": "rules"}
-  200 {"status":"ok","method":"rules","total":12,"classified":12,
-       "privacy_tiers_assigned":0,"retiered":0,"complete":true}
+POST /v1/classifications  {"method": "llm"}
+  202 {"status":"accepted","job_id":"…","state":"queued"}
+GET  /v1/jobs/{job_id}
+  200 {"status":"ok","state":"succeeded","result":{"method":"llm","total":12,
+       "classified":12,"privacy_tiers_assigned":0,"retiered":0,"complete":true}}
 
 POST /v1/links            {"method": "temporal"}
   200 {"status":"ok","method":"temporal","fragment_count":12,"link_count":9,

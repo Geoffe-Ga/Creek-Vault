@@ -507,9 +507,10 @@ def test_heal_drops_the_fabricated_block_when_the_provider_is_down(
 ) -> None:
     """A heal that cannot reach a model still leaves honest frontmatter.
 
-    The fabricated all-zero ``weighted`` block is cleared, not carried over
-    onto the ``rules`` stamp — otherwise the heal would trade one false claim
-    ("an LLM classified this") for another ("a weighted detection ran").
+    The fabricated all-zero ``weighted`` block is cleared with the ``llm``
+    stamp, and no rules verdict is written in their place (#2156) —
+    otherwise the heal would trade one false claim ("an LLM classified this")
+    for another ("a weighted detection ran", or "the keywords classified this").
 
     Args:
         tmp_path: Pytest-provided scratch directory.
@@ -531,11 +532,14 @@ def test_heal_drops_the_fabricated_block_when_the_provider_is_down(
         )
 
     assert summary.healed_unearned_llm == 1
+    assert summary.llm_call_failed == 1
     meta = frontmatter.load(md).metadata
-    assert meta[CLASSIFICATION_METHOD_KEY] == "rules"
+    # The false claim is cleared and nothing is written in its place: no
+    # rules verdict stands in for the model (#2156).
+    assert CLASSIFICATION_METHOD_KEY not in meta
     assert CLASSIFICATION_PROVIDER_KEY not in meta
     assert meta.get("weighted") is None
-    assert meta["frequency"]["primary"] == "F3"
+    assert meta["frequency"]["primary"] == "unclassified"
     # And the vault is now clean: a second run has nothing left to heal.
     assert _detect(md, vault) is False
 

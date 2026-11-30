@@ -1221,7 +1221,6 @@ class TestClassifyEngineWiring:
             method="llm",
             rules=RuleClassifier(),
             llm=stub_llm,  # type: ignore[arg-type]
-            confidence_threshold=1.0,  # force the LLM path
             weighted_classification=True,
         )
 
@@ -1236,91 +1235,6 @@ class TestClassifyEngineWiring:
         # And the rest of the contract: not skipped, reasoning carries.
         assert outcome is ClassifyOutcome.CLASSIFIED
         assert "F3 / Red" in reasoning
-
-    def test_rule_confident_short_circuit_leaves_weighted_none(
-        self,
-        llm_config: LLMConfig,
-    ) -> None:
-        """Rule-confident fragments bypass the weighted path entirely.
-
-        When the rule classifier already clears the confidence floor,
-        ``_classify_one`` returns the rule result with
-        ``ClassifyOutcome.RULES_SUFFICED`` *before* dispatching to either the legacy
-        or weighted LLM paths. ``Fragment.weighted`` therefore stays
-        ``None`` even when ``weighted_classification`` is on. This
-        preserves the FEAT-017 cost gate.
-        """
-        from creek.classify.classify_engine import ClassifyOutcome, _classify_one
-
-        fragment = Fragment(
-            id="frag-conf0000001",
-            title="Confident fragment",
-            source=FragmentSource(platform=SourcePlatform.CLAUDE),
-        )
-
-        # Stub the rule classifier so the test does not depend on real
-        # keyword rules. Returns a F3-primary fragment at maximum
-        # confidence, which is the contract the FEAT-017 short-circuit
-        # checks before either LLM path fires.
-        class _ConfidentRules:
-            """Always returns a confident F3 classification."""
-
-            def classify(self, frag: Fragment, content: str = "") -> Fragment:
-                """Return *frag* with frequency.primary forced to F3."""
-                del content
-                return frag.model_copy(
-                    update={
-                        "frequency": FrequencyClassification(
-                            primary=Frequency.F3,
-                        ),
-                    },
-                )
-
-            def confidence_score(
-                self,
-                frag: Fragment,
-                content: str = "",
-            ) -> float:
-                """Always-confident floor that clears any threshold."""
-                del frag, content
-                return 1.0
-
-        class _DispatchedLLM:
-            """Records whether the weighted LLM path was hit."""
-
-            def __init__(self, config: LLMConfig) -> None:
-                """Capture the config and zero the dispatched counter."""
-                self.config = config
-                self.dispatched = False
-
-            def classify_with_reasoning(
-                self,
-                frag: Fragment,
-                content: str = "",
-            ) -> object:
-                """Mark dispatch and raise — must not be invoked here."""
-                del frag, content
-                self.dispatched = True
-                msg = "legacy classify_with_reasoning should not be invoked"
-                raise AssertionError(msg)
-
-        stub_llm = _DispatchedLLM(llm_config)
-        updated, outcome, reasoning = _classify_one(
-            fragment=fragment,
-            body="(test body)",
-            method="llm",
-            rules=_ConfidentRules(),  # type: ignore[arg-type]
-            llm=stub_llm,  # type: ignore[arg-type]
-            confidence_threshold=0.5,
-            weighted_classification=True,
-        )
-
-        # The rule path took the fragment; weighted stays None.
-        assert outcome is ClassifyOutcome.RULES_SUFFICED
-        assert updated.weighted is None
-        assert reasoning == ""
-        # And the weighted LLM stub was never called.
-        assert stub_llm.dispatched is False
 
 
 # ---- #1309: the weighted path must not void the INTIMATE escalation --------
@@ -1436,7 +1350,6 @@ def _run_weighted(
         method="llm",
         rules=RuleClassifier(),
         llm=cast("LLMClassifier", _WeightedOnlyLLM(config)),
-        confidence_threshold=1.0,
         weighted_classification=True,
     )
     return updated
@@ -1572,7 +1485,6 @@ class TestWeightedPrivacyParity:
                 method="llm",
                 rules=RuleClassifier(),
                 llm=LLMClassifier(config=llm_config),
-                confidence_threshold=1.0,
                 weighted_classification=False,
             )
         single_tier = reassess(
@@ -1842,7 +1754,6 @@ class TestSucceededButEmptyProfile:
             method="llm",
             rules=RuleClassifier(),
             llm=cast("LLMClassifier", _WeightedOnlyLLM(llm_config)),
-            confidence_threshold=1.0,
             weighted_classification=True,
         )
 
