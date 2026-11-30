@@ -198,12 +198,19 @@ instructional, raw, conversational
 
 9. **Confidence**: musing, exploring, forming, settled, conviction
 
-10. **Praxis Potential**: explicit, latent, none — does this fragment state an
+10. **Audience**: audience-facing, private, mixed — was this written *for
+    readers*? Use ``audience-facing`` for writing meant to be read by others
+    (an essay, a published post, a talk); ``private`` for writing meant for
+    the author alone or one correspondent (a journal entry, a note to self, a
+    direct message); ``mixed`` when it is both. Judge the writing itself, not
+    where it was stored.
+
+11. **Praxis Potential**: explicit, latent, none — does this fragment state an
     actionable insight, a practice, or a decision-in-progress? Use ``explicit``
     when the fragment names something to *do*; ``latent`` when a practice is
     implied but never stated outright; ``none`` otherwise.
 
-11. **Emotional Texture**: up to three short tags naming how this fragment
+12. **Emotional Texture**: up to three short tags naming how this fragment
     *feels*, not what it is about. Prefer this seed vocabulary, so that tags
     recur across fragments instead of being unique to each one: \
 __TEXTURE_BLOCK__. A free-form tag is allowed when none of these fit, but
@@ -219,8 +226,8 @@ Two-step protocol (FEAT-017):
 
 Step 1 — Reason briefly. Walk through which frequency this most resonates
 with and why, then which phase, then which mode, orientation, and dosage,
-which color and descriptor follow from those, then the voice register,
-then whether the fragment carries any praxis potential, and finally how
+which color and descriptor follow from those, then the voice register and
+audience, then whether the fragment carries any praxis potential, and finally how
 it feels — its emotional texture. Two to four short sentences total.
 
 Step 2 — Emit your classification as valid YAML inside a fenced
@@ -246,6 +253,7 @@ wavelength:
 voice:
   voice_register: analytical
   confidence: forming
+  audience: mixed
 confidence_scores:
   mode: 0.7
   orientation: 0.7
@@ -303,8 +311,14 @@ named ``texture`` rather than ``emotional_texture`` because
 :data:`creek.classify.llm.parsing._ALLOWED_TOP_LEVEL_KEYS` is the SEC-004
 injection boundary and is never widened to a
 :class:`~creek.models.Fragment` field name. The doubled-brace rule above
-applies to anything added here, section 11 and its schema block
+applies to anything added here, section 12 and its schema block
 included.
+
+Issue #2158: ``audience`` (section 10) is a sub-key of the existing ``voice``
+section, not a new top-level section, for the same SEC-004 reason: a
+top-level key named after the :class:`~creek.models.Fragment` field would
+widen the injection boundary to a field name. It and ``praxis`` are the only
+producers of their axes; there is no keyword fallback for either.
 """
 
 

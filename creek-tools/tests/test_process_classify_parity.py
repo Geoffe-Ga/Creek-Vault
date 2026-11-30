@@ -132,17 +132,18 @@ _RICH_BODY = (
     + _RICH_PARAGRAPH * 20
     + "\n\n- [ ] write this up properly\n\nI will come back to it.\n"
 )
-"""A body that drives every deterministic axis off its model default.
+"""A body that drives the deterministic privacy axis off its default.
 
-Self-authored journal prose: the privacy heuristic reads ``intimate``,
-the task checkbox makes the praxis pass read ``explicit``, and the
-audience heuristic sums journal ``-3`` + intimate ``-3`` + structure
-``+3`` (heading, blockquote, >= 300 words) to ``-3`` → ``private``.
+Self-authored journal prose: the privacy heuristic reads ``intimate``. The
+task checkbox and the heading used to drive the keyword praxis pass to
+``explicit`` and the audience score to ``private``; since #2158 neither axis
+has a non-model writer, so with no model both stay at their defaults
+(``none`` and unset) on both orchestrators.
 """
 
 _NEUTRAL_BODY = "a plain note about the walk to the shops and the weather " * 6
-"""A body that leaves the axes near their defaults (tier ``personal``,
-audience ``mixed``), so the parity check covers the boring case too."""
+"""A body that leaves the axes near their defaults (tier ``personal``),
+so the parity check covers the boring case too."""
 
 
 @pytest.fixture()
@@ -231,12 +232,11 @@ def test_rules_classify_after_process_changes_no_fragment_field(
     over an empty or half-written vault.
 
     The off-default guard on the rich fixture is the other anti-vacuity
-    check. If a future edit blunted that body into something the
-    heuristics leave at ``unclassified`` / ``none`` / ``mixed``, both
-    snapshots would agree at the defaults and the parity assertion would
-    be testing nothing. On today's RED run this guard is the first thing
-    to fail, because ``creek process`` never stamps ``audience`` — which
-    is the bug.
+    check: if a future edit blunted that body into something the privacy
+    heuristic leaves ``unclassified``, both snapshots would agree at the
+    default. The guard also pins that neither orchestrator stamps praxis
+    or audience without a model (#2158), the shape the #877 and #937
+    defects would take in reverse.
     """
     items = [
         _ingested("frag-parityrich01", "The long way round", _RICH_BODY, "journal"),
@@ -260,8 +260,8 @@ def test_rules_classify_after_process_changes_no_fragment_field(
         rich["audience"],
     ) == (
         PrivacyTier.INTIMATE.value,
-        PraxisPotential.EXPLICIT.value,
-        "private",
+        PraxisPotential.NONE.value,
+        None,
     )
 
     summary = run_classify(
@@ -433,11 +433,8 @@ def test_llm_classify_after_llm_process_changes_no_fragment_field(
     after = _snapshot(vault_path)
     assert set(after) == set(before)
 
-    # #1689 is fixed: `audience` is now scored AFTER the escalate-only
-    # `reassess` in both orchestrators, so it is compared like every other
-    # key here. The pin this replaces was deliberately written as an
-    # equality so that fixing the defect would fail it and force its
-    # deletion rather than leave a stale exclusion behind.
+    # #1689 is fixed, and since #2158 `audience` is the model's answer in
+    # both orchestrators, so it is compared like every other key here.
     for frag_id, before_meta in before.items():
         after_meta = after[frag_id]
         ignore = set(_LLM_ONLY_KEYS)
@@ -454,17 +451,15 @@ def test_llm_classify_converges_in_one_pass_on_an_untiered_vault(
 ) -> None:
     """A second identical ``classify --method llm --force`` changes nothing.
 
-    This binds the ENGINE's ordering specifically, which the process↔classify
-    parity scenario above cannot: by the time that scenario runs
-    ``run_classify``, ``creek process`` has already written ``intimate`` to
-    disk, so the engine's audience pass reads the escalated tier whether it
-    runs before or after ``reassess`` and its ordering is unobservable there.
+    This binds the ENGINE's convergence specifically, which the
+    process↔classify parity scenario above cannot: by the time that scenario
+    runs ``run_classify``, ``creek process`` has already written ``intimate``
+    to disk.
 
     Here the vault is written **untiered**, so this run's own ``reassess`` is
-    what escalates. Scoring ``audience`` before it stamps a verdict computed
-    against the superseded tier, and the next identical pass — reading the
-    escalated tier off disk — answers differently. That is the #1689
-    idempotence break, seen from the engine side alone.
+    what escalates. Anything computed from the superseded tier (the #1689
+    case was the audience score, deleted in #2158) would make the next
+    identical pass, reading the escalated tier off disk, answer differently.
 
     Args:
         vault_path: Minimal vault scaffold.
@@ -495,8 +490,8 @@ def test_llm_classify_converges_in_one_pass_on_an_untiered_vault(
     first = _snapshot(vault_path)
 
     assert first["frag-converge01"]["privacy_tier"] == PrivacyTier.INTIMATE.value, (
-        "this pass did not escalate the tier, so an audience scored before "
-        f"reassess would be indistinguishable from one scored after: {first}"
+        "this pass did not escalate the tier, so the second pass cannot "
+        f"prove convergence after an escalation: {first}"
     )
 
     run_classify(

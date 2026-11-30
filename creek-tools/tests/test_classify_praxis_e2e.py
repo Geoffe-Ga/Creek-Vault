@@ -21,13 +21,15 @@ and the pattern strategy can only run if ``praxis_potential`` was actually
 written. Assertions on ``detection_method`` make that explicit rather than
 implicit.
 
-Everything here is deterministic and local: the rules classifier only, no
-LLM, no network, no mocks.
+Since #2158 ``praxis_potential`` is a model judgment, so the classify step
+runs ``--method llm`` against a canned provider (:mod:`tests.canned_model`):
+the real prompt, parser and merges run, and the verdict is fixed by the test
+rather than read off the body's wording. No network.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import frontmatter
 import pytest
@@ -36,6 +38,7 @@ from typer.testing import CliRunner
 from creek.cli import app
 from creek.generate.decisions import DECISION_KEYWORDS
 from creek.models import Authorship, Fragment, FragmentSource, SourcePlatform
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.helpers import write_fragment_file
 
 if TYPE_CHECKING:
@@ -59,23 +62,25 @@ _DELIBERATION_BODY = (
     "then a strategy for the winter.\n"
     "- [ ] book the boiler service before October"
 )
-"""A body engineered to trip all three ``_detect_pattern`` conditions.
+"""A deliberation the canned model answers with all three conditions."""
 
-Scoring is deliberate, not incidental (``RuleClassifier``: title x3, first
-paragraph x2, body x1; there is no blank line, so the whole thing is the
-first paragraph and every match counts double):
+_DELIBERATION_VERDICT: Final[str] = (
+    "frequency:\n  primary: F1\n  secondary: [F5]\n"
+    "wavelength:\n  phase: rising\n  mode: express\n  orientation: do\n"
+    "  dosage: medicine\n  color: beige\n  descriptor: Survival\n"
+    "confidence_scores:\n  mode: 0.9\n  orientation: 0.9\n  dosage: 0.9\n"
+    "voice:\n  voice_register: analytical\n  confidence: exploring\n"
+    "praxis:\n  potential: explicit\n"
+)
+"""The model's verdict: ``{F1, F5}``, ``exploring`` and ``explicit``.
 
-* **F1 primary** — ``survival`` + ``safety`` = 2 matches x2 = 4, clearing
-  ``PRIMARY_THRESHOLD`` (3) and uniquely top-scoring.
-* **F5 secondary** — ``strategy`` = 1 match x2 = 2, clearing
-  ``SECONDARY_THRESHOLD`` (2). Together: the ``{F1, F5}`` deliberation pair.
-* **``exploring`` confidence** — ``exploring`` = 1 match x2 = 2, clearing
-  ``SECONDARY_THRESHOLD``, with every other confidence bucket at 0 (note
-  the careful absence of "this is", "maybe", "might", "clearly", … which
-  would otherwise outrank or tie it).
-* **``explicit`` praxis** — the line-initial task checkbox is a single
-  strong (weight-2) marker, which reaches ``_EXPLICIT_AT`` on its own.
+Exactly the three conditions ``DecisionDetector._detect_pattern`` reads.
 """
+
+
+def _install_deliberation_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the model answer :data:`_DELIBERATION_VERDICT` for every fragment."""
+    install_canned_provider(monkeypatch, CannedProvider(base=_DELIBERATION_VERDICT))
 
 
 def _seed(vault: Path) -> Path:
@@ -83,8 +88,8 @@ def _seed(vault: Path) -> Path:
 
     Written with **no** ``classification_method`` stamp, so the OPS-001 /
     issue-#321 resume short-circuit does not preserve it — otherwise the
-    run would skip the fragment entirely and the praxis pass would never
-    see it.
+    run would skip the fragment entirely and the model would never see
+    it.
 
     Args:
         vault: Vault root.
@@ -138,22 +143,22 @@ def test_fixture_title_matches_no_decision_keyword() -> None:
 
 @pytest.mark.integration
 def test_classify_then_report_produces_a_pattern_detected_decision(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``creek classify`` → ``creek report`` yields one pattern Decision note.
 
-    The full #877 payload, through the shipped CLI, with the rules
-    classifier only:
+    The full #877 payload, through the shipped CLI:
 
     1. Before the run the fragment reads ``praxis_potential: none`` and no
        Decision note exists — the pre-#877 steady state of a whole vault.
-    2. ``creek classify --method rules`` writes ``explicit`` to disk (plus
-       the F1/F5 frequencies and ``exploring`` confidence the pattern
-       strategy also needs).
+    2. ``creek classify --method llm`` writes the model's ``explicit`` to
+       disk (plus the F1/F5 frequencies and ``exploring`` confidence the
+       pattern strategy also needs).
     3. ``creek report --type decisions`` now produces exactly one note,
        and its ``detection_method`` is ``"pattern"`` — not ``"keyword"``,
        which is the only strategy that could ever fire before the fix.
     """
+    _install_deliberation_model(monkeypatch)
     vault = tmp_path / "vault"
     path = _seed(vault)
 
@@ -172,7 +177,7 @@ def test_classify_then_report_produces_a_pattern_detected_decision(
     # 2. Classification stamps every axis the pattern strategy reads.
     classified = runner.invoke(
         app,
-        ["classify", "--method", "rules", "--vault", str(vault)],
+        ["classify", "--method", "llm", "--vault", str(vault)],
     )
     assert classified.exit_code == 0, classified.output
 
@@ -198,7 +203,7 @@ def test_classify_then_report_produces_a_pattern_detected_decision(
 
 @pytest.mark.integration
 def test_report_decisions_is_idempotent_after_the_praxis_pass(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second ``creek report`` run adds no duplicate note.
 
@@ -208,9 +213,13 @@ def test_report_decisions_is_idempotent_after_the_praxis_pass(
     already-captured-fragment guard is re-pinned against the newly-live
     code path.
     """
+    _install_deliberation_model(monkeypatch)
     vault = tmp_path / "vault"
     _seed(vault)
-    runner.invoke(app, ["classify", "--method", "rules", "--vault", str(vault)])
+    classified = runner.invoke(
+        app, ["classify", "--method", "llm", "--vault", str(vault)]
+    )
+    assert classified.exit_code == 0, classified.output
 
     for _ in range(2):
         result = runner.invoke(
@@ -232,11 +241,9 @@ _SIT_BODY = (
     "From now on, I'm committing to a 10-minute morning sit.\n"
     "I will keep the cushion by the window."
 )
-"""Practice language that scores ``explicit`` on two distinct moderate markers.
+"""Practice language; "morning" maps the page to ``habit``, ``04-Praxis/Daily/``.
 
-``from now on`` and ``I will`` are both sentence-anchored first-person
-commitments (:data:`creek.classify.praxis_pass._PRAXIS_SIGNALS`); "morning"
-maps the page to ``habit`` and so to ``04-Praxis/Daily/``.
+The page exists because the canned model calls the fragment ``explicit``.
 """
 
 
@@ -265,20 +272,24 @@ def _praxis_pages(vault: Path) -> list[Path]:
 
 @pytest.mark.integration
 def test_classify_writes_a_daily_praxis_page_derived_from_the_fragment(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``creek classify`` turns an explicit fragment into a ``Daily`` page, once.
 
     Before #2122 the fragment gained ``praxis_potential: explicit`` and
     ``04-Praxis/`` stayed empty forever: ``write_praxis`` had no caller.
     """
+    install_canned_provider(
+        monkeypatch,
+        CannedProvider(default_section="praxis:\n  potential: explicit\n"),
+    )
     vault = tmp_path / "vault"
     _seed_sit(vault)
     assert _praxis_pages(vault) == []
 
     for _ in range(2):
         result = runner.invoke(
-            app, ["classify", "--method", "rules", "--vault", str(vault)]
+            app, ["classify", "--method", "llm", "--force", "--vault", str(vault)]
         )
         assert result.exit_code == 0, result.output
 

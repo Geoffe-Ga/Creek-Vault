@@ -870,10 +870,10 @@ class TestFragmentTimestampBypassPaths:
         A guard rather than an observation. Turning it on re-enters the
         fail-closed ``_coerce_voice_weight`` / ``_coerce_representativeness``
         / ``_coerce_audience`` validators on **every** attribute write,
-        and four production sites document depending on ``model_copy``
+        and three production sites document depending on ``model_copy``
         *not* re-running ``use_enum_values`` coercion:
-        ``classify/classify_engine.py``, ``classify/llm/parsing.py``,
-        ``classify/praxis_pass.py`` and ``generate/voice.py``. The hot
+        ``classify/classify_engine.py``, ``classify/llm/parsing.py`` and
+        ``generate/voice.py``. The hot
         path is ``clean/context.py``, which copies and assigns once per
         fragment across a 35k-fragment vault.
 

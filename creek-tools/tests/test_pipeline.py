@@ -1871,14 +1871,12 @@ class TestPipelinePrivacyReassess:
 
 
 class TestPipelinePraxisPass:
-    """``creek process`` stamps ``praxis_potential`` too (issue #877).
+    """``creek process`` takes ``praxis_potential`` from the model (#877, #2158).
 
-    ``creek classify`` is not the only way fragments enter the vault:
-    ``creek process`` ingests and classifies in one shot and never calls
-    the classify engine. Fixing only the engine would leave every
-    freshly-processed fragment at ``praxis_potential: none``, so
-    ``04-Praxis`` / ``08-Decisions`` would stay unreachable for anyone who
-    uses the one-shot command.
+    ``creek process`` ingests and classifies in one shot and never calls the
+    classify engine. Until #2158 it ran the keyword praxis table over every
+    fragment, so a ``--no-llm`` run stamped ``explicit`` on commitment
+    language. Now only Pass 3's model answer writes the axis.
     """
 
     @staticmethod
@@ -1887,7 +1885,7 @@ class TestPipelinePraxisPass:
 
         Args:
             frag_id: Fragment id (the assertion key).
-            body: Markdown body the praxis heuristic scores.
+            body: Markdown body.
 
         Returns:
             The assembled :class:`~creek.ingest.base.IngestedFragment`.
@@ -1905,18 +1903,11 @@ class TestPipelinePraxisPass:
         )
         return IngestedFragment(fragment=fragment, body=body)
 
-    def test_no_llm_run_stamps_praxis_on_a_signal_bearing_fragment(
-        self, vault_path: Path
-    ) -> None:
-        """A task checkbox in the body reaches ``explicit`` with zero egress.
+    def test_no_llm_run_writes_no_praxis_from_keywords(self, vault_path: Path) -> None:
+        """A task checkbox is not a praxis verdict when no model runs (#2158).
 
-        ``no_llm=True`` guarantees Pass 3 never runs, so this asserts the
-        praxis verdict is produced by the free, local, deterministic
-        heuristic — the whole point of #877 being a keyword pass rather
-        than another LLM dimension.
-
-        Two fragments with two distinct expected outcomes so a
-        stamp-everything implementation cannot pass.
+        ``no_llm=True`` guarantees Pass 3 never runs; the keyword table that
+        used to raise the checkbox fragment to ``explicit`` is gone.
         """
         from creek.models import PraxisPotential
 
@@ -1940,26 +1931,41 @@ class TestPipelinePraxisPass:
         assert {
             item.fragment.id: str(item.fragment.praxis_potential) for item in classified
         } == {
-            "frag-praxispipe01": PraxisPotential.EXPLICIT.value,
+            "frag-praxispipe01": PraxisPotential.NONE.value,
             "frag-praxispipe02": PraxisPotential.NONE.value,
         }
 
     def test_process_writes_the_praxis_page_inside_the_locked_window(
-        self, vault_path: Path
+        self, vault_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``creek process`` writes 04-Praxis too, like ``creek classify`` (#2122).
 
-        Ingestion is stubbed to one signal-bearing fragment; classification
-        and the vault write run for real, and the page lands in the same
-        content-locked window that wrote its source.
+        Ingestion is stubbed to one fragment the canned model calls
+        ``explicit``; classification and the vault write run for real, and
+        the page lands in the same content-locked window that wrote its
+        source.
         """
-        pipeline = Pipeline(config=CreekConfig(), no_llm=True)
+        from tests.canned_model import CannedProvider, install_canned_provider
+
+        install_canned_provider(
+            monkeypatch,
+            CannedProvider({"Week notes": "praxis:\n  potential: explicit\n"}),
+        )
+        pipeline = Pipeline(config=CreekConfig())
         item = self._ingested(
             "frag-praxispipe2122",
             "From now on I sit every morning.\nI will keep it short.",
         )
         result = PipelineResult()
-        with patch.object(Pipeline, "_run_ingestion", return_value=[item]):
+        with (
+            patch.object(Pipeline, "_run_ingestion", return_value=[item]),
+            # Rules leaving the fragment unclassified routes it to Pass 3.
+            patch.object(
+                pipeline.rule_classifier,
+                "classify",
+                side_effect=lambda f, content="": f,
+            ),
+        ):
             pipeline._ingest_classify_write(vault_path, vault_path, result)
 
         pages = sorted((vault_path / "04-Praxis").rglob("*.md"))
@@ -1970,11 +1976,10 @@ class TestPipelinePraxisPass:
         ]
 
     def test_praxis_pass_never_demotes_an_llm_verdict(self, vault_path: Path) -> None:
-        """A fragment already ``latent`` is not reset to ``none`` by the pass.
+        """A fragment already ``latent`` is not reset to ``none`` without a model.
 
-        The pipeline runs the heuristic over every fragment, including
-        re-processed ones that already carry an LLM verdict the keyword
-        table cannot reproduce. The merge is escalate-only.
+        A re-processed fragment can carry an earlier model verdict; a run
+        that does not reach the model has no verdict to write over it.
         """
         from creek.ingest.base import IngestedFragment
         from creek.models import (
@@ -2010,15 +2015,11 @@ class TestPipelinePraxisPass:
     ) -> None:
         """A model answering ``latent`` cannot lower a recorded ``explicit``.
 
-        The sibling test above runs with ``no_llm=True``, so it exercises
-        only :func:`creek.classify.praxis_pass.apply_praxis`'s own
-        escalate-only merge and proves nothing about the LLM path. This
-        one drives the real path: the rules leave the fragment
-        unclassified, the stubbed provider answers ``praxis.potential:
-        latent`` for a fragment already at ``explicit``, and the
-        heuristic pass that runs afterwards cannot repair the demotion —
-        the body carries no keyword signal, so ``detect`` can only
-        propose ``none``.
+        The sibling test above runs with ``no_llm=True``, so it proves
+        nothing about the LLM path. This one drives the real path: the
+        rules leave the fragment unclassified, and the stubbed provider
+        answers ``praxis.potential: latent`` for a fragment already at
+        ``explicit``. Nothing after the model could repair a demotion.
 
         Asserted on what reached the vault, keyed by fragment id (never by
         ``rglob`` order, which is unsorted), because the demotion's real
@@ -2085,168 +2086,46 @@ class TestPipelinePraxisPass:
 
 
 class TestPipelineAudiencePass:
-    """``creek process`` stamps the ``audience`` axis too (issue #937).
+    """``creek process`` takes the ``audience`` axis from the model (#937, #2158).
 
-    The #634 audience classifier reached production wired into
-    :mod:`creek.classify.classify_engine` alone. ``creek process`` never
-    calls that engine — it ingests and classifies in one shot — so every
-    fragment that entered a vault through the one-shot command kept the
-    :class:`~creek.models.Fragment` model default ``audience: mixed``,
-    which on disk is indistinguishable from a fragment the classifier
-    genuinely weighed and found ambiguous.
-
-    That default is not inert. The voice fingerprint reads the persisted
-    axis in
-    :func:`creek.generate.ai_style.fingerprint._audience_factor`, which
-    multiplies audience-facing material by ``2.0`` and private material
-    by ``0.1``. ``mixed`` is neither, so a process-built vault weighs a
-    published essay and a 3 a.m. journal entry at exactly the same
-    authority: the fingerprint learns the average instead of the voice.
-    Nothing raises and nothing is logged, which is how this same
-    wired-into-one-caller defect got through twice before — #876 (privacy
-    tiers) and #877 (praxis potential).
+    Until #2158 a weighted platform/tier/structure score stamped the axis on
+    every processed fragment, model or not. Now the model's ``voice.audience``
+    answer is its only writer; a fragment the model does not reach keeps it
+    unset (covered in ``tests/test_praxis_audience_model_only.py``).
     """
 
-    @staticmethod
-    def _ingested(
-        frag_id: str,
-        title: str,
-        body: str,
-        platform: str,
-        kind: str = "unclassified",
-    ):
-        """An IngestedFragment whose metadata drives the audience score.
-
-        Args:
-            frag_id: Fragment id (the assertion key).
-            title: Fragment title.
-            body: Markdown body the audience heuristic scans for
-                headings, block quotations and word count.
-            platform: ``SourcePlatform`` value — the heaviest audience
-                signal (essay/Substack positive, journal negative).
-            kind: ``SourceKind`` value; ``writing`` is a further
-                audience-facing vote. Defaults to ``unclassified``.
-
-        Returns:
-            The assembled :class:`~creek.ingest.base.IngestedFragment`.
-        """
-        from creek.ingest.base import IngestedFragment
-        from creek.models import (
-            Authorship,
-            Fragment,
-            FragmentSource,
-            SourceKind,
-            SourcePlatform,
-        )
-
-        fragment = Fragment(
-            id=frag_id,
-            title=title,
-            source=FragmentSource(
-                platform=SourcePlatform(platform),
-                author=Authorship.SELF,
-                kind=SourceKind(kind),
-            ),
-        )
-        return IngestedFragment(fragment=fragment, body=body)
-
-    def test_no_llm_run_stamps_the_audience_axis(self, vault_path: Path) -> None:
-        """A published essay and a private blip land on opposite axes.
-
-        ``no_llm=True`` guarantees Pass 3 never runs, so the verdict
-        provably comes from the free, local, deterministic heuristic in
-        :class:`creek.classify.audience.AudienceClassifier` with zero
-        egress — the point of #634 being a rules axis with an *optional*
-        LLM seam rather than one more mandatory model call.
-
-        Two fragments with two *distinct* expected outcomes, so an
-        implementation that stamps a single value over everything cannot
-        pass. The expected values follow the classifier's own published
-        weights: the essay sums platform ``+5``, ``kind: writing`` ``+3``,
-        tier ``open`` ``+1`` and heading/blockquote/long-form ``+3`` to
-        ``+12`` (``>= 3`` → ``audience-facing``); the short journal entry
-        sums platform ``-3``, tier ``intimate`` ``-3`` and the
-        under-40-word penalty ``-2`` to ``-8`` (``<= -2`` → ``private``).
-        """
-        pipeline = Pipeline(config=CreekConfig(), no_llm=True)
-
-        classified = pipeline._run_classification(
-            [
-                self._ingested(
-                    "frag-audiencepipe01",
-                    "On equanimity",
-                    "# On equanimity\n\n> The wound is where the light enters.\n\n"
-                    + "Each paragraph turns the same stone to a new face. " * 60,
-                    "essay",
-                    kind="writing",
-                ),
-                self._ingested(
-                    "frag-audiencepipe02",
-                    "Tuesday",
-                    "felt wrung out today. couldn't say why. went to bed early.",
-                    "journal",
-                ),
-            ],
-            vault_path,
-            PipelineResult(),
-        )
-
-        assert {
-            item.fragment.id: str(item.fragment.audience) for item in classified
-        } == {
-            "frag-audiencepipe01": "audience-facing",
-            "frag-audiencepipe02": "private",
-        }
-
-    def test_audience_is_scored_after_the_privacy_tier_is_stamped(
-        self, vault_path: Path
+    def test_the_model_audience_lands_through_process(
+        self, vault_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The audience pass must sit after ``apply_tier``, not before it.
+        """A short private-looking note the model calls audience-facing is so."""
+        from creek.ingest.base import IngestedFragment
+        from creek.models import Authorship, Fragment, FragmentSource, SourcePlatform
+        from tests.canned_model import CannedProvider, install_canned_provider
 
-        :meth:`creek.classify.audience.AudienceClassifier.score` reads
-        ``fragment.privacy_tier`` (``creek/classify/audience.py:160``,
-        ``_PRIVACY_SCORE``) and a freshly-ingested fragment carries none,
-        so where the call lands inside ``_run_classification`` is
-        load-bearing — exactly as it is for the #876 tier-before-router
-        pin above. ``apply_tier`` runs at ``creek/pipeline.py:579``.
-
-        This fixture is engineered so the two orderings disagree. With
-        the tier stamped first the entry is ``intimate``, so the score is
-        journal ``-3``, privacy ``-3``, structure ``+3`` (heading,
-        blockquote, >= 300 words) = ``-3``, which is ``<= -2`` →
-        ``private``. Hoist the audience call above ``apply_tier`` and the
-        tier is still ``unclassified``, contributing ``0``: the score is
-        ``0``, which clears neither threshold → ``mixed``, and this test
-        fails. That is the whole reason it exists — a later refactor that
-        reorders the two passes cannot land silently.
-        """
-        paragraph = (
-            "I keep circling the same question about how the work fits the "
-            "life and the life fits the work, and every pass over it turns "
-            "up one more thing I had not noticed the time before. "
+        install_canned_provider(
+            monkeypatch,
+            CannedProvider({"Tuesday": "voice:\n  audience: audience-facing\n"}),
         )
-        body = (
-            "# The long way round\n\n"
-            "> Not all those who wander are lost.\n\n"
-            + paragraph * 20
-            + "\n\n- [ ] write this up properly\n\nI will come back to it.\n"
-        )
-        pipeline = Pipeline(config=CreekConfig(), no_llm=True)
-
-        classified = pipeline._run_classification(
-            [
-                self._ingested(
-                    "frag-audiencepipe03",
-                    "The long way round",
-                    body,
-                    "journal",
+        pipeline = Pipeline(config=CreekConfig())
+        item = IngestedFragment(
+            fragment=Fragment(
+                id="frag-audiencepipe01",
+                title="Tuesday",
+                source=FragmentSource(
+                    platform=SourcePlatform.MARKDOWN, author=Authorship.SELF
                 ),
-            ],
-            vault_path,
-            PipelineResult(),
+            ),
+            body="felt wrung out today. couldn't say why. went to bed early.",
         )
 
-        assert str(classified[0].fragment.audience) == "private"
+        with patch.object(
+            pipeline.rule_classifier, "classify", side_effect=lambda f, content="": f
+        ):
+            classified = pipeline._run_classification(
+                [item], vault_path, PipelineResult()
+            )
+
+        assert classified[0].fragment.audience == "audience-facing"
 
 
 # ---------------------------------------------------------------------------

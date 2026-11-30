@@ -618,6 +618,15 @@ job now sends every eligible fragment to the model, a failed call writes no
 verdict, and a job with no model fails `inference_unavailable` where a managed
 vault used to run `rules` and report success. `0.41` stays in the window.
 
+`0.43.0` (#2158) makes praxis potential the model's verdict or nothing. No
+keyword table (a task checkbox, a `Decision:` label, two first-person
+commitments) runs after the model any more, so a fragment becomes `explicit`,
+and gets a `04-Praxis` page, only when the model says so. `praxis_marked`
+counts the model's raises, measured from the fragment as loaded, and the
+`praxis_scanned` stage names that verdict plus the page post-pass. No body
+changes shape; a caller declaring `0.42` reads the same model-only counts, and
+`0.42` stays in the window.
+
 `0.9.0` (#1527) is the second such bump, and the first to publish a capability
 served by **three** routes: `drive-connector`, over `GET`/`DELETE
 /v1/connectors/drive` and `POST /v1/connectors/drive/syncs`. It is additive in

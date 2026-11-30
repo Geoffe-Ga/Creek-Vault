@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.42",
     "0.41",
     "0.40",
     "0.39",
@@ -3819,8 +3820,9 @@ class PipelineStage(StrEnum):
     Attributes:
         INGESTED: The upload landed as one or more fragments.
         CLASSIFIED: A classify pass ran over the vault after it landed.
-        PRAXIS_SCANNED: The praxis passes ran (inside classify): the keyword
-            verdict, then the ``04-Praxis`` page post-pass.
+        PRAXIS_SCANNED: The praxis passes ran (inside classify): the model's
+            verdict (since contract 0.43), then the ``04-Praxis`` page
+            post-pass.
         LINKED_EMBEDDINGS: The ``embeddings`` linker stage ran after it landed.
         LINKED_TEMPORAL: The ``temporal`` linker stage ran after it landed.
         LINKED_EDDIES: The ``eddies`` linker stage ran after it landed.

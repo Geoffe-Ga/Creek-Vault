@@ -7,14 +7,15 @@ ASGI app and a vault built by the ``creek init`` scaffold:
 
 1. a fragment that writes a practice down, tiered ``personal`` the way
    ``POST /v1/uploads`` tiers one;
-2. ``POST /v1/classifications`` (an ``llm`` job on a fake model, the only
-   method since #2156) — the praxis pass marks it
-   ``explicit`` and, in the same locked pass, writes the ``04-Praxis/Daily``
-   page;
+2. ``POST /v1/classifications`` (an ``llm`` job, the only method since
+   #2156) — the model's verdict marks it ``explicit`` (the only producer of
+   that axis since #2158) and, in the same locked pass, the ``04-Praxis/Daily``
+   page is written;
 3. ``POST /v1/reflections`` on that fragment — and ``related_praxis`` now
    names the page.
 
-The model is stubbed: no network, no live provider.
+The model is a canned provider (:mod:`tests.canned_model`): the real prompt
+and parser run, with no network and no live provider.
 """
 
 from __future__ import annotations
@@ -26,12 +27,12 @@ import frontmatter
 import pytest
 from starlette.testclient import TestClient
 
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.v1_api_support import (
     REFLECTIONS_PATH,
     build_app,
     classify_over_v1,
     headers,
-    install_fake_model,
 )
 
 if TYPE_CHECKING:
@@ -50,7 +51,16 @@ _BODY: Final[str] = (
     "From now on, I'm committing to a 10-minute morning sit.\n"
     "I will keep the cushion by the window."
 )
-"""Explicit practice language: two distinct sentence-anchored commitments."""
+"""Practice language; the page exists because the model says ``explicit``."""
+
+_TITLE: Final[str] = "Cushion notes"
+"""The fragment's title, which keys the canned model's answer."""
+
+_MODEL_ANSWER: Final[str] = (
+    "voice:\n  voice_register: analytical\n  confidence: settled\n"
+    "praxis:\n  potential: explicit\n"
+)
+"""The model's verdict: an explicit practice, in a non-INTIMATE voice."""
 
 _QUOTE: Final[str] = "I'm committing to a 10-minute morning sit"
 """A verbatim span of :data:`_BODY`, so the stub's note survives the quote gate."""
@@ -84,7 +94,7 @@ def _seed(vault: Path) -> None:
                 content=_BODY,
                 type="fragment",
                 id=_FRAGMENT_ID,
-                title="Cushion notes",
+                title=_TITLE,
                 source={"platform": "markdown", "author": "self"},
                 privacy_tier=_CEILING,
             )
@@ -109,7 +119,7 @@ def test_v1_classification_fills_praxis_and_reflections_return_it(
     synthetic_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Classify over ``/v1``, then ``related_praxis`` names the written page."""
-    install_fake_model(monkeypatch)
+    install_canned_provider(monkeypatch, CannedProvider({_TITLE: _MODEL_ANSWER}))
     _seed(synthetic_vault)
     app = build_app(
         vault_path=synthetic_vault,

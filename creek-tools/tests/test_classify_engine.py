@@ -22,6 +22,7 @@ from creek.classify.classify_engine import (
 from creek.classify.llm import LLMClassificationResult, LLMClassifier
 from creek.config import CreekConfig
 from creek.models import Fragment, FragmentSource, SourcePlatform
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.helpers import write_fragment_file as _write_fragment
 
 if TYPE_CHECKING:
@@ -1209,66 +1210,6 @@ def test_run_classify_rules_does_not_construct_llm(
     assert summary.classified == 1
 
 
-def _audience_of(path: Path) -> str:
-    """Return the persisted ``audience`` axis from a fragment file."""
-    return str(frontmatter.load(str(path)).metadata.get("audience"))
-
-
-def test_run_classify_stamps_audience_axis(tmp_path: Path) -> None:
-    """``creek classify`` persists the #634 audience axis to frontmatter."""
-    vault = tmp_path / "vault"
-    essay = Fragment(
-        id="frag-essay00000001",
-        title="published essay",
-        source=FragmentSource(platform=SourcePlatform.ESSAY),
-    )
-    essay_path = _write_fragment(
-        vault=vault,
-        fragment=essay,
-        body="# Heading\n\n" + ("a deliberate published sentence. " * 80),
-    )
-    journal = Fragment(
-        id="frag-journal0001",
-        title="private musing",
-        source=FragmentSource(platform=SourcePlatform.JOURNAL),
-    )
-    journal_path = _write_fragment(
-        vault=vault,
-        fragment=journal,
-        body="today I felt raw and small",
-    )
-
-    run_classify(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="rules",
-        force=False,
-    )
-
-    assert _audience_of(essay_path) == "audience-facing"
-    assert _audience_of(journal_path) == "private"
-
-
-def test_run_classify_audience_axis_is_idempotent(tmp_path: Path) -> None:
-    """A second rules pass leaves the audience axis unchanged."""
-    vault = tmp_path / "vault"
-    essay = Fragment(
-        id="frag-essay00000002",
-        title="published essay",
-        source=FragmentSource(platform=SourcePlatform.ESSAY),
-    )
-    path = _write_fragment(
-        vault=vault,
-        fragment=essay,
-        body="# Heading\n\n" + ("a deliberate published sentence. " * 80),
-    )
-
-    run_classify(vault_path=vault, config=CreekConfig(), method="rules", force=False)
-    first = _audience_of(path)
-    run_classify(vault_path=vault, config=CreekConfig(), method="rules", force=True)
-    assert _audience_of(path) == first == "audience-facing"
-
-
 # ---- Issue #876: `creek classify` assigns a real privacy tier ---------------
 #
 # `PrivacyClassifier` shipped fully implemented but with zero production
@@ -2421,7 +2362,7 @@ def test_a_preserved_fragment_is_not_retiered(tmp_path: Path) -> None:
 # trivially true for the *wrong* reason).
 
 _PRAXIS_SIGNAL_BODY = "notes from the week ahead\n- [ ] book the boiler service"
-"""A body carrying exactly one strong praxis marker (a task checkbox).
+"""A body the deleted praxis regex table scored ``explicit`` (a task checkbox).
 
 Deliberately free of frequency / phase / voice keywords so the rule
 classifier's other axes cannot move and confuse the assertion, and free of
@@ -2445,18 +2386,29 @@ def _praxis_map(vault: Path) -> dict[str, str]:
     return out
 
 
-def test_run_classify_rules_stamps_praxis_potential(tmp_path: Path) -> None:
-    """A ``--method rules`` run writes ``praxis_potential`` to disk (AC-1, #877).
+_MODEL_EXPLICIT = "praxis:\n  potential: explicit\n"
+"""The canned model's ``explicit`` praxis section."""
 
-    The bug: ``Fragment.praxis_potential`` defaulted to ``none`` and *no*
-    pipeline stage ever set it, so the three consumers gated on
-    ``explicit`` (``generate/decisions.py``, ``generate/mining.py``,
-    ``generate/compost.py``) were structurally unreachable and
-    ``04-Praxis`` / ``08-Decisions`` could never be populated.
 
-    Three fragments covering three distinct outcomes — raised, left alone,
-    and already-decided — so the mapping cannot pass by stamping
-    everything alike.
+def _local_llm_config() -> CreekConfig:
+    """A config whose every route is the local provider (no cloud consent)."""
+    from creek.config import LLMConfig, LLMRoutingConfig
+
+    return CreekConfig(
+        llm=LLMRoutingConfig(
+            default=LLMConfig(provider="ollama", model="qwen3:8b"),
+            classification=LLMConfig(provider="ollama", model="qwen3:8b"),
+        )
+    )
+
+
+def test_run_classify_rules_writes_no_praxis_potential(tmp_path: Path) -> None:
+    """A ``--method rules`` run no longer writes ``praxis_potential`` (#2158).
+
+    Until #2158 a keyword table here raised the checkbox fragment to
+    ``explicit``. Praxis is a model judgment now, so a rules pass leaves
+    every fragment's verdict as it found it: ``none`` stays ``none`` whatever
+    the body says, and a recorded ``explicit`` is not demoted.
     """
     from creek.models import Authorship, PraxisPotential
 
@@ -2510,25 +2462,26 @@ def test_run_classify_rules_stamps_praxis_potential(tmp_path: Path) -> None:
     )
 
     assert _praxis_map(vault) == {
-        "frag-praxis-sig01": "explicit",  # the checkbox fired
-        "frag-praxis-none1": "none",  # a plain note stays none
-        "frag-praxis-keep1": "explicit",  # never demoted by a signal-free run
+        "frag-praxis-sig01": "none",  # a checkbox is not a verdict
+        "frag-praxis-none1": "none",
+        "frag-praxis-keep1": "explicit",  # never demoted
     }
-    # Only the genuine raise is counted; re-affirming an existing
-    # ``explicit`` is not work the operator needs reported.
-    assert summary.praxis_marked == 1
+    assert summary.praxis_marked == 0
 
 
-def test_second_run_marks_no_praxis_and_changes_none(tmp_path: Path) -> None:
-    """The praxis pass is idempotent: run two reports zero marks.
+def test_second_run_marks_no_praxis_and_changes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model agreeing with the recorded verdict marks nothing (#877, #2158).
 
-    ``classified_at`` is legitimately re-stamped on the non-preserved
-    path, so a byte comparison would be meaningless; the durable contract
-    is that the id→praxis mapping is identical and the counter reports
-    zero work the second time.
+    The second run is forced so the model really is asked again; it answers
+    ``explicit`` both times, and only the first answer is a raise.
     """
     from creek.models import Authorship
 
+    install_canned_provider(
+        monkeypatch, CannedProvider({"Week notes": _MODEL_EXPLICIT})
+    )
     vault = tmp_path / "vault"
     _write_fragment(
         vault=vault,
@@ -2540,25 +2493,19 @@ def test_second_run_marks_no_praxis_and_changes_none(tmp_path: Path) -> None:
                 author=Authorship.SELF,
             ),
         ),
-        body=_PRAXIS_SIGNAL_BODY,
+        body=_TIER_NEUTRAL_BODY,
     )
 
     first = run_classify(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="rules",
-        force=False,
+        vault_path=vault, config=_local_llm_config(), method="llm", force=False
     )
     after_first = _praxis_map(vault)
-
     second = run_classify(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="rules",
-        force=False,
+        vault_path=vault, config=_local_llm_config(), method="llm", force=True
     )
 
     assert first.praxis_marked == 1
+    assert second.classified == 1
     assert second.praxis_marked == 0
     assert after_first == {"frag-praxis-idem1": "explicit"}
     assert _praxis_map(vault) == after_first
@@ -2570,11 +2517,15 @@ def test_second_run_marks_no_praxis_and_changes_none(tmp_path: Path) -> None:
 )
 def test_preserved_fragment_gets_praxis_only_under_force(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     force: bool,
     expected_praxis: str,
     expected_marked: int,
 ) -> None:
     """A preserved ``llm``-stamped fragment gains praxis only with ``--force``.
+
+    The verdict is the model's (#2158): without ``--force`` the model is not
+    asked at all, so nothing can be raised.
 
     Deliberate asymmetry with the #876 tier pass. ``_write_tier_only`` is
     the narrow writer used on the OPS-001 resume short-circuit, and it is
@@ -2590,6 +2541,9 @@ def test_preserved_fragment_gets_praxis_only_under_force(
     """
     from creek.models import Authorship
 
+    install_canned_provider(
+        monkeypatch, CannedProvider({"Morning pages": _MODEL_EXPLICIT})
+    )
     vault = tmp_path / "vault"
     _write_fragment(
         vault=vault,
@@ -2601,14 +2555,14 @@ def test_preserved_fragment_gets_praxis_only_under_force(
                 author=Authorship.SELF,
             ),
         ),
-        body=_PRAXIS_SIGNAL_BODY,
+        body=_TIER_NEUTRAL_BODY,
         method="llm",
     )
 
     summary = run_classify(
         vault_path=vault,
-        config=CreekConfig(),
-        method="rules",
+        config=_local_llm_config(),
+        method="llm",
         force=force,
     )
 
@@ -2622,21 +2576,17 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Adding the praxis pass must not disturb the #876 tier→router ordering.
+    """The #876 tier→router ordering holds, and a silent model marks no praxis.
 
     The #876 ordering is load-bearing security, not style: the per-tier
     router calls ``tier_of(fragment)`` to honour Intimate-never-cloud
     (#666 / ADR-0003), so the privacy tier has to be assigned in
     ``_prepare_fragment`` — before ``TierClassifiers.for_tier`` — and
-    above the resume short-circuit. The praxis pass belongs *after* the
-    classifier returns (it reads the same body the classifier saw, and
-    must not delay the tier), so this test asserts BOTH facts on one run:
-    the recorded ``{fragment_id: provider}`` map is still correct, and the
-    praxis verdict still landed.
-
-    It exists so a future agent cannot "simplify" by hoisting the praxis
-    pass into ``_prepare_fragment`` and, in the process, sliding the
-    privacy pass below the router.
+    above the resume short-circuit. This test asserts both facts on one run:
+    the recorded ``{fragment_id: provider}`` map is correct, and since
+    #2158 a model that gave no praxis verdict leaves the checkbox fragment
+    at ``none`` (the keyword pass that used to run after the router is
+    gone).
     """
     from creek.config import LLMConfig, LLMRoutingConfig
     from creek.models import Authorship
@@ -2714,8 +2664,10 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
         "frag-order-journl": "ollama",  # Intimate → redirected to local
         "frag-order-essay1": "anthropic",  # non-Intimate → configured cloud
     }
+    # The model echoed both fragments with no praxis verdict, so neither is
+    # praxis, checkbox or not (#2158): there is no keyword pass after it.
     assert _praxis_map(vault) == {
-        "frag-order-journl": "explicit",
+        "frag-order-journl": "none",
         "frag-order-essay1": "none",
     }
 

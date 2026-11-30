@@ -513,7 +513,7 @@ def apply_tags(fragment: Fragment, body: str) -> Fragment:
     Returns:
         The fragment carrying the merged tags — **the same object** when
         the merge changed nothing, matching
-        :func:`creek.classify.praxis_pass.apply_praxis`'s contract.
+        :func:`creek.classify.privacy_pass.reassess`'s contract.
         Callers detect "did this run tag anything?" by comparing
         before/after, and both writers run this over every fragment in
         the vault, so an unconditional copy would both blur that signal

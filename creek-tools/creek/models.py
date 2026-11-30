@@ -445,8 +445,9 @@ Audience = Literal["audience-facing", "private", "mixed"]
 
 ``audience-facing`` — essays, Substack posts, published long-form: the
 register the voice proxy should imitate. ``private`` — journals, DMs,
-casual chat: real but not the public voice. ``mixed`` — the safe default
-before classification and the verdict when signals are ambiguous. This axis
+casual chat: real but not the public voice. ``mixed`` — the model's verdict
+for writing that is both. Only the model sets it (#2158); a fragment no model
+has judged carries ``None``, which every reader treats as unknown. This axis
 is orthogonal to :data:`Representativeness` (who the words belong to) and to
 :class:`PrivacyTier` (who may see them); it scopes VOICE only and never
 gates the knowledge/retrieval corpus.
@@ -782,10 +783,10 @@ class Fragment(BaseModel):
     voice_weight: float = 1.0
     representativeness: Representativeness = "self"
     # Attribution axis (#634): whether the fragment was written for an
-    # audience. Defaults to ``mixed`` so every pre-#634 fragment is neutral
-    # until the audience classifier runs — additive and backward-compatible,
-    # and fails closed to ``mixed`` so a corrupt value never crashes a scan.
-    audience: Audience = "mixed"
+    # audience. A model judgment (#2158), so ``None`` until a model has
+    # answered it; a corrupt value fails closed to ``None`` (unknown) so it
+    # never crashes a scan and never reads as a verdict.
+    audience: Audience | None = None
     # All three timestamps below are anchored to LA when they arrive
     # naive — see ``_normalise_timestamp`` for the contract (#976).
     created: datetime = Field(default_factory=now_la)
@@ -847,12 +848,12 @@ class Fragment(BaseModel):
 
     @field_validator("audience", mode="before")
     @classmethod
-    def _coerce_audience(cls, value: object) -> str:
-        """Fail closed to ``mixed`` for an unrecognised ``audience`` value."""
-        if isinstance(value, str) and value in _AUDIENCES:
+    def _coerce_audience(cls, value: object) -> str | None:
+        """Fail closed to unknown (``None``) for an unrecognised ``audience``."""
+        if value is None or (isinstance(value, str) and value in _AUDIENCES):
             return value
-        _warn_fail_closed("Fragment audience", value, "mixed")
-        return "mixed"
+        _warn_fail_closed("Fragment audience", value, "None")
+        return None
 
     @field_validator("created", "ingested", "authored_at", mode="after")
     @classmethod
@@ -890,15 +891,15 @@ class Fragment(BaseModel):
         ``validate_assignment=True`` was considered and **rejected**.
         It would re-enter the fail-closed ``_coerce_voice_weight`` /
         ``_coerce_representativeness`` / ``_coerce_audience`` validators
-        on every attribute write, and four production sites reason
+        on every attribute write, and three production sites reason
         explicitly about ``model_copy`` *not* re-running
         ``use_enum_values`` coercion (``classify/classify_engine.py``,
-        ``classify/llm/parsing.py``, ``classify/praxis_pass.py``,
-        ``generate/voice.py``). The hot path is ``clean/context.py``,
-        which deep-copies and then assigns once per fragment across a
-        35k-fragment vault. ``model_post_init`` is not a middle road
-        either: Pydantic v2 *does* invoke it from ``model_construct``, so
-        it would close one bypass of three at full per-construction cost.
+        ``classify/llm/parsing.py``, ``generate/voice.py``). The hot path
+        is ``clean/context.py``, which deep-copies and then assigns once
+        per fragment across a 35k-fragment vault. ``model_post_init`` is
+        not a middle road either: Pydantic v2 *does* invoke it from
+        ``model_construct``, so it would close one bypass of three at full
+        per-construction cost.
         ``tests/test_time.py::TestFragmentTimestampBypassPaths::
         test_validate_assignment_stays_disabled`` guards the flag, and
         the sibling tests in that class pin each bypass as intended

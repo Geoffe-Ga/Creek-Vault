@@ -190,12 +190,14 @@ def _audience_factor(
 ) -> float:
     """Return the audience-authority multiplier for a fragment's frontmatter.
 
-    The primary signal is the persisted ``audience`` axis from the #634
-    classifier (``audience-facing`` dominates, ``private`` is down-weighted,
-    ``mixed`` is neutral). It is layered on top of the #633 existing-signal
-    heuristic — ``source.platform``, ``privacy_tier`` and ``representativeness``
-    — which still carries an unclassified vault (every fragment ``mixed`` →
-    ``1.0``) until the audience classifier has run. Returns ``1.0`` (no scoping)
+    The primary signal is the persisted ``audience`` axis, the model's
+    verdict since #2158 (``audience-facing`` dominates, ``private`` is
+    down-weighted, ``mixed`` is neutral). A fragment no model has judged
+    carries no audience (absent, ``null`` or off-vocabulary): that is
+    *unknown*, weighed ``1.0``, never read as ``private``. It is layered on
+    top of the #633 existing-signal heuristic — ``source.platform``,
+    ``privacy_tier`` and ``representativeness`` — which still carries a vault
+    no model has judged. Returns ``1.0`` (no scoping)
     when *weighting* is absent or disabled, so the historical flat-average path
     is preserved. Missing values fall back to ``1.0`` so a new enum member never
     silently zeroes a fragment.
@@ -223,9 +225,11 @@ def _audience_factor(
     """
     if weighting is None or not weighting.enabled:
         return 1.0
-    audience = weighting.audience_authority.get(
-        str(metadata.get("audience", "mixed")),
-        1.0,
+    recorded = metadata.get("audience")
+    audience = (
+        weighting.audience_authority.get(recorded, 1.0)
+        if isinstance(recorded, str)
+        else 1.0
     )
     privacy = weighting.privacy_tier_authority.get(
         raw_privacy_tier(metadata).value,

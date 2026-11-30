@@ -36,7 +36,7 @@ from creek.config import (
     load_vault_config,
 )
 from creek.consent import ConsentLogUnavailableError, ConsentManager
-from creek.models import PraxisPotential, PrivacyTier
+from creek.models import PrivacyTier
 from creek.pipeline import (
     Pipeline,
     PipelineResult,
@@ -3129,8 +3129,8 @@ def classify(
         # method — preserved fragments get one too — so it is reported as
         # its own count rather than folded into "classified".
         f"{summary.privacy_tiers_assigned} privacy tier(s) assigned, "
-        # Issue #877: same reasoning for the praxis axis — it is the only
-        # visible evidence that the field has a producer at all.
+        # Issue #877: same reasoning for the praxis axis, which only the
+        # model's verdict can raise since #2158.
         f"{summary.praxis_marked} praxis marked, "
         # Issue #2122: the 04-Praxis pages those verdicts produced.
         f"{summary.praxis_written} praxis page(s) written, "
@@ -3682,9 +3682,6 @@ class _FillGapCounts:
 
     Attributes:
         untiered: Fragments still carrying no privacy tier (#876).
-        praxis_backfillable: Fragments the free praxis heuristic can
-            prove are ``explicit`` while the disk still says ``none``
-            (#877).
         tags_backfillable: Fragments whose body carries a hashtag the
             frontmatter does not record (#878).
         retierable: Fragments carrying a *concrete* privacy tier that the
@@ -3704,7 +3701,6 @@ class _FillGapCounts:
     """
 
     untiered: int
-    praxis_backfillable: int
     tags_backfillable: int
     retierable: int
     unearned_llm: int
@@ -3713,19 +3709,9 @@ class _FillGapCounts:
 def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
     """Walk the vault once and count every class of fill-time gap.
 
-    The praxis detector deserves a note, because the two obvious choices
-    are both wrong. It cannot be "the ``praxis_potential`` key is absent"
-    — ``Fragment.model_dump`` always writes it — and it must not be "the
-    value is ``none``", because most fragments genuinely are ``none``, so
-    that nag would be permanent and instantly ignored. The one shape that
-    *proves* work is outstanding is this: the free keyword heuristic says
-    ``explicit`` while the disk still says ``none``. That is positive
-    evidence the fragment was classified before the field had a producer,
-    it costs zero tokens to compute, and it goes quiet the moment the
-    operator acts on it.
-
-    The tags detector (#878) is the same shape for the same reasons:
-    ``tags`` is always written, and "the list is empty" would nag forever
+    The tags detector (#878) deserves a note, because the two obvious
+    choices are both wrong. ``tags`` is always written, so it cannot be
+    "the key is absent", and "the list is empty" would nag forever
     about the many fragments that genuinely have no hashtags. The
     provable gap is "the free extractor finds a tag the disk does not
     record", which
@@ -3734,7 +3720,7 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
     would report ``tags: [Recovery]`` beside a body reading ``#recovery``
     as a gap and send the operator off to run a backfill that changes
     nothing. Computing it here rather than in its own function is
-    what keeps it free — it rides the walk the other two already pay for,
+    what keeps it free — it rides the walk the others already pay for,
     and must never become a second pass over 35k files.
 
     The retier detector (#1106) is the fourth of the same shape and the
@@ -3768,7 +3754,6 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
         The :class:`_FillGapCounts` for this vault; all zeroes when there
         is no ``01-Fragments`` directory at all.
     """
-    from creek.classify.praxis_pass import detect
     from creek.classify.privacy import PrivacyClassifier
     from creek.classify.privacy_pass import needs_retier, needs_tier
     from creek.classify.provenance_pass import has_unearned_llm_stamp
@@ -3779,7 +3764,6 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
     # than 35k constructions.
     privacy = PrivacyClassifier()
     untiered = 0
-    backfillable = 0
     untagged = 0
     retierable = 0
     unearned_llm = 0
@@ -3788,9 +3772,6 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
     ):
         if needs_tier(raw):
             untiered += 1
-        recorded_none = str(fragment.praxis_potential) == PraxisPotential.NONE.value
-        if recorded_none and detect(fragment, body) is PraxisPotential.EXPLICIT:
-            backfillable += 1
         if has_unrecorded_tags(fragment.tags, body):
             untagged += 1
         if needs_retier(fragment, body, raw=raw, classifier=privacy):
@@ -3799,7 +3780,6 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
             unearned_llm += 1
     return _FillGapCounts(
         untiered=untiered,
-        praxis_backfillable=backfillable,
         tags_backfillable=untagged,
         retierable=retierable,
         unearned_llm=unearned_llm,
@@ -3852,30 +3832,6 @@ def _count_untiered_fragments(
     if scan is None:
         scan = _scan_fill_gaps(vault_path)
     return scan.untiered
-
-
-def _count_praxis_backfillable_fragments(
-    vault_path: Path,
-    scan: _FillGapCounts | None = None,
-) -> int:
-    """Count fragments whose praxis verdict a ``--force`` run would raise.
-
-    See :func:`_scan_fill_gaps` for why "the heuristic proves ``explicit``
-    but the disk says ``none``", and not "the value is ``none``", is the
-    gap worth reporting (issue #877).
-
-    Args:
-        vault_path: Vault root.
-        scan: An already-completed :func:`_scan_fill_gaps` result to read
-            the answer out of. Omit it to walk the vault here.
-
-    Returns:
-        The number of backfillable fragments; ``0`` when the vault has no
-        ``01-Fragments`` directory at all.
-    """
-    if scan is None:
-        scan = _scan_fill_gaps(vault_path)
-    return scan.praxis_backfillable
 
 
 def _count_tags_backfillable_fragments(
@@ -3984,48 +3940,13 @@ def _hint_untiered_fragments(
     )
 
 
-def _hint_praxis_backfill(
-    vault_path: Path,
-    scan: _FillGapCounts | None = None,
-) -> None:
-    """Print the backfill nudge when praxis verdicts are provably missing.
-
-    Own guard, own warning: sharing the untiered hint's ``try`` would let
-    one failing scan silently suppress the other hint too. Silent at
-    zero, so a vault the operator has already backfilled never nags.
-
-    Reports a **count only** — never a fragment id or a body excerpt.
-    Naming either would turn an advisory line into an unaudited
-    disclosure of vault content through stdout (the config-oracle rule,
-    #846 / #848).
-
-    Args:
-        vault_path: Vault root.
-        scan: The shared vault walk, when one already succeeded.
-    """
-    try:
-        backfillable = _count_praxis_backfillable_fragments(vault_path, scan)
-    except Exception as exc:
-        logger.warning("fill: skipping praxis-backfill hint: %s", exc)
-        return
-    if backfillable == 0:
-        return
-    console.print(
-        f"[dim][fill] {backfillable} fragment(s) show explicit praxis signals "
-        "but are recorded as `praxis_potential: none` (classified before the "
-        "field had a producer). Run `creek classify --method llm --force` to "
-        "backfill — that re-sends those fragments to the configured provider "
-        "and costs tokens.[/dim]",
-    )
-
-
 def _hint_tags_backfill(
     vault_path: Path,
     scan: _FillGapCounts | None = None,
 ) -> None:
     """Print the backfill nudge when body hashtags are provably unrecorded.
 
-    Own guard, own warning: sharing the praxis hint's ``try`` would let
+    Own guard, own warning: sharing the untiered hint's ``try`` would let
     one failing scan silently suppress the other hint too. Silent at
     zero, so a vault the operator has already backfilled never nags.
 
@@ -4082,7 +4003,7 @@ def _hint_retier(
     untiered, so that hint already reports 35,330 on the demo vault; a
     handful of mis-stamped fragments folded into it would be invisible,
     which is precisely the visibility failure #1106 was filed about. The
-    separate ``try`` is the same reasoning the praxis and tags hints
+    separate ``try`` is the same reasoning the untiered and tags hints
     already follow — one failing scan must not silence a sibling.
 
     Silent at zero, so a vault the operator has already re-tiered never
@@ -4189,18 +4110,16 @@ def _maybe_upgrade_classification(
     silently egresses): it only prints a hint. ``--upgrade`` applies the upgrade
     without a prompt; an interactive TTY prompts ``[y/N]`` (default No).
 
-    The #876 untiered-fragment hint, the #877 praxis-backfill hint, the
-    #878 tags-backfill hint, the #1106 retier hint and the #1357
-    unearned-``llm`` hint all fire first,
+    The #876 untiered-fragment hint, the #878 tags-backfill hint, the #1106
+    retier hint and the #1357 unearned-``llm`` hint all fire first,
     ahead of every early return: the
     vault that most needs them (rules-classified, no LLM reachable, every
     fragment untiered) is exactly the one where there is no upgrade to offer.
-    All three read one shared vault walk so ``creek fill`` parses every
+    All of them read one shared vault walk so ``creek fill`` parses every
     fragment once, not once per hint.
     """
     gaps = _scan_fill_gaps_quietly(vault_path)
     _hint_untiered_fragments(vault_path, gaps)
-    _hint_praxis_backfill(vault_path, gaps)
     _hint_tags_backfill(vault_path, gaps)
     _hint_retier(vault_path, gaps)
     _hint_unearned_llm(vault_path, gaps)

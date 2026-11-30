@@ -20,8 +20,23 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.42.0"
+CONTRACT_VERSION: Final[str] = "0.43.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.43.0 (#2158): praxis potential is the model's verdict or nothing (epic
+#2155). An ``llm`` pass over ``POST /v1/classifications`` (and
+``creek.classify``) no longer runs the keyword signal table after the model:
+a fragment is ``explicit`` — and so gets a ``04-Praxis`` page — only when the
+model's answer says so, never because its body holds a task checkbox or two
+first-person commitments. ``praxis_marked`` therefore counts the model's
+raises only, measured from the fragment as loaded; it used to count only what
+the keyword table added on top. The ``praxis_scanned`` stage on ``GET
+/v1/pipeline/status`` names the same model verdict plus the page post-pass.
+The vault's ``audience`` axis is likewise the model's (a ``voice.audience``
+answer) and is left unset with no model; it is not on the wire. No route,
+wire model field, status or error code moves; ``0.42`` stays served, and a
+caller declaring it is served the same bodies, now meaning the same
+model-only counts.
 
 0.42.0 (#2156), **breaking**: classification is model-only (epic #2155: "I'd
 rather fail than pass on keywords and rules"). ``POST /v1/classifications``
