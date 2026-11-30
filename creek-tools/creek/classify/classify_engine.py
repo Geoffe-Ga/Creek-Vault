@@ -340,9 +340,11 @@ configured provider and the environment variable or config key to fix. That is
 remediation, not something a remote client may be handed (#2073), so
 ``creek.classify`` answers this instead — as its refusal ``reason`` and as a
 rules fallback's ``fallback_reason`` — and keeps the detail on the traceback of
-its operator log record. The CLI still prints the full message. Deliberately
-unmapped by :func:`creek_mcp.httpapi.pipeline.pipeline_refusal_code`, so a
-``/v1`` job still fails closed to ``internal_error``. It lives beside the
+its operator log record. The CLI still prints the full message. A durable
+``/v1`` job that ends on it publishes ``failure_code: "inference_unavailable"``
+(#2152), matched by exact equality. It is deliberately unmapped by the
+synchronous :func:`creek_mcp.httpapi.pipeline.pipeline_refusal_code`, which no
+``llm`` pass reaches, so it fails closed there. It lives beside the
 exception, as :data:`creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON`
 lives beside its own, so no tool module has to import another (#1772).
 """

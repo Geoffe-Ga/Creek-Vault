@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from creek.classify.llm.pool_boundary import PoolRequestScope, pool_request_scope
 from creek_mcp.api.models import (
+    JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE,
     PROVENANCE_SINCE_MINOR,
     REQUEST_KEY_REJECTED_SINCE_MINOR,
     ErrorCode,
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
 
     from starlette.requests import Request
 
+    from creek_mcp.api.models import JobFailureCode
     from creek_mcp.httpapi.context import RequestContext
 
 _T = TypeVar("_T")
@@ -125,6 +127,36 @@ def declared_minor_at_least(request: Request, required: str) -> bool:
     """
     declared = request.headers.get(CONTRACT_VERSION_HEADER)
     return declared is not None and minor_at_least(declared, required)
+
+
+def served_job_failure_code(
+    request: Request, code: JobFailureCode | None
+) -> JobFailureCode | None:
+    """Return a job's *code* as this caller may be shown it, or ``None``.
+
+    A caller whose declared minor is below the code's own entry in
+    :data:`~creek_mcp.api.models.JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE`
+    vendored a closed vocabulary without it, so it is served the ``null`` it
+    always received for that failure — never a value its schema rejects
+    (#2075). One implementation for both routes that publish the vocabulary,
+    ``GET /v1/jobs/{job_id}`` and the ``jobs`` rows of
+    ``GET /v1/pipeline/status`` (#2152), so they cannot disagree about which
+    minor may read which code. Whether the key appears at all on the job
+    route is :data:`~creek_mcp.api.models.JOB_FAILURE_CODE_SINCE_MINOR`'s
+    decision, taken separately by its handler.
+
+    Args:
+        request: The request in flight.
+        code: The stored job's code.
+
+    Returns:
+        *code*, or ``None`` when the caller's minor predates it.
+    """
+    if code is None or not declared_minor_at_least(
+        request, JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE[code]
+    ):
+        return None
+    return code
 
 
 def served_error_code(

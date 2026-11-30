@@ -1,5 +1,6 @@
 {
   "incompatible_version": "terminal",
+  "inference_unavailable": "retry_after_operator_action",
   "internal_error": "retry_with_backoff",
   "invalid_request": "terminal",
   "not_found": "terminal",

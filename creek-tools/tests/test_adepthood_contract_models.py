@@ -740,6 +740,7 @@ EXPECTED_ERROR_CODES: frozenset[str] = frozenset(
         "temporarily_unavailable",
         "rate_limited",
         "request_key_rejected",
+        "inference_unavailable",
         "internal_error",
     }
 )
@@ -756,6 +757,7 @@ EXPECTED_ERROR_STATUS: tuple[tuple[str, int], ...] = (
     ("temporarily_unavailable", 503),
     ("rate_limited", 429),
     ("request_key_rejected", 424),
+    ("inference_unavailable", 503),
     ("internal_error", 500),
 )
 
@@ -775,6 +777,7 @@ EXPECTED_RETRY_POLICY: tuple[tuple[str, str], ...] = (
     ("temporarily_unavailable", "retry_with_backoff"),
     ("rate_limited", "retry_with_backoff"),
     ("request_key_rejected", "terminal"),
+    ("inference_unavailable", "retry_after_operator_action"),
     ("internal_error", "retry_with_backoff"),
 )
 
@@ -1018,16 +1021,17 @@ def test_contract_model_rejects_an_unknown_key(model_name: str) -> None:
 
 
 def test_error_code_membership_is_frozen() -> None:
-    """``ErrorCode`` carries exactly the twelve agreed wire codes.
+    """``ErrorCode`` carries exactly the thirteen agreed wire codes.
 
     Nine since contract 0.2; ``unsupported_source`` joined at 0.8 (#1524),
     which is also what brought ``415`` into the published status set,
     ``rate_limited`` joined at 0.19 (#1894, ADR-0016), which brought ``429``,
-    and ``request_key_rejected`` joined at 0.28 (ADR-0015), which brought
-    ``424``.
+    ``request_key_rejected`` joined at 0.28 (ADR-0015), which brought
+    ``424``, and ``inference_unavailable`` joined at 0.41 (#2152) as a third
+    ``503``, so it brought no status.
     """
     assert {code.value for code in ErrorCode} == EXPECTED_ERROR_CODES
-    assert len(ErrorCode) == 12
+    assert len(ErrorCode) == 13
 
 
 def test_error_code_has_no_care_escalation_member() -> None:

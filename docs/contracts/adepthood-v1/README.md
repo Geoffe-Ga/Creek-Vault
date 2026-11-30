@@ -85,6 +85,23 @@ declaring `0.34`–`0.36` is not sent the key. Its two examples live under
 show its two write verbs), hashed by the same manifest and validated against
 [`PipelineStatusResponse.schema.json`](schemas/PipelineStatusResponse.schema.json).
 
+## A pass no model can run (`inference_unavailable`, contract `0.41`)
+
+A durable pipeline job that failed because the vault has no inference route
+for it — the embedding model cannot load and no pool is live, or an `llm`
+classification has no reachable provider — reads `failed` with
+`failure_code: "inference_unavailable"` on `GET /v1/jobs/{job_id}` and on the
+`jobs` rows of `GET /v1/pipeline/status`. The synchronous `POST /v1/links`
+stages answer the same condition `503` with `code: "inference_unavailable"`;
+[`retry-policy.json`](retry-policy.json) gives it
+`retry_after_operator_action`.
+
+It is final for that vault until its operator adds a model or a pool. Do not
+resubmit, and do not tell the owner it will be tried again: say the vault
+cannot do this yet. The body names no model, path or vendor. A caller
+declaring `0.40` or earlier is served what its minor published instead:
+`failure_code: null` on the job, `503 unavailable` on the link route.
+
 ## Optional agent MCP discovery
 
 Contract `0.24` publishes `agent_mcp` on authenticated capability discovery.

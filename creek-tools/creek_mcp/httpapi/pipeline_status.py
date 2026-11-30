@@ -16,6 +16,11 @@ caller declaring :data:`~creek_mcp.api.models.PIPELINE_TOTALS_SINCE_MINOR` or
 later. An earlier minor vendored a closed schema without the key, so its body
 is the one its minor published, byte for byte.
 
+**A job's ``failure_code`` follows the caller's minor (#2152).** A ``jobs``
+row is served a code only when the caller's declared minor published it; an
+earlier minor's closed vocabulary lacks ``inference_unavailable``, so it reads
+the ``null`` it always did.
+
 **An unavailable vault is said out loud.** No vault, an unreadable one, or a
 scaffolded folder that cannot be listed mid-read is ``503 unavailable`` —
 never a short ``200`` a dashboard would draw as "empty".
@@ -32,12 +37,16 @@ from creek_mcp.api.models import (
     PIPELINE_STATUS_MAX_LIMIT,
     PIPELINE_TOTALS_SINCE_MINOR,
     ErrorCode,
+    JobFailureCode,
     PipelineStatusQuery,
 )
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.deadline import read_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
-from creek_mcp.httpapi.generation import declared_minor_at_least
+from creek_mcp.httpapi.generation import (
+    declared_minor_at_least,
+    served_job_failure_code,
+)
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.tools.handshake import vault_available
 
@@ -110,8 +119,11 @@ def _read(
         return None
 
 
-def _dumped(body: PipelineStatusResponse) -> dict[str, Any]:
-    """Serialise the body, dropping ``totals`` when it was withheld.
+def _dumped(body: PipelineStatusResponse, request: Request) -> dict[str, Any]:
+    """Serialise the body for this caller's minor.
+
+    Drops ``totals`` when it was withheld, and serves each job's
+    ``failure_code`` only when the caller's minor published that code.
 
     ``totals`` is ``None`` exactly when the caller's minor predates it. That
     caller's closed schema has no such key, so the key is removed rather than
@@ -121,6 +133,7 @@ def _dumped(body: PipelineStatusResponse) -> dict[str, Any]:
 
     Args:
         body: The built response.
+        request: The request in flight, naming the caller's declared minor.
 
     Returns:
         The JSON-ready mapping.
@@ -128,6 +141,12 @@ def _dumped(body: PipelineStatusResponse) -> dict[str, Any]:
     data = body.model_dump(mode="json")
     if data["totals"] is None:
         del data["totals"]
+    for job in data["jobs"]:
+        stored = job["failure_code"]
+        served = served_job_failure_code(
+            request, None if stored is None else JobFailureCode(stored)
+        )
+        job["failure_code"] = None if served is None else served.value
     return data
 
 
@@ -156,4 +175,4 @@ async def handle_pipeline_status(request: Request) -> Response:
     )
     if body is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
-    return json_response(_dumped(body), HTTP_OK)
+    return json_response(_dumped(body, request), HTTP_OK)

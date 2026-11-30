@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.40",
     "0.39",
     "0.38",
     "0.37",
@@ -641,6 +642,18 @@ whichever minor reads it: the downgrade is a property of the response. It is a
 literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
+INFERENCE_UNAVAILABLE_SINCE_MINOR: Final[str] = "0.41"
+"""First minor that may be served ``inference_unavailable`` (#2152).
+
+One constant for both vocabularies the code joined in the same change:
+:attr:`JobFailureCode.INFERENCE_UNAVAILABLE` on ``GET /v1/jobs/{job_id}`` and
+:attr:`ErrorCode.INFERENCE_UNAVAILABLE` on the synchronous ``POST /v1/links``
+stages. A caller declaring an earlier minor vendored both closed vocabularies
+without it, so it is served what it always received for the same condition:
+``failure_code: null`` on the job, ``503 unavailable`` on the link route. It
+is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
 UPLOAD_MANIFEST_SINCE_MINOR: Final[str] = "0.33"
 """First minor that may be served ``202`` :class:`UploadManifestResponse` (#2123).
 
@@ -1003,7 +1016,7 @@ class ThreadLifecycle(StrEnum):
 
 
 class ErrorCode(StrEnum):
-    """The twelve wire error codes: nine from 0.2, one each at 0.8, 0.19 and 0.28.
+    """The thirteen wire error codes: nine from 0.2, one each at 0.8, 0.19, 0.28, 0.41.
 
     There is deliberately **no** ``care_escalation`` member: an escalation is a
     successful, 200-shaped :class:`CareEscalationResponse`, because a person in
@@ -1068,6 +1081,19 @@ class ErrorCode(StrEnum):
             ``POST /v1/reflections`` and ``POST /v1/letters/{external_id}``;
             the asynchronous classification pass reports the same fact as
             :attr:`JobFailureCode.REQUEST_KEY_REJECTED` (0.26) instead.
+        INFERENCE_UNAVAILABLE: This vault has no inference route that can run
+            the request: the embedding model cannot load and no pool is live
+            (#2152). A narrower ``unavailable``: the vault itself is readable,
+            and what is missing is a model. Final for this vault until its
+            operator adds a model or a pool, so **do not resubmit**; a client
+            should say the vault cannot do this yet, never that it will try
+            again. Content-free: the model name, cache path and loader error
+            stay in the operator log. Added at contract 0.41 and served only to
+            callers declaring :data:`INFERENCE_UNAVAILABLE_SINCE_MINOR` or
+            later; an older caller receives ``unavailable``, which is what it
+            has always received for the same refusal. Reachable on the
+            synchronous ``POST /v1/links`` stages; a durable job reports the
+            same fact as :attr:`JobFailureCode.INFERENCE_UNAVAILABLE`.
         INTERNAL_ERROR: An unexpected server fault.
     """
 
@@ -1082,6 +1108,7 @@ class ErrorCode(StrEnum):
     TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
     RATE_LIMITED = "rate_limited"
     REQUEST_KEY_REJECTED = "request_key_rejected"
+    INFERENCE_UNAVAILABLE = "inference_unavailable"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -1117,6 +1144,7 @@ ERROR_STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.TEMPORARILY_UNAVAILABLE: 503,
     ErrorCode.RATE_LIMITED: 429,
     ErrorCode.REQUEST_KEY_REJECTED: 424,
+    ErrorCode.INFERENCE_UNAVAILABLE: 503,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 """HTTP status for each wire error code.
@@ -1124,9 +1152,15 @@ ERROR_STATUS: Final[dict[ErrorCode, int]] = {
 Total over :class:`ErrorCode`, so no dispatch path can ``KeyError`` while
 building a response. As prose: 401 Unauthorized, 422 Unprocessable Content, 409
 Conflict, 403 Forbidden, 404 Not Found, 501 Not Implemented, 415 Unsupported
-Media Type, 503 Service Unavailable (twice — the two 503s differ only in retry
-disposition, which is the distinction that actually matters to a client), 429
-Too Many Requests, 424 Failed Dependency and 500 Internal Server Error.
+Media Type, 503 Service Unavailable (three times — the two original 503s
+differ only in retry disposition, which is the distinction that actually
+matters to a client), 429 Too Many Requests, 424 Failed Dependency and 500
+Internal Server Error.
+
+``INFERENCE_UNAVAILABLE`` (contract 0.41, #2152) is the third ``503`` and
+deliberately not a status of its own: it is ``UNAVAILABLE`` said more
+precisely, with the same disposition, and the caller below 0.41 that is served
+``unavailable`` for it must receive the same status line it always did.
 
 ``415`` is the one status contract 0.8 added to the published set, and it is a
 status of its own rather than a second ``422`` on purpose: the OpenAPI document
@@ -1196,6 +1230,11 @@ ERROR_MESSAGES: Final[dict[ErrorCode, str]] = {
     ErrorCode.REQUEST_KEY_REJECTED: (
         "the writer's own provider key was refused by its vendor"
     ),
+    # About the capability and nothing else: not which model, not where it
+    # was looked for, not what the loader or the vendor said.
+    ErrorCode.INFERENCE_UNAVAILABLE: (
+        "this vault has no model available to run this request"
+    ),
     ErrorCode.INTERNAL_ERROR: "the server failed to complete this request",
 }
 """The one message per error code, and the only text an envelope may carry.
@@ -1224,6 +1263,7 @@ RETRY_POLICY: Final[dict[ErrorCode, RetryDisposition]] = {
     ErrorCode.TEMPORARILY_UNAVAILABLE: RetryDisposition.RETRY_WITH_BACKOFF,
     ErrorCode.RATE_LIMITED: RetryDisposition.RETRY_WITH_BACKOFF,
     ErrorCode.REQUEST_KEY_REJECTED: RetryDisposition.TERMINAL,
+    ErrorCode.INFERENCE_UNAVAILABLE: RetryDisposition.RETRY_AFTER_OPERATOR_ACTION,
     ErrorCode.INTERNAL_ERROR: RetryDisposition.RETRY_WITH_BACKOFF,
 }
 """Retryability, keyed on the code alone — the #1082 answer.
@@ -2868,12 +2908,17 @@ class JobState(StrEnum):
 class JobFailureCode(StrEnum):
     """Why a ``failed`` pipeline job failed, when the caller can act on it (#1877).
 
-    Closed and deliberately small: a code is published only for a failure the
-    *caller* can remedy — including by resubmitting the same request — never
-    for an operator-side fault, whose detail stays in the server log. Any other
-    failure is ``failure_code: null``. Each member is served only to a caller
-    declaring at least the minor it was published at, named below; an earlier
-    caller is served ``null`` for the same failure.
+    Closed and deliberately small: a code is published only when it changes
+    what the caller should do or say. Until 0.41 that meant only a failure the
+    *caller* can remedy, including by resubmitting the same request. #2152
+    narrows that rule rather than reversing it: ``inference_unavailable`` is
+    not remediable by the caller, but leaving it codeless made it read as an
+    unknown transient fault, and a client told its user a retry would fix
+    something no retry can. Every other operator-side fault stays
+    ``failure_code: null``, and every fault's detail stays in the server log.
+    Each member is served only to a caller declaring at least the minor it was
+    published at, named below; an earlier caller is served ``null`` for the
+    same failure.
 
     Attributes:
         REQUEST_KEY_REJECTED: The writer's request-scoped provider key
@@ -2889,10 +2934,18 @@ class JobFailureCode(StrEnum):
             either way. The condition is transient — the same one the
             synchronous routes answer ``503 temporarily_unavailable`` — so
             resubmit the same request, with backoff. Since contract 0.29.
+        INFERENCE_UNAVAILABLE: No inference route could run the pass (#2152):
+            the embedding model cannot load and no pool is live, or the
+            ``llm`` classifier has no reachable provider. Final for this
+            vault until its operator adds a model or a pool, so **do not
+            resubmit**: the same request fails the same way. Content-free;
+            the model name, cache path and loader error stay in the operator
+            log. Since contract 0.41.
     """
 
     REQUEST_KEY_REJECTED = "request_key_rejected"
     BUSY = "busy"
+    INFERENCE_UNAVAILABLE = "inference_unavailable"
 
 
 JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
@@ -2900,6 +2953,7 @@ JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
         {
             JobFailureCode.REQUEST_KEY_REJECTED: JOB_FAILURE_CODE_SINCE_MINOR,
             JobFailureCode.BUSY: BUSY_FAILURE_CODE_SINCE_MINOR,
+            JobFailureCode.INFERENCE_UNAVAILABLE: INFERENCE_UNAVAILABLE_SINCE_MINOR,
         }
     )
 )
@@ -2908,7 +2962,7 @@ JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
 Total over the enum (a test pins it), so a new member cannot ship without a
 since-minor: a caller whose declared minor is below a member's entry vendored
 a closed vocabulary without it and is served ``failure_code: null`` instead,
-by :func:`creek_mcp.httpapi.pipeline._served_failure_code`. Read-only, because
+by :func:`creek_mcp.httpapi.generation.served_job_failure_code`. Read-only, because
 the window it encodes is a published fact rather than runtime state.
 """
 
@@ -2969,9 +3023,11 @@ class JobStatusResponse(_WireModel):
     failure_code: JobFailureCode | None = Field(
         default=None,
         description=(
-            "Why a failed job failed, when the caller can remedy it, "
-            "including by resubmitting: request_key_rejected since contract "
-            "0.26, busy since 0.29; null otherwise. Since contract 0.26."
+            "Why a failed job failed, when the code changes what the caller "
+            "should do: request_key_rejected since contract 0.26 (replace the "
+            "key), busy since 0.29 (resubmit), inference_unavailable since "
+            "0.41 (final until the vault's operator adds a model or pool; do "
+            "not resubmit); null otherwise. Since contract 0.26."
         ),
     )
 

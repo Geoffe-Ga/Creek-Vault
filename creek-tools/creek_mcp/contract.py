@@ -20,8 +20,22 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.40.0"
+CONTRACT_VERSION: Final[str] = "0.41.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.41.0 (#2152): a pipeline pass that no inference route can run says so. The
+closed ``JobFailureCode`` on ``GET /v1/jobs/{job_id}`` (and on the ``jobs``
+rows of ``GET /v1/pipeline/status``) gains ``inference_unavailable``: the
+embedding model cannot load and no pool is live, or an ``llm`` classification
+has no reachable provider. ``ErrorCode`` gains the same spelling, a third
+``503`` with ``retry_after_operator_action``, served by the synchronous
+``POST /v1/links`` stages for the same condition. Both are matched by exact
+equality on the tools' fixed reasons, never on vendor text, and carry no model
+name, cache path or loader error. The code is final for the vault until its
+operator adds a model or a pool: do not resubmit. A caller declaring an
+earlier minor is served what it always was, byte for byte: ``failure_code:
+null`` on the job, ``503 unavailable`` on the link route. No route, request
+or success body moves; ``0.40`` stays served.
 
 0.40.0 (#2182): ``POST /v1/classifications`` can be scoped to the caller's own
 journal entries. ``ClassificationRequest`` gains the optional

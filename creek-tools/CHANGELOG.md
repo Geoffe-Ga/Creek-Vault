@@ -9,6 +9,24 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A pipeline pass with no model to run it says `inference_unavailable`
+  (contract 0.41, #2152).** A `/v1` job whose embedding model cannot load (no
+  `embeddings` extra, no live pool), or whose `llm` classifier has no reachable
+  provider, used to end `failed` with `failure_code: null`, which a client
+  could not tell from a transient fault. It now reads
+  `failure_code: "inference_unavailable"`, and the synchronous `POST /v1/links`
+  stages answer `503 inference_unavailable` where they answered
+  `503 unavailable`. The code is final for the vault until its operator adds a
+  model or a pool: do not resubmit.
+  - Matched by exact equality on the tools' two fixed reasons, never on vendor
+    text. The model name, cache path and loader error stay in the operator log.
+  - Served from 0.41. A caller declaring 0.26 to 0.40 still reads `null` on the
+    job (and on `GET /v1/pipeline/status` job rows); one declaring 0.40 or
+    earlier still reads `unavailable` on the link route. 0.40 stays served.
+  - The private `failure_reason` strings are unchanged
+    (`refused: embedding model unavailable`,
+    `refused: LLM provider unavailable for classification`).
+
 - **`POST /v1/classifications` can classify just the caller's own journal entries
   (contract 0.40, #2182).** The new optional `journal_external_ids` (1 to 100
   journal ids) resolves through the journal ledger, inside the caller's own
