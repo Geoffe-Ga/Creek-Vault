@@ -1024,7 +1024,7 @@ def test_pipeline_is_a_published_capability_at_the_current_minor() -> None:
         ("ollama at http://127.0.0.1:11434 is unreachable", ErrorCode.INTERNAL_ERROR),
         ("", ErrorCode.INTERNAL_ERROR),
         (CONTENT_MUTATION_BUSY_REASON, ErrorCode.TEMPORARILY_UNAVAILABLE),
-        (EMBEDDING_MODEL_UNAVAILABLE_REASON, ErrorCode.UNAVAILABLE),
+        (EMBEDDING_MODEL_UNAVAILABLE_REASON, ErrorCode.INFERENCE_UNAVAILABLE),
         (f"x {CONTENT_MUTATION_BUSY_REASON}", ErrorCode.INTERNAL_ERROR),
         (f"{CONTENT_MUTATION_BUSY_REASON} at /x", ErrorCode.INTERNAL_ERROR),
         (
@@ -1399,7 +1399,11 @@ def test_the_cluster_stages_run_a_local_embedding_pass(
 
 
 def _assert_static_unavailable_refusal(response: Any, vault: Path) -> None:
-    """Assert *response* is the closed ``503 unavailable`` envelope and leaks nothing.
+    """Assert *response* is the closed ``503`` model refusal and leaks nothing.
+
+    A caller at the current minor reads ``inference_unavailable`` (#2152); the
+    ``unavailable`` an earlier minor still reads is pinned in
+    ``tests/test_v1_api_inference_unavailable.py``.
 
     The engine's :class:`~creek.link.embeddings.EmbeddingModelUnavailableError`
     message names the model, the cache directory and the third-party error
@@ -1412,7 +1416,7 @@ def _assert_static_unavailable_refusal(response: Any, vault: Path) -> None:
     """
     assert response.status_code == HTTP_UNAVAILABLE
     body = response.json()
-    assert body["code"] == ErrorCode.UNAVAILABLE.value
+    assert body["code"] == ErrorCode.INFERENCE_UNAVAILABLE.value
     for leaked in (
         _LEAK_MARKER,
         "sentence-transformers",
@@ -1495,7 +1499,7 @@ def test_an_unloadable_embedding_model_is_a_published_refusal_not_a_server_fault
     (adapter_record,) = adapter_records
     assert getattr(adapter_record, "request_id", None) == request_id
     assert request_id in adapter_record.getMessage()
-    assert ErrorCode.UNAVAILABLE.value in adapter_record.getMessage()
+    assert ErrorCode.INFERENCE_UNAVAILABLE.value in adapter_record.getMessage()
     assert _LEAK_MARKER not in adapter_record.getMessage()
 
 
@@ -1590,7 +1594,8 @@ def test_an_embeddings_job_whose_model_cannot_load_records_a_fixed_refusal(
     ``creek.link`` now answers an unloadable model with the fixed
     ``embedding model unavailable`` refusal instead of raising, so the job's
     private ``failure_reason`` is that constant rather than the exception's
-    type name — and the public projection still says only ``failed``.
+    type name — and the public projection says ``failed`` with the closed
+    ``inference_unavailable`` code (#2152), never the reason itself.
     """
 
     def _raise(_model_name: str, _cache_folder: str | None = None) -> object:
@@ -1619,7 +1624,7 @@ def test_an_embeddings_job_whose_model_cannot_load_records_a_fixed_refusal(
         "job_id": job_id,
         "state": "failed",
         "result": None,
-        "failure_code": None,
+        "failure_code": "inference_unavailable",
     }
     record = _stored_job(vault, job_id)
     # Spelled out, not built from the constant: this is the string the
@@ -1808,8 +1813,14 @@ def test_a_busy_job_is_downgraded_below_its_minor(
             },
             None,
         ),
-        ({"status": "refused", "reason": EMBEDDING_MODEL_UNAVAILABLE_REASON}, None),
-        ({"status": "refused", "reason": LLM_PROVIDER_UNAVAILABLE_REASON}, None),
+        (
+            {"status": "refused", "reason": EMBEDDING_MODEL_UNAVAILABLE_REASON},
+            "inference_unavailable",
+        ),
+        (
+            {"status": "refused", "reason": LLM_PROVIDER_UNAVAILABLE_REASON},
+            "inference_unavailable",
+        ),
         ({"status": "refused", "reason": ""}, None),
         ({"status": "refused"}, None),
         ({"status": "refused", "reason": [CONTENT_MUTATION_BUSY_REASON]}, None),
@@ -1839,9 +1850,10 @@ def test_the_job_failure_code_is_exact_and_fails_closed(
     The same exact-equality rule :func:`pipeline_refusal_code` applies on the
     synchronous path (#2065, #2066): a reason that merely *contains* the busy
     text — which an ``in``, ``startswith`` or ``endswith`` match would accept
-    — is provider text, and it stays ``null``. The two operator-side fixed
-    reasons (an unloadable embedding model, an unreachable LLM provider) are
-    deliberately codeless: resubmitting cannot clear them.
+    — is provider text, and it stays ``null``. The two fixed reasons that mean
+    no inference route can run (an unloadable embedding model, an unreachable
+    LLM provider) are ``inference_unavailable`` (#2152): resubmitting cannot
+    clear them, and the code is how a client learns that.
     """
     assert pipeline_module._failure_code(raw) == expected
 
@@ -1868,6 +1880,7 @@ def test_every_job_failure_code_has_a_served_since_minor() -> None:
     assert dict(JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE) == {
         JobFailureCode.REQUEST_KEY_REJECTED: "0.26",
         JobFailureCode.BUSY: _BUSY_JOB_MINOR,
+        JobFailureCode.INFERENCE_UNAVAILABLE: "0.41",
     }
 
 

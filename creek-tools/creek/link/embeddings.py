@@ -232,7 +232,9 @@ operator remediation, not something an MCP or ``/v1`` client may be handed
 (#2065). ``creek.link`` and ``creek.report`` return this instead and keep the
 detail on their operator log record's traceback;
 :func:`creek_mcp.httpapi.pipeline.pipeline_refusal_code` maps it, by exact
-equality, to ``503 unavailable``. It lives beside the exception, as
+equality, to ``503 inference_unavailable`` (#2152; ``503 unavailable`` below
+contract 0.41), and a durable job that ends on it publishes
+``failure_code: "inference_unavailable"``. It lives beside the exception, as
 :data:`creek.vault.mutations.CONTENT_MUTATION_BUSY_REASON` lives beside its
 lock, so neither tool module has to import the other (#1772).
 """

@@ -118,11 +118,15 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.40.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.41.0.json"
 )
-"""The published document at contract 0.40.0.
+"""The published document at contract 0.41.0.
 
-0.40.0 (#2182) adds the optional ``journal_external_ids`` to
+0.41.0 (#2152) adds ``inference_unavailable`` to ``ErrorCode`` and to
+``JobFailureCode``, so ``ErrorEnvelope``, ``JobStatusResponse`` and the
+``PipelineJobSummary`` rows move; no path, status or response object does,
+because the new error code shares ``503``, which documents the transient
+refusal. 0.40.0 (#2182) added the optional ``journal_external_ids`` to
 ``ClassificationRequest``; no path, response or status moves.
 
 0.37.0 (#2147) adds the optional ``totals`` to ``PipelineStatusResponse``, with

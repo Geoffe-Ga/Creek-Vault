@@ -262,7 +262,7 @@ def test_a_self_hosted_vault_llm_job_fails_and_records_the_refusal(
         "job_id": job_id,
         "state": "failed",
         "result": None,
-        "failure_code": None,
+        "failure_code": "inference_unavailable",
     }
     record = _stored_job(vault, job_id)
     assert record["state"] == "failed"

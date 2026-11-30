@@ -58,8 +58,11 @@ all — the shipped image installs no ``embeddings`` extra, or the cache is empt
 and the download is blocked — ``link_tool`` catches
 :class:`~creek.link.embeddings.EmbeddingModelUnavailableError` and returns the
 fixed :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` refusal
-(#2065), which this adapter maps to the static ``503 unavailable``; the model
+(#2065), which this adapter maps to the static ``503 inference_unavailable``
+(#2152; ``503 unavailable`` for a caller below contract 0.41); the model
 name, cache path and underlying error stay in the tool's operator log (#2060).
+A durable job that meets it, or an ``llm`` pass with no reachable provider,
+ends ``failed`` with ``failure_code: "inference_unavailable"``.
 A timed-out vault content lock is the tools' busy refusal and answers ``503
 temporarily_unavailable``, as ``/v1/journal-entries`` does for its own (#2066);
 a durable job that meets it ends ``failed`` with ``failure_code: "busy"``, the
@@ -87,6 +90,7 @@ from pydantic import BaseModel, ValidationError
 
 from creek._fslock import DEFAULT_LOCK_TIMEOUT_SECONDS
 from creek._pacing import MANAGED_VAULT_CPU_DUTY_CYCLE, CpuPacer
+from creek.classify.classify_engine import LLM_PROVIDER_UNAVAILABLE_REASON
 from creek.classify.llm.consent import is_managed_vault
 from creek.classify.llm.providers import REQUEST_KEY_REJECTED_REASON
 from creek.classify.llm.request_key import InvalidRequestKeyError
@@ -97,8 +101,8 @@ from creek.link.embeddings import (
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
     CLASSIFICATION_SCOPE_SINCE_MINOR,
+    INFERENCE_UNAVAILABLE_SINCE_MINOR,
     JOB_FAILURE_CODE_SINCE_MINOR,
-    JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE,
     OK_STATUS,
     PROVENANCE_SINCE_MINOR,
     ClassificationMethod,
@@ -120,6 +124,7 @@ from creek_mcp.httpapi.deadline import write_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
 from creek_mcp.httpapi.generation import (
     declared_minor_at_least,
+    served_job_failure_code,
     withheld_provenance_dropped,
 )
 from creek_mcp.httpapi.jobs import (
@@ -173,6 +178,17 @@ _CONFIG_UNAVAILABLE_PREFIXES: Final[tuple[str, ...]] = (
 Each is followed by the exception's bare type name and nothing else.
 """
 
+_INFERENCE_UNAVAILABLE_REASONS: Final[tuple[str, ...]] = (
+    EMBEDDING_MODEL_UNAVAILABLE_REASON,
+    LLM_PROVIDER_UNAVAILABLE_REASON,
+)
+"""The tools' fixed refusals that mean no inference route can run (#2152).
+
+Matched by exact equality only, and typed ``str`` members so a non-string
+``reason`` compares unequal instead of raising. Neither carries a model name,
+a path or vendor text; that detail is on the tools' own operator records.
+"""
+
 _Request = TypeVar("_Request", bound=BaseModel)
 """Which published request one of the two handlers below is parsing."""
 
@@ -197,7 +213,10 @@ def pipeline_refusal_code(reason: str) -> ErrorCode:
     answers an unreachable LLM provider with the fixed
     :data:`~creek.classify.classify_engine.LLM_PROVIDER_UNAVAILABLE_REASON`
     (#2073), not the engine's ``str(exc)``, and that constant is deliberately
-    left unmapped here so it still fails closed; the fallthrough is what keeps
+    left unmapped here so it still fails closed. No synchronous pass reaches
+    it, since an ``llm`` classification always runs as a durable job, whose
+    :func:`_failure_code` publishes it as ``inference_unavailable`` (#2152).
+    The fallthrough is what keeps
     any future reason — fixed or not — from being narrated before someone
     decides on purpose what it should publish.
 
@@ -211,9 +230,11 @@ def pipeline_refusal_code(reason: str) -> ErrorCode:
 
     ``link_tool``'s fixed
     :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` maps, by
-    the same exact equality, to ``unavailable`` (#2065): no retry installs a
-    missing extra or unblocks a download, so the client must stop backing off
-    until an operator acts — the code #2060 published for the same condition.
+    the same exact equality, to ``inference_unavailable`` (#2152): no retry
+    installs a missing extra, unblocks a download or brings a pool live, so
+    the client must stop until an operator acts, and it can now say *why*. A
+    caller below contract 0.41 is served ``unavailable`` instead, the code
+    #2060 published for the same condition (:func:`_served_refusal_code`).
 
     A vault config that cannot load is ``classification unavailable:
     <TypeName>`` or ``linking unavailable: <TypeName>`` and maps to
@@ -236,10 +257,34 @@ def pipeline_refusal_code(reason: str) -> ErrorCode:
     if reason == CONTENT_MUTATION_BUSY_REASON:
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     if reason == EMBEDDING_MODEL_UNAVAILABLE_REASON:
-        return ErrorCode.UNAVAILABLE
+        return ErrorCode.INFERENCE_UNAVAILABLE
     if is_config_unavailable(reason, _CONFIG_UNAVAILABLE_PREFIXES):
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     return ErrorCode.INTERNAL_ERROR
+
+
+def _served_refusal_code(
+    code: ErrorCode, *, serve_inference_unavailable: bool
+) -> ErrorCode:
+    """Return *code*, downgraded when the caller's vocabulary cannot name it.
+
+    ``inference_unavailable`` arrived at contract 0.41 (#2152). A caller
+    declaring an earlier minor vendored a closed ``ErrorCode`` without it, so
+    it is served ``unavailable``: the same status and the same disposition,
+    and exactly what it received for an unloadable embedding model before.
+
+    Args:
+        code: The code the adapter decided on.
+        serve_inference_unavailable: Whether the caller declared
+            :data:`~creek_mcp.api.models.INFERENCE_UNAVAILABLE_SINCE_MINOR`
+            or later.
+
+    Returns:
+        The code to actually serve.
+    """
+    if code is ErrorCode.INFERENCE_UNAVAILABLE and not serve_inference_unavailable:
+        return ErrorCode.UNAVAILABLE
+    return code
 
 
 async def _parsed(request: Request, model: type[_Request]) -> _Request | None:
@@ -384,6 +429,7 @@ def _rendered(
     build: Callable[[dict[str, Any]], _Response],
     *,
     serve_provenance: bool = True,
+    serve_inference_unavailable: bool = False,
 ) -> Response:
     """Project one tool's return onto its published response.
 
@@ -401,6 +447,10 @@ def _rendered(
         serve_provenance: Whether the caller's declared minor can describe
             ``inference_source``. ``LinkResponse`` has no such field, so its
             caller leaves this at the default.
+        serve_inference_unavailable: Whether the caller's declared minor can
+            name ``inference_unavailable`` (0.41). Defaults to the downgrade,
+            so a route that forgets it serves the older ``unavailable``
+            rather than a code its caller cannot parse.
 
     Returns:
         The ``200``, or the published refusal.
@@ -408,7 +458,10 @@ def _rendered(
     if result is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
     if result.get("status") != OK_STATUS:
-        code = pipeline_refusal_code(str(result.get("reason", "")))
+        code = _served_refusal_code(
+            pipeline_refusal_code(str(result.get("reason", ""))),
+            serve_inference_unavailable=serve_inference_unavailable,
+        )
         # The code and the request id only — never the reason, which is the
         # tool's text and, for an unclassified provider failure, arbitrary
         # third-party text. The tool logs its own detail on its own logger.
@@ -569,7 +622,8 @@ _PipelineOutcome: TypeAlias = tuple[
     ClassificationResponse | LinkResponse | None, str | None, JobFailureCode | None
 ]
 """A pass's public result; why it failed when that result is ``None``, for the
-operator; and the closed code a caller is shown for a failure it can remedy."""
+operator; and the closed code a caller is shown when that code changes what it
+should do or say (#1877, narrowed by #2152)."""
 
 
 def _job_pacer() -> CpuPacer | None:
@@ -647,22 +701,28 @@ def _link_outcome(vault: Path, claimed: StoredJob) -> _PipelineOutcome:
 def _failure_code(raw: dict[str, Any]) -> JobFailureCode | None:
     """Return the published code for a tool's non-ok result, or ``None``.
 
-    Only a refusal the caller can remedy earns one (#1877), and each is matched
-    by **exact equality** on the tool's fixed reason constant, never on any
-    text a vendor or the engine wrote — the rule
-    :func:`pipeline_refusal_code` applies on the synchronous path, so provider
-    text that merely quotes a fixed reason still fails closed to ``None``:
+    A refusal earns one when the code changes what the caller should do or
+    say (#1877, narrowed by #2152), and each is matched by **exact equality**
+    on the tool's fixed reason constant, never on any text a vendor or the
+    engine wrote — the rule :func:`pipeline_refusal_code` applies on the
+    synchronous path, so provider text that merely quotes a fixed reason still
+    fails closed to ``None``:
 
     * the writer's request key refused by its vendor is
       :attr:`JobFailureCode.REQUEST_KEY_REJECTED` — replace the key;
     * a timed-out vault content lock is :attr:`JobFailureCode.BUSY` (#2075) —
       the condition the synchronous routes answer ``503
-      temporarily_unavailable`` (#2066), so resubmit.
+      temporarily_unavailable`` (#2066), so resubmit;
+    * no inference route — ``link_tool``'s unloadable embedding model with no
+      live pool, or ``classify_tool``'s ``llm`` pass with no reachable
+      provider — is :attr:`JobFailureCode.INFERENCE_UNAVAILABLE` (#2152). The
+      caller cannot remedy it, and that is the point of publishing it:
+      codeless, it read as an unknown transient fault and a client promised
+      its user a retry that cannot work. It is final for the vault until its
+      operator adds a model or a pool, so do not resubmit.
 
-    The operator-side reasons — an unloadable embedding model, an
-    unreachable LLM provider, a vault config that cannot load (#2097) — are
-    deliberately left codeless: no resubmit clears them, and their detail
-    stays in the server log.
+    A vault config that cannot load (#2097) is still deliberately codeless,
+    and every refusal's detail stays in the server log.
 
     Args:
         raw: The tool's non-ok result.
@@ -677,34 +737,9 @@ def _failure_code(raw: dict[str, Any]) -> JobFailureCode | None:
         return JobFailureCode.REQUEST_KEY_REJECTED
     if reason == CONTENT_MUTATION_BUSY_REASON:
         return JobFailureCode.BUSY
+    if reason in _INFERENCE_UNAVAILABLE_REASONS:
+        return JobFailureCode.INFERENCE_UNAVAILABLE
     return None
-
-
-def _served_failure_code(
-    request: Request, code: JobFailureCode | None
-) -> JobFailureCode | None:
-    """Return *code* as this caller may be shown it, or ``None``.
-
-    A caller whose declared minor is below the code's own entry in
-    :data:`~creek_mcp.api.models.JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE`
-    vendored a closed vocabulary without it, so it is served the ``null`` it
-    always received for that failure — never a value its schema rejects
-    (#2075). Whether the key appears at all is
-    :data:`~creek_mcp.api.models.JOB_FAILURE_CODE_SINCE_MINOR`'s decision,
-    taken separately by :func:`handle_job_status`.
-
-    Args:
-        request: The status request in flight.
-        code: The stored job's code.
-
-    Returns:
-        *code*, or ``None`` when the caller's minor predates it.
-    """
-    if code is None or not declared_minor_at_least(
-        request, JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE[code]
-    ):
-        return None
-    return code
 
 
 def _refusal_reason(raw: dict[str, Any]) -> str:
@@ -914,9 +949,11 @@ async def handle_link(request: Request) -> Response:
     it into the fixed
     :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` refusal
     (#2065), which :func:`pipeline_refusal_code` maps to the static ``503
-    unavailable`` (#2060). The ``except`` below is kept as defence in depth:
-    should the error ever escape the tool again, it still answers ``503``
-    rather than reaching the error boundary as ``500 internal_error``.
+    inference_unavailable`` (#2152), served as the ``503 unavailable`` of
+    #2060 to a caller below contract 0.41. The ``except`` below is kept as
+    defence in depth: should the error ever escape the tool again, it still
+    answers the same ``503`` rather than reaching the error boundary as
+    ``500 internal_error``.
 
     Args:
         request: The request in flight.
@@ -937,15 +974,18 @@ async def handle_link(request: Request) -> Response:
             context=context,
         )
     await _after_own_job(request, context)
+    serve_inference = declared_minor_at_least(
+        request, INFERENCE_UNAVAILABLE_SINCE_MINOR
+    )
     try:
         result = await write_off_loop(_link, request, parsed, context)
     except EmbeddingModelUnavailableError as exc:
         # Defence in depth: ``link_tool`` already refuses this with a fixed
         # reason (#2065), so it reaches here only if a future change lets it
-        # escape the tool. ``unavailable``, not ``temporarily_unavailable``:
-        # as with drive.py's operator-action refusals, no retry installs a
-        # missing extra or unblocks a download, so RETRY_POLICY must tell the
-        # client to stop backing off. The engine's message names the model,
+        # escape the tool. Never ``temporarily_unavailable``: as with
+        # drive.py's operator-action refusals, no retry installs a missing
+        # extra or unblocks a download, so RETRY_POLICY must tell the client
+        # to stop backing off. The engine's message names the model,
         # the cache path and the third-party error — it rides the traceback
         # into the operator log only, never the message format and never the
         # wire.
@@ -956,8 +996,16 @@ async def handle_link(request: Request) -> Response:
             context.request_id,
             extra={"request_id": context.request_id},
         )
-        return error_response(ErrorCode.UNAVAILABLE, context)
-    return _rendered(result, context, _link_model)
+        return error_response(
+            _served_refusal_code(
+                ErrorCode.INFERENCE_UNAVAILABLE,
+                serve_inference_unavailable=serve_inference,
+            ),
+            context,
+        )
+    return _rendered(
+        result, context, _link_model, serve_inference_unavailable=serve_inference
+    )
 
 
 async def handle_job_status(request: Request) -> Response:
@@ -969,7 +1017,7 @@ async def handle_job_status(request: Request) -> Response:
     status = await write_off_loop(_job_status, request, context, active_job_ids)
     if status is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
-    served_code = _served_failure_code(request, status.failure_code)
+    served_code = served_job_failure_code(request, status.failure_code)
     body = status.model_copy(update={"failure_code": served_code}).model_dump(
         mode="json"
     )
