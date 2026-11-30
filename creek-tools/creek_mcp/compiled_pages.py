@@ -28,7 +28,7 @@ caller's ceiling. A page whose provenance cannot be enumerated in full is
 "no sources". Concretely, a page is withheld when:
 
 - any contributing fragment's tier exceeds the ceiling
-  (:func:`_provenance_admitted`);
+  (:func:`provenance_admitted`);
 - any contributing fragment id does not resolve to a fragment on disk at all,
   so its tier is unknown and unknowable;
 - an eddy or thread page's own ``fragment_count`` disagrees with the number of member
@@ -71,7 +71,7 @@ from creek.vault.reader import iter_vault_fragments
 from creek_mcp.tier_ceiling import frontmatter_tier, tier_allowed, tier_sensitivity
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from creek.models import Fragment, PrivacyTier
@@ -143,8 +143,8 @@ class RelatedCompiled(NamedTuple):
     threads: list[dict[str, Any]]
 
 
-class _Corpus(NamedTuple):
-    """The one corpus walk both selectors read.
+class CompiledCorpus(NamedTuple):
+    """The one corpus walk every compiled-page reader reads.
 
     Attributes:
         tier_by_id: Every fragment id on disk, mapped to its fail-closed tier.
@@ -153,11 +153,15 @@ class _Corpus(NamedTuple):
         eddy_members: Eddy title -> the ordered, deduplicated ids of the
             fragments carrying an ``eddies:`` wiki-link to it.
         thread_members: Thread title -> the same, for ``threads:`` links.
+        title_by_id: Fragment id -> its title, first file in walk order
+            winning. Read only for a fragment a page's provenance already
+            admits (:mod:`creek_mcp.praxis_pages`, #2183).
     """
 
     tier_by_id: dict[str, PrivacyTier]
     eddy_members: dict[str, list[str]]
     thread_members: dict[str, list[str]]
+    title_by_id: dict[str, str]
 
 
 class _EddyPage(NamedTuple):
@@ -178,7 +182,7 @@ class _ThreadPage(NamedTuple):
     fragment_count: int
 
 
-class _PraxisPage(NamedTuple):
+class PraxisPage(NamedTuple):
     """A well-formed ``04-Praxis/`` page's published fields plus its sources."""
 
     title: str
@@ -213,10 +217,10 @@ def _unique(ids: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-def _read_corpus(
+def read_corpus(
     vault_path: Path,
     records: Sequence[tuple[Fragment, dict[str, Any]]] | None = None,
-) -> _Corpus:
+) -> CompiledCorpus:
     """Index tiers plus eddy membership from a walk or request snapshot.
 
     The walk is deliberately **unfiltered**: it must see the above-ceiling
@@ -235,9 +239,10 @@ def _read_corpus(
             exactly what this index needs to see to withhold a compiled page.
 
     Returns:
-        The tier index and the eddy and thread membership maps.
+        The tier and title indexes and the eddy and thread membership maps.
     """
     tier_by_id: dict[str, PrivacyTier] = {}
+    titles: dict[str, str] = {}
     members: dict[str, list[str]] = {}
     threads: dict[str, list[str]] = {}
     source = (
@@ -256,9 +261,12 @@ def _read_corpus(
         tier_by_id[fragment.id] = (
             tier if prior is None else max(prior, tier, key=tier_sensitivity)
         )
+        titles.setdefault(fragment.id, fragment.title)
         _index_links(members, fragment.eddies, fragment.id)
         _index_links(threads, fragment.threads, fragment.id)
-    return _Corpus(tier_by_id, _deduplicated(members), _deduplicated(threads))
+    return CompiledCorpus(
+        tier_by_id, _deduplicated(members), _deduplicated(threads), titles
+    )
 
 
 def _index_links(
@@ -282,8 +290,8 @@ def _deduplicated(index: dict[str, list[str]]) -> dict[str, list[str]]:
     return {title: _unique(ids) for title, ids in index.items()}
 
 
-def _provenance_admitted(
-    ids: Iterable[str], corpus: _Corpus, ceiling: TierCeiling
+def provenance_admitted(
+    ids: Iterable[str], corpus: CompiledCorpus, ceiling: TierCeiling
 ) -> bool:
     """Return whether every contributing fragment is admitted under *ceiling*.
 
@@ -367,6 +375,18 @@ def _excerpt(path: Path) -> str:
         # carries no tier.
         logger.debug("Skipping unreadable page %s (%s)", path, type(exc).__name__)
         return ""
+    return page_excerpt(text)
+
+
+def page_excerpt(text: str) -> str:
+    """Return a page's opening prose, whitespace-collapsed and bounded.
+
+    Args:
+        text: The whole markdown file.
+
+    Returns:
+        At most :data:`EXCERPT_CHARS` characters of its body.
+    """
     return " ".join(_body_of(text).split())[:EXCERPT_CHARS]
 
 
@@ -403,11 +423,29 @@ def _eddy_page(path: Path) -> _EddyPage | None:
     )
 
 
-def _praxis_page(path: Path) -> _PraxisPage | None:
-    """Parse one ``04-Praxis/`` page, or ``None`` when it is not well-formed.
+def _praxis_page(path: Path) -> PraxisPage | None:
+    """Parse one ``04-Praxis/`` page file, or ``None`` when it is not well-formed.
 
     Args:
         path: The markdown page.
+
+    Returns:
+        :func:`praxis_page_from_meta` over the page's header and excerpt.
+    """
+    return praxis_page_from_meta(read_header_meta(path), _excerpt(path))
+
+
+def praxis_page_from_meta(
+    meta: Mapping[str, object], excerpt: str
+) -> PraxisPage | None:
+    """Parse one ``04-Praxis/`` page's header, or ``None`` when not well-formed.
+
+    The one praxis-page parser: ``related_praxis`` and
+    :mod:`creek_mcp.praxis_pages` (#2183) both admit through it.
+
+    Args:
+        meta: The page's front matter.
+        excerpt: The page's opening prose, already bounded.
 
     Returns:
         The page's published fields plus the ids it was derived from, or
@@ -419,7 +457,6 @@ def _praxis_page(path: Path) -> _PraxisPage | None:
         :class:`~creek.models.PraxisType` / :class:`~creek.models.PraxisStatus`,
         so a hand-edited vocabulary never reaches the published contract.
     """
-    meta = read_header_meta(path)
     if meta.get("type") != "praxis":
         return None
     title = meta.get("title")
@@ -435,12 +472,12 @@ def _praxis_page(path: Path) -> _PraxisPage | None:
     ids = tuple(entry.strip() for entry in derived if isinstance(entry, str))
     if len(ids) != len(derived) or not all(ids):
         return None
-    return _PraxisPage(
+    return PraxisPage(
         title=title.strip(),
         praxis_type=str(praxis_type),
         status=str(status),
         derived_from=ids,
-        excerpt=_excerpt(path),
+        excerpt=excerpt,
     )
 
 
@@ -546,7 +583,7 @@ def _admitted_titles(
     seeds: set[str],
     members_by_title: dict[str, list[str]],
     counts: dict[str, int],
-    corpus: _Corpus,
+    corpus: CompiledCorpus,
     ceiling: TierCeiling,
     limit: int,
 ) -> list[str]:
@@ -585,7 +622,7 @@ def _admitted_titles(
         # page compiled from a fragment nobody can produce is opaque.
         if len(members) != counts[title]:
             continue
-        if not _provenance_admitted(members, corpus, ceiling):
+        if not provenance_admitted(members, corpus, ceiling):
             continue
         selected.append(title)
         if len(selected) >= limit:
@@ -594,7 +631,7 @@ def _admitted_titles(
 
 
 def _select_eddies(
-    seeds: set[str], corpus: _Corpus, vault_path: Path, ceiling: TierCeiling
+    seeds: set[str], corpus: CompiledCorpus, vault_path: Path, ceiling: TierCeiling
 ) -> list[dict[str, Any]]:
     """Return the admitted eddy pages the seed fragments belong to.
 
@@ -628,7 +665,7 @@ def _select_eddies(
 
 
 def _select_threads(
-    seeds: set[str], corpus: _Corpus, vault_path: Path, ceiling: TierCeiling
+    seeds: set[str], corpus: CompiledCorpus, vault_path: Path, ceiling: TierCeiling
 ) -> list[dict[str, Any]]:
     """Return the admitted thread pages the seed fragments belong to (#2127).
 
@@ -665,7 +702,7 @@ def _select_threads(
 
 
 def _select_praxis(
-    seeds: set[str], corpus: _Corpus, vault_path: Path, ceiling: TierCeiling
+    seeds: set[str], corpus: CompiledCorpus, vault_path: Path, ceiling: TierCeiling
 ) -> list[dict[str, Any]]:
     """Return the admitted praxis pages derived from the seed fragments.
 
@@ -679,7 +716,7 @@ def _select_praxis(
         At most :data:`MAX_RELATED_PRAXIS` published mappings, ranked by seed
         overlap then title.
     """
-    ranked: list[tuple[int, str, _PraxisPage]] = []
+    ranked: list[tuple[int, str, PraxisPage]] = []
     for path in _pages_under(vault_path / _PRAXIS_SUBDIR):
         page = _praxis_page(path)
         if page is None:
@@ -687,7 +724,7 @@ def _select_praxis(
         overlap = len(seeds.intersection(page.derived_from))
         if not overlap:
             continue
-        if not _provenance_admitted(page.derived_from, corpus, ceiling):
+        if not provenance_admitted(page.derived_from, corpus, ceiling):
             continue
         ranked.append((-overlap, page.title, page))
     ranked.sort(key=itemgetter(0, 1))
@@ -731,7 +768,7 @@ def related_compiled(
     seeds = {seed for seed in seed_ids if seed}
     if not seeds:
         return RelatedCompiled([], [], [])
-    corpus = _read_corpus(vault_path, corpus_records)
+    corpus = read_corpus(vault_path, corpus_records)
     return RelatedCompiled(
         praxis=_select_praxis(seeds, corpus, vault_path, ceiling),
         eddies=_select_eddies(seeds, corpus, vault_path, ceiling),

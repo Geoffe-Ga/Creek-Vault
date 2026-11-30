@@ -117,6 +117,7 @@ from creek_mcp.tools.draft import draft_tool
 from creek_mcp.tools.drafts_read import drafts_read_tool
 from creek_mcp.tools.handshake import AuthMode
 from creek_mcp.tools.mission import DEFAULT_MISSION_LIMIT, mission_tool
+from creek_mcp.tools.praxis_read import praxis_read_tool
 from creek_mcp.tools.reflect import GroundingSession, build_reflect_seams
 from creek_mcp.tools.revoice import revoice_tool
 from creek_mcp.transport_posture import is_loopback, require_transport_confidentiality
@@ -1555,10 +1556,11 @@ def _register_authoring_tools(
 
     ``creek.state.read``, ``creek.state.render``, ``creek.lint``,
     ``creek.mine``, ``creek.draft``, ``creek.author``, ``creek.revoice``,
-    ``creek.mission``, ``creek.save``, ``creek.jobs.read`` and
-    ``creek.drafts.read`` -- state operations, four model-backed
-    compositions, the job-handle reader for the three that run as jobs, and
-    the reader that hands their saved drafts and mission notes back.
+    ``creek.mission``, ``creek.save``, ``creek.jobs.read``,
+    ``creek.drafts.read`` and ``creek.praxis.read`` -- state operations, four
+    model-backed compositions, the job-handle reader for the three that run as
+    jobs, the reader that hands their saved drafts and mission notes back, and
+    the reader of the vault's ``04-Praxis`` pages.
 
     The four model-backed composition closures live in a separate registrar
     so each registrar stays below the nested-definition ceiling.
@@ -1682,6 +1684,19 @@ def _register_authoring_tools(
     ) -> dict[str, Any]:
         """List saved drafts and mission notes, or return one by its path."""
         return drafts_read_tool(
+            vault_path=vault,
+            path=path,
+            privacy_tier_ceiling=privacy_tier_ceiling,
+            consumer=_effective_consumer(consumer),
+        )
+
+    @server.tool(name="creek.praxis.read")
+    def _praxis_read(
+        path: str | None = None,
+        privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
+    ) -> dict[str, Any]:
+        """List the vault's praxis pages, or return one by its path."""
+        return praxis_read_tool(
             vault_path=vault,
             path=path,
             privacy_tier_ceiling=privacy_tier_ceiling,

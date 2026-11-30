@@ -35,6 +35,10 @@ Rules this pass keeps:
   fail-closed off raw frontmatter (missing → ``intimate``). The read-side
   gate in :mod:`creek_mcp.compiled_pages` still re-checks every contributor;
   the stamp is what any other whole-vault walker sees.
+* **Says how it was derived.** Every page is stamped ``derived_by: model``
+  (:data:`PRAXIS_DERIVED_BY_MODEL`, #2183): its verdict and its type are both
+  the model's. Pages written before the stamp carry none and read as
+  keyword-derived; they are never rewritten to add it.
 * **Erasure follows provenance.** A page whose *only* source is a purged
   fragment is deleted by :class:`creek.purge.engine.PurgeEngine`, because its
   title and body are that fragment's words.
@@ -86,6 +90,16 @@ _LINE_MARKER_RE: Final[re.Pattern[str]] = re.compile(
 
 _SENTENCE_END_RE: Final[re.Pattern[str]] = re.compile(r"[.!?](?=\s|$)")
 """A sentence terminator followed by whitespace or the end of the text."""
+
+PRAXIS_DERIVED_BY_MODEL: Final[str] = "model"
+"""The ``derived_by`` stamp on every page this pass writes (#2183).
+
+Since #2158 the model's verdict is the only producer of ``praxis_potential``
+and since #2186 its ``praxis.type`` is the only producer of ``praxis_type``,
+so a page written here is model-derived on both axes. A page without this
+exact stamp (one written before it existed, or by hand) is reported as
+keyword-derived by :mod:`creek_mcp.praxis_pages`.
+"""
 
 _NO_TYPE_REASON: Final[str] = "no praxis type from the model"
 """Fixed error reason for an ``explicit`` fragment the model left untyped."""
@@ -276,6 +290,7 @@ def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
     writer.write_praxis(
         praxis_from_fragment(fragment, body),
         privacy_tier=raw_privacy_tier(raw),
+        derived_by=PRAXIS_DERIVED_BY_MODEL,
     )
     done.add(fragment.id)
     return fragment.id

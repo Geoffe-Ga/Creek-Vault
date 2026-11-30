@@ -9,6 +9,26 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`creek.praxis.read` lists and reads the vault's practices (#2183).** A new
+  `vault:read` MCP tool, shaped like `creek.drafts.read`: with no `path` it
+  lists the `04-Praxis/{Daily,Seasonal,Situational}` pages the ceiling admits
+  (at most 100, by cadence then title) with each page's status, cadence,
+  sources (`{id, title}`) and `derivation: {potential, cadence}`, plus
+  `keyword_derived`; with a `path` it returns that page and its body. A page
+  is admitted only when its own `privacy_tier` stamp and every
+  `derived_from` fragment are within the ceiling; anything else is omitted
+  from the listing and refused on read with the generic above-ceiling
+  reason, the same as a missing path. The admission lives in
+  `creek_mcp/praxis_pages.py` so a `/v1` route (#2184) can adapt it.
+  - `write_praxis_pages` stamps every page it writes `derived_by: model`:
+    since #2158 and #2186 the verdict and the type are both the model's.
+    Pages written before carry no stamp and report `keyword`; they are not
+    rewritten (the #2163 reset clears them).
+  - `creek_mcp.compiled_pages` exposes its one praxis-page parser
+    (`praxis_page_from_meta`), corpus walk (`read_corpus`, now with fragment
+    titles) and provenance check (`provenance_admitted`) for reuse.
+  - No contract bump: no `/v1` route, model, status or error code moves.
+
 - **The keyword classifier is gone (contract 0.48, breaking for one MCP
   argument, #2157).** Epic #2155: classification is the model's or nothing.
   - Deleted: `creek/classify/rules.py` (`RuleClassifier`), `RULES_METHOD`,

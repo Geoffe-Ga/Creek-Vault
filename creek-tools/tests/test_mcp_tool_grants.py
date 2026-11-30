@@ -86,6 +86,7 @@ _READ_TOOLS: Final[frozenset[str]] = frozenset(
         "creek.mine",
         "creek.classify.entry",
         "creek.lint",
+        "creek.praxis.read",
     }
 )
 _DESK_TOOLS: Final[frozenset[str]] = frozenset(
@@ -122,7 +123,7 @@ _PURGE_TOOLS: Final[frozenset[str]] = frozenset(
         "creek.purge.vault",
     }
 )
-_DEFAULT_PROFILE_TOOL_COUNT: Final[int] = 14
+_DEFAULT_PROFILE_TOOL_COUNT: Final[int] = 15
 
 # Floor-clearing (>= 32 chars) fake test literals, never real credentials.
 _GATED_TOKEN: Final[str] = "gated-consumer-test-token-" + "g" * 20
@@ -490,7 +491,7 @@ def test_only_elevated_token_tools_carry_no_grant() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_list_tools_for_the_default_profile_is_fourteen_tools(
+def test_list_tools_for_the_default_profile_is_fifteen_tools(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The default profile has revoice (#1981) and mission, but not link or purge."""

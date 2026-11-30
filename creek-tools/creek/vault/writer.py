@@ -122,6 +122,28 @@ _PRAXIS_SUBFOLDER: dict[str, str] = {
     PraxisType.INSIGHT: "Situational",
 }
 
+PRAXIS_DERIVED_BY_KEY: str = "derived_by"
+"""Praxis-page frontmatter key naming what derived the page (#2183).
+
+:func:`creek.classify.praxis_writer.write_praxis_pages` stamps it on every
+page it writes; :mod:`creek_mcp.praxis_pages` reads a page without the exact
+model stamp as keyword-derived.
+"""
+
+
+def praxis_subfolder(praxis_type: str) -> str:
+    """Return the ``04-Praxis`` subfolder a praxis type files under.
+
+    Args:
+        praxis_type: A :class:`~creek.models.PraxisType` value.
+
+    Returns:
+        ``Daily``, ``Seasonal`` or ``Situational``; an unknown type files
+        under ``Situational``.
+    """
+    return _PRAXIS_SUBFOLDER.get(praxis_type, "Situational")
+
+
 # Decision statuses that are considered "active" (go to Active/)
 _ACTIVE_DECISION_SUBFOLDER: str = "Active"
 _ARCHIVED_DECISION_SUBFOLDER: str = "Archive"
@@ -2142,6 +2164,7 @@ class VaultWriter:
         praxis: Praxis,
         *,
         privacy_tier: PrivacyTier | None = None,
+        derived_by: str | None = None,
     ) -> Path:
         """Write a Praxis to 04-Praxis/{type}/.
 
@@ -2155,15 +2178,21 @@ class VaultWriter:
                 as ``privacy_tier`` frontmatter (#2122). :class:`Praxis` has no
                 such field, so a page compiled from fragment text carries its
                 source's tier only when the caller passes it here.
+            derived_by: What derived the page, stamped as
+                :data:`PRAXIS_DERIVED_BY_KEY` (#2183); ``None`` stamps nothing,
+                which a reader takes as keyword-derived.
 
         Returns:
             Path to the written (or existing duplicate) markdown file.
         """
-        subfolder = _PRAXIS_SUBFOLDER.get(str(praxis.praxis_type), "Situational")
+        subfolder = praxis_subfolder(str(praxis.praxis_type))
         target_dir = self.vault_path / _PRAXIS_RELPART / subfolder
-        extra: dict[str, object] | None = (
-            None if privacy_tier is None else {"privacy_tier": privacy_tier.value}
-        )
+        stamps: dict[str, object] = {}
+        if privacy_tier is not None:
+            stamps["privacy_tier"] = privacy_tier.value
+        if derived_by is not None:
+            stamps[PRAXIS_DERIVED_BY_KEY] = derived_by
+        extra: dict[str, object] | None = stamps or None
         return self._write_model(
             praxis,
             target_dir,
