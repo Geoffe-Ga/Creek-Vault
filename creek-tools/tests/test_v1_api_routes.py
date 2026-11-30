@@ -298,6 +298,15 @@ _EXPECTED: Final[
         True,
     ),
     (
+        "/v1/voice-profiles",
+        "POST",
+        "createVoiceProfiles",
+        Capability.VOICE_PROFILES,
+        None,
+        JobAcceptedResponse,
+        True,
+    ),
+    (
         "/v1/health",
         "GET",
         "getHealth",
@@ -331,10 +340,11 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "agent-activity",
     "reading-recommendations",
     "export",
+    "voice-profiles",
     "health",
 )
 
-_EXPECTED_ROUTE_COUNT: Final[int] = 23
+_EXPECTED_ROUTE_COUNT: Final[int] = 24
 
 
 def _by_operation(operation_id: str) -> RouteSpec:
@@ -449,7 +459,7 @@ def test_every_route_declares_its_published_success_responses() -> None:
 
 
 def test_only_long_pipeline_writes_declare_the_202_success() -> None:
-    """Only classification and linking can return a durable job handle.
+    """Only classification, linking and the voice pass return a job handle.
 
     Classification returns nothing else since contract 0.42 (#2156).
 
@@ -464,8 +474,9 @@ def test_only_long_pipeline_writes_declare_the_202_success() -> None:
                 (200, spec.response_model),
                 (202, JobAcceptedResponse),
             )
-        elif spec.operation_id == "createClassification":
+        elif spec.operation_id in {"createClassification", "createVoiceProfiles"}:
             # Model-only since 0.42 (#2156): every accepted pass is a job.
+            # The voice pass (0.45, #2153) is a job from the start.
             assert spec.published_success_responses == ((202, JobAcceptedResponse),)
         elif spec.operation_id == "uploadDocument":
             assert spec.published_success_responses == (
@@ -700,6 +711,7 @@ def test_implemented_capabilities_is_exactly_the_published_eleven() -> None:
                 Capability.AGENT_ACTIVITY,
                 Capability.READING_RECOMMENDATIONS,
                 Capability.EXPORT,
+                Capability.VOICE_PROFILES,
             }
         )
         == IMPLEMENTED_CAPABILITIES

@@ -117,6 +117,7 @@ from creek_mcp.api.models import (
     LinkMethod,
     LinkRequest,
     LinkResponse,
+    VoiceProfilesResponse,
     WireTierCeiling,
 )
 from creek_mcp.config_refusal import is_config_unavailable
@@ -143,6 +144,7 @@ from creek_mcp.tools.classify import classify_tool
 from creek_mcp.tools.handshake import vault_available
 from creek_mcp.tools.link import CONFIG_UNAVAILABLE_PREFIX as LINK_CONFIG_PREFIX
 from creek_mcp.tools.link import link_tool
+from creek_mcp.tools.voice_profiles import voice_profiles_tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -189,6 +191,9 @@ Matched by exact equality only, and typed ``str`` members so a non-string
 ``reason`` compares unequal instead of raising. Neither carries a model name,
 a path or vendor text; that detail is on the tools' own operator records.
 """
+
+_V1JobKind: TypeAlias = Literal["classification", "link", "voice"]
+"""The durable job kinds this module admits (#1605, #2153)."""
 
 _Request = TypeVar("_Request", bound=BaseModel)
 """Which published request one of the two handlers below is parsing."""
@@ -510,7 +515,7 @@ def _link_model(result: dict[str, Any]) -> LinkResponse:
 
 def _create_pipeline_job(
     request: Request,
-    kind: Literal["classification", "link"],
+    kind: _V1JobKind,
     method: str,
     retier: bool,
     context: RequestContext,
@@ -555,7 +560,7 @@ def _claimed_job(vault: Path, record: StoredJob) -> StoredJob | None:
 def _finish_pipeline_job(
     vault: Path,
     claimed: StoredJob,
-    result: ClassificationResponse | LinkResponse | None,
+    result: ClassificationResponse | LinkResponse | VoiceProfilesResponse | None,
     failure_reason: str | None = None,
     failure_code: JobFailureCode | None = None,
 ) -> None:
@@ -574,7 +579,9 @@ def _finish_pipeline_job(
 
 
 _PipelineOutcome: TypeAlias = tuple[
-    ClassificationResponse | LinkResponse | None, str | None, JobFailureCode | None
+    ClassificationResponse | LinkResponse | VoiceProfilesResponse | None,
+    str | None,
+    JobFailureCode | None,
 ]
 """A pass's public result; why it failed when that result is ``None``, for the
 operator; and the closed code a caller is shown when that code changes what it
@@ -632,7 +639,9 @@ def _classification_outcome(
     )
 
 
-def _link_outcome(vault: Path, claimed: StoredJob) -> _PipelineOutcome:
+def _link_outcome(
+    vault: Path, claimed: StoredJob, _request_key: RequestKey | None = None
+) -> _PipelineOutcome:
     """Run one link job and project its outcome."""
     raw = link_tool(
         vault_path=vault,
@@ -644,6 +653,45 @@ def _link_outcome(vault: Path, claimed: StoredJob) -> _PipelineOutcome:
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
     return _link_model(raw), None, None
+
+
+def _voice_outcome(
+    vault: Path, claimed: StoredJob, _request_key: RequestKey | None = None
+) -> _PipelineOutcome:
+    """Run one voice-profiles job and project its outcome (#2153).
+
+    No key reaches here: the route publishes none, because neither half of
+    the pass calls a model yet (#2161). A timed-out content lock is the
+    tool's busy refusal, published ``failure_code: "busy"`` (#2075).
+    """
+    raw = voice_profiles_tool(
+        vault_path=vault,
+        privacy_tier_ceiling=TierCeiling(claimed.ceiling),
+        consumer=claimed.consumer,
+    )
+    if raw.get("status") != OK_STATUS:
+        return None, _refusal_reason(raw), _failure_code(raw)
+    return (
+        VoiceProfilesResponse(
+            status=OK_STATUS,
+            tier_ceiling=WireTierCeiling(raw["tier_ceiling"]),
+            profiles=int(raw["profiles"]),
+            samples_written=int(raw["samples_written"]),
+            samples_removed=int(raw["samples_removed"]),
+        ),
+        None,
+        None,
+    )
+
+
+_OUTCOMES: Final[
+    dict[str, Callable[[Path, StoredJob, RequestKey | None], _PipelineOutcome]]
+] = {
+    "classification": _classification_outcome,
+    "link": _link_outcome,
+    "voice": _voice_outcome,
+}
+"""Which runner executes each durable job kind."""
 
 
 def _failure_code(raw: dict[str, Any]) -> JobFailureCode | None:
@@ -721,10 +769,7 @@ def _execute_pipeline_job(
         return
     code: JobFailureCode | None = None
     try:
-        if claimed.kind == "classification":
-            result, reason, code = _classification_outcome(vault, claimed, request_key)
-        else:
-            result, reason, code = _link_outcome(vault, claimed)
+        result, reason, code = _OUTCOMES[claimed.kind](vault, claimed, request_key)
     except Exception as exc:
         # The detached worker has no response boundary. Collapse every tool or
         # projection failure to the public terminal state and retain the
@@ -740,7 +785,7 @@ def _execute_pipeline_job(
 async def _accepted_job(
     request: Request,
     *,
-    kind: Literal["classification", "link"],
+    kind: _V1JobKind,
     method: str,
     retier: bool,
     context: RequestContext,
@@ -950,6 +995,33 @@ async def handle_link(request: Request) -> Response:
         )
     return _rendered(
         result, context, _link_model, serve_inference_unavailable=serve_inference
+    )
+
+
+async def handle_voice_profiles(request: Request) -> Response:
+    """Queue one voice pass over the vault and return its job handle (#2153).
+
+    The pass is the two halves ``creek report --type voice`` runs: profiles
+    under ``07-Voice/`` and register samples under
+    ``07-Voice/Register-Samples/``, pruning the copies whose fragment left the
+    corpus. It takes no body; the caller's admitted ceiling is the corpus
+    ceiling. It shares the one-active-job-per-consumer admission and the vault
+    content-mutation lock with classification and linking, so it answers
+    ``503 unavailable`` while the same consumer's pass is still running, and
+    its job fails ``busy`` when another writer holds the vault past the bound.
+
+    Args:
+        request: The request in flight.
+
+    Returns:
+        ``202`` with the job handle, or the published refusal.
+    """
+    return await _accepted_job(
+        request,
+        kind="voice",
+        method="voice",
+        retier=False,
+        context=context_of(request.scope),
     )
 
 

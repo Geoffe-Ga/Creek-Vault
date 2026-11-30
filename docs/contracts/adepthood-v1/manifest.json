@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.44.0",
+  "contract_version": "0.45.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "4ead553732d112b84e02db56ec7fab6d78798275d1fc6e52010cc04ad9c66357",
+      "sha256": "a61e2c1d4ec56c6b443ac587abd71ce00f81f8e9dc320ab6ff44f58f3d00fc0c",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "3076a8d07aa27e8380b1a19d4bbb21a60cefb7533c447b3383686a3a62046044",
+      "sha256": "6c7ef9e0726c0954d85fb18f0fff87d9b143afcfbdae14c77fec2f2da699e364",
       "state": null
     },
     {
@@ -76,7 +76,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "ba021e8543301281698ba18ea48fa280de11904b099a62e5676c2b7b52817a08",
+      "sha256": "8a27277002b523ee60ac197d2b5cf22b5b4457f9e237d932c0abd2d7d50275e5",
       "state": "empty"
     },
     {
@@ -104,7 +104,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "4ead553732d112b84e02db56ec7fab6d78798275d1fc6e52010cc04ad9c66357",
+      "sha256": "a61e2c1d4ec56c6b443ac587abd71ce00f81f8e9dc320ab6ff44f58f3d00fc0c",
       "state": "success"
     },
     {
@@ -605,6 +605,55 @@
       "state": "unavailable-service"
     },
     {
+      "capability": "voice-profiles",
+      "model": "NotApplicableExample",
+      "path": "examples/voice-profiles/care-escalation.json",
+      "sha256": "a284f5f1745565cb2e8d7c7537c298ad82b6c06d638f69c02e41ae8251030c06",
+      "state": "care-escalation"
+    },
+    {
+      "capability": "voice-profiles",
+      "model": "VoiceProfilesResponse",
+      "path": "examples/voice-profiles/empty.json",
+      "sha256": "da9a2398bfbd86e6dacba0339175ac2fff23052dcdd41e960b10f3dd5a775336",
+      "state": "empty"
+    },
+    {
+      "capability": "voice-profiles",
+      "model": "ErrorEnvelope",
+      "path": "examples/voice-profiles/incompatible-version.json",
+      "sha256": "aedc5a72ee927e04a8ee6cd55d1b08b1272d25c5595b0d58614b77f466f24147",
+      "state": "incompatible-version"
+    },
+    {
+      "capability": "voice-profiles",
+      "model": "ErrorEnvelope",
+      "path": "examples/voice-profiles/malformed-input.json",
+      "sha256": "9e602f0a287edf10ec2bdb9ffe571691b797148d56dc42e0a0c0973a7493d727",
+      "state": "malformed-input"
+    },
+    {
+      "capability": "voice-profiles",
+      "model": "ErrorEnvelope",
+      "path": "examples/voice-profiles/refusal.json",
+      "sha256": "799997834f6bb543e966623ca17ff6a0b6a2b0564c404b8f16cf9e96eb4b7d9c",
+      "state": "refusal"
+    },
+    {
+      "capability": "voice-profiles",
+      "model": "VoiceProfilesResponse",
+      "path": "examples/voice-profiles/success.json",
+      "sha256": "1bf75a12989362d2d349f5aefceec3a1b702af6d3437003e3c462843a8713974",
+      "state": "success"
+    },
+    {
+      "capability": "voice-profiles",
+      "model": "ErrorEnvelope",
+      "path": "examples/voice-profiles/unavailable-service.json",
+      "sha256": "6043530a60543b8f6fd4e846338d741ebba0a10cd6d5d055e10bd59c80d6d207",
+      "state": "unavailable-service"
+    },
+    {
       "capability": "wheel",
       "model": "NotApplicableExample",
       "path": "examples/wheel/care-escalation.json",
@@ -706,7 +755,7 @@
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "schemas/CapabilitiesResponse.schema.json",
-      "sha256": "c5cc0b61e9950d487dfd86774fa1fc19d1079941474906dfc2f30aa80de7a86f",
+      "sha256": "817ef8ab10c25e359210ddd8c1105f84818e914ec643ff5e62dd706240a2e523",
       "state": null
     },
     {
@@ -832,7 +881,7 @@
       "capability": null,
       "model": "JobStatusResponse",
       "path": "schemas/JobStatusResponse.schema.json",
-      "sha256": "f83d8471c73ead0b3b548eac0a2cf392dd1dcbd342443b8d0c4159f39b13bbda",
+      "sha256": "8132259b840866dceec9a6583e82c3b4ee4a6255e8912d0ec89b30214e7a416d",
       "state": null
     },
     {
@@ -1099,6 +1148,13 @@
       "model": "VoiceDraftUpsertResponse",
       "path": "schemas/VoiceDraftUpsertResponse.schema.json",
       "sha256": "6eb486f27bceb56b513ebe31bfdd23418e39af8f9fd25689d5d519cef3b85ab0",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "VoiceProfilesResponse",
+      "path": "schemas/VoiceProfilesResponse.schema.json",
+      "sha256": "7ac761fceac1d50a6e8d0b8af9584b437fe1aac6b7789f67f8bcb4f2fcce8315",
       "state": null
     },
     {

@@ -195,6 +195,9 @@ OP_AGENT_ACTIVITY: Final[str] = "getAgentActivity"
 OP_EXPORT: Final[str] = "exportVault"
 """``operation_id`` of ``GET /v1/export``."""
 
+OP_VOICE_PROFILES: Final[str] = "createVoiceProfiles"
+"""``operation_id`` of ``POST /v1/voice-profiles``."""
+
 OP_HEALTH: Final[str] = "getHealth"
 """``operation_id`` of ``GET /v1/health``.
 
@@ -697,6 +700,19 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         requires_contract_version=True,
         summary="Page through the owner's own documents and fragments, every tier.",
         query_model=ExportQuery,
+    ),
+    RouteSpec(
+        path="/v1/voice-profiles",
+        method="POST",
+        operation_id=OP_VOICE_PROFILES,
+        capability=Capability.VOICE_PROFILES,
+        request_model=None,
+        # The VoiceProfilesResponse arrives inside ``GET /v1/jobs/{job_id}``.
+        # No model is called yet, so no request key is published (#2161).
+        response_model=JobAcceptedResponse,
+        success_responses=((202, JobAcceptedResponse),),
+        requires_contract_version=True,
+        summary="Queue a rebuild of the owner's voice profiles and register samples.",
     ),
     RouteSpec(
         path="/v1/health",

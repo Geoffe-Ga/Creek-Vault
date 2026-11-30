@@ -369,11 +369,12 @@ filesystem with. It publishes exactly twenty-two routes:
 | `GET` | `/v1/agent-activity` |
 | `POST` | `/v1/reading-recommendations` |
 | `GET` | `/v1/export` |
+| `POST` | `/v1/voice-profiles` |
 | `GET` | `/v1/health` |
 
 <!-- /capability-set -->
 
-Two of those twenty-three were observed writing a fragment into `01-Fragments/`
+Two of those twenty-four were observed writing a fragment into `01-Fragments/`
 here — `POST /v1/uploads` and `PUT /v1/journal-entries/{external_id}`:
 
 ```console

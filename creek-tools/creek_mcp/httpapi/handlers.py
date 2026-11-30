@@ -79,6 +79,7 @@ from creek_mcp.api.routes import (
     OP_VOICE_DRAFT_DELETE,
     OP_VOICE_DRAFT_READ,
     OP_VOICE_DRAFT_UPSERT,
+    OP_VOICE_PROFILES,
     OP_WHEEL,
     ROUTES,
 )
@@ -102,6 +103,7 @@ from creek_mcp.httpapi.pipeline import (
     handle_classification,
     handle_job_status,
     handle_link,
+    handle_voice_profiles,
 )
 from creek_mcp.httpapi.pipeline_status import handle_pipeline_status
 from creek_mcp.httpapi.reading_recommendations import handle_reading_recommendations
@@ -234,6 +236,7 @@ _IMPLEMENTED_HANDLERS: Final[dict[str, Handler]] = {
     OP_VOICE_DRAFT_DELETE: handle_voice_draft_delete,
     OP_VOICE_DRAFT_READ: handle_voice_draft_read,
     OP_VOICE_DRAFT_UPSERT: handle_voice_draft_upsert,
+    OP_VOICE_PROFILES: handle_voice_profiles,
     OP_WHEEL: handle_wheel,
 }
 """The operations that answer for real, keyed by ``operation_id``.

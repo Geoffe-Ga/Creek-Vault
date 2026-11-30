@@ -5,11 +5,12 @@ process that accepted it.  The public projection is deliberately smaller than
 the record: callers see only an opaque id, a lifecycle state, and the same
 counts-only response a synchronous pipeline request returns.
 
-**Two surfaces share this store (#1966).** ``/v1`` writes ``classification``
-and ``link`` jobs; the MCP server writes ``draft`` and ``author`` jobs when a
-composition outlives its synchronous deadline. One directory, one lock, one
+**Two surfaces share this store (#1966).** ``/v1`` writes ``classification``,
+``link`` and, since contract 0.45, ``voice`` jobs (#2153); the MCP server
+writes ``draft`` and ``author`` jobs when a composition outlives its
+synchronous deadline. One directory, one lock, one
 record type and one stale-worker recovery rule — but each reader is confined
-to its own kinds (:data:`PIPELINE_KINDS`, :data:`COMPOSITION_KINDS`), and the
+to its own kinds (:data:`V1_JOB_KINDS`, :data:`COMPOSITION_KINDS`), and the
 kind check runs *before* recovery, so neither surface can mark the other's
 live job failed merely by being asked about it.
 """
@@ -33,6 +34,7 @@ from creek_mcp.api.models import (
     JobStatusResponse,
     LinkResponse,
     PipelineJobSummary,
+    VoiceProfilesResponse,
 )
 
 if TYPE_CHECKING:
@@ -51,11 +53,32 @@ Written when a reader finds a queued or running record this process is not
 executing — the server restarted, or the machine was autostopped, mid-job.
 """
 
-JobKind: TypeAlias = Literal["classification", "link", "draft", "author", "revoice"]
-"""What a job runs: a ``/v1`` pipeline pass or an MCP composition."""
+JobKind: TypeAlias = Literal[
+    "classification", "link", "voice", "draft", "author", "revoice"
+]
+"""What a job runs: a ``/v1`` pipeline pass, a voice pass or an MCP composition."""
 
 PIPELINE_KINDS: Final[frozenset[str]] = frozenset({"classification", "link"})
+"""The kinds ``GET /v1/pipeline/status`` lists as its ``jobs`` rows.
+
+A ``voice`` job is not one of them: :class:`PipelineJobSummary` publishes a
+closed ``kind`` and ``method`` that cannot name it, and every caller below
+contract 0.45 vendored that closed shape. Its outcome is read on
+``GET /v1/jobs/{job_id}``.
+"""
+
+V1_JOB_KINDS: Final[frozenset[str]] = PIPELINE_KINDS | {"voice"}
 """The kinds ``GET /v1/jobs/{job_id}`` projects through its counts-only models."""
+
+V1JobResult: TypeAlias = ClassificationResponse | LinkResponse | VoiceProfilesResponse
+"""The counts-only result of one ``/v1`` job, whatever its kind."""
+
+_RESULT_MODELS: Final[dict[str, type[V1JobResult]]] = {
+    "classification": ClassificationResponse,
+    "link": LinkResponse,
+    "voice": VoiceProfilesResponse,
+}
+"""The counts-only model each :data:`V1_JOB_KINDS` member's result validates as."""
 
 COMPOSITION_KINDS: Final[frozenset[str]] = frozenset({"draft", "author", "revoice"})
 """The kinds ``creek.jobs.read`` resolves (#1966)."""
@@ -181,13 +204,13 @@ def finish_job(
     vault: Path,
     job_id: str,
     worker_id: str,
-    result: ClassificationResponse | LinkResponse | Mapping[str, Any] | None,
+    result: BaseModel | Mapping[str, Any] | None,
     failure_reason: str | None = None,
     failure_code: JobFailureCode | None = None,
 ) -> None:
     """Atomically record a terminal state if this worker still owns the job.
 
-    *result* is a pipeline response model, or — for a composition job — the
+    *result* is a ``/v1`` counts-only response model, or — for a composition job — the
     already content-free envelope the MCP tool projected; ``None`` records the
     failed state, with *failure_reason* kept on the private record and
     *failure_code* published by :func:`status_for`.
@@ -311,20 +334,17 @@ def status_for(
         vault,
         job_id,
         consumer=consumer,
-        kinds=PIPELINE_KINDS,
+        kinds=V1_JOB_KINDS,
         worker_id=worker_id,
         active_job_ids=active_job_ids,
     )
     if record is None:
         return None
 
-    result: ClassificationResponse | LinkResponse | None = None
+    result: V1JobResult | None = None
     if record.result is not None:
-        model = (
-            ClassificationResponse if record.kind == "classification" else LinkResponse
-        )
         try:
-            result = model.model_validate(record.result)
+            result = _RESULT_MODELS[record.kind].model_validate(record.result)
         except ValidationError:
             return None
     return JobStatusResponse(

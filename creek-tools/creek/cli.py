@@ -4366,7 +4366,7 @@ def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
             collector's ``allow_intimate`` consent gate, never a replacement
             for it.
     """
-    from creek.generate.voice import VoiceProfileGenerator, generate_register_samples
+    from creek.generate.voice import run_voice_pass
 
     # Re-resolved from the *resolved* vault_path, deliberately. The command
     # body already loaded a config from the raw ``--vault`` argument, and with
@@ -4381,37 +4381,17 @@ def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
         vault_path,
         warn_on_missing=False,
     ).voice_audience_weighting
-    profile_paths = VoiceProfileGenerator(
-        override=override,
-        audience_weighting=weighting,
-    ).generate_all_profiles(
-        vault_path,
-    )
-    # Deliberately above the no-profiles early return: an emptied corpus has
-    # nothing left to profile, but the samples tree may still hold verbatim
-    # copies of the fragments that left it, and this is the call that prunes
-    # them (#879).
-    #
-    # This is a SECOND full walk of 01-Fragments, and knowingly so. It cannot
-    # share ``generate_all_profiles``' walk without a refactor: below,
-    # ``_persist_fragment`` copies a fragment's source file only while the
-    # collector's ``_records`` cache holds its entry, and only
-    # ``collect_exemplars`` fills that cache — so saving through a collector
-    # that never walked writes a full set of valid-looking samples with empty
-    # bodies. Measured on synthetic vaults (1k/5k fragments, linear scaling):
-    # the redundant walk takes ``_report_voice`` from 1.0x to 1.8x one corpus
-    # parse (~16s of ~39s projected at 35k). The trade is bounded because
-    # ``creek fill`` already makes ~12 full-corpus parse passes, so this is
-    # ~7% of its parse budget and less of its wall clock, which belongs to
-    # embedding inference and DBSCAN. ``save_exemplars`` itself is O(1) in
-    # vault size (<=7 registers x 20 copies). Sharing the walk is issue #1220.
-    pruned: list[Path] = []
-    summaries = generate_register_samples(
+    # Both halves, and the prune ordering between them, live in
+    # ``run_voice_pass`` so the ``/v1`` voice-profiles job runs exactly this
+    # sequence too (#2153).
+    summary = run_voice_pass(
         vault_path,
         override=override,
         audience_weighting=weighting,
-        on_prune=pruned.append,
     )
+    profile_paths = summary.profile_paths
+    pruned = summary.samples_removed
+    summaries = summary.sample_summaries
     # Announced before the early return, because the emptied corpus that
     # takes that return is exactly the run with the most to delete. This
     # command removes files from the vault, ``creek fill`` runs it

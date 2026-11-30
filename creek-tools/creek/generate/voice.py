@@ -89,7 +89,7 @@ from creek.vault.links import read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -952,6 +952,7 @@ class VoiceExemplarCollector:
         vault_path: Path,
         *,
         on_prune: Callable[[Path], None] | None = None,
+        on_persist: Callable[[Path], None] | None = None,
     ) -> dict[str, Path]:
         """Copy ranked exemplars into ``07-Voice/Register-Samples/<register>/``.
 
@@ -979,6 +980,9 @@ class VoiceExemplarCollector:
                 Deletion is the half of this pass the return value cannot
                 describe, and ``creek fill`` runs it unattended, so the
                 CLI passes a collector here to report it (#879).
+            on_persist: Invoked once per exemplar copy written, with its
+                path. The returned mapping counts registers, not copies, and
+                the ``/v1`` voice job reports copies (#2153).
 
         Returns:
             Mapping of register → path of the written summary note, one
@@ -999,6 +1003,7 @@ class VoiceExemplarCollector:
                 fragments,
                 samples_root / register,
                 on_prune,
+                on_persist,
             )
             if summary is not None:
                 summaries[register] = summary
@@ -1010,6 +1015,7 @@ class VoiceExemplarCollector:
         fragments: list[Fragment],
         register_dir: Path,
         on_prune: Callable[[Path], None] | None,
+        on_persist: Callable[[Path], None] | None = None,
     ) -> Path | None:
         """Prune, persist, and summarise a single register.
 
@@ -1019,6 +1025,7 @@ class VoiceExemplarCollector:
             register_dir: Its samples folder, which may not exist yet.
             on_prune: Per-deletion callback, forwarded to
                 :meth:`_prune_stale_copies`.
+            on_persist: Per-copy callback, invoked with each written path.
 
         Returns:
             Path of the summary note describing this run's cohort, or
@@ -1036,11 +1043,14 @@ class VoiceExemplarCollector:
         # id the filename guard rejected must not be counted, wikilinked,
         # or recorded in the manifest, because a manifest entry for a file
         # that was never written aims the next run's prune at a phantom.
-        persisted = [
-            fragment
-            for fragment in ranked
-            if self._persist_fragment(fragment, register_dir) is not None
-        ]
+        persisted: list[Fragment] = []
+        for fragment in ranked:
+            written = self._persist_fragment(fragment, register_dir)
+            if written is None:
+                continue
+            persisted.append(fragment)
+            if on_persist is not None:
+                on_persist(written)
         return self._write_summary(register, persisted, register_dir)
 
     def _rewrite_emptied_summary(self, register: str, register_dir: Path) -> None:
@@ -2699,6 +2709,7 @@ def generate_register_samples(
     override: PrivacyTierOverride = PrivacyTierOverride.ALL,
     audience_weighting: VoiceAudienceWeightingConfig | None = None,
     on_prune: Callable[[Path], None] | None = None,
+    on_persist: Callable[[Path], None] | None = None,
 ) -> dict[str, Path]:
     """Collect the voice corpus and persist its register samples (#879).
 
@@ -2712,10 +2723,11 @@ def generate_register_samples(
     Saving through a second collector still produces a full set of
     valid-looking exemplar notes, every one of them with an **empty body**.
 
-    Only ``creek report --type voice`` calls this. The ``report_type="voice"``
-    MCP tool still writes profiles alone; that divergence is a recorded
-    decision tracked in issue #1204, not an oversight to tidy up by wiring
-    the MCP surface here.
+    Only :func:`run_voice_pass` calls this, for
+    ``creek report --type voice`` and the ``/v1`` voice-profiles job (#2153).
+    The ``report_type="voice"`` MCP tool still writes profiles alone; that
+    divergence is a recorded decision tracked in issue #1204, not an
+    oversight to tidy up by wiring the MCP surface here.
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -2747,6 +2759,8 @@ def generate_register_samples(
             call both writes and *deletes* vault content, and the returned
             mapping describes only the writing, so a caller that reports
             what happened needs this to see the other half (#879).
+        on_persist: Invoked once per exemplar copy written, with its path,
+            for a caller that reports copies rather than registers (#2153).
 
     Returns:
         Mapping of register → path of the written ``_Summary.md``, one entry
@@ -2757,7 +2771,95 @@ def generate_register_samples(
         audience_weighting=audience_weighting,
     )
     buckets = collector.collect_exemplars(vault_path)
-    return collector.save_exemplars(buckets, vault_path, on_prune=on_prune)
+    return collector.save_exemplars(
+        buckets, vault_path, on_prune=on_prune, on_persist=on_persist
+    )
+
+
+# ---------------------------------------------------------------------------
+# The voice pass: both halves, for every surface (#2153)
+# ---------------------------------------------------------------------------
+#
+# ``creek report --type voice`` ran the two halves inline (#879), and the
+# ``/v1`` voice-profiles job runs exactly the same two, so they live here once
+# and both surfaces call :func:`run_voice_pass`.
+#
+# The profile's sentence, paragraph and punctuation metrics are measurements.
+# Which fragments rank as a register's exemplars, and the metaphor families
+# and rhetorical moves a profile lists, are judgments this module still makes
+# with a hand-weighted score and keyword families; epic #2155 replaces them
+# with the model in #2161. The pass adds no heuristic of its own, and neither
+# half calls a model today, so nothing here takes a provider key.
+
+
+@dataclass(frozen=True, slots=True)
+class VoicePassSummary:
+    """What one voice pass wrote and removed.
+
+    Paths, for the CLI that prints register names. A remote caller is shown
+    the counts only: a stem is a fragment id.
+
+    Attributes:
+        profile_paths: One rendered profile per register with exemplars.
+        sample_summaries: Register to its rewritten ``_Summary.md``, one entry
+            per register that kept at least one exemplar.
+        samples_written: Every exemplar copy written this pass.
+        samples_removed: Every stale copy deleted this pass.
+    """
+
+    profile_paths: tuple[Path, ...]
+    sample_summaries: Mapping[str, Path]
+    samples_written: tuple[Path, ...]
+    samples_removed: tuple[Path, ...]
+
+
+def run_voice_pass(
+    vault_path: Path,
+    *,
+    override: PrivacyTierOverride,
+    audience_weighting: VoiceAudienceWeightingConfig,
+) -> VoicePassSummary:
+    """Write the voice profiles and the register samples of *vault_path*.
+
+    Both privacy inputs are required rather than defaulted: the library
+    defaults of both generators are unfiltered and the built-in weighting, and
+    every production caller must state the vault's own (#968, #1313). The
+    collector's ``allow_intimate`` consent gate stays off on both halves, the
+    ``11-Other-Authors`` path exclusion and the sample filename guard are the
+    collector's own, and nothing here can widen any of them.
+
+    The samples half also **deletes** a copy whose fragment left the corpus,
+    and it runs even when no profile was written: an emptied corpus is the run
+    with the most to remove (#879). It is a second full walk of
+    ``01-Fragments``, knowingly; sharing the walk is #1220.
+
+    Args:
+        vault_path: Vault root.
+        override: Tier ceiling for both corpus walks.
+        audience_weighting: The vault's own audience-authority weighting.
+
+    Returns:
+        What the pass wrote and removed.
+    """
+    profile_paths = VoiceProfileGenerator(
+        override=override,
+        audience_weighting=audience_weighting,
+    ).generate_all_profiles(vault_path)
+    written: list[Path] = []
+    removed: list[Path] = []
+    summaries = generate_register_samples(
+        vault_path,
+        override=override,
+        audience_weighting=audience_weighting,
+        on_prune=removed.append,
+        on_persist=written.append,
+    )
+    return VoicePassSummary(
+        profile_paths=tuple(profile_paths),
+        sample_summaries=summaries,
+        samples_written=tuple(written),
+        samples_removed=tuple(removed),
+    )
 
 
 __all__ = [
@@ -2773,9 +2875,11 @@ __all__ = [
     "SentenceMetrics",
     "VocabularyFingerprint",
     "VoiceExemplarCollector",
+    "VoicePassSummary",
     "VoicePatternExtractor",
     "VoicePatterns",
     "VoiceProfile",
     "VoiceProfileGenerator",
     "generate_register_samples",
+    "run_voice_pass",
 ]
