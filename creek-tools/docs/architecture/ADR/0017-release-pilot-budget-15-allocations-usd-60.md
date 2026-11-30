@@ -8,6 +8,9 @@
   (line 51): "Release cap: 15 managed vaults, with an alert at USD
   60/month." An agent wrote this record down; it decided nothing.
 - **Driving issue**: #1998, implemented by #2017 (`cd0bdead`).
+- **Cross-reference (2026-11-30)**: [ADR-0019](0019-managed-vault-use-case-and-capacity-envelope.md) sets a fleet
+  design target of about 100 activated vaults. This record's cap of 15 live
+  allocations is unchanged until the owner raises it.
 - **Amends**:
   - [ADR-0013](0013-demand-provisioned-vault-lifecycle.md) Decision 4 and
     Decision 7. The text is unchanged. This record supplies the figure that
