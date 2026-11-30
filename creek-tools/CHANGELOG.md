@@ -9,6 +9,32 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Praxis on `/v1` (contract 0.49, #2184).** A fifteenth capability,
+  `praxis`: `GET /v1/praxis` lists the `04-Praxis` pages the request's ceiling
+  admits (`PraxisListResponse`: `pages`, at most 100 by cadence then title,
+  and `keyword_derived`), and `GET /v1/praxis/{praxis_id}` reads one
+  (`PraxisPageResponse`: `page` and the body as `markdown`). Each page carries
+  `praxis_id` (its frontmatter id), `cadence`, `praxis_type`, `status`,
+  `title`, `excerpt`, `sources: [{fragment_id, title, external_id}]` and
+  `derivation: {potential, cadence}`.
+  - An adapter over `creek_mcp/praxis_pages.py`, the admission
+    `creek.praxis.read` uses; nothing is re-implemented. A missing,
+    ambiguous (two pages, one id), opaque or above-ceiling id is the same
+    `403 privacy_refused`; a malformed id is `422 invalid_request`.
+  - `external_id` is set only when a source's recorded `origin_key` is a
+    journal entry staged in the caller's own namespace (or, with one
+    configured consumer, the pre-0.16 inbox) whose `source_id` re-derives
+    that path; `null` otherwise. One small staged file per admitted source,
+    no walk.
+  - Reads run off the event loop; the audit records `has_id` only, under
+    `creek.praxis.read`.
+  - Contract 0.49.0, additive; 0.48 stays served. Version constant,
+    supported minors, `CAPABILITY_SINCE_MINOR`, OpenAPI golden
+    (`openapi-0.49.0.json`, with the `praxis_id` path parameter),
+    adepthood-v1 bundle (praxis examples and five `Praxis*` schemas), both
+    contract ADR change logs and the HTTP ADR capability table, api.md,
+    mcp.md and the bundle README.
+
 - **`creek.praxis.read` lists and reads the vault's practices (#2183).** A new
   `vault:read` MCP tool, shaped like `creek.drafts.read`: with no `path` it
   lists the `04-Praxis/{Daily,Seasonal,Situational}` pages the ceiling admits
@@ -19,7 +45,7 @@ to locate the originating commit for any reference below.
   `derived_from` fragment are within the ceiling; anything else is omitted
   from the listing and refused on read with the generic above-ceiling
   reason, the same as a missing path. The admission lives in
-  `creek_mcp/praxis_pages.py` so a `/v1` route (#2184) can adapt it.
+  `creek_mcp/praxis_pages.py`, which the `/v1` routes below adapt.
   - `write_praxis_pages` stamps every page it writes `derived_by: model`:
     since #2158 and #2186 the verdict and the type are both the model's.
     Pages written before carry no stamp and report `keyword`; they are not

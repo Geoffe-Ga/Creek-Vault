@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "PraxisDerivationSource": {
+      "description": "Who made one of a praxis page's two judgments (#2183, #2184).\n\n``model`` only on the writer's exact ``derived_by: model`` stamp (and, for\nthe cadence, only while the page still sits where the model's type filed\nit); ``keyword`` for every page that cannot prove it, including every page\nwritten before the stamp existed. Never inferred upward.",
+      "enum": [
+        "model",
+        "keyword"
+      ],
+      "title": "PraxisDerivationSource",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "How a praxis page was derived.\n\nAttributes:\n    potential: Who judged the source a practice.\n    cadence: Who chose its folder.",
+  "properties": {
+    "cadence": {
+      "$ref": "#/$defs/PraxisDerivationSource",
+      "description": "Who chose the page's cadence folder: model or keyword."
+    },
+    "potential": {
+      "$ref": "#/$defs/PraxisDerivationSource",
+      "description": "Who judged the source a practice: model or keyword."
+    }
+  },
+  "required": [
+    "potential",
+    "cadence"
+  ],
+  "title": "PraxisWireDerivation",
+  "type": "object"
+}

@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.48",
     "0.47",
     "0.46",
     "0.45",
@@ -446,6 +447,9 @@ class Capability(StrEnum):
         VOICE_PROFILES: The owner's voice profiles and register samples,
             built from the corpus by a durable job whose result is counts
             only. Since contract 0.45 (#2153).
+        PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each
+            with its sources and how it was derived: a listing and a read by
+            page id. Since contract 0.49 (#2184).
     """
 
     CAPABILITIES = "capabilities"
@@ -462,6 +466,7 @@ class Capability(StrEnum):
     READING_RECOMMENDATIONS = "reading-recommendations"
     EXPORT = "export"
     VOICE_PROFILES = "voice-profiles"
+    PRAXIS = "praxis"
 
 
 _FOUNDING_MINOR: Final[str] = "0.2"
@@ -536,6 +541,19 @@ _VOICE_PROFILES_MINOR: Final[str] = "0.45"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.45.
+"""
+
+_PRAXIS_MINOR: Final[str] = "0.49"
+"""The minor ``praxis`` was published at (#2184).
+
+Literal so a later contract bump cannot hide the capability from clients that
+correctly vendored 0.49.
+"""
+
+PRAXIS_MAX_LISTED: Final[int] = 100
+"""Most pages one ``GET /v1/praxis`` (and ``creek.praxis.read``) listing holds.
+
+A vault's praxis set is small, so the listing has no pagination (#2184).
 """
 
 LINK_REQUEST_KEY_SINCE_MINOR: Final[str] = "0.46"
@@ -862,6 +880,7 @@ CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {
     Capability.READING_RECOMMENDATIONS: "0.25",
     Capability.EXPORT: _EXPORT_MINOR,
     Capability.VOICE_PROFILES: _VOICE_PROFILES_MINOR,
+    Capability.PRAXIS: _PRAXIS_MINOR,
 }
 """The contract minor each capability was first published at.
 
@@ -3001,6 +3020,133 @@ class VoiceProfilesResponse(_WireModel):
     samples_removed: int = Field(ge=0, description="Stale sample copies deleted.")
 
 
+class PraxisCadence(StrEnum):
+    """The ``04-Praxis`` folder a page sits in (#2184): how often it is reviewed."""
+
+    DAILY = "Daily"
+    SEASONAL = "Seasonal"
+    SITUATIONAL = "Situational"
+
+
+class PraxisDerivationSource(StrEnum):
+    """Who made one of a praxis page's two judgments (#2183, #2184).
+
+    ``model`` only on the writer's exact ``derived_by: model`` stamp (and, for
+    the cadence, only while the page still sits where the model's type filed
+    it); ``keyword`` for every page that cannot prove it, including every page
+    written before the stamp existed. Never inferred upward.
+    """
+
+    MODEL = "model"
+    KEYWORD = "keyword"
+
+
+class PraxisWireDerivation(_WireModel):
+    """How a praxis page was derived.
+
+    Attributes:
+        potential: Who judged the source a practice.
+        cadence: Who chose its folder.
+    """
+
+    potential: PraxisDerivationSource = Field(
+        description="Who judged the source a practice: model or keyword."
+    )
+    cadence: PraxisDerivationSource = Field(
+        description="Who chose the page's cadence folder: model or keyword."
+    )
+
+
+class PraxisSourceRef(_WireModel):
+    """One admitted source fragment of a praxis page.
+
+    Attributes:
+        fragment_id: The fragment's vault id.
+        title: The fragment's title.
+        external_id: The caller's own journal-entry id when the fragment is a
+            journal entry this caller upserted; ``null`` otherwise.
+    """
+
+    fragment_id: str = Field(description="The source fragment's vault id.")
+    title: str = Field(description="The source fragment's title.")
+    external_id: str | None = Field(
+        default=None,
+        description=(
+            "The caller's own journal-entry external id when the source is an "
+            "entry this caller upserted; null otherwise."
+        ),
+    )
+
+
+class PraxisSummary(_WireModel):
+    """One ceiling-admitted ``04-Praxis`` page (#2184).
+
+    Admitted only when the page's own ``privacy_tier`` stamp and every
+    fragment it was derived from are within the caller's ceiling
+    (:mod:`creek_mcp.praxis_pages`). No tier, no source body and no path.
+
+    Attributes:
+        praxis_id: The page's frontmatter ``id``.
+        cadence: The folder it sits in.
+        praxis_type: Which kind of praxis it is.
+        status: Where it sits in its lifecycle.
+        title: Its title.
+        excerpt: Its opening prose, whitespace-collapsed and capped.
+        sources: Its admitted source fragments, in ``derived_from`` order.
+        derivation: How it was derived.
+    """
+
+    praxis_id: str = Field(description="The page's frontmatter id.")
+    cadence: PraxisCadence = Field(description="The cadence folder it sits in.")
+    praxis_type: PraxisKind = Field(description="Which kind of praxis this is.")
+    status: PraxisLifecycle = Field(description="Where it sits in its lifecycle.")
+    title: str = Field(description="The page's title.")
+    excerpt: str = Field(description="The page's own opening prose, capped.")
+    sources: list[PraxisSourceRef] = Field(
+        description="The admitted source fragments, in derived_from order."
+    )
+    derivation: PraxisWireDerivation = Field(description="How it was derived.")
+
+
+class PraxisListResponse(_WireModel):
+    """``GET /v1/praxis``: every admitted page, at most 100 (#2184).
+
+    Attributes:
+        status: Always ``"ok"``; nothing admitted is an empty list.
+        tier_ceiling: The ceiling the listing was admitted at.
+        pages: By cadence (Daily, Seasonal, Situational), then title.
+        keyword_derived: How many listed pages have either judgment not
+            provably the model's.
+    """
+
+    status: Literal["ok"] = Field(description="The listing succeeded.")
+    tier_ceiling: WireTierCeiling = Field(description="Ceiling admitted at.")
+    pages: list[PraxisSummary] = Field(
+        max_length=PRAXIS_MAX_LISTED,
+        description="Admitted pages by cadence, then title.",
+    )
+    keyword_derived: int = Field(
+        ge=0, description="Listed pages not provably model-derived."
+    )
+
+
+class PraxisPageResponse(_WireModel):
+    """``GET /v1/praxis/{praxis_id}``: one admitted page and its body (#2184).
+
+    Attributes:
+        status: Always ``"ok"``.
+        tier_ceiling: The ceiling the read was admitted at.
+        page: The page's listing fields. Nested because its own ``status`` is
+            the page's lifecycle status.
+        markdown: The page body without frontmatter.
+    """
+
+    status: Literal["ok"] = Field(description="The read succeeded.")
+    tier_ceiling: WireTierCeiling = Field(description="Ceiling admitted at.")
+    page: PraxisSummary = Field(description="The page's listing fields.")
+    markdown: str = Field(description="The page body without frontmatter.")
+
+
 class JobState(StrEnum):
     """The closed lifecycle vocabulary for a durable pipeline job."""
 
@@ -4285,6 +4431,11 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "PipelineStatusQuery": PipelineStatusQuery,
     "PipelineStatusResponse": PipelineStatusResponse,
     "PipelineTotals": PipelineTotals,
+    "PraxisListResponse": PraxisListResponse,
+    "PraxisPageResponse": PraxisPageResponse,
+    "PraxisSourceRef": PraxisSourceRef,
+    "PraxisSummary": PraxisSummary,
+    "PraxisWireDerivation": PraxisWireDerivation,
     "ReflectionNote": ReflectionNote,
     "ReflectionRequest": ReflectionRequest,
     "ReflectionResponse": ReflectionResponse,

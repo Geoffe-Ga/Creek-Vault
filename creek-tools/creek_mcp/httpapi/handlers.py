@@ -73,6 +73,8 @@ from creek_mcp.api.routes import (
     OP_LETTERS,
     OP_LINK,
     OP_PIPELINE_STATUS,
+    OP_PRAXIS_LIST,
+    OP_PRAXIS_READ,
     OP_READING_RECOMMENDATIONS,
     OP_REFLECTIONS,
     OP_UPLOAD,
@@ -106,6 +108,7 @@ from creek_mcp.httpapi.pipeline import (
     handle_voice_profiles,
 )
 from creek_mcp.httpapi.pipeline_status import handle_pipeline_status
+from creek_mcp.httpapi.praxis import handle_praxis_list, handle_praxis_read
 from creek_mcp.httpapi.reading_recommendations import handle_reading_recommendations
 from creek_mcp.httpapi.reflect import handle_reflection
 from creek_mcp.httpapi.upload import handle_upload
@@ -230,6 +233,8 @@ _IMPLEMENTED_HANDLERS: Final[dict[str, Handler]] = {
     OP_LETTERS: handle_letter,
     OP_LINK: handle_link,
     OP_PIPELINE_STATUS: handle_pipeline_status,
+    OP_PRAXIS_LIST: handle_praxis_list,
+    OP_PRAXIS_READ: handle_praxis_read,
     OP_REFLECTIONS: handle_reflection,
     OP_READING_RECOMMENDATIONS: handle_reading_recommendations,
     OP_UPLOAD: handle_upload,

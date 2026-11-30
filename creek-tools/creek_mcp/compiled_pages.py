@@ -156,12 +156,17 @@ class CompiledCorpus(NamedTuple):
         title_by_id: Fragment id -> its title, first file in walk order
             winning. Read only for a fragment a page's provenance already
             admits (:mod:`creek_mcp.praxis_pages`, #2183).
+        origin_by_id: Fragment id -> its recorded ``source.origin_key``,
+            first file in walk order winning; absent when it records none.
+            Read only for an admitted source, to tell a caller's own journal
+            entry (#2184).
     """
 
     tier_by_id: dict[str, PrivacyTier]
     eddy_members: dict[str, list[str]]
     thread_members: dict[str, list[str]]
     title_by_id: dict[str, str]
+    origin_by_id: dict[str, str]
 
 
 class _EddyPage(NamedTuple):
@@ -243,6 +248,7 @@ def read_corpus(
     """
     tier_by_id: dict[str, PrivacyTier] = {}
     titles: dict[str, str] = {}
+    origins: dict[str, str] = {}
     members: dict[str, list[str]] = {}
     threads: dict[str, list[str]] = {}
     source = (
@@ -262,10 +268,12 @@ def read_corpus(
             tier if prior is None else max(prior, tier, key=tier_sensitivity)
         )
         titles.setdefault(fragment.id, fragment.title)
+        if fragment.source.origin_key and fragment.id not in origins:
+            origins[fragment.id] = fragment.source.origin_key
         _index_links(members, fragment.eddies, fragment.id)
         _index_links(threads, fragment.threads, fragment.id)
     return CompiledCorpus(
-        tier_by_id, _deduplicated(members), _deduplicated(threads), titles
+        tier_by_id, _deduplicated(members), _deduplicated(threads), titles, origins
     )
 
 

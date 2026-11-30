@@ -20,8 +20,21 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.48.0"
+CONTRACT_VERSION: Final[str] = "0.49.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.49.0 (#2184), additive: a fifteenth capability, ``praxis``, publishes ``GET
+/v1/praxis`` (``PraxisListResponse``: the ``04-Praxis`` pages the caller's
+ceiling admits, at most 100, by cadence then title, plus ``keyword_derived``)
+and ``GET /v1/praxis/{praxis_id}`` (``PraxisPageResponse``: one page and its
+body). Both adapt :mod:`creek_mcp.praxis_pages`, the admission
+``creek.praxis.read`` (#2183) uses: a page is served only when its own
+``privacy_tier`` stamp and every ``derived_from`` fragment are within the
+ceiling. A missing, ambiguous, opaque or above-ceiling id is the same
+``privacy_refused``. Each page carries ``derivation: {potential, cadence}``
+(``model`` | ``keyword``) and its sources' ``fragment_id``, ``title`` and,
+for an entry the caller upserted, ``external_id``. ``0.48`` stays served; a
+caller below ``0.49`` is neither told about nor served the routes.
 
 0.48.0 (#2157), **breaking for one MCP argument**: the keyword classifier is
 deleted everywhere (epic #2155). ``creek.classify`` defaults ``method`` to

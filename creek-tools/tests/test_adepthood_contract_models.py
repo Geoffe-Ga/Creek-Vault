@@ -53,7 +53,7 @@ import json
 import re
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 from pydantic import BaseModel, Field, ValidationError
@@ -625,6 +625,28 @@ _PIPELINE_TOTALS_PAYLOAD: dict[str, Any] = {
     ],
 }
 
+_PRAXIS_SOURCE_PAYLOAD: Final[dict[str, Any]] = {
+    "fragment_id": "frag-abc",
+    "title": "Morning sit",
+    "external_id": "entry-42",
+}
+_PRAXIS_SUMMARY_PAYLOAD: Final[dict[str, Any]] = {
+    "praxis_id": "praxis-frag-abc",
+    "cadence": "Daily",
+    "praxis_type": "habit",
+    "status": "proposed",
+    "title": "Sit each morning.",
+    "excerpt": "Praxis `Sit each morning.` is a habit (proposed).",
+    "sources": [_PRAXIS_SOURCE_PAYLOAD],
+    "derivation": {"potential": "model", "cadence": "model"},
+}
+_PRAXIS_LIST_PAYLOAD: Final[dict[str, Any]] = {
+    "status": "ok",
+    "tier_ceiling": "personal",
+    "pages": [_PRAXIS_SUMMARY_PAYLOAD],
+    "keyword_derived": 0,
+}
+
 HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     "ReadingCandidate": _READING,
     "ReadingSource": _READING_SOURCE,
@@ -671,6 +693,16 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
         "samples_written": 37,
         "samples_removed": 2,
     },
+    "PraxisListResponse": _PRAXIS_LIST_PAYLOAD,
+    "PraxisPageResponse": {
+        "status": "ok",
+        "tier_ceiling": "personal",
+        "page": _PRAXIS_SUMMARY_PAYLOAD,
+        "markdown": "Praxis `Sit each morning.` is a habit (proposed).",
+    },
+    "PraxisSourceRef": _PRAXIS_SOURCE_PAYLOAD,
+    "PraxisSummary": _PRAXIS_SUMMARY_PAYLOAD,
+    "PraxisWireDerivation": {"potential": "model", "cadence": "keyword"},
     "PipelineDocumentStatus": _PIPELINE_DOCUMENT_PAYLOAD,
     "PipelineFolderStatus": _PIPELINE_FOLDER_PAYLOAD,
     "PipelineJobSummary": _PIPELINE_JOB_PAYLOAD,
@@ -823,6 +855,7 @@ EXPECTED_UNREACHABLE_CELLS: frozenset[tuple[str, str]] = frozenset(
         ("agent-activity", "refusal"),
         ("export", "care-escalation"),
         ("voice-profiles", "care-escalation"),
+        ("praxis", "care-escalation"),
     }
 )
 
@@ -1290,7 +1323,7 @@ def test_bundle_root_name_matches_the_declared_dir_name() -> None:
 
 
 def test_capability_and_state_axes_are_pinned() -> None:
-    """The fixture matrix is 14 capabilities x 7 states = 98 cells."""
+    """The fixture matrix is 15 capabilities x 7 states = 105 cells."""
     assert CAPABILITIES == (
         "capabilities",
         "journal-upsert",
@@ -1306,6 +1339,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "reading-recommendations",
         "export",
         "voice-profiles",
+        "praxis",
     )
     assert EXAMPLE_STATES == (
         "success",
@@ -1316,7 +1350,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "incompatible-version",
         "unavailable-service",
     )
-    assert len(_matrix()) == 98
+    assert len(_matrix()) == 105
 
 
 @pytest.mark.parametrize(("capability", "state"), _matrix())

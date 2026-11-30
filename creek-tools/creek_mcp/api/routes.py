@@ -56,6 +56,8 @@ from creek_mcp.api.models import (
     LinkResponse,
     PipelineStatusQuery,
     PipelineStatusResponse,
+    PraxisListResponse,
+    PraxisPageResponse,
     ReflectionRequest,
     ReflectionResponse,
     UploadManifestResponse,
@@ -197,6 +199,12 @@ OP_EXPORT: Final[str] = "exportVault"
 
 OP_VOICE_PROFILES: Final[str] = "createVoiceProfiles"
 """``operation_id`` of ``POST /v1/voice-profiles``."""
+
+OP_PRAXIS_LIST: Final[str] = "listPraxis"
+"""``operation_id`` of ``GET /v1/praxis``."""
+
+OP_PRAXIS_READ: Final[str] = "getPraxis"
+"""``operation_id`` of ``GET /v1/praxis/{praxis_id}``."""
 
 OP_HEALTH: Final[str] = "getHealth"
 """``operation_id`` of ``GET /v1/health``.
@@ -716,6 +724,26 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         success_responses=((202, JobAcceptedResponse),),
         requires_contract_version=True,
         summary="Queue a rebuild of the owner's voice profiles and register samples.",
+    ),
+    RouteSpec(
+        path="/v1/praxis",
+        method="GET",
+        operation_id=OP_PRAXIS_LIST,
+        capability=Capability.PRAXIS,
+        request_model=None,
+        response_model=PraxisListResponse,
+        requires_contract_version=True,
+        summary="List the admitted 04-Praxis pages, with sources and derivation.",
+    ),
+    RouteSpec(
+        path="/v1/praxis/{praxis_id}",
+        method="GET",
+        operation_id=OP_PRAXIS_READ,
+        capability=Capability.PRAXIS,
+        request_model=None,
+        response_model=PraxisPageResponse,
+        requires_contract_version=True,
+        summary="Read one admitted 04-Praxis page by its id.",
     ),
     RouteSpec(
         path="/v1/health",
