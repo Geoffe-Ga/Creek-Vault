@@ -58,12 +58,8 @@ if TYPE_CHECKING:
 
 
 def _llm_low_confidence_config() -> CreekConfig:
-    """Force the engine to invoke the LLM rather than short-circuiting on rules."""
-    config = CreekConfig()
-    # Threshold above any plausible rule confidence so the LLM is always
-    # invoked — keeps the test deterministic.
-    config.classification.confidence_threshold = 1.0
-    return config
+    """A default config; every fragment reaches the model (#2156, #2157)."""
+    return CreekConfig()
 
 
 def _seed_unclassified_fragment(
@@ -250,28 +246,3 @@ def test_progress_file_appends_across_runs(tmp_path: Path) -> None:
         "frag-append0002",
         "frag-append0003",
     }
-
-
-def test_progress_file_not_created_for_rules_method(tmp_path: Path) -> None:
-    """``--method rules`` does not touch the LLM-progress checkpoint."""
-    vault = tmp_path / "vault"
-    fragment = Fragment(
-        id="frag-rulesonly00",
-        title="Power and dominance",
-        source=FragmentSource(platform=SourcePlatform.MARKDOWN),
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=fragment,
-        body="Power dominance control conquest force aggression bold rage warrior",
-    )
-
-    run_classify(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="rules",
-        force=False,
-    )
-
-    progress_file = vault / "00-Creek-Meta" / "Processing-Log" / LLM_PROGRESS_FILENAME
-    assert not progress_file.exists()

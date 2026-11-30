@@ -217,6 +217,13 @@ class TestArbitrationNeverSuppressesAnError:
 class TestProcessCommandOutput:
     """What an operator actually sees on the terminal."""
 
+    @pytest.fixture(autouse=True)
+    def _canned_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A reachable canned model: without one ``creek process`` exits 1 (#2157)."""
+        from tests.canned_model import CannedProvider, install_canned_provider
+
+        install_canned_provider(monkeypatch, CannedProvider())
+
     def _process(self, source: Path, vault: Path) -> str:
         """Invoke ``creek process`` and return its rendered output."""
         result = CliRunner().invoke(

@@ -448,7 +448,7 @@ def render_systemd_units(
     _require_positive_cadence(tier_a_minutes)
     return SystemdUnits(
         tier_a_service=_service(
-            "Creek sync (Tier A: pull/ingest/rules-classify)",
+            "Creek sync (Tier A: pull/ingest)",
             _tier_command_quoted(vault, "A"),
         ),
         tier_a_timer=_timer(

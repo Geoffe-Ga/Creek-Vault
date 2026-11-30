@@ -381,23 +381,15 @@ def test_fill_hints_when_untiered_fragments_exist(
     """``creek fill`` tells the operator how many fragments carry no tier.
 
     Printed even when there is no classify-upgrade offer, so the hint has
-    to sit ahead of the ``offer is None`` early return — otherwise it never
-    fires on exactly the vault that needs it (rules-classified, no LLM
-    reachable, every fragment untiered).
+    to fire on exactly the vault that needs it (no model reachable, every
+    fragment untiered).
     """
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_fragment(vault, "frag-absent", tier=None)
     _seed_fragment(vault, "frag-unclass", tier="unclassified")
     _seed_fragment(vault, "frag-open", tier="open")
 
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     out = capsys.readouterr().out
     assert "untiered" in out
@@ -410,19 +402,12 @@ def test_fill_hint_is_silent_when_every_fragment_is_tiered(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A fully-tiered vault gets no hint — the nag must not be permanent."""
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_fragment(vault, "frag-open", tier="open")
     _seed_fragment(vault, "frag-personal", tier="personal")
     _seed_fragment(vault, "frag-intimate", tier="intimate")
 
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     assert "untiered" not in capsys.readouterr().out
 
@@ -437,18 +422,14 @@ def test_untiered_hint_failure_never_crashes_fill(
     fill`` before any step runs, exactly as the classify-upgrade probe
     already behaves (#736).
     """
-    from creek.cli import _maybe_upgrade_classification
 
     def _boom(*_a: object) -> int:
         raise OSError("unreadable fragment")
 
     monkeypatch.setattr(cli_mod, "_count_untiered_fragments", _boom)
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
 
     # Must not raise.
-    _maybe_upgrade_classification(
-        tmp_path, cli_mod._load_config_for_vault(tmp_path), upgrade=False
-    )
+    cli_mod._print_fill_hints(tmp_path)
 
 
 def test_fill_summary_reports_folder_counts(
@@ -524,17 +505,10 @@ def test_fill_prints_no_keyword_praxis_hint(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Commitment language recorded ``none`` is not reported as owed praxis."""
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_praxis_fragment(vault, "frag-gap", body=_PRAXIS_SIGNAL_BODY, praxis="none")
 
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     assert "praxis" not in capsys.readouterr().out.lower()
 
@@ -641,18 +615,11 @@ def test_fill_hints_when_tags_can_be_backfilled(
     through stdout, which the config-oracle rule (#846 / #848) forbids.
     All three are asserted absent.
     """
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_tagged_fragment(vault, "frag-gap", body=_TAGS_SIGNAL_BODY, tags="[]")
     _seed_tagged_fragment(vault, "frag-quiet", body=_TAGS_QUIET_BODY, tags="[]")
 
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     out = capsys.readouterr().out
     assert "tag" in out.lower()
@@ -679,17 +646,10 @@ def test_tags_hint_names_the_free_backfill_not_the_paid_one(
     absent, alongside the paid framing, because a stale remedy in an
     advisory line is worse than no line at all.
     """
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_tagged_fragment(vault, "frag-gap", body=_TAGS_SIGNAL_BODY, tags="[]")
 
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     # Rich soft-wraps at the console width, so collapse whitespace before
     # matching — otherwise the assertion is really about line breaks.
@@ -712,20 +672,13 @@ def test_tags_hint_is_silent_when_every_hashtag_is_already_recorded(
     off "tags == []" would print here forever and train the operator to
     ignore the line.
     """
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_tagged_fragment(
         vault, "frag-done", body=_TAGS_SIGNAL_BODY, tags="[gardening]"
     )
     _seed_tagged_fragment(vault, "frag-quiet", body=_TAGS_QUIET_BODY, tags="[]")
 
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     assert "tag" not in capsys.readouterr().out.lower()
 
@@ -743,19 +696,15 @@ def test_tags_hint_failure_never_crashes_fill(
     than sharing another hint's guard — otherwise one failing scan
     silently suppresses the others too.
     """
-    from creek.cli import _maybe_upgrade_classification
 
     def _boom(*_a: object) -> int:
         raise OSError("unreadable fragment")
 
     monkeypatch.setattr(cli_mod, "_count_tags_backfillable_fragments", _boom)
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
 
     with caplog.at_level(logging.WARNING):
         # Must not raise.
-        _maybe_upgrade_classification(
-            tmp_path, cli_mod._load_config_for_vault(tmp_path), upgrade=False
-        )
+        cli_mod._print_fill_hints(tmp_path)
 
     assert any("tag" in record.getMessage().lower() for record in caplog.records)
 

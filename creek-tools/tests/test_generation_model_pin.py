@@ -413,18 +413,6 @@ def test_classify_llm_refuses_another_model_when_pinned(
     ]
 
 
-def test_classify_rules_is_unaffected_by_the_pin(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The rules pass shows nothing to a model, so the pin never gates it."""
-    _isolate(monkeypatch, tmp_path)
-    monkeypatch.setenv(LOOPBACK_ONLY_ENV, "1")
-    tags = _Tags(monkeypatch, _served())
-
-    assert _classify(_vault(tmp_path), method="rules")["status"] == "ok"
-    assert tags.urls == []
-
-
 # ---------------------------------------------------------------------------
 # A cloud stage with no key or consent: the normal container state
 # ---------------------------------------------------------------------------

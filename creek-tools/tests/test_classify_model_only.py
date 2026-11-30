@@ -155,13 +155,12 @@ class _Unreachable:
         raise AssertionError(msg)
 
 
-def _config(*, threshold: float = 0.0) -> CreekConfig:
-    """A local-provider config whose rule-confidence floor every verdict clears.
+def _config() -> CreekConfig:
+    """A local-provider config.
 
-    Args:
-        threshold: ``classification.confidence_threshold``. ``0.0`` is the
-            setting that used to make the rule classifier stand in for the
-            model on every fragment; it must no longer matter to ``llm``.
+    It used to set ``classification.confidence_threshold`` to ``0.0``, the
+    setting that made the rule classifier stand in for the model on every
+    fragment; that key went with the rule classifier (#2157).
 
     Returns:
         The config.
@@ -172,7 +171,6 @@ def _config(*, threshold: float = 0.0) -> CreekConfig:
             classification=LLMConfig(provider="ollama", model="qwen3:8b"),
         )
     )
-    config.classification.confidence_threshold = threshold
     return config
 
 

@@ -81,7 +81,7 @@ The report is organised in eleven sections, in this order (FEAT-006 + FEAT-007 +
 
 1. **Wavelength snapshot** — current dominant phase, mode, dosage shares, and any detected transitions over the trailing 28 days. Placed first because phase context interprets every other section (FEAT-007).
 2. **Vault summary** — fragment / eddy / thread counts plus the per-frequency distribution (sorted F1..F10, then UNCLASSIFIED).
-3. **What the rules alone could name** (the pre-LLM yield) — the most recent line of `00-Creek-Meta/Processing-Log/run-summary.jsonl` (deterministic / local-model / residue counts and the `--no-llm` flag).
+3. **What the last run classified** (the run yield) — the most recent line of `00-Creek-Meta/Processing-Log/run-summary.jsonl` (model-classified / local-model / unclassified counts and whether a classification model was available).
 4. **Liminal Watch** — recently surfaced content under `10-Liminal/Unnamed/` and `10-Liminal/Paradoxes/` (FEAT-007).
 5. **Active eddies** — top 10 by `fragment_count`.
 6. **Active threads** — top 10 by `last_seen` recency.
@@ -97,13 +97,13 @@ Empty sections render an explicit `_No surfacing this week._` placeholder rather
 
 ### What each section does at a tier ceiling (#969)
 
-Every section except **What the rules alone could name** narrows with the ceiling, and the artefact then records the highest tier it actually admitted (see below). Read this table before choosing a ceiling — several of these exclusions are surprising the first time:
+Every section except **What the last run classified** narrows with the ceiling, and the artefact then records the highest tier it actually admitted (see below). Read this table before choosing a ceiling — several of these exclusions are surprising the first time:
 
 | # | Section | Behaviour below the ceiling |
 |---|---------|-----------------------------|
 | 1 | Wavelength snapshot | Surveys the admitted corpus only. `Fragments observed:` is a per-tier count, and a count discloses the existence of what the rest of the report omitted. |
 | 2 | Vault summary | Same: counts and the frequency histogram are over admitted fragments, and the eddy/thread counts count *admitted* eddies and threads, so §2 cannot contradict §5/§6. |
-| 3 | What the rules alone could name | **Ungated, deliberately.** The last line of `run-summary.jsonl` describes one pipeline *run* — a run id, a timestamp and four integers — and names no fragment, so there is nothing in it to filter by. |
+| 3 | What the last run classified | **Ungated, deliberately.** The last line of `run-summary.jsonl` describes one pipeline *run* — a run id, a timestamp, three integers and a flag — and names no fragment, so there is nothing in it to filter by. |
 | 4 | Liminal Watch | A note is admitted only if its *raw* front matter is within the ceiling. `10-Liminal/Paradoxes/` has two producers and they gate differently. **Detector-written** notes (`creek report --type paradox`, via `creek.generate.paradox.create_paradox_note`) are `type: paradox` with no `privacy_tier` field in their model at all, so **they fail closed to `intimate` and disappear below `--include-tier intimate`** — not because they were classified but because nobody vouched for them. **Save-written** notes (`creek save --target paradox`) carry an explicit `privacy_tier` and are gated by it, so an `open` paradox save is admitted at `--include-tier open` and an `intimate` one is not (#1491). Any hand-written note missing the key behaves like the detector case. |
 | 5 | Active eddies | `Eddy` carries no `privacy_tier`, so its tier is *derived*: the maximum over the tiers of every fragment whose `eddies` wikilinks name it. An eddy with one `open` and one `intimate` member is `intimate`. **An eddy no fragment names has no tier evidence at all and is admitted only at `intimate` or broader** — including the "no fragments loaded, fall back to the stored `fragment_count`" path. |
 | 6 | Active threads | The same rule over `threads` wikilinks. |
@@ -350,7 +350,7 @@ You can override with `--include-tier {open,personal,intimate,all}` on any of th
 
 ```bash
 # Weekly cadence.
-creek classify --vault ~/Obsidian/Creek-Vault --method rules
+creek classify --vault ~/Obsidian/Creek-Vault --method llm
 creek link     --vault ~/Obsidian/Creek-Vault --method embeddings
 creek report   --type wavelength --period weekly --vault ~/Obsidian/Creek-Vault
 creek mine     --vault ~/Obsidian/Creek-Vault --limit 10

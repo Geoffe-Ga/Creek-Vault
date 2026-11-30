@@ -645,9 +645,9 @@ Not all source documents map 1:1 to fragments. A long Claude conversation might 
 
 ### 8.5 Stage 3: Classification
 
-This is the core intelligence of the pipeline. Use a multi-pass approach:
+This is the core intelligence of the pipeline. Classification is the model's or nothing: the rule-based pre-classification pass below was the original design and was retired in creek-tools #2157 ("I'd rather fail than pass on keywords and rules"). Its signal table is kept here as a description of the frequencies, not as a classifier.
 
-**Pass 1: Rule-Based Pre-Classification**
+**Pass 1 (retired): Rule-Based Pre-Classification**
 
 ```python
 # Keyword and pattern matching for obvious signals
@@ -875,7 +875,7 @@ MODE_SIGNALS = {
 
 **Pass 2: LLM-Assisted Classification**
 
-For fragments that aren't clearly classified by rules, batch them for LLM classification:
+Classify every fragment with the model, batched (Creek keeps no keyword-rule stand-in: a fragment the model cannot reach stays unclassified):
 
 ```python
 CLASSIFICATION_PROMPT = """
@@ -983,7 +983,6 @@ creek-tools/
 │   │   └── redactor.py             # Replace or flag sensitive data
 │   ├── classify/
 │   │   ├── __init__.py
-│   │   ├── rules.py                # Rule-based pre-classification
 │   │   ├── llm.py                  # LLM-assisted classification
 │   │   └── review.py               # Review queue generation
 │   ├── link/
@@ -1138,7 +1137,6 @@ linking:
   stream_episode_max_span_days: 30    # backstop for a never-idle channel
 
 classification:
-  confidence_threshold: 0.7   # below this, add to review queue
   auto_classify_sources:      # sources safe to auto-classify
     - claude
     - chatgpt

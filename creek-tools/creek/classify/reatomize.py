@@ -1,10 +1,10 @@
-"""Confidence-driven re-atomization orchestrator (FEAT-023).
+"""Verdict-driven re-atomization orchestrator (FEAT-023).
 
-Drives the FEAT-021 zoom-in splitter: when a classifier returns
-``unclassified`` or scores below the configured confidence floor, this
-orchestrator decides whether carving the unit finer can help, splits
-it, classifies the new units, and recurses. Recursion stops when a unit
-clears the threshold, hits a terminal level (``sentence`` or
+Drives the FEAT-021 zoom-in splitter: when the model returns no verdict for
+a unit, or a verdict leaving a required dimension ``unclassified``, this
+orchestrator decides whether carving the unit finer can help, splits it,
+classifies the new units, and recurses. Recursion stops when a unit is
+accepted, hits a terminal level (``sentence`` or
 ``session``), reaches the per-config max-depth ceiling, or lands on a
 fragment the splitter is the wrong tool for.
 
@@ -14,6 +14,11 @@ parents by FEAT-022; issue #1342 retired that operator (ADR-0011)
 because no production path ever invoked it, so those fragments now stop
 with ``no_operator`` — see :data:`StopReason`. Issue #1457 tracks
 bringing coarsening back together with a caller that uses it.
+
+Every unit is classified by the model or left unclassified (#2157). The
+keyword classifier's confidence score that used to decide acceptance, and the
+``confidence_threshold`` it was compared to, are deleted (epic #2155: "I'd
+rather fail than pass on keywords and rules").
 
 A leaf that still won't classify is honestly recorded as
 ``unclassified`` — exactly the philosophy the rest of the pipeline
@@ -80,7 +85,8 @@ zoom-out outcomes whose only emitters were themselves uncalled; issue
 
 Leaf reasons (``children`` is empty):
 
-``accepted``: classifier cleared :attr:`ReatomizeConfig.threshold`.
+``accepted``: the model returned a verdict classifying both required
+dimensions.
 ``terminal``: at a level the splitter refuses to decompose
 (sentence / session).
 ``max_depth``: hit :attr:`ReatomizeConfig.max_depth`.
@@ -98,14 +104,15 @@ Internal reasons (``children`` is non-empty):
 ``split``: parent was decomposed by the FEAT-021 zoom-in splitter.
 """
 
-Classifier = Callable[[IngestedFragment], tuple[IngestedFragment, float]]
+Classifier = Callable[[IngestedFragment], tuple[IngestedFragment, bool]]
 """Callable contract for FEAT-023 classification.
 
-Takes an :class:`IngestedFragment` (fragment metadata + body) and
-returns the classified fragment paired with a 0..1 confidence score.
-The function shape stays simple so tests can mock it with a closure
-and production code can adapt :class:`~creek.classify.rules.RuleClassifier`
-or :class:`~creek.classify.llm.LLMClassifier` via a thin wrapper.
+Takes an :class:`IngestedFragment` (fragment metadata + body) and returns
+the fragment paired with whether the model gave it a verdict: the model's
+classification and ``True``, or the fragment unchanged and ``False`` when the
+call produced nothing. The shape stays simple so tests can mock it with a
+closure and production code adapts the
+:class:`~creek.classify.llm.LLMClassifier` through a thin wrapper.
 """
 
 _CHAT_PLATFORMS: frozenset[SourcePlatform] = frozenset(
@@ -129,15 +136,15 @@ _TERMINAL_LEVELS: frozenset[FragmentLevel] = frozenset({"sentence", "session"})
 class ClassificationTree:
     """Recursive output of :func:`classify_reatomize`.
 
-    Each node carries the classified fragment, the per-node confidence
-    score, the reason recursion stopped (or ``"split"`` when the node
+    Each node carries the classified fragment, whether the model gave it a
+    verdict, the reason recursion stopped (or ``"split"`` when the node
     has children), and the sub-trees produced.
     ``frozen=True`` so callers can hash or set-membership-test nodes
     without surprise.
 
     Attributes:
         fragment: Classified fragment (frontmatter + body).
-        confidence: Score the classifier returned for this fragment.
+        verdict: Whether the model returned a verdict for this fragment.
         stop_reason: Why recursion ended at this node, or how it
             continued (``split``) when ``children`` is non-empty.
         children: Sub-trees produced by re-atomization.
@@ -148,7 +155,7 @@ class ClassificationTree:
     """
 
     fragment: IngestedFragment
-    confidence: float
+    verdict: bool
     stop_reason: StopReason
     children: tuple[ClassificationTree, ...] = ()
     depth: int = 0
@@ -166,9 +173,6 @@ class ReatomizeConfig:
         enabled: Master switch. ``False`` short-circuits to a single
             classify pass per fragment (mirrors the legacy engine).
             Default ``False`` per FEAT-023's "opt-in for v1" framing.
-        threshold: Confidence floor that triggers re-atomization.
-            Default ``0.7`` matches
-            :class:`creek.config.ClassificationConfig.confidence_threshold`.
         max_depth: Recursion ceiling counted from the root (depth 0).
         direction: ``"auto"`` (heuristic) or ``"split"`` — overrides
             :func:`choose_direction`.
@@ -177,7 +181,6 @@ class ReatomizeConfig:
     """
 
     enabled: bool = False
-    threshold: float = 0.7
     # Deliberately not validated with ge=1 (unlike
     # ``ClassificationConfig.reatomize_max_depth``): the runtime knob
     # accepts 0 so tests can short-circuit recursion at the root, and
@@ -196,23 +199,14 @@ class ReatomizeConfig:
     ) -> ReatomizeConfig:
         """Project the FEAT-023 knobs out of a :class:`ClassificationConfig`.
 
-        Centralises the ``reatomize_threshold is None`` fallback so
-        the CLI and tests don't each re-derive it.
-
         Args:
             config: Loaded vault classification config.
 
         Returns:
             A ready-to-use :class:`ReatomizeConfig`.
         """
-        threshold = (
-            config.reatomize_threshold
-            if config.reatomize_threshold is not None
-            else config.confidence_threshold
-        )
         return cls(
             enabled=config.reatomize,
-            threshold=threshold,
             max_depth=config.reatomize_max_depth,
             direction=config.reatomize_direction,
         )
@@ -230,7 +224,7 @@ def classify_reatomize(
     Implements the FEAT-023 algorithm:
 
     1. Classify the fragment.
-    2. If accepted (confidence ≥ threshold AND no required dimension
+    2. If accepted (the model gave a verdict AND no required dimension
        is ``unclassified``), return a leaf.
     3. Otherwise ask :func:`choose_direction` whether the splitter
        applies (``split``) or no operator does (``none``); on ``split``,
@@ -245,28 +239,28 @@ def classify_reatomize(
 
     Args:
         fragment: Root fragment to classify.
-        classifier: Callable returning ``(classified, confidence)``.
+        classifier: Callable returning ``(classified, verdict)``.
         config: Per-run knobs.
         _depth: Internal recursion counter; callers should not pass.
 
     Returns:
         A :class:`ClassificationTree` rooted at ``fragment``.
     """
-    classified, confidence = classifier(fragment)
+    classified, verdict = classifier(fragment)
 
     if not config.enabled:
-        return _leaf(classified, confidence, "disabled", _depth)
-    if _is_accepted(classified.fragment, confidence, config.threshold):
-        return _leaf(classified, confidence, "accepted", _depth)
+        return _leaf(classified, "disabled", _depth, verdict=verdict)
+    if _is_accepted(classified.fragment, verdict=verdict):
+        return _leaf(classified, "accepted", _depth, verdict=verdict)
     if classified.fragment.level in _TERMINAL_LEVELS:
-        return _leaf(classified, confidence, "terminal", _depth)
+        return _leaf(classified, "terminal", _depth, verdict=verdict)
     if _depth >= config.max_depth:
-        return _leaf(classified, confidence, "max_depth", _depth)
+        return _leaf(classified, "max_depth", _depth, verdict=verdict)
 
     direction = choose_direction(classified.fragment, config.direction)
     if direction == "none":
-        return _leaf(classified, confidence, "no_operator", _depth)
-    return _zoom_in(classified, confidence, classifier, config, _depth)
+        return _leaf(classified, "no_operator", _depth, verdict=verdict)
+    return _zoom_in(classified, classifier, config, _depth, verdict=verdict)
 
 
 def choose_direction(
@@ -328,71 +322,53 @@ def choose_direction(
 
 def _leaf(
     fragment: IngestedFragment,
-    confidence: float,
     stop_reason: StopReason,
     depth: int,
+    *,
+    verdict: bool,
 ) -> ClassificationTree:
     """Build a leaf node — exists to keep the ``classify_reatomize`` body terse."""
     return ClassificationTree(
         fragment=fragment,
-        confidence=confidence,
+        verdict=verdict,
         stop_reason=stop_reason,
         depth=depth,
     )
 
 
-def _is_accepted(fragment: Fragment, confidence: float, threshold: float) -> bool:
+def _is_accepted(fragment: Fragment, *, verdict: bool) -> bool:
     """Return ``True`` when ``fragment`` clears the FEAT-023 accept bar.
 
-    A fragment is accepted iff every required dimension is classified
-    (frequency primary + wavelength phase — the two dimensions the
-    pipeline downstream depends on most) AND the per-fragment score
-    meets ``threshold``. Other dimensions (mode, orientation, dosage)
-    may remain ``unclassified``; they are governed by the LLM's own
-    per-dimension floor (see
-    :attr:`creek.config.LLMConfig.unclassified_threshold`), and forcing
-    them through re-atomization would over-fire.
+    A fragment is accepted iff the model gave it a verdict AND every required
+    dimension is classified (frequency primary + wavelength phase — the two
+    dimensions the pipeline downstream depends on most). Other dimensions
+    (mode, orientation, dosage) may remain ``unclassified``; they are governed
+    by the LLM's own per-dimension floor (see
+    :attr:`creek.config.LLMConfig.unclassified_threshold`), and forcing them
+    through re-atomization would over-fire.
 
-    **Provenance: an inherited dimension counts, and that is deliberate
-    (issue #1422).** A split child is a ``parent.model_copy`` overriding
-    only identity and structure (``creek/atomize/split.py``), so both
-    required dimensions usually arrive already populated, from the
-    parent, before any classifier reads the child's own text. This
-    predicate cannot tell that apart from a value the pass just derived,
-    and it is not being taught to. Three reasons, in the order they
-    decided it:
+    The keyword classifier's confidence score was the other half of this bar
+    until #2157 deleted it. The verdict replaces it: a unit the model could
+    not classify at all is not accepted on dimensions it merely inherited.
 
-    1. **The bar is a conjunction, and its other half is
-       child-specific.** The score comes from
-       :meth:`~creek.classify.rules.RuleClassifier.confidence_score`,
-       which reads the fragment's title and body and nothing stored on
-       it. A child that understood nothing of itself scores low and is
-       rejected however complete its inherited block looks, so
-       provenance-blindness here does not make acceptance
-       evidence-free.
-    2. **Inheritance is evidence, just not evidence derived from the
-       child.** Phase and primary frequency describe the register a
-       passage was written in; a paragraph carved out of a rising-phase
-       document is, absent a signal of its own, still rising-phase.
-    3. **Requiring a derived value would invert the operator's intent.**
-       The rule pass derives phase only from keyword hits, which short
-       child atoms routinely lack, so a derived-only bar keeps splitting
-       until the splitter itself runs out of material. Measured on a
-       fixed three-paragraph document in
-       ``tests/test_reatomize.py::TestInheritedDimensionsBoundRecursion``
-       — everything held constant but this rule — one accepted node
-       becomes six, at depth two, and every leaf stops on
-       ``no_decomposition`` rather than on anything learned about the
-       text. The recursion buys no information and costs a 6x fragment
-       count.
+    **An inherited dimension still counts when the model did answer (issue
+    #1422).** A split child is a ``parent.model_copy`` overriding only
+    identity and structure (``creek/atomize/split.py``), so both required
+    dimensions usually arrive already populated, from the parent. The model's
+    verdict for the child merges over them; a dimension it is silent about
+    keeps the parent's value, which describes the register the passage was
+    written in. Requiring a derived value would keep splitting until the
+    splitter ran out of material, for no information
+    (``tests/test_reatomize.py::TestInheritedDimensionsBoundRecursion``).
 
-    Tracking provenance would need a marker that survives a whole-fragment
-    ``model_copy``, i.e. a new persisted ``Fragment`` field and its
-    frontmatter round-trip, spent on a knob that is off by default
-    (``ClassificationConfig.reatomize``). The decision above means no
-    such mechanism is required, and none is added.
+    Args:
+        fragment: The classified fragment.
+        verdict: Whether the model returned a verdict for it.
+
+    Returns:
+        Whether recursion stops here as ``accepted``.
     """
-    if confidence < threshold:
+    if not verdict:
         return False
     if fragment.frequency.primary == Frequency.UNCLASSIFIED.value:
         return False
@@ -401,22 +377,23 @@ def _is_accepted(fragment: Fragment, confidence: float, threshold: float) -> boo
 
 def _zoom_in(
     classified: IngestedFragment,
-    confidence: float,
     classifier: Classifier,
     config: ReatomizeConfig,
     depth: int,
+    *,
+    verdict: bool,
 ) -> ClassificationTree:
     """Run the FEAT-021 splitter and recurse on every child."""
     children = split(classified, sentence_tokenizer=config.sentence_tokenizer)
     if not children:
-        return _leaf(classified, confidence, "no_decomposition", depth)
+        return _leaf(classified, "no_decomposition", depth, verdict=verdict)
     sub_trees = tuple(
         classify_reatomize(child, classifier, config=config, _depth=depth + 1)
         for child in children
     )
     return ClassificationTree(
         fragment=classified,
-        confidence=confidence,
+        verdict=verdict,
         stop_reason="split",
         children=sub_trees,
         depth=depth,
@@ -474,7 +451,7 @@ def bubble_up_weighted(tree: ClassificationTree) -> ClassificationTree:
         # untouched (honest "no signal").
         return ClassificationTree(
             fragment=tree.fragment,
-            confidence=tree.confidence,
+            verdict=tree.verdict,
             stop_reason=tree.stop_reason,
             children=bubbled_children,
             depth=tree.depth,
@@ -490,7 +467,7 @@ def bubble_up_weighted(tree: ClassificationTree) -> ClassificationTree:
     )
     return ClassificationTree(
         fragment=new_parent_ingested,
-        confidence=tree.confidence,
+        verdict=tree.verdict,
         stop_reason=tree.stop_reason,
         children=bubbled_children,
         depth=tree.depth,

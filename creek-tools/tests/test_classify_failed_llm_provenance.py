@@ -189,16 +189,3 @@ def test_successful_llm_call_is_counted_on_neither_skip_reason(
 
     assert summary.classified == 1
     assert summary.llm_call_failed == 0
-
-
-def test_rules_method_run_reports_neither_skip_reason(tmp_path: Path) -> None:
-    """``--method rules`` invokes no LLM at all, so no call is counted failed."""
-    vault = tmp_path / "vault"
-    _seed_confident(vault)
-
-    summary = run_classify(
-        vault_path=vault, config=_local_config(), method="rules", force=True
-    )
-
-    assert summary.classified == 1
-    assert summary.llm_call_failed == 0

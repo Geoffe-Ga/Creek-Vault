@@ -61,7 +61,6 @@ def _force_llm_available() -> object:
 def _llm_low_confidence_config() -> CreekConfig:
     """Force the engine to invoke the LLM on every fragment."""
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0
     return config
 
 

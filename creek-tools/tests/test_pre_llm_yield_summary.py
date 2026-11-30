@@ -1,8 +1,9 @@
 """Tests for the pre-LLM yield summary writer (FEAT-005).
 
 The summary writer is the audit substrate that records, per pipeline run,
-how much work the deterministic and local-model passes (Pass 1 + Pass 2)
-accomplished without ever invoking the network LLM (Pass 3). Each entry
+how many fragments the model classified, how many the local-model pass
+processed, and how many were left without a verdict (the keyword-pass counts
+it used to carry were deleted with that pass, #2157). Each entry
 is one JSONL line under ``00-Creek-Meta/Processing-Log/run-summary.jsonl``
 so downstream tooling (FEAT-006 audit report) can stream the file.
 """
@@ -26,10 +27,10 @@ def _summary(**overrides: object) -> PreLLMYieldSummary:
     """Return a default ``PreLLMYieldSummary`` with overrides applied."""
     base: dict[str, object] = {
         "run_id": "run-1",
-        "deterministic_classified": 7,
+        "model_classified": 7,
         "local_model_processed": 5,
-        "residue": 2,
-        "no_llm": True,
+        "unclassified": 2,
+        "classification_unavailable": True,
     }
     base.update(overrides)
     return PreLLMYieldSummary(**base)  # type: ignore[arg-type]
@@ -38,12 +39,12 @@ def _summary(**overrides: object) -> PreLLMYieldSummary:
 def test_format_yield_line_matches_documented_template() -> None:
     """The stdout line follows the format pinned in FEAT-005."""
     line = format_yield_line(
-        _summary(deterministic_classified=7, local_model_processed=5, residue=2),
+        _summary(model_classified=7, local_model_processed=5, unclassified=2),
     )
     assert line == (
-        "Deterministic: 7 classified | "
+        "Model: 7 classified | "
         "Local-model: 5 embedded/OCR'd | "
-        "Residue: 2 (would go to LLM if Pass-3 enabled)"
+        "Unclassified: 2 (no model verdict)"
     )
 
 
@@ -59,10 +60,10 @@ def test_write_yield_summary_creates_jsonl(tmp_path: Path) -> None:
     assert len(lines) == 1
     payload = json.loads(lines[0])
     assert payload["run_id"] == "run-1"
-    assert payload["deterministic_classified"] == 7
+    assert payload["model_classified"] == 7
     assert payload["local_model_processed"] == 5
-    assert payload["residue"] == 2
-    assert payload["no_llm"] is True
+    assert payload["unclassified"] == 2
+    assert payload["classification_unavailable"] is True
     assert "timestamp" in payload
 
 
@@ -86,12 +87,12 @@ def test_write_yield_summary_creates_log_dir(tmp_path: Path) -> None:
     assert log_dir.is_dir()
 
 
-def test_yield_summary_records_no_llm_flag(tmp_path: Path) -> None:
-    """The persisted entry distinguishes --no-llm runs from normal ones."""
+def test_yield_summary_records_whether_a_model_was_available(tmp_path: Path) -> None:
+    """The persisted entry distinguishes a model-less run from a normal one."""
     write_yield_summary(
         vault_path=tmp_path,
-        summary=_summary(no_llm=False),
+        summary=_summary(classification_unavailable=False),
     )
     log = tmp_path / "00-Creek-Meta" / "Processing-Log" / "run-summary.jsonl"
     payload = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
-    assert payload["no_llm"] is False
+    assert payload["classification_unavailable"] is False

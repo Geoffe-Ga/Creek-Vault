@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 import frontmatter
+import pytest
 
 import creek.classify.classify_engine as classify_module
 import creek.link.embeddings as embeddings_module
@@ -59,7 +60,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import httpx
-    import pytest
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
 
 _OK: Final[int] = 200
 _INVALID: Final[int] = 422
@@ -654,7 +663,7 @@ def test_withdrawal_waits_for_an_inflight_classifier_before_success(
                 run_classify(
                     vault_path=vault,
                     config=CreekConfig(),
-                    method="rules",
+                    method="llm",
                     force=True,
                 )
             except BaseException as exc:  # captured and re-raised below

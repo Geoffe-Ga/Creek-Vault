@@ -70,7 +70,7 @@ creek process --source ~/exports --vault ~/Obsidian/Creek
 
 # Or run individual stages:
 creek ingest   --type chatgpt  --input ~/exports/chatgpt.zip --vault ~/Obsidian/Creek
-creek classify --vault ~/Obsidian/Creek --method rules
+creek classify --vault ~/Obsidian/Creek --method llm
 creek link     --vault ~/Obsidian/Creek --method embeddings
 creek report   --type wavelength --period weekly --vault ~/Obsidian/Creek
 ```
@@ -112,7 +112,7 @@ Running Creek on a server, for yourself or for other people? See
 
 | Command | Purpose | Doc |
 |---------|---------|-----|
-| `creek classify` | Classify vault fragments with rule-based heuristics or an LLM (`--method rules` or `--method llm`). | [classification](docs/classification.md) |
+| `creek classify` | Classify vault fragments with the configured model (`--method llm`, the only method; the keyword `rules` classifier was deleted in #2157). | [classification](docs/classification.md) |
 | `creek link`     | Link fragments by embedding similarity, temporal proximity, or shared tags. | [linking](docs/linking.md) |
 | `creek report`   | Generate vault-state reports (wavelength snapshots, weekly/monthly summaries, etc.). | [generation](docs/generation.md#reports) |
 | `creek review`   | Interactive review queue for fragments that need human attention. | [classification](docs/classification.md#review-queue) |

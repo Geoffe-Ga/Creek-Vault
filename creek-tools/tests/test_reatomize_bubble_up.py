@@ -62,7 +62,7 @@ def _make_node(
     fragment_id: str,
     weighted: WeightedFragmentClassification | None = None,
     children: tuple[ClassificationTree, ...] = (),
-    confidence: float = 0.7,
+    verdict: bool = True,
     depth: int = 0,
     level: FragmentLevel = "paragraph",
 ) -> ClassificationTree:
@@ -78,7 +78,7 @@ def _make_node(
     stop: StopReason = "accepted" if not children else "split"
     return ClassificationTree(
         fragment=ingested,
-        confidence=confidence,
+        verdict=verdict,
         stop_reason=stop,
         children=children,
         depth=depth,

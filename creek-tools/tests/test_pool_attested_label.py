@@ -162,7 +162,7 @@ class TestTheClassificationReceipt:
         monkeypatch.setenv(POOL_VENDOR_ENV, vendor)
 
         source = classify_module._pass_inference_source(
-            self._config(tmp_path), "llm", None, None
+            self._config(tmp_path), None, None
         )
 
         assert source is None
@@ -175,7 +175,7 @@ class TestTheClassificationReceipt:
         monkeypatch.setenv(POOL_VENDOR_ENV, POOL_SIDECAR_VENDOR)
 
         source = classify_module._pass_inference_source(
-            self._config(tmp_path), "llm", None, None
+            self._config(tmp_path), None, None
         )
 
         assert source == f"pool:attested:{POOL_SIDECAR_VENDOR}"

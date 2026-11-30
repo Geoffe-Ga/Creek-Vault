@@ -31,6 +31,19 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> CannedProvider:
+    """Classify with a canned model by default (#2157).
+
+    The keyword ``rules`` method these tests once ran to exercise the engine's
+    non-judgment paths (tiering, tags, manual preservation, provenance) was
+    deleted; the canned provider answers the real prompt with one fixed
+    verdict, so those paths run under the model they now always run under. A
+    test that installs its own provider replaces this one.
+    """
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
+@pytest.fixture(autouse=True)
 def _force_llm_available() -> object:
     """Bypass the LLM-availability gate for engine tests by default.
 
@@ -53,15 +66,15 @@ def test_run_classify_returns_zeroes_when_no_fragments_dir(tmp_path: Path) -> No
     summary = run_classify(
         vault_path=tmp_path / "vault",
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
     assert summary.total == 0
     assert summary.classified == 0
 
 
-def test_run_classify_rules_updates_fragments(tmp_path: Path) -> None:
-    """Rule classification stamps ``classification_method: rules``."""
+def test_run_classify_updates_fragments(tmp_path: Path) -> None:
+    """A model classification stamps ``classification_method: llm``."""
     vault = tmp_path / "vault"
     fragment = Fragment(
         id="frag-aaaaaaaaaaaa",
@@ -77,14 +90,14 @@ def test_run_classify_rules_updates_fragments(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
     assert summary.classified == 1
     assert summary.total == 1
     reloaded = frontmatter.load(str(file))
-    assert reloaded["classification_method"] == "rules"
+    assert reloaded["classification_method"] == "llm"
 
 
 def test_classified_at_is_la_tz_aware(tmp_path: Path) -> None:
@@ -111,7 +124,7 @@ def test_classified_at_is_la_tz_aware(tmp_path: Path) -> None:
     run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -156,7 +169,7 @@ def test_la_offset_is_read_from_the_instant_not_the_wall_time(
 
 
 def test_run_classify_preserves_manual_without_force(tmp_path: Path) -> None:
-    """Manual decisions survive a ``--method rules`` pass."""
+    """Manual decisions survive a classify pass."""
     vault = tmp_path / "vault"
     fragment = Fragment(
         id="frag-manual000000",
@@ -173,7 +186,7 @@ def test_run_classify_preserves_manual_without_force(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -201,13 +214,13 @@ def test_run_classify_force_overwrites_manual(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=True,
     )
 
     assert summary.classified == 1
     reloaded = frontmatter.load(str(file))
-    assert reloaded["classification_method"] == "rules"
+    assert reloaded["classification_method"] == "llm"
 
 
 def test_classify_summary_errors_is_an_immutable_tuple(tmp_path: Path) -> None:
@@ -229,7 +242,7 @@ def test_classify_summary_errors_is_an_immutable_tuple(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -259,7 +272,7 @@ def test_run_classify_skips_non_fragment_files(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
     assert summary.total == 0
@@ -293,7 +306,7 @@ def test_run_classify_unreadable_file_records_error(tmp_path: Path) -> None:
         summary = run_classify(
             vault_path=vault,
             config=CreekConfig(),
-            method="rules",
+            method="llm",
             force=False,
         )
 
@@ -331,7 +344,7 @@ def test_run_classify_total_only_counts_creek_fragments(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -340,7 +353,7 @@ def test_run_classify_total_only_counts_creek_fragments(tmp_path: Path) -> None:
 
 
 def test_run_classify_llm_invoked_for_low_confidence(tmp_path: Path) -> None:
-    """The LLM classifier runs when rules leave the fragment unclassified."""
+    """The model classifier runs for a fragment with no classification."""
     vault = tmp_path / "vault"
     fragment = Fragment(
         id="frag-llmcall00000",
@@ -392,7 +405,6 @@ def _run_with_reasoning(
     """Seed *fragment* into *vault* and run the engine with a canned reasoning trace."""
     _write_fragment(vault=vault, fragment=fragment, body=body)
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force LLM path
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
         side_effect=lambda f, content="": LLMClassificationResult(
@@ -564,8 +576,8 @@ def test_short_reasoning_is_persisted_verbatim(tmp_path: Path) -> None:
     assert reloaded[CLASSIFICATION_REASONING_KEY] == short
 
 
-def test_rules_method_does_not_persist_reasoning(tmp_path: Path) -> None:
-    """``--method rules`` runs never emit a classification_reasoning field."""
+def test_a_verdict_with_no_reasoning_persists_none(tmp_path: Path) -> None:
+    """A model answer with no reasoning preamble writes no reasoning field."""
     from creek.classify.constants import CLASSIFICATION_REASONING_KEY
 
     vault = tmp_path / "vault"
@@ -582,7 +594,7 @@ def test_rules_method_does_not_persist_reasoning(tmp_path: Path) -> None:
     run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
     reloaded = frontmatter.load(
@@ -631,7 +643,7 @@ def test_preserved_manual_counts_only_genuinely_manual_fragments(
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -663,7 +675,7 @@ def test_preserved_llm_counts_only_prior_llm_runs(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -727,7 +739,6 @@ def test_run_classify_llm_persists_all_wavelength_fields(tmp_path: Path) -> None
     )
 
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force LLM path
 
     with (
         patch.object(LLMClassifier, "_check_availability", return_value=True),
@@ -793,7 +804,6 @@ def test_run_classify_honors_yaml_reatomize_default(tmp_path: Path) -> None:
     config.classification.reatomize = True
     # Force the LLM path even on the (already short) rule result so the
     # mocked LLM low-confidence return value drives the orchestrator.
-    config.classification.confidence_threshold = 1.0
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -836,7 +846,6 @@ def test_run_classify_skips_reatomize_when_yaml_disables_it(tmp_path: Path) -> N
 
     config = CreekConfig()
     # Defaults: reatomize is False. Force LLM path; mock low-confidence return.
-    config.classification.confidence_threshold = 1.0
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -877,7 +886,6 @@ def test_run_classify_reatomize_invokes_orchestrator(tmp_path: Path) -> None:
 
     config = CreekConfig()
     config.classification.reatomize = True
-    config.classification.confidence_threshold = 1.0
 
     with (
         patch(
@@ -930,11 +938,8 @@ def test_reatomize_writes_no_children_for_a_weak_chat_document(
     The orchestrator spy keeps the assertion honest: without it the empty
     result would also be satisfied by re-atomization never running at all.
 
-    Note on ``method``: the engine only builds a ``VaultWriter`` when
-    ``method == "llm"`` (see ``run_classify``), so a ``rules`` run cannot
-    reach the orchestrator and would make this pin vacuous. The LLM is
-    mocked to return an unclassified fragment, which is what makes the
-    root weak.
+    The LLM is mocked to return an unclassified fragment, which is what
+    makes the root weak.
     """
     vault = tmp_path / "vault"
     parent = Fragment(
@@ -946,7 +951,6 @@ def test_reatomize_writes_no_children_for_a_weak_chat_document(
 
     config = CreekConfig()
     config.classification.reatomize = True
-    config.classification.confidence_threshold = 1.0
 
     with (
         patch(
@@ -1175,39 +1179,26 @@ def test_describe_llm_unavailability_unknown_provider_falls_back_to_generic() ->
     assert "Ollama" not in message
 
 
-def test_run_classify_rules_does_not_construct_llm(
-    tmp_path: Path,
-) -> None:
-    """``--method rules`` never constructs the LLM classifier.
-
-    The availability gate must not bleed into the rules-only path —
-    a vault without any LLM credentials configured must classify with
-    rules cleanly.
-    """
+def test_run_classify_refuses_the_deleted_rules_method(tmp_path: Path) -> None:
+    """``rules`` is gone (#2157): refused before the vault is touched."""
     vault = tmp_path / "vault"
-    fragment = Fragment(
-        id="frag-rulesonly001",
-        title="rules only",
-        source=FragmentSource(platform=SourcePlatform.MARKDOWN),
-    )
-    _write_fragment(
+    file = _write_fragment(
         vault=vault,
-        fragment=fragment,
+        fragment=Fragment(
+            id="frag-rulesonly001",
+            title="rules only",
+            source=FragmentSource(platform=SourcePlatform.MARKDOWN),
+        ),
         body="power dominance bold rage warrior conquest",
     )
+    before = file.read_bytes()
 
-    with patch(
-        "creek.classify.classify_engine.LLMClassifier",
-    ) as mock_cls:
-        summary = run_classify(
-            vault_path=vault,
-            config=CreekConfig(),
-            method="rules",
-            force=False,
+    with pytest.raises(ValueError, match="unknown classify method 'rules'"):
+        run_classify(
+            vault_path=vault, config=CreekConfig(), method="rules", force=False
         )
 
-    mock_cls.assert_not_called()
-    assert summary.classified == 1
+    assert file.read_bytes() == before
 
 
 # ---- Issue #876: `creek classify` assigns a real privacy tier ---------------
@@ -1228,12 +1219,12 @@ def test_run_classify_rules_does_not_construct_llm(
 # assertion can false-green against the live bug (this nearly shipped in #847).
 
 _TIER_NEUTRAL_BODY = "a plain note about the walk to the shops and the weather"
-"""Body with no rule-classifier voice signal, so the tier heuristic drives.
+"""Body with no confessional or conviction wording, so the tier heuristic drives.
 
-Deliberately free of confessional keywords ("confess", "shame", "bare", …)
-and conviction keywords ("absolutely", "undeniably", "truth is", …) so the
-rules pass cannot escalate a fragment to INTIMATE via the
-confessional+conviction branch and silently invalidate the expected map.
+Free of confessional keywords ("confess", "shame", "bare", …) and conviction
+keywords ("absolutely", "undeniably", "truth is", …) so nothing can escalate a
+fragment to INTIMATE via the confessional+conviction branch and silently
+invalidate the expected map.
 """
 
 
@@ -1339,7 +1330,7 @@ _EXPECTED_TIER_MAP = {
 def test_run_classify_assigns_the_exact_privacy_tier_per_fragment(
     tmp_path: Path,
 ) -> None:
-    """``creek classify --method rules`` stamps the right tier on each fragment.
+    """``creek classify`` stamps the right tier on each fragment.
 
     AC-2 for issue #876. Five fragments, five deliberate outcomes across
     three distinct tiers, asserted as one exact ``{id: tier}`` mapping read
@@ -1352,7 +1343,7 @@ def test_run_classify_assigns_the_exact_privacy_tier_per_fragment(
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -1405,7 +1396,7 @@ def test_run_classify_never_persists_unclassified_tier(tmp_path: Path) -> None:
     run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -1471,7 +1462,7 @@ def test_preserved_llm_and_manual_fragments_still_get_a_tier(
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -1580,7 +1571,6 @@ def test_router_sees_the_real_tier_on_first_classification(
             classification=LLMConfig(provider="anthropic", model="claude-haiku-4-5"),
         ),
     )
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     run_classify(vault_path=vault, config=config, method="llm", force=False)
 
@@ -1660,7 +1650,6 @@ def test_classification_signals_escalate_the_tier(tmp_path: Path) -> None:
         )
 
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -1715,7 +1704,7 @@ def test_an_existing_intimate_tier_is_never_lowered(
     run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=force,
     )
 
@@ -1779,7 +1768,7 @@ def test_manual_tier_override_survives_a_non_force_run(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -1807,7 +1796,7 @@ def test_second_classify_run_assigns_no_tiers_and_changes_none(
     first = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
     after_first = _tier_map(vault)
@@ -1815,7 +1804,7 @@ def test_second_classify_run_assigns_no_tiers_and_changes_none(
     second = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -1850,7 +1839,6 @@ def test_reatomized_children_carry_a_concrete_tier(tmp_path: Path) -> None:
 
     config = CreekConfig()
     config.classification.reatomize = True
-    config.classification.confidence_threshold = 1.0
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -1920,7 +1908,7 @@ def test_tier_only_write_failure_lands_on_errors_without_aborting(
         summary = run_classify(
             vault_path=vault,
             config=CreekConfig(),
-            method="rules",
+            method="llm",
             force=False,
         )
 
@@ -2052,7 +2040,6 @@ def test_a_confessional_verdict_escalates_an_already_tiered_fragment(
         )
 
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -2144,7 +2131,6 @@ def test_an_operator_tier_survives_when_the_run_produces_no_new_signal(
         )
 
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -2235,7 +2221,6 @@ def test_a_weakened_verdict_does_not_raise_an_operator_tier(tmp_path: Path) -> N
         )
 
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -2326,7 +2311,6 @@ def test_a_preserved_fragment_is_not_retiered(tmp_path: Path) -> None:
         return LLMClassificationResult(fragment=fragment, reasoning="")
 
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
@@ -2402,13 +2386,16 @@ def _local_llm_config() -> CreekConfig:
     )
 
 
-def test_run_classify_rules_writes_no_praxis_potential(tmp_path: Path) -> None:
-    """A ``--method rules`` run no longer writes ``praxis_potential`` (#2158).
+def test_a_model_silent_on_praxis_writes_no_praxis_potential(
+    tmp_path: Path,
+) -> None:
+    """A model answer with no ``praxis`` section changes no verdict (#2158).
 
     Until #2158 a keyword table here raised the checkbox fragment to
-    ``explicit``. Praxis is a model judgment now, so a rules pass leaves
-    every fragment's verdict as it found it: ``none`` stays ``none`` whatever
-    the body says, and a recorded ``explicit`` is not demoted.
+    ``explicit``. Praxis is a model judgment now, so a model that says nothing
+    about it leaves every fragment's verdict as it found it: ``none`` stays
+    ``none`` whatever the body says, and a recorded ``explicit`` is not
+    demoted.
     """
     from creek.models import Authorship, PraxisPotential
 
@@ -2457,7 +2444,7 @@ def test_run_classify_rules_writes_no_praxis_potential(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -2656,7 +2643,6 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
             classification=LLMConfig(provider="anthropic", model="claude-haiku-4-5"),
         ),
     )
-    config.classification.confidence_threshold = 1.0  # force the LLM path
 
     run_classify(vault_path=vault, config=config, method="llm", force=False)
 
@@ -2708,8 +2694,8 @@ def _tags_map(vault: Path) -> dict[str, list[str]]:
     return out
 
 
-def test_run_classify_rules_extracts_tags(tmp_path: Path) -> None:
-    """A ``--method rules`` run writes body hashtags to ``tags`` (#878).
+def test_run_classify_extracts_tags(tmp_path: Path) -> None:
+    """A classify run writes body hashtags to ``tags`` (#878).
 
     The classify pass is the *backfill* half of the fix — ingest is the
     other — and it matters because the operator's vault was ingested long
@@ -2766,7 +2752,7 @@ def test_run_classify_rules_extracts_tags(tmp_path: Path) -> None:
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -2808,7 +2794,7 @@ def test_second_run_extracts_no_tags_and_changes_none(tmp_path: Path) -> None:
     first = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
     after_first = _tags_map(vault)
@@ -2816,7 +2802,7 @@ def test_second_run_extracts_no_tags_and_changes_none(tmp_path: Path) -> None:
     second = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -2831,12 +2817,10 @@ def test_second_run_extracts_no_tags_and_changes_none(tmp_path: Path) -> None:
 # #878 left the preserved short-circuit deliberately untagged, which made the
 # operator's 35k-fragment vault — every file of it stamped
 # ``classification_method: llm`` — reachable only through a paid
-# ``creek classify --method llm --force``. The free alternative,
-# ``--method rules --force``, is destructive: ``_classify_one`` returns
-# ``rules.classify(...)`` (``classify_engine.py:1299``), which at
-# ``rules.py:574`` does ``fragment.model_copy(update=updates)`` over
-# ``frequency`` / ``wavelength`` / ``voice`` and then re-stamps
-# ``classification_method: rules``.
+# ``creek classify --method llm --force``. The free alternative of the time,
+# ``--method rules --force``, was destructive: it overwrote ``frequency`` /
+# ``wavelength`` / ``voice`` with keyword output and re-stamped
+# ``classification_method: rules`` (that method was deleted in #2157).
 #
 # #1207 closes that with a SIBLING narrow writer — ``_write_tags_only`` beside
 # ``_write_tier_only`` — rather than by widening the tier writer. A writer
@@ -2889,7 +2873,7 @@ def test_preserved_fragment_gains_tags_without_force(
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=force,
     )
 
@@ -2970,7 +2954,7 @@ def test_preserved_tags_backfill_touches_no_other_frontmatter_field(
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -2996,7 +2980,7 @@ def test_preserved_tags_backfill_is_idempotent_to_the_byte(
     first = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
     after_first = path.read_text(encoding="utf-8")
@@ -3004,7 +2988,7 @@ def test_preserved_tags_backfill_is_idempotent_to_the_byte(
     second = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -3032,7 +3016,7 @@ def test_preserved_tags_backfill_keeps_the_tier_written_on_the_same_run(
     summary = run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -3064,7 +3048,7 @@ def test_preserved_tags_backfill_never_drops_a_recorded_tag(
     run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=False,
     )
 
@@ -3136,7 +3120,7 @@ def test_tags_only_write_failure_lands_on_errors_without_aborting(
         summary = run_classify(
             vault_path=vault,
             config=CreekConfig(),
-            method="rules",
+            method="llm",
             force=False,
         )
 

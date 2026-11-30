@@ -300,7 +300,7 @@ def test_one_shared_tuple_names_every_config_load_failure() -> None:
 # --------------------------------------------------------------------------- #
 
 _MCP_ROWS: Final[list[tuple[str, dict[str, Any], str]]] = [
-    ("creek.classify", {"method": "rules"}, "classification unavailable: "),
+    ("creek.classify", {"method": "llm"}, "classification unavailable: "),
     ("creek.link", {"method": "eddies"}, "linking unavailable: "),
     (
         "creek.redact.scan",
@@ -507,7 +507,7 @@ def test_an_unrelated_classify_engine_os_error_still_escapes(
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
     with pytest.raises(ToolError, match="disk bug"):
-        asyncio.run(server.call_tool("creek.classify", {"method": "rules"}))
+        asyncio.run(server.call_tool("creek.classify", {"method": "llm"}))
 
 
 @pytest.mark.parametrize(

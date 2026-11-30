@@ -570,10 +570,10 @@ def _write_yield_log(vault: Path) -> Path:
             {
                 "run_id": "run-canary",
                 "timestamp": "2026-07-01T00:00:00+00:00",
-                "deterministic_classified": 7,
+                "model_classified": 7,
                 "local_model_processed": 2,
-                "residue": 1,
-                "no_llm": True,
+                "unclassified": 1,
+                "classification_unavailable": True,
             },
         )
         + "\n",
@@ -1024,7 +1024,7 @@ bucket. ``## Wavelength snapshot`` and ``## Vault summary`` **are** gated —
 they narrow with the ceiling — but what they render is a count, not a
 sentinel, so they are asserted by
 :func:`test_wavelength_and_vault_summary_narrow_with_the_ceiling` instead of by
-the canary table. ``## What the rules alone could name`` is genuinely
+the canary table. ``## What the last run classified`` is genuinely
 ungated: it reports one pipeline run's totals and names no fragment, so there
 is nothing in it to filter by, which
 :func:`test_pre_llm_yield_is_not_filtered_by_the_ceiling` asserts.
@@ -1039,7 +1039,7 @@ _SECTION_IDS = [
 _SECTION_DISPOSITIONS: dict[str, str] = {
     "## Wavelength snapshot": "gated-count",
     "## Vault summary": "gated-count",
-    "## What the rules alone could name": "ungated-run-log",
+    "## What the last run classified": "ungated-run-log",
     "## Liminal Watch": "gated-canary",
     "## Active eddies": "gated-canary",
     "## Active threads": "gated-canary",
@@ -1350,13 +1350,13 @@ def test_pre_llm_yield_is_not_filtered_by_the_ceiling(canary_vault: Path) -> Non
     state_render_tool(vault_path=canary_vault, privacy_tier_ceiling=TierCeiling.ALL)
     at_all = _report_body(canary_vault)
 
-    header = "## What the rules alone could name"
+    header = "## What the last run classified"
     assert _section_body(at_open, header) == _section_body(at_all, header), (
         f"{header} differs between privacy_tier_ceiling=open and "
         "privacy_tier_ceiling=all. It reports one pipeline run's totals and "
         "names no fragment, so there is nothing in it to filter by."
     )
-    assert "- Residue: 1" in _section_body(at_open, header), (
+    assert "- Unclassified: 1 (no model verdict)" in _section_body(at_open, header), (
         "the pre-LLM yield section rendered its placeholder, so the equality "
         "assertion above compared two empty strings"
     )

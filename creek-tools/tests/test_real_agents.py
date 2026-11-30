@@ -186,19 +186,17 @@ def _write_classified(
     )
 
 
-# Bodies dense with rule-classifier signal keywords (creek/classify/rules.py)
-# so deterministic keyword classification fires without any LLM.
+# Bodies dense with what used to be keyword-classifier signal words. Since #2157
+# the Ontology agent reads the model's verdict from frontmatter and never
+# re-classifies a body, so these are prose; each test writes the verdict.
 _F6_BODY = "community empathy harmony inclusion caring sharing equality consensus"
 _F3_BODY = "power dominance control conquest force aggression warrior rebellion"
 _RISING_BODY = "emerging building growing momentum ascending intensifying gathering"
 _DIMINISHING_BODY = "diminishing declining waning subsiding settling calming quieting"
-# Confidence-keyword bodies (CONFIDENCE_SIGNALS) drawn from an opposite pair —
-# MUSING vs CONVICTION — so the rule classifier resolves opposite confidence and
-# the Ontology agent surfaces a confidence paradox deterministically.
+# An opposite confidence pair — MUSING vs CONVICTION.
 _MUSING_BODY = "maybe perhaps wondering possibly might not sure could be"
 _CONVICTION_BODY = "absolutely undeniably fundamental non-negotiable i am certain"
-# Dense with analytical voice-register signals (VOICE_REGISTER_SIGNALS) so the
-# rule classifier resolves the fragment's register to ANALYTICAL deterministically.
+# Analytical prose.
 _ANALYTICAL_BODY = (
     "analyze examine consider therefore evidence hypothesis framework "
     "systematically data observe"
@@ -208,7 +206,11 @@ _ANALYTICAL_BODY = (
 def test_ontology_surfaces_dominant_voice_register(tmp_path: Path) -> None:
     """The Ontology agent aggregates a weighted, non-empty voice register."""
     _write_classified(
-        tmp_path, "frag-an", "Analytical examination", body=_ANALYTICAL_BODY
+        tmp_path,
+        "frag-an",
+        "Analytical examination",
+        body=_ANALYTICAL_BODY,
+        frontmatter="voice:\n  voice_register: analytical\n",
     )
 
     bundle = OntologySpecialist().gather("analysis", tmp_path)
@@ -220,8 +222,20 @@ def test_ontology_surfaces_dominant_voice_register(tmp_path: Path) -> None:
 
 def test_ontology_returns_canonical_taxonomy(tmp_path: Path) -> None:
     """The Ontology agent emits only canonical F1-F10 frequencies and phases."""
-    _write_classified(tmp_path, "frag-f6", "Community and belonging", body=_F6_BODY)
-    _write_classified(tmp_path, "frag-rise", "Emerging momentum", body=_RISING_BODY)
+    _write_classified(
+        tmp_path,
+        "frag-f6",
+        "Community and belonging",
+        body=_F6_BODY,
+        frontmatter="frequency:\n  primary: F6\n",
+    )
+    _write_classified(
+        tmp_path,
+        "frag-rise",
+        "Emerging momentum",
+        body=_RISING_BODY,
+        frontmatter="wavelength:\n  phase: rising\n",
+    )
 
     bundle = OntologySpecialist().gather("community", tmp_path)
 
@@ -273,8 +287,20 @@ def test_ontology_surfaces_dosage_paradox_without_resolving(tmp_path: Path) -> N
 
 def test_ontology_surfaces_phase_paradox_without_resolving(tmp_path: Path) -> None:
     """Opposite phases across fragments surface a phase paradox, both kept."""
-    _write_classified(tmp_path, "frag-rise", "Rising tide", body=_RISING_BODY)
-    _write_classified(tmp_path, "frag-fall", "Falling away", body=_DIMINISHING_BODY)
+    _write_classified(
+        tmp_path,
+        "frag-rise",
+        "Rising tide",
+        body=_RISING_BODY,
+        frontmatter="wavelength:\n  phase: rising\n",
+    )
+    _write_classified(
+        tmp_path,
+        "frag-fall",
+        "Falling away",
+        body=_DIMINISHING_BODY,
+        frontmatter="wavelength:\n  phase: diminishing\n",
+    )
 
     bundle = OntologySpecialist().gather("tide", tmp_path)
 
@@ -290,8 +316,20 @@ def test_ontology_surfaces_confidence_paradox_without_resolving(
     tmp_path: Path,
 ) -> None:
     """Opposite confidence levels across fragments surface a confidence paradox."""
-    _write_classified(tmp_path, "frag-musing", "Tentative take", body=_MUSING_BODY)
-    _write_classified(tmp_path, "frag-sure", "Firm take", body=_CONVICTION_BODY)
+    _write_classified(
+        tmp_path,
+        "frag-musing",
+        "Tentative take",
+        body=_MUSING_BODY,
+        frontmatter="voice:\n  confidence: musing\n",
+    )
+    _write_classified(
+        tmp_path,
+        "frag-sure",
+        "Firm take",
+        body=_CONVICTION_BODY,
+        frontmatter="voice:\n  confidence: conviction\n",
+    )
 
     bundle = OntologySpecialist().gather("take", tmp_path)
 
@@ -308,19 +346,39 @@ def test_ontology_overall_confidence_scales_with_axis_coverage(
 ) -> None:
     """``overall_confidence`` is a real aggregate, not 1.0 whenever a signal exists.
 
-    A fragment keyworded only on frequency and phase leaves mode and dosage
-    UNCLASSIFIED, so corpus-wide axis coverage is strictly below full
+    A fragment the model placed only on frequency and phase leaves mode and
+    dosage UNCLASSIFIED, so corpus-wide axis coverage is strictly below full
     confidence — a distinction the old ``1.0 if signals else 0.0`` placeholder
     could not express.
     """
     _write_classified(
-        tmp_path, "frag-partial", "Rising power", body=f"{_F3_BODY} {_RISING_BODY}"
+        tmp_path,
+        "frag-partial",
+        "Rising power",
+        body=f"{_F3_BODY} {_RISING_BODY}",
+        frontmatter="frequency:\n  primary: F3\nwavelength:\n  phase: rising\n",
     )
 
     bundle = OntologySpecialist().gather("power", tmp_path)
 
     assert bundle.ontology is not None
     assert 0.0 < bundle.ontology.overall_confidence < 1.0
+
+
+def test_ontology_never_classifies_a_body_by_keywords(tmp_path: Path) -> None:
+    """A keyword-dense body with no verdict on disk contributes no signal (#2157).
+
+    The specialist used to re-classify every fragment with the keyword
+    ``RuleClassifier``; it now reads only the classification ``creek
+    classify`` wrote, so an unclassified fragment stays unclassified.
+    """
+    _write_classified(tmp_path, "frag-kw", "Power words", body=_F3_BODY)
+
+    bundle = OntologySpecialist().gather("power", tmp_path)
+
+    assert bundle.ontology is not None
+    assert bundle.ontology.frequencies == ()
+    assert bundle.ontology.overall_confidence == 0.0
 
 
 def test_ontology_empty_vault_returns_empty_bundle(tmp_path: Path) -> None:

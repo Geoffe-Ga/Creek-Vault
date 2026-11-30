@@ -255,27 +255,28 @@ class TestClassificationConfig:
     def test_defaults(self) -> None:
         """ClassificationConfig should have sensible defaults."""
         cfg = ClassificationConfig()
-        assert cfg.confidence_threshold == 0.7
         assert cfg.auto_classify_sources == ["claude", "chatgpt", "discord"]
         assert cfg.human_review_sources == ["journal"]
 
     def test_reatomize_defaults_match_feat_023_spec(self) -> None:
-        """FEAT-023 knobs default to disabled / inherit / 4 / auto."""
+        """FEAT-023 knobs default to disabled / 4 / auto."""
         cfg = ClassificationConfig()
         assert cfg.reatomize is False
-        assert cfg.reatomize_threshold is None
         assert cfg.reatomize_max_depth == 4
         assert cfg.reatomize_direction == "auto"
 
-    def test_reatomize_threshold_accepts_explicit_float(self) -> None:
-        """An explicit reatomize_threshold survives validation."""
-        cfg = ClassificationConfig(reatomize_threshold=0.5)
-        assert cfg.reatomize_threshold == 0.5
+    def test_the_keyword_confidence_keys_are_gone(self) -> None:
+        """``confidence_threshold`` and ``reatomize_threshold`` went in #2157.
 
-    def test_reatomize_threshold_rejects_out_of_range(self) -> None:
-        """The reatomize_threshold guard rails are [0.0, 1.0]."""
-        with pytest.raises(ValueError, match="reatomize_threshold"):
-            ClassificationConfig(reatomize_threshold=1.5)
+        Both were the keyword classifier's floor. A config still carrying them
+        loads unchanged (the nested model ignores unknown keys); they do
+        nothing.
+        """
+        cfg = ClassificationConfig.model_validate(
+            {"confidence_threshold": 0.8, "reatomize_threshold": 0.4}
+        )
+        assert not hasattr(cfg, "confidence_threshold")
+        assert not hasattr(cfg, "reatomize_threshold")
 
     def test_reatomize_max_depth_must_be_positive(self) -> None:
         """``reatomize_max_depth`` rejects zero/negative values."""

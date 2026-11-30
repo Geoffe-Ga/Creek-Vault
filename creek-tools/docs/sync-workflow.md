@@ -10,7 +10,7 @@ adapters ([sync-scheduling.md](sync-scheduling.md)).
 | | **Tier A** (cheap, frequent) | **Tier B** (expensive, nightly) |
 |---|---|---|
 | Default cadence | every 30 min | ~03:00 |
-| Per source | pull → incremental ingest → rules-classify | — |
+| Per source | pull → incremental ingest (no classify: the keyword pass was deleted in #2157) | — |
 | Global | — | LLM-classify → link → index |
 | Cost | offline, O(changed) | LLM + O(n²) linking + index rebuild |
 

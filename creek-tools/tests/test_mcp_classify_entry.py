@@ -45,6 +45,7 @@ from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.classify import classify_tool
 from creek_mcp.tools.classify_entry import TOOL_NAME, entry_classification_tool
 from creek_mcp.tools.journal import journal_ingest_tool
+from tests.canned_model import CannedProvider, install_canned_provider
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -54,11 +55,9 @@ if TYPE_CHECKING:
 
 _TS = "2026-06-20T10:00:00+00:00"
 
-# Trips FREQUENCY_SIGNALS[F1] and WAVELENGTH_PHASE_SIGNALS[RISING] hard enough
-# to clear RuleClassifier.PRIMARY_THRESHOLD on both axes. Verified by
-# _seed_classified_fragment's own assertions rather than assumed: a fixture
-# matching no keyword yields ``unclassified`` legitimately and would take the
-# whole non-vacuity guarantee with it.
+# Prose the canned model classifies. The keyword classifier it was once tuned
+# to trip was deleted in #2157; the verdict is the canned model's, and
+# _seed_classified_fragment's own assertions prove it landed on disk.
 _CLASSIFIABLE = (
     "Survival and safety were the whole question: the threat was real, the "
     "danger close, and my instinct for shelter took over. Something is "
@@ -67,6 +66,19 @@ _CLASSIFIABLE = (
 )
 
 _UNCLASSIFIABLE = "Ordinary note. Nothing here matches any signal dictionary."
+
+_DECLINING_VERDICT = (
+    "frequency:\n  primary: unclassified\n  secondary: []\n"
+    "wavelength:\n  phase: unclassified\n"
+)
+"""A model answer that places the fragment on no axis: a pass that declined."""
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> CannedProvider:
+    """Classify with a canned model; the keyword ``rules`` pass is gone (#2157)."""
+    return install_canned_provider(monkeypatch, CannedProvider())
+
 
 # Shortest rendering of a planted frontmatter value that cannot plausibly
 # collide with a hex fragment id, so the echo sweep stays strict rather than
@@ -144,18 +156,17 @@ def test_a_journal_ingested_fragment_carries_no_classification_on_disk(
 
 
 def _seed_classified_fragment(vault: Path, *, external_id: str = "cls-1") -> str:
-    """Ingest a rule-classifiable entry, run the rules pass, return its id.
+    """Ingest an entry, run a classify pass with the canned model, return its id.
 
     The two asserts are the non-vacuity guard for AC5: they prove *on disk*
-    that this fixture really trips ``RuleClassifier`` on both axes. Without
-    them a fixture matching no keyword would yield ``unclassified``
-    legitimately and the "reports its real frequency" test would pass against
-    a constant-returning implementation.
+    that this fixture really got a verdict on both axes. Without them an
+    ``unclassified`` fixture would pass the "reports its real frequency" test
+    against a constant-returning implementation.
     """
     fragment_id = _ingest(vault, content=_CLASSIFIABLE, external_id=external_id)
     summary = classify_tool(
         vault_path=vault,
-        method="rules",
+        method="llm",
         privacy_tier_ceiling=TierCeiling.ALL,
     )
     assert summary["status"] == "ok", summary
@@ -166,12 +177,12 @@ def _seed_classified_fragment(vault: Path, *, external_id: str = "cls-1") -> str
 
 
 def test_classify_entry_reports_the_persisted_classification(tmp_path: Path) -> None:
-    """A rules-classified fragment reports its real frequency and phase.
+    """A classified fragment reports its real frequency and phase.
 
     The load-bearing test. ``!=`` rather than ``== "F1"`` on purpose: the
     assertion has to be one a constant-returning mutant cannot satisfy, and
-    pinning the exact rule verdict would couple this module to the signal
-    dictionaries instead.
+    pinning the exact verdict would couple this module to the canned answer
+    instead.
     """
     vault = _vault(tmp_path)
     fragment_id = _seed_classified_fragment(vault)
@@ -199,6 +210,26 @@ def test_classify_entry_reports_the_persisted_classification(tmp_path: Path) -> 
     assert result["frequency"] != "unclassified"
     assert result["phase"] != "unclassified"
     assert result["privacy_tier"] == "open"
+    assert result["classification_method"] == "llm"
+
+
+def test_a_legacy_rules_stamp_is_still_reported(tmp_path: Path) -> None:
+    """A fragment the deleted keyword classifier stamped reports ``rules``.
+
+    Nothing writes the stamp since #2157, but a vault classified before then
+    carries it until the owner-triggered reset (#2163); the tool reports what
+    is on disk rather than pretending no pass ever ran.
+    """
+    vault = _vault(tmp_path)
+    fragment_id = _ingest(vault, content=_UNCLASSIFIABLE, external_id="legacy-1")
+    _rewrite_metadata(_fragment_path(vault, fragment_id), classification_method="rules")
+
+    result = entry_classification_tool(
+        vault_path=vault,
+        entry_ref=fragment_id,
+        privacy_tier_ceiling=TierCeiling.PERSONAL,
+    )
+
     assert result["classification_method"] == "rules"
 
 
@@ -324,12 +355,12 @@ def test_an_unclassified_fragment_reports_the_literal_unclassified_strings(
 
 
 def test_the_method_sentinel_distinguishes_no_pass_from_a_declined_pass(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The whole purpose of ``classification_method``, asserted as a contrast.
 
     The stamp is written *unconditionally* on any classify write, so a fragment
-    the rules genuinely cannot place still comes back stamped ``rules`` — and
+    the model genuinely cannot place still comes back stamped ``llm`` — and
     that is what makes ``none`` mean something. Reusing ``"unclassified"`` as
     the sentinel would collapse the two rows of this test into one.
     """
@@ -343,9 +374,8 @@ def test_the_method_sentinel_distinguishes_no_pass_from_a_declined_pass(
     )
     assert before["classification_method"] == "none"
 
-    classify_tool(
-        vault_path=vault, method="rules", privacy_tier_ceiling=TierCeiling.ALL
-    )
+    install_canned_provider(monkeypatch, CannedProvider(base=_DECLINING_VERDICT))
+    classify_tool(vault_path=vault, method="llm", privacy_tier_ceiling=TierCeiling.ALL)
     after = entry_classification_tool(
         vault_path=vault,
         entry_ref=fragment_id,
@@ -355,7 +385,7 @@ def test_the_method_sentinel_distinguishes_no_pass_from_a_declined_pass(
     # A pass ran and still could not place it: the verdict is unchanged, the
     # provenance is not. Exactly the distinction the sentinel exists to draw.
     assert after["frequency"] == "unclassified"
-    assert after["classification_method"] == "rules"
+    assert after["classification_method"] == "llm"
 
 
 @pytest.mark.parametrize(
@@ -955,7 +985,7 @@ def test_a_retier_after_the_first_walk_is_never_served_as_a_mixed_snapshot(
         assert result["privacy_tier"] == "open"
         assert result["frequency"] == old_frequency
         assert result["phase"] == old_phase
-        assert result["classification_method"] == "rules"
+        assert result["classification_method"] == "llm"
 
 
 @pytest.mark.parametrize(

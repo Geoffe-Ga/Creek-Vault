@@ -655,6 +655,12 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.48.0` (#2157) moves nothing on `/v1`, which has been model-only since
+`0.42`: no route, wire model, status or error code changes, and `0.47` stays
+in the window. The break is on the MCP surface only — `creek.classify` accepts
+only `method="llm"` and refuses `rules` (see [mcp.md](mcp.md)) — and the keyword
+classifier is deleted from the CLI and pipeline behind it.
+
 `0.47.0` (#2159) is breaking for one request: `temporal` leaves `LinkMethod`
 (`422 invalid_request` at every served minor) and `linked:temporal` leaves
 `PipelineStage`, so the status totals hold six stages. Threads join on

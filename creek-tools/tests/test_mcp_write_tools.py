@@ -1006,11 +1006,25 @@ def test_classify_refuses_unknown_method(vault: Path) -> None:
     assert "unknown method" in result["reason"]
 
 
-def test_classify_runs_rules_on_empty_vault(vault: Path) -> None:
+def test_classify_refuses_the_deleted_rules_method(vault: Path) -> None:
+    """``rules`` was deleted in #2157; it is refused like any unknown method."""
+    result = classify_tool(
+        vault_path=vault, method="rules", privacy_tier_ceiling=TierCeiling.OPEN
+    )
+    assert result["status"] == "refused"
+    assert result["reason"] == "unknown method 'rules'; supported: llm"
+
+
+def test_classify_runs_llm_on_empty_vault(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An empty vault returns zero counts and writes one audit entry."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    install_canned_provider(monkeypatch, CannedProvider())
     result = classify_tool(
         vault_path=vault,
-        method="rules",
+        method="llm",
         privacy_tier_ceiling=TierCeiling.OPEN,
         consumer="crawdad",
     )

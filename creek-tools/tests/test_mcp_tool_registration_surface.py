@@ -676,7 +676,7 @@ _EXPECTED_SCHEMAS: Final[dict[str, dict[str, Any]]] = {
         "$defs": _TIER_CEILING_DEFS,
         "properties": {
             "method": {
-                "default": "rules",
+                "default": "llm",
                 "title": "Method",
                 "type": "string",
             },
@@ -1015,7 +1015,9 @@ _EXPECTED_DESCRIPTIONS: Final[dict[str, str]] = {
         "tier, so any other vault path is ranked\nas intimate "
         "content and needs privacy_tier_ceiling=intimate or all."
     ),
-    "creek.classify": "Re-classify existing fragments via rules or LLM.",
+    "creek.classify": (
+        "Re-classify existing fragments with the model; ``llm`` is the only method."
+    ),
     "creek.classify.entry": (
         "Report one fragment's persisted classification; computes nothing."
     ),

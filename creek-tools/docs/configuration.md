@@ -19,16 +19,16 @@ The allowlist is a ratchet: a field that is both allowlisted *and* read fails as
 
 | Pass | Scope | What it does |
 |------|-------|--------------|
-| **Pass 1 — deterministic, local** | No network | Ingestion, redaction, rules-based classification, frontmatter generation. |
+| **Pass 1 — deterministic, local** | No network | Ingestion, redaction, the escalate-only privacy-tier pass, frontmatter generation. |
 | **Pass 2 — local model-based** | No network | Embeddings (sentence-transformers), OCR (pytesseract), future Whisper transcription. Local model inference only. |
-| **Pass 3 — network if opted in** | Network | LLM classification of residue (`creek classify --method llm`), LLM-driven compile, lint semantic checks. |
+| **Pass 3 — the configured model** | Local or network | Classification of every fragment by the model its privacy tier routes to (INTIMATE stays local), LLM-driven compile, lint semantic checks. |
 
-Pass 3 is opt-in per run. Use `creek process --no-llm` to run Passes 1 and 2 to completion and skip Pass 3 entirely; the residue (unclassified or low-confidence fragments) is reported in the run summary. The flag wins over `LLMConfig.provider`, so passing `--no-llm` while `provider: anthropic` is configured is safe — no Anthropic call is ever made.
+Classification is the model's or nothing ([#2157](https://github.com/Geoffe-Ga/Creek-Vault/issues/2157)). The keyword pass that used to classify in Pass 1, and `creek process --no-llm`, which kept it as the only pass, are deleted. With no reachable model `creek process` writes its fragments tiered and unclassified, stops before linking, and exits `1`.
 
 After every run a one-line summary is appended to `<vault>/00-Creek-Meta/Processing-Log/run-summary.jsonl` and printed to stdout, e.g.
 
 ```
-Deterministic: 7431 classified | Local-model: 9323 embedded/OCR'd | Still unclassified: 1892 (these would go to the LLM if you turn it on)
+Model: 7431 classified | Local-model: 9323 embedded/OCR'd | Unclassified: 12 (no model verdict)
 ```
 
 The summary is consumed by the audit report (FEAT-006).
@@ -250,18 +250,18 @@ A continuous chat stream violates the precondition both detectors rely on — cl
 
 Every fragment that is not from a `stream_platforms` platform lands in one shared domain, so cross-source resonance, cross-platform eddies and multi-year threads over long-form material behave exactly as before.
 
-## `classification` — auto-classify thresholds
+## `classification` — review routing
+
+`confidence_threshold` and `reatomize_threshold` were the keyword classifier's floor and were deleted with it in [#2157](https://github.com/Geoffe-Ga/Creek-Vault/issues/2157); a config that still carries them loads unchanged and they do nothing.
 
 ```yaml
 classification:
-  confidence_threshold: 0.7
   auto_classify_sources: [claude, chatgpt, discord]
   human_review_sources: [journal]
 ```
 
 | Field                   | Default                          | Notes |
 |-------------------------|----------------------------------|-------|
-| `confidence_threshold`  | `0.7`                            | Below this, a fragment lands in the review queue. |
 | `auto_classify_sources` | `[claude, chatgpt, discord]`     | Sources whose fragments pass through without review. |
 | `human_review_sources`  | `[journal]`                      | Sources whose fragments **always** require review. |
 

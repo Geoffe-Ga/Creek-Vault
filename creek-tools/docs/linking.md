@@ -184,7 +184,7 @@ Embeddings run **locally** by default (CPU-only) and a 10k-fragment vault rebuil
 
 ```bash
 # After ingesting a big new export.
-creek classify --vault ~/Obsidian/Creek-Vault --method rules
+creek classify --vault ~/Obsidian/Creek-Vault --method llm
 creek link     --vault ~/Obsidian/Creek-Vault --method embeddings
 creek link     --vault ~/Obsidian/Creek-Vault --method threads
 creek link     --vault ~/Obsidian/Creek-Vault --method eddies

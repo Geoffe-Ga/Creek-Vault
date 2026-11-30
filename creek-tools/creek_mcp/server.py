@@ -1913,11 +1913,11 @@ def _register_pipeline_tools(
 
     @server.tool(name="creek.classify")
     def _classify(
-        method: str = "rules",
+        method: str = "llm",
         force: bool = False,
         privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     ) -> dict[str, Any]:
-        """Re-classify existing fragments via rules or LLM."""
+        """Re-classify existing fragments with the model; ``llm`` is the only method."""
         return classify_tool(
             vault_path=vault,
             method=method,

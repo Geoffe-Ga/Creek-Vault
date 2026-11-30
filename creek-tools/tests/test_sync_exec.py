@@ -1,7 +1,8 @@
 """Real Tier-A / Tier-B execution for ``creek sync`` (#678).
 
-Tier A runs, per enabled source, pull -> incremental ingest -> rules classify
-and NEVER links/indexes (R6). Tier B runs the global llm-classify -> link ->
+Tier A runs, per enabled source, pull -> incremental ingest, and NEVER
+classifies (the keyword pass it used to run was deleted in #2157) nor
+links/indexes (R6). Tier B runs the global llm-classify -> link ->
 index. ``--dry-run`` still only echoes the plan. Because every step is
 idempotent, a re-run produces no duplicates.
 """
@@ -125,7 +126,7 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         lambda s, _c, _v: calls.append(f"ingest:{s}") or SourceRunRecord(),
     )
     monkeypatch.setattr(
-        "creek.cli._sync_classify", lambda _v, _c, m: calls.append(f"classify:{m}")
+        "creek.cli._sync_classify", lambda _v, _c: calls.append("classify:llm")
     )
     monkeypatch.setattr("creek.cli._sync_link", lambda _v, _c: calls.append("link"))
     monkeypatch.setattr("creek.cli._sync_index", lambda _v: calls.append("index"))
@@ -141,7 +142,7 @@ class TestTierOrchestration:
     def test_tier_a_runs_cheap_chain_and_never_links(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Tier A is pull -> ingest -> rules-classify; no link/index (R6)."""
+        """Tier A is pull -> ingest; no classify, link or index (R6, #2157)."""
         calls = _spy_steps(monkeypatch)
         cfg = _fake_config(tmp_path / "v", tmp_path / "src", {"fakesrc": True})
         monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _v: cfg)
@@ -150,7 +151,7 @@ class TestTierOrchestration:
             app, ["sync", "--tier", "A", "--vault", str(tmp_path / "v")]
         )
         assert result.exit_code == 0, result.output
-        assert calls == ["pull:fakesrc", "ingest:fakesrc", "classify:rules"]
+        assert calls == ["pull:fakesrc", "ingest:fakesrc"]
         assert "link" not in calls
         assert "index" not in calls
 
@@ -216,7 +217,7 @@ class TestTierOrchestration:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert calls == ["pull:discord", "ingest:discord", "classify:rules"]
+        assert calls == ["pull:discord", "ingest:discord"]
 
 
 # ---- Step helper delegation --------------------------------------------
@@ -228,14 +229,14 @@ class TestStepHelpers:
     def test_classify_delegates_with_method(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """_sync_classify calls run_classify with the given method."""
+        """_sync_classify runs the model pass, the only classify there is."""
         seen: dict[str, object] = {}
         monkeypatch.setattr(
             "creek.classify.classify_engine.run_classify",
             lambda **kw: seen.update(kw),
         )
-        _sync_classify(tmp_path, _fake_config(tmp_path, tmp_path, {}), "rules")
-        assert seen["method"] == "rules"
+        _sync_classify(tmp_path, _fake_config(tmp_path, tmp_path, {}))
+        assert seen["method"] == "llm"
         assert seen["force"] is False
 
     def test_link_delegates_embeddings(
@@ -313,7 +314,7 @@ class TestStepHelpers:
 
 
 class TestTierAIdempotent:
-    """A real Tier-A run (offline: ingest + rules-classify) is idempotent."""
+    """A real Tier-A run (offline: pull + ingest) is idempotent."""
 
     def test_rerun_produces_no_duplicates(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -515,7 +516,7 @@ class TestTierBConfirmationGate:
 
         Catches a gate keyed on ``not dry_run`` alone rather than on the tier:
         with no input supplied, a gated Tier A would EOF instead of running its
-        pull -> ingest -> rules chain.
+        pull -> ingest chain.
         """
         calls = _spy_steps(monkeypatch)
         cfg = _fake_config(tmp_path / "v", tmp_path / "src", {"fakesrc": True})
@@ -527,7 +528,7 @@ class TestTierBConfirmationGate:
         )
 
         assert result.exit_code == 0, result.output
-        assert calls == ["pull:fakesrc", "ingest:fakesrc", "classify:rules"]
+        assert calls == ["pull:fakesrc", "ingest:fakesrc"]
         assert "continue?" not in _flatten(result.output).lower(), result.output
 
     def test_dry_run_tier_b_is_not_gated_when_interactive(
@@ -672,7 +673,7 @@ class TestTierBConfirmationGate:
         monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _v: cfg)
         monkeypatch.setattr("creek.cli._is_interactive", lambda: False)
 
-        def _refuse(_v: Path, _c: CreekConfig, _m: str) -> None:
+        def _refuse(_v: Path, _c: CreekConfig) -> None:
             raise LLMProviderUnavailableError(
                 provider="anthropic", detail="set CREEK_CLOUD_CONSENT=1"
             )

@@ -67,7 +67,8 @@ answers it ``503 temporarily_unavailable`` (#2097).
 
 logger = logging.getLogger(__name__)
 
-_VALID_METHODS = ("rules", "llm")
+_VALID_METHODS = (LLM_METHOD,)
+"""The one method ``creek.classify`` runs: the model (#2157 deleted ``rules``)."""
 
 _CLASSIFY_STAGES: Final[tuple[PassStage, ...]] = (
     PassStage.CLASSIFIED,
@@ -226,7 +227,6 @@ def _intimate_route_serves(config: CreekConfig) -> bool:
 
 def _pass_inference_source(
     config: CreekConfig,
-    method: str,
     request_scoped: RequestScopedClassifier | None,
     request_key: RequestKey | None,
 ) -> str | None:
@@ -242,16 +242,13 @@ def _pass_inference_source(
 
     Args:
         config: The classified vault's own configuration.
-        method: The classifier that ran.
         request_scoped: The writer's provider for this pass, or ``None``.
         request_key: The writer's request-scoped key, or ``None``.
 
     Returns:
-        A published provenance value, or ``None`` for a pass that called no
-        model (``method=rules``) or a route this contract does not label.
+        A published provenance value, or ``None`` for a route this contract
+        does not label.
     """
-    if method != LLM_METHOD:
-        return None
     if request_scoped is not None and request_key is not None:
         return request_key_inference_source(request_key)
     return stage_inference_source(
@@ -301,7 +298,7 @@ def _classifiable_config(
 def classify_tool(
     *,
     vault_path: Path,
-    method: str = "rules",
+    method: str = LLM_METHOD,
     force: bool = False,
     retier: bool = False,
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
@@ -325,7 +322,7 @@ def classify_tool(
 
     Args:
         vault_path: Vault root to classify.
-        method: ``"rules"`` or ``"llm"``.
+        method: ``"llm"``, the only method; anything else is refused.
         force: Overwrite ``classification_method: manual`` decisions.
         retier: Re-derive concrete tiers, escalate-only.
         privacy_tier_ceiling: Recorded for the audit trail.
@@ -366,7 +363,7 @@ def classify_tool(
 def _classify_pass(
     *,
     vault_path: Path,
-    method: str = "rules",
+    method: str = LLM_METHOD,
     force: bool = False,
     retier: bool = False,
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
@@ -402,7 +399,7 @@ def _classify_pass(
 
     Args:
         vault_path: Vault root to classify.
-        method: ``"rules"`` or ``"llm"``.
+        method: ``"llm"``, the only method; anything else is refused.
         force: Overwrite ``classification_method: manual`` decisions.
         retier: Re-derive the privacy tier of fragments that already
             carry a concrete one, persisting it only when the new
@@ -437,12 +434,8 @@ def _classify_pass(
     if not isinstance(config, CreekConfig):
         return config
     try:
-        request_scoped = (
-            _request_scoped_classifier(config, request_key)
-            if method == LLM_METHOD
-            else None
-        )
-        if method == LLM_METHOD and request_scoped is None:
+        request_scoped = _request_scoped_classifier(config, request_key)
+        if request_scoped is None:
             _require_pinned_or_tier(
                 config,
                 vault_path=vault_path,
@@ -555,7 +548,5 @@ def _classify_pass(
         # ADR-0016 Decision 1 item 11: the route this pass was admitted on,
         # or ``None`` for a pass that called no model at all. Absent from the
         # wire rather than guessed — see :func:`_pass_inference_source`.
-        "inference_source": _pass_inference_source(
-            config, method, request_scoped, request_key
-        ),
+        "inference_source": _pass_inference_source(config, request_scoped, request_key),
     }

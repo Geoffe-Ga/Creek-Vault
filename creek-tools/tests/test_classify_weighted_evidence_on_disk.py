@@ -11,23 +11,10 @@ Why the written file and not the returned ``Fragment``: the write path is
 ``exclude_none``, so a nulled confidence really does land on disk as
 ``confidence: null``. An in-memory assertion cannot see that.
 
-``_RULE_INERT_BODY`` and the explicit precondition assertions were written
-here as the visible boundary of a defect that is now closed. When #1309
-landed, ``RuleClassifier._build_updates`` still rebuilt ``VoiceClassification``
-from scratch under an ``OR`` guard, so for any body its voice matcher fired
-on, a persisted ``confidence`` was destroyed *before* the weighted classifier
-was ever called and no downstream merge could recover it — which meant these
-tests could only prove the weighted path closed **for the fragments the rule
-pass left alone**. Issue #1331 fixed that rules-layer twin, so the rule pass
-now merges its verdict like this one does and the caveat is retired.
-
-The inert fixture stays, and so do the assertions, for a different and better
-reason: these tests are about the *weighted* merge, and a body that fires the
-rule matchers would let the rules layer explain a passing result. Keeping the
-fixture inert keeps the subject of the measurement unambiguous, and
-:func:`_assert_rule_pass_preserves_evidence` now pins a guarantee rather than
-hedging a known gap. The general proof that the rules layer preserves evidence
-for *any* body lives in ``tests/test_rules_preserves_evidence.py``.
+``_RULE_INERT_BODY`` was written when a keyword rule pass ran ahead of the
+weighted classifier and could have explained a passing result. That pass was
+deleted in #2157, and the precondition helper that pinned it went with it; the
+body stays as ordinary prose.
 """
 
 from __future__ import annotations
@@ -40,7 +27,6 @@ import pytest
 
 from creek.classify.classify_engine import run_classify
 from creek.classify.privacy import PrivacyClassifier
-from creek.classify.rules import RuleClassifier
 from creek.config import (
     ClassificationConfig,
     CreekConfig,
@@ -198,26 +184,6 @@ def _seed_with_evidence(vault: Path) -> Path:
     )
 
 
-def _assert_rule_pass_preserves_evidence(fragment: Fragment) -> None:
-    """Assert the rules layer leaves this fragment's evidence intact.
-
-    Since #1331 this is a *guarantee* the rule pass makes for any body — it
-    merges its verdict instead of rebuilding the sub-models — rather than the
-    fixture-dependent precondition it was when #1309 wrote it. It is kept
-    because these tests measure the weighted merge specifically: if it ever
-    fails, the rules layer has started moving the very axes the assertions
-    downstream attribute to ``merge_onto``, and those assertions would be
-    measuring the wrong component.
-
-    Args:
-        fragment: The seeded fragment, before classification.
-    """
-    pre = RuleClassifier().classify(fragment, content=_RULE_INERT_BODY)
-    assert pre.voice.confidence == Confidence.CONVICTION
-    assert pre.wavelength.descriptor == "Social Anxiety"
-    assert pre.wavelength.mode == Mode.EXPRESS
-
-
 def _seeded_fragment() -> Fragment:
     """Return the in-memory twin of the seeded fragment.
 
@@ -253,7 +219,6 @@ def test_persisted_confidence_survives_a_weighted_run_on_disk(
     Args:
         tmp_path: Pytest-provided scratch directory.
     """
-    _assert_rule_pass_preserves_evidence(_seeded_fragment())
     vault = tmp_path / "vault"
     md = _seed_with_evidence(vault)
 
@@ -292,7 +257,6 @@ def test_weighted_run_escalates_to_intimate_on_disk(tmp_path: Path) -> None:
         tmp_path: Pytest-provided scratch directory.
     """
     fragment = _seeded_fragment()
-    _assert_rule_pass_preserves_evidence(fragment)
     # The test proves its own baseline: without the model's verdict this
     # fragment is OPEN, so INTIMATE below is a real escalation.
     assert (
@@ -333,7 +297,6 @@ def test_second_weighted_run_keeps_the_tier_and_its_evidence(
     Args:
         tmp_path: Pytest-provided scratch directory.
     """
-    _assert_rule_pass_preserves_evidence(_seeded_fragment())
     vault = tmp_path / "vault"
     md = _seed_with_evidence(vault)
     config = _weighted_config()

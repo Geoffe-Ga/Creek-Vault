@@ -127,6 +127,7 @@ from creek_mcp.server import build_server
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.link import link_tool
 from creek_mcp.tools.report import report_tool
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.helpers import write_fragment_file
 
 pytestmark = pytest.mark.integration
@@ -135,6 +136,22 @@ pytestmark = pytest.mark.integration
 # ---------------------------------------------------------------------------
 # Derived inventories
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> CannedProvider | None:
+    """A reachable canned classification model for every surface (#2157).
+
+    ``classify`` is model-only, so its surfaces run over a fake that answers
+    the real prompt; ``process`` likewise stops before linking without one.
+    The ``draft`` exemption is the one case left without it: its blocker is
+    precisely that no model answers, and the fake would answer.
+    """
+    if "draft" in request.node.name:
+        return None
+    return install_canned_provider(monkeypatch, CannedProvider())
 
 
 def cli_surface_names(node: object, prefix: tuple[str, ...] = ()) -> set[str]:
@@ -452,10 +469,11 @@ _EXPECTED_TIER_MAP: Final[Mapping[str, str]] = {
     _ESSAY_ID: "personal",
     _SHIPPING_ID: "open",
 }
-"""Exact ``{id: privacy_tier}`` map ``creek classify --method rules`` must write.
+"""Exact ``{id: privacy_tier}`` map ``creek classify --method llm`` must write.
 
-Three distinct tiers across five fragments, deliberately. The rules classifier
-fails **closed**, so a map whose every value is ``"intimate"`` is what a
+The canned model's verdict carries no voice, so the privacy heuristic decides
+each tier. Three distinct tiers across five fragments, deliberately. The tier
+pass fails **closed**, so a map whose every value is ``"intimate"`` is what a
 *broken* wire also produces; and every value ``"unclassified"`` is what #935
 produced while exiting 0. Only a multi-valued map distinguishes a live
 classifier from a default.
@@ -1117,7 +1135,7 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
             "tiers it wrote were defaults"
         ),
         derived_from=("creek.classify.privacy:PrivacyClassifier",),
-        argv=("--vault", "{vault}", "--method", "rules"),
+        argv=("--vault", "{vault}", "--method", "llm"),
         effect=Effect(frontmatter=_EXPECTED_TIER_MAP),
     ),
     "link": Surface(
@@ -1268,7 +1286,7 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
         shape=Shape.WRITES,
         why="#821: a pipeline stage can be orphaned and the fan-out still exits 0",
         derived_from=("creek.pipeline:Pipeline",),
-        argv=("--vault", "{vault}", "--source", "{source}", "--yes", "--no-llm"),
+        argv=("--vault", "{vault}", "--source", "{source}", "--yes"),
         effect=Effect(
             writes=(
                 "01-Fragments/Notes/*Canary-note.md",
@@ -1477,7 +1495,7 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
         ),
         derived_from=("creek.purge.engine:PurgeEngine",),
         argv=("--vault", "{vault}", "--yes"),
-        prepare=(("classify", "--vault", "{vault}", "--method", "rules"),),
+        prepare=(("classify", "--vault", "{vault}", "--method", "llm"),),
         effect=Effect(prints=("Purge classifications (APPLY)",)),
         contrast=Contrast(
             why="--dry-run must report a dry run, not an apply",
@@ -1551,8 +1569,8 @@ MCP_CONTRACT: Final[Mapping[str, Surface]] = {
         why="#935: a wheel that reads no frontmatter renders all-zero on every vault",
         derived_from=("creek.models:Fragment",),
         kwargs=dict(_ALL),
-        prepare=(("classify", "--vault", "{vault}", "--method", "rules"),),
-        effect=Effect(prints=('"unclassified": 5',)),
+        prepare=(("classify", "--vault", "{vault}", "--method", "llm"),),
+        effect=Effect(prints=('"total_classified": 5',)),
         contrast=Contrast(why=_BARE, seeded=False),
     ),
     "creek.journal": Surface(
@@ -1766,7 +1784,7 @@ MCP_CONTRACT: Final[Mapping[str, Surface]] = {
         shape=Shape.FRONTMATTER,
         why="#935: classify over MCP wrote default tiers while reporting success",
         derived_from=("creek.classify.privacy:PrivacyClassifier",),
-        kwargs={"method": "rules", **_ALL},
+        kwargs={"method": "llm", **_ALL},
         effect=Effect(frontmatter=_EXPECTED_TIER_MAP),
     ),
     "creek.classify.entry": Surface(
@@ -1775,14 +1793,14 @@ MCP_CONTRACT: Final[Mapping[str, Surface]] = {
             "#874: a per-entry read wired to nothing answers 'unclassified' "
             "forever and every one of its tests still passes"
         ),
-        derived_from=("creek.classify.constants:RULES_METHOD",),
+        derived_from=("creek.classify.constants:LLM_METHOD",),
         kwargs={"entry_ref": _SHIPPING_ID, **_ALL},
-        prepare=(("classify", "--vault", "{vault}", "--method", "rules"),),
+        prepare=(("classify", "--vault", "{vault}", "--method", "llm"),),
         # The provenance stamp, not the frequency: it is the one published
         # field that can only be "rules" because a real pass ran and wrote it,
         # so it distinguishes a live read from a constant without pinning this
         # contract to the rule classifier's signal dictionaries.
-        effect=Effect(prints=('"classification_method": "rules"',)),
+        effect=Effect(prints=('"classification_method": "llm"',)),
         contrast=Contrast(
             why=(
                 "with no classify pass run first the same fragment must report "
@@ -1857,7 +1875,7 @@ MCP_CONTRACT: Final[Mapping[str, Surface]] = {
         ),
         derived_from=("creek_mcp.auth:ELEVATED_TOKEN_ENV",),
         kwargs={"auth_token": "{token}"},
-        prepare=(("classify", "--vault", "{vault}", "--method", "rules"),),
+        prepare=(("classify", "--vault", "{vault}", "--method", "llm"),),
         effect=Effect(prints=('"dry_run": false',)),
         contrast=Contrast(
             why="dry_run=True must report a dry run, not an apply",
@@ -1996,11 +2014,9 @@ MODE_CONTRACT: Final[Mapping[str, str]] = {
         "#1252 — test_link_reaches_the_threads_linker in "
         "tests/test_mcp_write_tools.py"
     ),
-    "classify.rules": (
-        "entry CLI_CONTRACT['classify'] and MCP_CONTRACT['creek.classify']"
-    ),
     "classify.llm": (
-        "needs a provider; exempt for the same reason as EXEMPTIONS['draft'] (#1024)"
+        "entry CLI_CONTRACT['classify'] and MCP_CONTRACT['creek.classify'], "
+        "over a canned model (#2157: the only method)"
     ),
     "discord.data_package": "entry CLI_CONTRACT['discord']",
     "discord.exporter": "entry CLI_CONTRACT['discord'] contrast arm",
@@ -2531,7 +2547,7 @@ def _assert_frontmatter(surface: Surface, vault: Path, name: str) -> None:
     """Assert the exact ``{id: value}`` map the entry declares, read off disk.
 
     The map is deliberately multi-valued. A uniform map is what a *broken*
-    wire also produces — the rules classifier fails closed, and #935's dead
+    wire also produces — the tier pass fails closed, and #935's dead
     wire left every fragment ``unclassified`` while exiting 0.
 
     Args:
@@ -2871,7 +2887,7 @@ def test_harness_fails_when_a_uniform_frontmatter_map_replaces_a_real_one(
     vault = bench.seeded_vault()
     bench.run_cli(
         "classify",
-        ("--vault", "{vault}", "--method", "rules"),
+        ("--vault", "{vault}", "--method", "llm"),
         vault=vault,
         target=vault,
     )

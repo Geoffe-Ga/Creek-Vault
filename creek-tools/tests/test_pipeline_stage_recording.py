@@ -22,6 +22,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 @pytest.fixture
 def vault(tmp_path: Path) -> Path:
     """Return a minimal vault: the meta marker and an empty fragments tree."""
@@ -37,7 +45,7 @@ def _raise_busy(**_kwargs: object) -> Any:
 
 def test_a_classify_pass_records_classified_and_praxis_scanned(vault: Path) -> None:
     """One rules pass appends both stages, ok, with ordered instants."""
-    result = classify_tool(vault_path=vault, method="rules")
+    result = classify_tool(vault_path=vault, method="llm")
 
     runs = read_stage_runs(vault)
 
@@ -61,7 +69,7 @@ def test_a_classify_pass_with_errors_records_partial(
 
     monkeypatch.setattr(classify_mod, "run_classify", _with_error)
 
-    classify_tool(vault_path=vault, method="rules")
+    classify_tool(vault_path=vault, method="llm")
 
     assert {run.outcome for run in read_stage_runs(vault)} == {StageOutcome.PARTIAL}
 
@@ -72,7 +80,7 @@ def test_a_refused_classify_pass_records_failed(
     """A busy refusal is a failed attempt, so "silently failed" is visible."""
     monkeypatch.setattr(classify_mod, "run_classify", _raise_busy)
 
-    result = classify_tool(vault_path=vault, method="rules")
+    result = classify_tool(vault_path=vault, method="llm")
 
     assert result["status"] == "refused"
     assert {run.outcome for run in read_stage_runs(vault)} == {StageOutcome.FAILED}

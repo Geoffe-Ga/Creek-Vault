@@ -4,26 +4,21 @@ Classification tags every fragment along five dimensions: **frequency** (the APT
 
 > Routing fragments through the Anthropic provider sends content to a third party. The privacy-tier system gates this — `intimate` fragments stay local — but the broader trade-offs and the hardening done against prompt-injection (SEC-004) are documented in the [threat model](security/threat-model.md).
 
-## Two methods
+## The model, or nothing
 
-`creek classify --method <method>` accepts:
+Classification is the model's verdict or no verdict at all ([#2157](https://github.com/Geoffe-Ga/Creek-Vault/issues/2157), epic [#2155](https://github.com/Geoffe-Ga/Creek-Vault/issues/2155): "I'd rather fail than pass on keywords and rules"). `creek classify --method llm` is the only method and the default; the keyword `rules` method, its confidence score and `classification.confidence_threshold` were deleted. `--method rules` is refused with the reason.
 
-| Method   | Backend                        | When to use |
-|----------|--------------------------------|-------------|
-| `rules`  | Heuristic pattern matchers     | Default. Cheap, deterministic, runs offline. Captures roughly 70% of fragments confidently. **This is Pass 1 work — no network egress.** |
-| `llm`    | Ollama (default) or Anthropic  | For the long tail of ambiguous fragments. Slower, requires either a local model or `ANTHROPIC_API_KEY`. **This is Pass 3 work — the only pass that leaves the machine when the Anthropic provider is selected.** |
+| Method | Backend                        | Notes |
+|--------|--------------------------------|-------|
+| `llm`  | Ollama (default) or a cloud provider | Every eligible fragment is sent to the model its privacy tier routes to; INTIMATE stays local. A call that fails writes no verdict. With no reachable model the pass refuses and still runs the free privacy-tier pass. |
 
-A common workflow: run `--method rules` over the whole vault first, then run `--method llm` only on fragments whose classification is `unclassified` or whose confidence is below `ClassificationConfig.confidence_threshold`.
-
-Run `creek process --no-llm` for an end-to-end run that completes Passes 1 and 2 but never invokes the LLM — every fragment the rules left uncertain shows up as **residue** in the run summary instead. See [the three-pass pipeline](configuration.md#the-three-pass-pipeline) in the configuration reference for the full vocabulary.
+`creek process` classifies the same way. With no reachable model it ingests and writes the fragments, tiered and unclassified, stops before linking, and exits `1` saying classification needs a model. There is no `--no-llm`.
 
 ```bash
-# Rules pass.
-creek classify --vault ~/Obsidian/Creek-Vault --method rules
-
-# LLM pass (only touches unclassified / low-confidence fragments).
-creek classify --vault ~/Obsidian/Creek-Vault --method llm --batch-size 25
+creek classify --vault ~/Obsidian/Creek-Vault --method llm
 ```
+
+A vault classified before #2157 may still carry `classification_method: rules`. Nothing writes it any more; such a fragment is re-classified by the next `creek classify` (it is not preserved the way `llm` and `manual` are), and the owner-triggered reset ([#2163](https://github.com/Geoffe-Ga/Creek-Vault/issues/2163)) clears it.
 
 ## What gets written
 
@@ -38,7 +33,7 @@ classification:
   dosage: medicine           # medicine | toxic | ambiguous
   register: confessional     # confessional | analytical | playful | prophetic | instructional | raw | conversational
   confidence: 0.82
-  method: rules              # rules | llm | manual
+  method: llm                # llm | manual
   classified_at: 2026-04-28T17:30:00Z
 privacy:
   tier: personal             # open | personal | intimate
@@ -87,7 +82,6 @@ The relevant sections of `<vault>/00-Creek-Meta/creek_config.yaml` are `classifi
 
 ```yaml
 classification:
-  confidence_threshold: 0.7              # below this -> review queue
   auto_classify_sources: [claude, chatgpt, discord]
   human_review_sources: [journal]
 
@@ -99,7 +93,7 @@ llm:
   unclassified_threshold: 0.55           # FEAT-017: bias for Mode / Orientation / Dosage
 ```
 
-The CLI selects rules vs LLM via `--method`. Rule-based classification reads frequency / phase keyword atlases bundled with the package; you can override or extend them at runtime by editing the relevant module data.
+The model provider and model for each stage come from `llm:`; there is no keyword classifier to tune (#2157).
 
 ## Calibration (FEAT-017b)
 
@@ -143,7 +137,7 @@ These are starter values calibrated for the v1.0 prompt + few-shot set against S
 
 ## The review queue
 
-Anything with `confidence < classification.confidence_threshold` is added to the **review queue**:
+Fragments from `human_review_sources` (and any the operator flags) are listed in the **review queue**:
 
 ```bash
 creek review --vault ~/Obsidian/Creek-Vault
@@ -155,7 +149,7 @@ creek review --vault ~/Obsidian/Creek-Vault
 
 LLM classification of a 10k-fragment vault takes hours. To make a partial run survivable, `creek classify` writes each fragment back to disk **the moment the LLM call returns** — not at end-of-batch. If the process is killed (laptop closed, network blip, OOM), every fragment classified up to that point keeps its result on disk.
 
-Re-running `creek classify --method llm` after a crash is therefore the resume command — there is no separate `--resume` flag. The engine skips any fragment whose `classification_method` is already `llm` (or `manual`); only fragments still at `rules` or unclassified are sent to the provider. This means you do not pay the Anthropic provider twice for the same fragment.
+Re-running `creek classify --method llm` after a crash is therefore the resume command — there is no separate `--resume` flag. The engine skips any fragment whose `classification_method` is already `llm` (or `manual`); only fragments still unclassified (or carrying a legacy `rules` stamp) are sent to the provider. This means you do not pay the Anthropic provider twice for the same fragment.
 
 Pass `--force` if you genuinely want to re-classify everything (for example, after a model upgrade).
 
@@ -229,8 +223,7 @@ remediates it. What `--retier` does, precisely:
   measured at 0.045 s over 35,000 fragments. (The flag adds nothing to
   the surrounding run: `--retier` on top of `--method llm` still pays
   that method's usual bill for the fragments it would have classified
-  anyway. Pair it with the default `--method rules` for a run that is
-  free end to end.);
+  anyway. The re-tier itself is free whether or not the model runs.);
 * it keeps the new verdict **only where it is more restrictive**. The
   merge is `escalate()`, which ranks `open < personal < intimate`, so the
   flag can raise a tier and has no code path that lowers one. That
@@ -244,9 +237,8 @@ remediates it. What `--retier` does, precisely:
 * it is idempotent — a second run over the same vault reports `0
   re-tiered` and rewrites nothing.
 
-Use it instead of `--method rules --force`, which would also fix the tier
-but re-stamps `classification_method` across the whole vault (destroying
-the record of which fragments an LLM classified) and bypasses the
+Use it instead of `--method llm --force`, which would also fix the tier
+but re-classifies (and re-pays for) the whole vault and bypasses the
 preserve-manual short-circuit.
 
 `--retier` is deliberately **opt-in**. Re-deriving a tier an operator set
@@ -259,10 +251,10 @@ classify` still leaves every concrete tier alone.
 
 ## Re-classifying after taxonomy changes
 
-Edit `06-Frequencies/_keyword_atlas.yaml`, then re-run with `--force` so the rule classifier overwrites the prior decisions:
+Re-run with `--force` so the model re-classifies every fragment:
 
 ```bash
-creek classify --vault ~/Obsidian/Creek-Vault --method rules --force
+creek classify --vault ~/Obsidian/Creek-Vault --method llm --force
 ```
 
 `method: manual` decisions are still preserved even with `--force`.

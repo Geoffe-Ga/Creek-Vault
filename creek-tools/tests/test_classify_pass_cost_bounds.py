@@ -7,7 +7,8 @@ Profiling the real job path found three pieces of repeated work, each one a
 cost that grew with the corpus or was paid again for every fragment:
 
 * the rules pre-pass ran one full-body regex scan **per keyword-table entry**
-  — about 950 scans of every fragment's body, over half the pass's CPU;
+  — about 950 scans of every fragment's body, over half the pass's CPU (the
+  rules pass itself was deleted in #2157, and its scan-count tests with it);
 * every model dial built a fresh TLS context, re-parsing a whole CA bundle
   (~70 ms of CPU each on the vault image's OpenSSL 3.0);
 * the praxis post-pass re-read and re-parsed every fragment's header after
@@ -20,9 +21,6 @@ the repeated work directly, so it fails on the code that paid it.
 
 from __future__ import annotations
 
-import cProfile
-import pstats
-import re
 import ssl
 from typing import TYPE_CHECKING, Any
 
@@ -30,13 +28,12 @@ import frontmatter
 import pytest
 
 from creek._pacing import MANAGED_VAULT_CPU_DUTY_CYCLE, CpuPacer
-from creek.classify import classify_engine, praxis_writer, rules
+from creek.classify import classify_engine, praxis_writer
 from creek.classify.llm import local_boundary, pool_boundary
-from creek.classify.rules import RuleClassifier
 from creek.config import CreekConfig
-from creek.models import Fragment, FragmentSource, SourcePlatform
 from creek_mcp.httpapi import memory_headroom
 from creek_mcp.httpapi import pipeline as pipeline_module
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.v1_api_support import (
     CLASSIFICATIONS_PATH,
     UPLOAD_PATH,
@@ -46,106 +43,7 @@ from tests.v1_api_support import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
-
-_PLAIN_BODY = "The kettle sat on the stove while the afternoon went grey. " * 40
-"""Prose that names no signal word of any rules table."""
-
-
-def _pattern_scans(call: Callable[[], object]) -> int:
-    """Return how many regex scans (``findall``/``search``) *call* performed.
-
-    Counted with :mod:`cProfile`, which records C-level method calls, so the
-    count is the same whether the code calls ``re.findall`` or a compiled
-    pattern's own method.
-    """
-    profile = cProfile.Profile()
-    profile.enable()
-    try:
-        call()
-    finally:
-        profile.disable()
-    stats = pstats.Stats(profile)
-    return sum(
-        row[1]
-        for (_file, _line, name), row in stats.stats.items()  # type: ignore[attr-defined]  # no issue: pstats.Stats.stats is untyped
-        if "re.Pattern" in name and ("findall" in name or "search" in name)
-    )
-
-
-def _reference_count(text: str, keywords: list[str]) -> int:
-    """The keyword counter exactly as it stood before the fix."""
-    count = 0
-    for keyword in keywords:
-        escaped = re.escape(keyword)
-        count += len(re.findall(rf"\b{escaped}\b", text, re.IGNORECASE))
-    return count
-
-
-def _every_keyword_table() -> list[list[str]]:
-    """Return every keyword list the rules module scores against."""
-    tables: list[list[str]] = []
-    for value in vars(rules).values():
-        if isinstance(value, dict):
-            tables.extend(
-                keywords
-                for keywords in value.values()
-                if isinstance(keywords, list)
-                and all(isinstance(k, str) for k in keywords)
-            )
-    return tables
-
-
-class TestKeywordMatcher:
-    """The rules pre-pass no longer rescans the body once per keyword."""
-
-    def test_a_body_with_no_signal_words_costs_a_bounded_number_of_scans(
-        self,
-    ) -> None:
-        """Before the fix this was ~950 full-body scans for one fragment.
-
-        The bound is deliberately not zero: the voice and praxis matchers run
-        a handful of fixed patterns of their own. It is far below one scan
-        per table entry, which is what grew with the tables and cost the pass
-        over half its CPU.
-        """
-        fragment = Fragment(
-            id="frag-000000000001",
-            title="tea",
-            source=FragmentSource(platform=SourcePlatform.MARKDOWN),
-        )
-        table_entries = sum(len(t) for t in _every_keyword_table())
-
-        scans = _pattern_scans(
-            lambda: RuleClassifier().classify(fragment, content=_PLAIN_BODY)
-        )
-
-        assert table_entries > 300
-        assert scans <= 20
-
-    @pytest.mark.parametrize(
-        "text",
-        [
-            "",
-            _PLAIN_BODY,
-            "I know I KNOW i know. This is clearly the truth is, absolutely.",
-            "power empower Power-With powerful power",
-            "i am certain i am certain i am",
-            # Non-ASCII text keeps the full scan: under re.IGNORECASE the
-            # Kelvin sign matches ``k`` and the long s matches ``s``, which a
-            # lower-cased substring test would miss.
-            f"I {chr(0x212A)}now this is {chr(0x17F)}ettled, clearly.",
-            f"Caf{chr(0xE9)} {chr(0xFC)}ber {chr(0x130)}stanbul i know",
-        ],
-        ids=["empty", "plain", "repeats", "boundaries", "overlap", "kelvin", "latin"],
-    )
-    def test_counts_are_unchanged_for_every_table(self, text: str) -> None:
-        """Every table scores every text exactly as the per-keyword scan did."""
-        for keywords in _every_keyword_table():
-            assert rules._count_keyword_matches(text, keywords) == _reference_count(
-                text, keywords
-            ), keywords
 
 
 class TestTlsTrustIsBuiltOnce:
@@ -212,6 +110,16 @@ class TestTlsTrustIsBuiltOnce:
         assert len(built) == 1
 
 
+_PLAIN_BODY = "The kettle sat on the stove while the afternoon went grey. " * 40
+"""Ordinary prose: what it says does not matter to a cost bound."""
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Classify with a canned model: the keyword pass is gone (#2157)."""
+    install_canned_provider(monkeypatch, CannedProvider())
+
+
 def _seed_fragments(vault: Path, count: int, *, explicit: int = 0) -> None:
     """Write *count* untiered-free fragments, the first *explicit* of them praxis."""
     notes = vault / "01-Fragments" / "Notes"
@@ -255,7 +163,7 @@ class TestPraxisPostPass:
         reads = self._header_reads(monkeypatch)
 
         summary = classify_engine.run_classify(
-            vault_path=vault, config=CreekConfig(), method="rules", force=False
+            vault_path=vault, config=CreekConfig(), method="llm", force=False
         )
 
         assert summary.total == corpus or summary.classified == corpus
@@ -275,7 +183,7 @@ class TestPraxisPostPass:
         reads = self._header_reads(monkeypatch)
 
         summary = classify_engine.run_classify(
-            vault_path=vault, config=CreekConfig(), method="rules", force=False
+            vault_path=vault, config=CreekConfig(), method="llm", force=False
         )
 
         assert summary.preserved_manual == 1
@@ -371,7 +279,7 @@ class TestCpuPacer:
         classify_engine.run_classify(
             vault_path=vault,
             config=CreekConfig(),
-            method="rules",
+            method="llm",
             force=False,
             pacer=_Counting(1.0),
         )
