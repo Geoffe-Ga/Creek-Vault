@@ -96,6 +96,7 @@ from creek.link.embeddings import (
 )
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
+    CLASSIFICATION_SCOPE_SINCE_MINOR,
     JOB_FAILURE_CODE_SINCE_MINOR,
     JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE,
     OK_STATUS,
@@ -128,6 +129,7 @@ from creek_mcp.httpapi.jobs import (
     finish_job,
     status_for,
 )
+from creek_mcp.httpapi.journal import journal_fragment_ids
 from creek_mcp.httpapi.vault import configured_vault, request_key_of
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.classify import CONFIG_UNAVAILABLE_PREFIX as CLASSIFY_CONFIG_PREFIX
@@ -311,6 +313,41 @@ def _classify(
         retier=parsed.retier,
         privacy_tier_ceiling=context.ceiling,
         consumer=context.consumer,
+        fragment_ids=_scope_fragment_ids(
+            request, vault, context, parsed.journal_external_ids
+        ),
+    )
+
+
+def _scope_fragment_ids(
+    request: Request,
+    vault: Path,
+    context: RequestContext,
+    journal_external_ids: list[str] | None,
+) -> list[str] | None:
+    """Resolve a scoped pass's journal ids to fragment ids, or ``None`` for all.
+
+    Blocking (it reads the journal ledger), so it is only ever called from code
+    already running off the event loop. The unscoped pre-0.16 journal location
+    is searched too only when one consumer is configured, the rule withdrawal
+    applies, so equal id text from two consumers can never cross (#2182).
+
+    Args:
+        request: The request in flight, naming the configured consumers.
+        vault: The resolved vault root.
+        context: The request's context, naming the authenticated consumer.
+        journal_external_ids: The body's scope, or ``None``.
+
+    Returns:
+        The scope's fragment ids, or ``None`` for a whole-vault pass.
+    """
+    if journal_external_ids is None:
+        return None
+    return journal_fragment_ids(
+        vault,
+        context.consumer,
+        journal_external_ids,
+        allow_legacy=len(request.app.state.consumer_ids) == 1,
     )
 
 
@@ -469,8 +506,13 @@ def _create_pipeline_job(
     method: str,
     retier: bool,
     context: RequestContext,
+    journal_external_ids: list[str] | None = None,
 ) -> tuple[Path, StoredJob] | None:
-    """Resolve the vault and durably queue one long-running pipeline pass."""
+    """Resolve the vault and durably queue one long-running pipeline pass.
+
+    A scoped classification's journal ids are resolved to fragment ids here,
+    off the event loop, and persisted on the record (#2182).
+    """
     vault = _vault_for(request)
     if vault is None:
         return None
@@ -482,6 +524,7 @@ def _create_pipeline_job(
         retier=retier,
         ceiling=context.ceiling.value,
         worker_id=_runtime(request).worker_id,
+        fragment_ids=_scope_fragment_ids(request, vault, context, journal_external_ids),
     )
     return vault, record
 
@@ -569,6 +612,9 @@ def _classification_outcome(
         request_key=request_key,
         fallback_to_rules=is_managed_vault(),
         pacer=_job_pacer(),
+        fragment_ids=None
+        if claimed.fragment_ids is None
+        else tuple(claimed.fragment_ids),
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
@@ -716,6 +762,7 @@ async def _accepted_job(
     retier: bool,
     context: RequestContext,
     request_key: RequestKey | None = None,
+    journal_external_ids: list[str] | None = None,
 ) -> Response:
     """Durably queue at most one active pass per consumer and return its handle.
 
@@ -739,7 +786,13 @@ async def _accepted_job(
             return error_response(ErrorCode.UNAVAILABLE, context)
 
         queued = await write_off_loop(
-            _create_pipeline_job, request, kind, method, retier, context
+            _create_pipeline_job,
+            request,
+            kind,
+            method,
+            retier,
+            context,
+            journal_external_ids,
         )
         if queued is None:
             return error_response(ErrorCode.UNAVAILABLE, context)
@@ -791,13 +844,28 @@ async def _after_own_job(request: Request, context: RequestContext) -> None:
     )
 
 
-async def handle_classification(request: Request) -> Response:
-    """Classify every fragment in the vault and report what changed.
+def _scope_is_served(request: Request, parsed: ClassificationRequest) -> bool:
+    """Whether this caller's declared minor published the body's scope (#2182).
 
-    There is no fragment selector on this route, and adding one would be a
-    mistake rather than a feature: the pass is idempotent, so "classify
-    everything" converges on retry, whereas a caller-supplied id list would be
-    an enumeration primitive over a corpus this consumer cannot read.
+    An unscoped body is served at every minor. A scoped one only from
+    :data:`~creek_mcp.api.models.CLASSIFICATION_SCOPE_SINCE_MINOR`: an earlier
+    caller's vendored schema has no such key.
+    """
+    return parsed.journal_external_ids is None or declared_minor_at_least(
+        request, CLASSIFICATION_SCOPE_SINCE_MINOR
+    )
+
+
+async def handle_classification(request: Request) -> Response:
+    """Classify the vault, or the caller's own named journal entries, and report counts.
+
+    There is no *fragment* selector on this route, and adding one would be a
+    mistake rather than a feature: a caller-supplied fragment id list would be
+    an enumeration primitive over a corpus this consumer cannot read. From
+    contract 0.40 the body may instead name the caller's own journal entries
+    (``journal_external_ids``, #2182), resolved only inside its own journal
+    namespace; a caller declaring an earlier minor that sends the field is
+    refused ``invalid_request``.
 
     Args:
         request: The request in flight.
@@ -807,7 +875,7 @@ async def handle_classification(request: Request) -> Response:
     """
     context = context_of(request.scope)
     parsed = await _parsed(request, ClassificationRequest)
-    if parsed is None:
+    if parsed is None or not _scope_is_served(request, parsed):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     try:
         request_key = request_key_of(request)
@@ -821,6 +889,7 @@ async def handle_classification(request: Request) -> Response:
             retier=parsed.retier,
             context=context,
             request_key=request_key,
+            journal_external_ids=parsed.journal_external_ids,
         )
     await _after_own_job(request, context)
     result = await write_off_loop(_classify, request, parsed, context)

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.39.0",
+    "version": "0.40.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -4747,7 +4747,7 @@
       },
       "ClassificationRequest": {
         "additionalProperties": false,
-        "description": "A whole-vault classification pass (#1570).\n\nThere is no fragment selector, and there will not be one. The pass is\nidempotent and resumable — :func:`creek.classify.classify_engine.run_classify`\nshort-circuits on the ``classification_method`` stamp it already wrote — so\n\"classify everything\" converges on retry, whereas a caller-supplied id list\nwould be an enumeration primitive on a corpus this consumer cannot read.\n\nAttributes:\n    method: Which classifier to run. Defaults to the only served member so\n        the empty body — the request a consumer writes first — is the\n        correct one.\n    retier: Whether to also re-derive the privacy tier of fragments that\n        already carry a concrete one. Off by default, because re-deriving a\n        tier the operator settled by hand is the operator's decision. It is\n        the *only* way this surface can correct a consumer that declared\n        ``personal`` on intimate bytes at upload time, and it cannot loosen\n        anything: the engine merges the new verdict with\n        ``escalate``, so a recorded tier is replaced only by a stricter one\n        (#1106).",
+        "description": "A classification pass, over the whole vault or the caller's own entries (#1570).\n\nThe default is the whole vault. The pass is idempotent and resumable —\n:func:`creek.classify.classify_engine.run_classify` short-circuits on the\n``classification_method`` stamp it already wrote — so \"classify everything\"\nconverges on retry.\n\nFrom contract 0.40 (#2182) a caller may instead name its **own** journal\nentries, by the ``external_id`` it wrote them under. That is still not a\nfragment selector: the ids resolve only inside the caller's own journal\nnamespace, through the journal ledger, so a caller can address nothing it\ndid not write, an id that resolves to nothing is skipped silently, and the\nresponse stays counts only. A caller-supplied *fragment* id list would be\nan enumeration primitive on a corpus this consumer cannot read; this is\nnot one.\n\nAttributes:\n    method: Which classifier to run. Defaults to the only served member so\n        the empty body — the request a consumer writes first — is the\n        correct one.\n    retier: Whether to also re-derive the privacy tier of fragments that\n        already carry a concrete one. Off by default, because re-deriving a\n        tier the operator settled by hand is the operator's decision. It is\n        the *only* way this surface can correct a consumer that declared\n        ``personal`` on intimate bytes at upload time, and it cannot loosen\n        anything: the engine merges the new verdict with\n        ``escalate``, so a recorded tier is replaced only by a stricter one\n        (#1106).\n    journal_external_ids: The caller's own journal entries to classify,\n        by ``external_id``, or absent for the whole vault. At most\n        :data:`MAX_SCOPED_JOURNAL_IDS`; served from\n        :data:`CLASSIFICATION_SCOPE_SINCE_MINOR`. A scoped pass walks only\n        the fragments those entries became and appends no vault-wide\n        stage-log line, so the pipeline status never reads it as having\n        covered the corpus.",
         "properties": {
           "method": {
             "$ref": "#/components/schemas/ClassificationMethod",
@@ -4759,6 +4759,24 @@
             "description": "Also re-derive an already-recorded tier, escalate-only.",
             "title": "Retier",
             "type": "boolean"
+          },
+          "journal_external_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Classify only these own journal entries (0.40+).",
+            "title": "Journal External Ids"
           }
         },
         "title": "ClassificationRequest",

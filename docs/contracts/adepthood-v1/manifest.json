@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.39.0",
+  "contract_version": "0.40.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "f40b2e78f46ed166975c3d88d3f47ded22e5951d6f77c55681a35919980f27a3",
+      "sha256": "84daea9d8512d6321121c0aae668de672cb2135fbfb5c6ec93bc36d7a66c1b26",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "9e0d3f7ca0bb0044cac21d00cb4488adf8b5d5b5acda233df44c43d53480ca40",
+      "sha256": "5fc5a87d6c61590b3c865ba1d27a0aa94ef3f3ad4c15e8647c060774a7a11d40",
       "state": null
     },
     {
@@ -76,7 +76,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "3b2e81725def795a4dbe96d092b5be226975560982d961f28f81606bf2bb4df7",
+      "sha256": "bf8029fb2b6c5f7e1bcb01aa2cf3ad6a25535787b7f6915eed311650107a9e6d",
       "state": "empty"
     },
     {
@@ -104,7 +104,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "f40b2e78f46ed166975c3d88d3f47ded22e5951d6f77c55681a35919980f27a3",
+      "sha256": "84daea9d8512d6321121c0aae668de672cb2135fbfb5c6ec93bc36d7a66c1b26",
       "state": "success"
     },
     {
@@ -734,7 +734,7 @@
       "capability": null,
       "model": "ClassificationRequest",
       "path": "schemas/ClassificationRequest.schema.json",
-      "sha256": "292ebf2b794ddab4ca9ec18334e1804039fc68347c7f69d2d18769df39d10617",
+      "sha256": "ef66bb454ae405cd2d1085703774294dbd9601f64b92e468492aec29848d6b9f",
       "state": null
     },
     {

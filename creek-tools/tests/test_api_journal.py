@@ -29,13 +29,13 @@ from typing import TYPE_CHECKING, Any, Final
 import frontmatter
 import pytest
 
-from creek_mcp.api.models import ErrorCode
-from creek_mcp.audit import MCP_AUDIT_RELPATH
-from creek_mcp.httpapi.journal import (
+from creek_mcp.api.models import (
     MAX_EXTERNAL_ID_CHARS,
     REPLACEMENT_CHARACTER,
-    journal_refusal_code,
+    ErrorCode,
 )
+from creek_mcp.audit import MCP_AUDIT_RELPATH
+from creek_mcp.httpapi.journal import journal_refusal_code
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON, TierCeiling
 from creek_mcp.tools.journal import journal_ingest_tool
 from tests.adapter_parity import (
