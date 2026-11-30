@@ -57,6 +57,11 @@ from creek.purge.engine import PurgeEngine
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek.vault.writer import INDEX_FILENAME, PROVENANCE_FILENAME, VaultWriter
 from creek_mcp.api.models import (
+    # Re-exported: the one bound both keyed write surfaces share (#1575),
+    # applied here through :func:`addressable_journal_id`.
+    MAX_EXTERNAL_ID_CHARS as MAX_EXTERNAL_ID_CHARS,
+)
+from creek_mcp.api.models import (
     OK_STATUS,
     ErrorCode,
     JournalAction,
