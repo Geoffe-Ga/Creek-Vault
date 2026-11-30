@@ -29,6 +29,9 @@ from creek.classify.llm.request_key import (
     RequestKey,
     parse_request_key,
 )
+from creek.classify.llm.request_key_embeddings import (
+    EMBEDDING_REQUEST_KEY_PROVIDERS,
+)
 from creek.config import CONFIG_LOAD_FAILURES, load_config
 from creek_mcp.api.routes import PROVIDER_HEADER, PROVIDER_KEY_HEADER
 
@@ -134,3 +137,15 @@ def request_key_providers() -> list[str]:
         The request-key providers on a managed vault, else an empty list.
     """
     return list(REQUEST_KEY_PROVIDERS) if admits_request_keys() else []
+
+
+def embedding_request_key_providers() -> list[str]:
+    """Return the vendors ``POST /v1/links`` will embed with on a writer's key.
+
+    The subset of :func:`request_key_providers` that publishes an embeddings
+    API (#2154): OpenAI's on a managed vault, nothing on a self-connected one.
+
+    Returns:
+        The embedding request-key vendors on a managed vault, else ``[]``.
+    """
+    return list(EMBEDDING_REQUEST_KEY_PROVIDERS) if admits_request_keys() else []

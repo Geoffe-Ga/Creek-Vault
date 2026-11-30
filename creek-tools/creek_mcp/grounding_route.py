@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Final
 from creek.classify.llm.consent import is_managed_vault
 from creek.classify.llm.pool_boundary import pool_url_configured
 from creek.classify.llm.pool_embeddings import PoolEmbedder, PoolEmbeddingPin
+from creek.classify.llm.request_key_embeddings import request_key_embedder
 from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
 from creek_mcp.model_package import ModelPackageError, configured_manifest
 from creek_mcp.model_pin import request_key_admitted
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.request_key import RequestKey
     from creek.classify.llm.router import ModelRouter
+    from creek.link.embeddings import TextEmbedder
     from creek.models import PrivacyTier
 
 POOL_PROVIDER: Final[str] = "pool"
@@ -137,30 +139,48 @@ def grounding_embedder(
 
 
 def link_embedder(
-    router: ModelRouter, environ: Mapping[str, str] | None = None
-) -> PoolEmbedder | None:
+    router: ModelRouter,
+    request_key: RequestKey | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> TextEmbedder | None:
     """Return the embedder for a managed vault's bulk pass, ``None`` for local.
 
-    The bulk pass behind ``POST /v1/links`` carries no writer's key — the
-    route admits none — so it follows the keyless rule, asked for the route
-    every non-INTIMATE tier shares. Each fragment's own tier is still handed
-    to the chokepoint inside the embedder; this only picks the route. A pin
-    that cannot be met keeps the local route. The managed image installs no
-    ``embeddings`` extra, so that route cannot load a model: every embedding
-    stage (``embeddings``, ``eddies``, ``threads``) reaches
-    :class:`~creek.link.embeddings.EmbeddingModelUnavailableError`, which
-    ``creek.link`` answers with the fixed ``embedding model unavailable``
-    refusal (#2065) and ``POST /v1/links`` serves as ``503 unavailable``
-    (#2060). The pass sends no text anywhere.
+    The bulk pass behind ``POST /v1/links`` resolves its route in this order
+    (#2154):
+
+    1. **The attested pool**, by the keyless rule, asked for the route every
+       non-INTIMATE tier shares. A pin that cannot be met is no pool.
+    2. **The writer's relayed key**, when the vault admits it (a managed vault
+       only, :func:`~creek_mcp.model_pin.request_key_admitted`) and its vendor
+       publishes an embeddings API — OpenAI's; an Anthropic key powers none
+       (:func:`~creek.classify.llm.request_key_embeddings.request_key_embedder`).
+    3. **Otherwise ``None``**, the local sentence-transformer. The managed
+       image installs no ``embeddings`` extra, so there that route cannot load
+       a model and every embedding stage reaches
+       :class:`~creek.link.embeddings.EmbeddingModelUnavailableError`, which
+       ``creek.link`` answers with the fixed ``embedding model unavailable``
+       refusal and ``/v1`` publishes as ``inference_unavailable``. No local
+       fallback is invented, and the operator's own key is never spent.
+
+    Each fragment's own tier still reaches the chokepoint inside whichever
+    embedder is chosen, so an INTIMATE title is never sent on either route.
 
     Args:
         router: The vault's model router.
+        request_key: The writer's request-scoped key, or ``None``.
         environ: Environment to read; ``os.environ`` when omitted.
 
     Returns:
-        The attested pool's embedder, or ``None``.
+        The pool's or the writer-keyed embedder, or ``None`` for local.
     """
     try:
-        return grounding_embedder(router, NON_INTIMATE_ROUTE, None, environ)
+        pool = grounding_embedder(router, NON_INTIMATE_ROUTE, None, environ)
     except GroundingUnavailableError:
-        return None
+        pool = None
+    if pool is not None:
+        return pool
+    if request_key is not None and request_key_admitted(
+        request_key.stage_config(), request_key, environ
+    ):
+        return request_key_embedder(request_key)
+    return None

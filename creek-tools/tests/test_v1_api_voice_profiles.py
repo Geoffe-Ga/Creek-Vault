@@ -25,6 +25,7 @@ from creek_mcp.api.models import (
     CAPABILITY_SINCE_MINOR,
     CONTRACT_MINOR,
     Capability,
+    minor_at_least,
 )
 from creek_mcp.api.routes import ROUTES
 from creek_mcp.httpapi import pipeline as pipeline_module
@@ -385,7 +386,7 @@ def test_the_capability_is_published_at_0_45() -> None:
     """``voice-profiles`` is the fourteenth capability, served from 0.45."""
     assert Capability.VOICE_PROFILES.value == "voice-profiles"
     assert CAPABILITY_SINCE_MINOR[Capability.VOICE_PROFILES] == _MINOR
-    assert CONTRACT_MINOR == _MINOR
+    assert minor_at_least(CONTRACT_MINOR, _MINOR)
 
 
 def test_the_route_calls_no_model_so_publishes_no_key_headers() -> None:

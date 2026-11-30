@@ -19,6 +19,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from creek._fslock import VaultLockTimeoutError
 from creek.audit.stage_log import link_stage
+from creek.classify.llm.providers import (
+    REQUEST_KEY_REJECTED_REASON,
+    RequestKeyRejectedError,
+)
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.link.embeddings import (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
@@ -40,6 +44,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek._pacing import CpuPacer
+    from creek.classify.llm.request_key import RequestKey
 
 TOOL_NAME = "creek.link"
 
@@ -61,6 +66,7 @@ def link_tool(
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     pacer: CpuPacer | None = None,
+    request_key: RequestKey | None = None,
 ) -> dict[str, Any]:
     """Run one linker stage and record it in the stage log (#2124).
 
@@ -77,6 +83,8 @@ def link_tool(
         consumer: Who is calling, for the audit trail.
         pacer: Holds the pass to a CPU duty cycle, or ``None`` (#2179). The
             ``/v1`` job worker passes one on a managed vault.
+        request_key: The writer's relayed provider key (#2154), or ``None``.
+            Held in memory for this call only; never audited or returned.
 
     Returns:
         :func:`_link_pass`'s result, unchanged.
@@ -89,6 +97,7 @@ def link_tool(
         privacy_tier_ceiling=privacy_tier_ceiling,
         consumer=consumer,
         pacer=pacer,
+        request_key=request_key,
     )
     stage = link_stage(method)
     if stage is not None:
@@ -110,6 +119,7 @@ def _link_pass(
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     pacer: CpuPacer | None = None,
+    request_key: RequestKey | None = None,
 ) -> dict[str, Any]:
     """Run a single linker stage and return its counts.
 
@@ -131,6 +141,11 @@ def _link_pass(
     :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` on the
     ``embeddings``, ``eddies`` and ``threads`` stages (#2065). Each stage
     embeds before it writes, so neither leaves a partial pass behind.
+
+    A writer's relayed key (#2154) that its vendor refuses (``401``/``403``)
+    stops the pass and answers the fixed
+    :data:`~creek.classify.llm.providers.REQUEST_KEY_REJECTED_REASON`; the
+    vectors already returned are kept for the next pass.
 
     A vault config that cannot load is refused before the vault is read, as
     ``linking unavailable: <TypeName>`` (:data:`CONFIG_UNAVAILABLE_PREFIX`,
@@ -160,10 +175,11 @@ def _link_pass(
             config=config,
             method=method,
             rebuild=rebuild,
-            # A managed vault with no writer's key embeds through the attested
-            # pool (#1904, ADR-0018); everywhere else this is ``None`` and the
-            # local sentence-transformer is unchanged.
-            embedder=link_embedder(config.model_router),
+            # A managed vault embeds through the attested pool (#1904,
+            # ADR-0018), else on the writer's relayed key (#2154); everywhere
+            # else this is ``None`` and the local sentence-transformer is
+            # unchanged.
+            embedder=link_embedder(config.model_router, request_key),
             pacer=pacer,
         )
     except (ContentMutationBusyError, VaultLockTimeoutError):
@@ -175,6 +191,14 @@ def _link_pass(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
             reason=CONTENT_MUTATION_BUSY_REASON,
+        )
+    except RequestKeyRejectedError:
+        # Fixed text only: the error carries no key, and nothing else is said.
+        logger.warning("link stage %s stopped: request key rejected", method)
+        return refusal_response(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            reason=REQUEST_KEY_REJECTED_REASON,
         )
     except EmbeddingModelUnavailableError as exc:
         # The engine's message names the model, the cache directory and the
@@ -222,4 +246,7 @@ def _link_pass(
         # a count, and also left for a retry, so the stage log records the
         # pass ``partial`` (creek_mcp.stage_recording) instead of ``ok``.
         "skipped_materialisation": summary.skipped_materialisation,
+        # Fragments an off-device route refused by tier and never sent
+        # (#2154): skipped, not failed, and a count that names none of them.
+        "intimate_skipped": summary.intimate_skipped,
     }

@@ -102,6 +102,18 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Links on the writer's key (contract `0.46`)
+
+`POST /v1/links` accepts `X-Creek-Provider` and `X-Creek-Provider-Key` from
+`0.46`. On a managed vault with no shared pool, the `embeddings`, `eddies` and
+`threads` stages embed on the writer's own OpenAI key; an Anthropic key embeds
+nothing, so check `embedding_request_key_providers` on `GET /v1/capabilities`
+before relaying one. INTIMATE fragments are never sent and are counted in the
+result's `intimate_skipped`. A refused key is `424 request_key_rejected` on a
+synchronous stage and `failure_code: "request_key_rejected"` on the job:
+replace the key. With no usable key and no pool, the stage still fails
+`inference_unavailable`. A caller below `0.46` has the headers ignored.
+
 ## Voice profiles on `/v1` (contract `0.45`)
 
 `POST /v1/voice-profiles` (capability `voice-profiles`) takes no body and

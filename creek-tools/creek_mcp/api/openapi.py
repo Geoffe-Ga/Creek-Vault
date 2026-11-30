@@ -46,6 +46,7 @@ from creek_mcp.api.routes import (
     CEILING_HEADER,
     CONTRACT_VERSION_HEADER,
     IMPLEMENTED_CAPABILITIES,
+    OP_LINK,
     PROVIDER_HEADER,
     PROVIDER_KEY_HEADER,
     ROUTES,
@@ -180,6 +181,19 @@ that dial a vendor on the writer's request key. ``reading-recommendations``
 never accepts a request key, and ``POST /v1/classifications`` reports a refused
 key on its job (``failure_code``, 0.26) rather than in the ``202`` that
 accepted it.
+"""
+
+_OPERATION_ERROR_CODES: Final[dict[str, tuple[ErrorCode, ...]]] = {
+    OP_LINK: (ErrorCode.REQUEST_KEY_REJECTED,),
+}
+"""Refusals only one *operation* of a shared capability can produce.
+
+``POST /v1/links`` joined the synchronous routes that dial a vendor on the
+writer's key at contract 0.46 (#2154): its ``eddies`` and ``threads`` stages
+answer ``424 request_key_rejected`` when the vendor refuses the key. The
+``pipeline`` capability's other routes cannot — a classification reports a
+refused key on its job — so the code is keyed on the operation, not the
+capability.
 """
 
 SECURITY_SCHEME_NAME: Final[str] = "bearerAuth"
@@ -426,6 +440,7 @@ def _error_codes(spec: RouteSpec) -> tuple[ErrorCode, ...]:
         codes += [ErrorCode.INCOMPATIBLE_VERSION, ErrorCode.PRIVACY_REFUSED]
     if spec.capability is not None:
         codes += _CAPABILITY_ERROR_CODES.get(spec.capability, ())
+    codes += _OPERATION_ERROR_CODES.get(spec.operation_id, ())
     if _is_unbuilt(spec):
         codes.append(ErrorCode.UNSUPPORTED_CAPABILITY)
     return tuple(sorted(codes, key=lambda code: ERROR_STATUS[code]))

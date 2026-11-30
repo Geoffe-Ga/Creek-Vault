@@ -278,3 +278,28 @@ reflection failed exactly this way.
   writer's key.
 - **Pinned by** `tests/test_request_key_rejected_route.py`, through the real
   SDKs with only the socket replaced, on both routes and both minors.
+
+## Amendment (2026-11-30, contract 0.46.0, #2154): link embeddings on the writer's key
+
+The owner's decision (2026-11-25): until the attested pool is live, a managed
+vault links by meaning on the writer's own key rather than not at all, and a
+stage with no model fails visibly rather than passing on a stand-in.
+
+- **The route.** `POST /v1/links` now accepts the two headers from contract
+  `0.46`. The embedding stages (`embeddings`, `eddies`, `threads`) resolve, in
+  order: the attested pool; then the relayed key's vendor embeddings API;
+  else `inference_unavailable`. Only OpenAI publishes an embeddings API
+  (`text-embedding-3-small`), so an Anthropic key embeds nothing. No local
+  fallback is invented and the operator's key is never spent.
+- **The boundary.** Each fragment's own tier is asked of the router's
+  chokepoint before any request is built, as on the pool route: OPEN and
+  PERSONAL titles are sent, INTIMATE ones never are. They are skipped and
+  counted in `LinkResponse.intimate_skipped`, not failed.
+- **Custody.** Unchanged: the key rides to the `embeddings` job's worker in
+  memory, never onto the job record, the audit entry, the parquet cache or a
+  log line. A vendor `401`/`403` is `424 request_key_rejected` on a
+  synchronous stage and `failure_code: "request_key_rejected"` on the job.
+- **The vectors.** Cache rows are tagged `request_key:openai` plus the model
+  id, so a later move to the pool re-embeds rather than mixing spaces.
+- **Pinned by** `tests/test_v1_api_link_request_key.py`, through the real SDK
+  with only the socket replaced.

@@ -20,8 +20,25 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.45.0"
+CONTRACT_VERSION: Final[str] = "0.46.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.46.0 (#2154): ``POST /v1/links`` accepts the writer's relayed provider key
+(``X-Creek-Provider`` / ``X-Creek-Provider-Key``), so a managed vault links by
+meaning before the shared pool is live. The embedding stages (``embeddings``,
+``eddies``, ``threads``) resolve their route in order: the attested pool, then
+the relayed key's vendor embeddings API — OpenAI's ``text-embedding-3-small``;
+Anthropic publishes none — else ``inference_unavailable``. The key is held in
+memory for the request or job only, never logged, persisted or echoed, and is
+spent on OPEN and PERSONAL titles only: INTIMATE fragments are never sent,
+and ``LinkResponse`` gains ``intimate_skipped`` counting them. A key its
+vendor refuses is ``424 request_key_rejected`` on a synchronous stage and
+``failure_code: "request_key_rejected"`` on the job. Cached vectors are tagged
+``request_key:openai`` plus the model id, so a later move to the pool
+re-embeds. The handshake gains ``embedding_request_key_providers``
+(``["openai"]`` on a managed vault). A caller declaring ``0.45`` or earlier has
+the headers ignored on this route and is served neither new field; ``0.45``
+stays served.
 
 0.45.0 (#2153): a fourteenth ``/v1`` capability, ``voice-profiles``.
 ``POST /v1/voice-profiles`` takes no body and answers ``202`` with a durable

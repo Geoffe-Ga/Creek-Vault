@@ -1,8 +1,11 @@
 {
   "agent_mcp": null,
   "capabilities": [],
-  "contract_minor": "0.45",
-  "contract_version": "0.45.0",
+  "contract_minor": "0.46",
+  "contract_version": "0.46.0",
+  "embedding_request_key_providers": [
+    "openai"
+  ],
   "inference_pool": true,
   "keyless_inference": true,
   "ontology_version": "aptitude-wavelength/2026-05-23",
@@ -12,6 +15,7 @@
   ],
   "status": "uninitialized",
   "supported_contract_minors": [
+    "0.46",
     "0.45",
     "0.44",
     "0.43",

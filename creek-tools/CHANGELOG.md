@@ -9,6 +9,22 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`POST /v1/links` accepts the writer's relayed provider key (contract
+  0.46, #2154).** A managed vault links by meaning before the shared pool is
+  live. `link_embedder` resolves the pool, then the relayed key's vendor
+  embeddings API (OpenAI `text-embedding-3-small`, via the new
+  `creek.classify.llm.request_key_embeddings`), else the fixed
+  `embedding model unavailable` refusal (`inference_unavailable`).
+  - INTIMATE titles are never sent: skipped at the router's chokepoint and
+    counted in the new `LinkResponse.intimate_skipped` (and
+    `LinkSummary.intimate_skipped`).
+  - The key is never logged, persisted or echoed; a refused key is
+    `424 request_key_rejected` on `eddies`/`threads` and
+    `failure_code: "request_key_rejected"` on an `embeddings` job.
+  - Cache rows are tagged `request_key:openai` plus the model id. The
+    handshake gains `embedding_request_key_providers`. `0.45` stays served;
+    its callers have the headers ignored on this route.
+
 - **A `/v1` voice pass: `POST /v1/voice-profiles` (contract 0.45, #2153).**
   A managed vault's `07-Voice/` can now be filled without an operator: a
   fourteenth capability, `voice-profiles`, queues a durable job that runs the

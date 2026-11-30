@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.45",
     "0.44",
     "0.43",
     "0.42",
@@ -533,6 +534,18 @@ _VOICE_PROFILES_MINOR: Final[str] = "0.45"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.45.
+"""
+
+LINK_REQUEST_KEY_SINCE_MINOR: Final[str] = "0.46"
+"""First minor whose ``POST /v1/links`` honours a writer's relayed key (#2154).
+
+From it, the ``embeddings``, ``eddies`` and ``threads`` stages may embed on the
+writer's own OpenAI key when no pool answers; ``LinkResponse`` carries
+``intimate_skipped``; and the handshake carries
+``embedding_request_key_providers``. A caller declaring an earlier minor has
+the key headers ignored on this route, exactly as before, and is served
+byte-identical bodies without either field. It is a literal for the reason
+:data:`_UPLOAD_MINOR` is.
 """
 
 REQUEST_KEYS_SINCE_MINOR: Final[str] = "0.18"
@@ -1663,6 +1676,12 @@ class CapabilitiesResponse(_WireModel):
         agent_mcp: The OAuth MCP connection this allocation actually serves,
             or ``None`` for a legacy, unmounted or unrouted allocation. Since
             contract 0.24, and omitted for an earlier declared minor.
+        embedding_request_key_providers: The vendors whose writer-supplied key
+            ``POST /v1/links`` will embed OPEN and PERSONAL fragment titles
+            with when no shared pool answers: ``openai`` on a managed vault
+            (Anthropic publishes no embeddings API), empty on a self-connected
+            vault. Since contract 0.46, and omitted for a caller declaring an
+            earlier minor.
     """
 
     status: CapabilitiesStatus = Field(description="Overall server readiness.")
@@ -1685,6 +1704,14 @@ class CapabilitiesResponse(_WireModel):
             "Vendors whose writer-supplied request key this vault will use for "
             "open and personal model calls; empty when request keys are "
             "ignored. Since contract 0.18."
+        ),
+    )
+    embedding_request_key_providers: list[RequestKeyProvider] | None = Field(
+        default=None,
+        description=(
+            "Vendors whose writer-supplied request key POST /v1/links will "
+            "embed with when no pool answers; empty when request keys are "
+            "ignored. Since contract 0.46."
         ),
     )
     inference_pool: bool | None = Field(
@@ -2906,6 +2933,12 @@ class LinkResponse(_WireModel):
             loss** — those fragments carry no link at all — and it is published
             rather than folded away because a caller who cannot see it reads a
             lossy pass as a clean one (#1372).
+        intimate_skipped: Fragments an off-device embedding route (the pool,
+            or the writer's relayed key) refused by tier and never sent:
+            INTIMATE, or with no recognisable tier. Skipped, not failed; they
+            carry no embedding link. ``0`` on the local route and for
+            ``temporal``. Since contract 0.46, and omitted for a caller
+            declaring an earlier minor (#2154).
     """
 
     status: Literal["ok"] = Field(description="Always ok; failure is an error.")
@@ -2916,6 +2949,11 @@ class LinkResponse(_WireModel):
     largest_cluster_fragments: int = Field(ge=0, description="Biggest cluster's size.")
     clusters_split: int = Field(ge=0, description="Clusters re-clustered tighter.")
     oversized_discarded: int = Field(ge=0, description="Fragments dropped to noise.")
+    intimate_skipped: int | None = Field(
+        default=None,
+        ge=0,
+        description="Fragments withheld from an off-device route by tier (0.46+).",
+    )
 
 
 class VoiceProfilesResponse(_WireModel):
