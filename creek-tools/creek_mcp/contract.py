@@ -20,8 +20,55 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.37.0"
+CONTRACT_VERSION: Final[str] = "0.40.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.40.0 (#2182): ``POST /v1/classifications`` can be scoped to the caller's own
+journal entries. ``ClassificationRequest`` gains the optional
+``journal_external_ids`` (1 to 100 ids a ``PUT /v1/journal-entries`` could have
+been made under). They resolve only inside the caller's own journal namespace
+(the unscoped pre-0.16 location too when one consumer is configured), through
+the journal ledger, and the pass visits only those fragments: nothing else
+under ``01-Fragments`` is listed or parsed. An id that resolves to nothing is
+skipped silently and the response stays counts only, so the scope is not an
+enumeration primitive. A scoped pass appends no ``classified`` /
+``praxis_scanned`` stage-log line, and an ``llm`` one persists its resolved
+scope on the durable job. A caller declaring an earlier minor that sends the
+field is refused ``invalid_request``. No route, response model, status or
+error code moves; ``0.39`` stays served.
+
+0.39.0: every essay writing path reports its end-state voice rating, the one
+0.38 gave ``creek.revoice``. ``creek.draft``, ``creek.author`` and
+``creek.mission`` ``ok`` responses gain ``voice_rating`` (``in_voice``,
+``voice_distance``, ``voice_distance_upper``, ``diverging``,
+``signature_gaps``; ``null`` when the vault has no usable fingerprint), as do
+the ``creek.jobs.read`` results of a detached draft or author run, and a
+saved draft or mission carries it in its frontmatter. Off-voice is reported
+and logged to ``00-Creek-Meta/voice-ratings.jsonl``, never refused. An
+owner-voiced letter is rated into that ledger too, with no wire change.
+``creek.draft`` now runs the voice-fidelity guard over MCP as ``creek draft``
+does: it was never handed the owner's fingerprint, so ``voice_guard_status``
+read ``skipped:disabled`` whatever the vault configured; it now reflects the
+vault (``skipped:no_fingerprint`` without one) and an off-voice draft gets the
+guard's one bounded rewrite. No ``/v1`` route, wire model or capability
+moves; ``0.38`` stays served.
+
+0.38.0: ``creek.revoice`` is judged on its end state, not on how many words
+changed. Each rewrite is rated against the vault's voice fingerprint
+(``voice_distance`` against ``ai_style.voice_distance_upper``) and checked for
+fidelity (headings, citations). An off-voice rewrite gets the one bounded
+retry, then the better-rated attempt is **returned**, never refused:
+``voice_check.voice_applied`` is the rating's ``in_voice`` and the new
+``voice_check.voice_rating`` carries ``in_voice``, ``voice_distance``,
+``voice_distance_upper``, ``diverging`` and ``signature_gaps`` (closed
+feature keys only). Both are ``null`` when the vault has no usable
+fingerprint. ``voice_check`` loses ``rewritten_ratio``,
+``copied_sentence_ratio``, ``opening_similarity``, ``unchanged_sections``,
+``style_distance_source`` and ``style_distance_output``. The refusal reason
+``insufficient_transformation`` is retired; ``no_owner_voice`` and
+``fidelity_violation`` remain. Every rating is appended to the vault's
+content-free ``00-Creek-Meta/voice-ratings.jsonl`` for monitoring. No
+``/v1`` route, wire model or capability moves; ``0.37`` stays served.
 
 0.37.0 (#2147): ``GET /v1/pipeline/status`` counts the caller's whole corpus
 per stage. ``PipelineStatusResponse`` gains ``totals``: ``documents`` (every

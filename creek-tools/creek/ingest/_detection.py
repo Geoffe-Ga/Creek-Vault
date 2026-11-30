@@ -52,3 +52,37 @@ def is_substack_export(path: Path) -> bool:
     return any(
         extract_post_id(p.name) is not None for p in path.rglob("*.html") if p.is_file()
     )
+
+
+DISCORD_MESSAGES_FOLDERS: tuple[str, ...] = ("messages", "Messages")
+"""The names a Discord package gives its channels' parent folder, preferred first.
+
+Discord has named its package's top-level folders ``Account/``, ``Activity/``,
+``Messages/`` and ``Servers/`` since 2024, and ``messages/`` before that; the
+file names inside each channel folder are lowercase in both (#2171).
+"""
+
+
+def discord_messages_dir(root: Path) -> Path | None:
+    """Return the folder under *root* that holds a Discord package's channels.
+
+    The match is made against *root*'s real directory entries, never by
+    joining a name and asking whether it exists: on a case-insensitive file
+    system ``root / "messages"`` answers for ``Messages/`` too, so a joined
+    path would pass there and then miss on the case-sensitive file system a
+    vault runs on.
+
+    Args:
+        root: A candidate Discord export root.
+
+    Returns:
+        The channels' folder, or ``None`` when *root* has neither spelling.
+    """
+    if not root.is_dir():
+        return None
+    entries = {child.name: child for child in root.iterdir()}
+    for name in DISCORD_MESSAGES_FOLDERS:
+        folder = entries.get(name)
+        if folder is not None and folder.is_dir():
+            return folder
+    return None

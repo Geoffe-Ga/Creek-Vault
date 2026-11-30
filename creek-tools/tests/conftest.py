@@ -194,6 +194,22 @@ def _reset_elevated_attempt_budget() -> None:
     auth._ELEVATED_BUDGET.reset()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_tls_trust_cache() -> None:
+    """Forget the process-wide TLS trust contexts before every test.
+
+    :func:`creek.classify.llm.local_boundary._trust_context` builds one
+    context per CA mapping and keeps it (incident 2026-11-29, R3). A test that
+    monkeypatches ``ssl.create_default_context`` would otherwise be handed a
+    context an earlier test cached under the same mapping, and pass or fail
+    by collection order. Deferred import for the reason
+    :func:`_reset_elevated_attempt_budget` gives.
+    """
+    from creek.classify.llm import local_boundary
+
+    local_boundary._trust_context.cache_clear()
+
+
 def _make_mock_model(dims: int = _DIMS) -> MagicMock:
     """Create a mock SentenceTransformer returning deterministic embeddings."""
     model = MagicMock()

@@ -44,6 +44,7 @@ from creek.ingest.archive import (
     extract_archive,
     is_supported_archive,
 )
+from creek.ingest.discord import DiscordIngestor
 from tests.archive_export_support import (
     chatgpt_archive,
     chatgpt_conversations,
@@ -410,6 +411,30 @@ def test_a_discord_export_is_not_mistaken_for_a_chatgpt_one(tmp_path: Path) -> N
     assert detected is not None
     assert detected[0] == "discord"
     assert detected[1].name == "package"
+
+
+def test_a_current_discord_package_with_a_capitalised_messages_folder(
+    tmp_path: Path,
+) -> None:
+    """A package from 2024 on names the folder ``Messages/`` (#2171).
+
+    Detection and the ingestor's walk must both find it, and the walk must name
+    the real directory: on a case-insensitive file system ``root / "messages"``
+    would resolve to ``Messages/`` anyway and hide the defect.
+
+    Args:
+        tmp_path: pytest's per-test directory.
+    """
+    root = _root(tmp_path)
+    extract_archive(discord_archive(prefix="package/", folder="Messages"), root)
+
+    detected = detect_export_type(root)
+
+    assert detected is not None
+    assert detected[0] == "discord"
+    docs = DiscordIngestor().discover(detected[1])
+    assert sorted(doc.path.parent.name for doc in docs) == ["110011", "220022"]
+    assert {doc.path.parent.parent.name for doc in docs} == {"Messages"}
 
 
 def test_an_archive_of_ordinary_files_is_not_identified(tmp_path: Path) -> None:

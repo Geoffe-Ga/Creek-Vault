@@ -218,10 +218,24 @@ def test_ca_environment_is_mapped_like_httpx_trust_env(
 def test_default_trust_is_httpx_certifi_without_ca_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no CA variables the boundary defers to httpx's certifi default."""
+    """With no CA variables the boundary uses httpx's own certifi default.
+
+    It is now built by httpx's own factory and handed over as a context
+    rather than as ``True``, which made every per-call client rebuild it
+    (incident 2026-11-29, R3) — so the trust is unchanged, only shared.
+    """
     from creek.classify.llm import local_boundary
 
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
         monkeypatch.setenv(name, "")
+    seen: list[dict[str, object]] = []
+    sentinel = object()
 
-    assert local_boundary.environment_ca_trust() is True
+    def _record(**kwargs: object) -> object:
+        seen.append(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(local_boundary.httpx, "create_ssl_context", _record)
+
+    assert local_boundary.environment_ca_trust() is sentinel
+    assert seen == [{"trust_env": False}]

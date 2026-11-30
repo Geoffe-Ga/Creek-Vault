@@ -9,6 +9,105 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`POST /v1/classifications` can classify just the caller's own journal entries
+  (contract 0.40, #2182).** The new optional `journal_external_ids` (1 to 100
+  journal ids) resolves through the journal ledger, inside the caller's own
+  namespace, and the pass visits only those fragments: the rest of
+  `01-Fragments` is never listed or parsed. A consumer can now classify the one
+  entry its writer finished without holding the content lock across a
+  13k-fragment walk (incident 2026-11-29). Unknown ids are skipped silently,
+  the response stays counts only, a scoped pass writes no vault-wide stage-log
+  line, and an `llm` scoped job persists its scope. `run_classify` and
+  `classify_tool` take the matching `fragment_ids`. 0.39 stays served.
+
+- **The bulk embeddings pass holds its vectors as one float32 matrix (#2179).**
+  Every vector used to be a Python `list[float]`, at about 32 bytes per float
+  against 4, and the pass held several such copies at once. On the
+  managed-vault image (1 GB, one CPU), peak RSS fell as follows:
+
+  | Fragments | Dimensions | Before | After |
+  |---|---|---|---|
+  | 3,000 | 2,560 | 798 MB | 345 MB |
+  | 13,000 | 1,024 | 1,061 MB | 451 MB |
+  | 13,000 | 2,560 | OOM-killed | 643 MB |
+
+  - The vectors live in one matrix (new `creek.link.vector_matrix`).
+  - The parquet cache streams into and out of that matrix in 1,024-row
+    groups.
+  - The resonance scan normalises the same matrix in place.
+  - The on-disk schema is unchanged. Older caches, including #2173
+    checkpoints and pre-#1904 files, load as they are. An older release
+    reads the new cache as it is.
+  - On a managed vault the `/v1` link job is paced by the same `CpuPacer`
+    as classification, after every embed batch and every scan block.
+
+- **A whole-vault classify pass fits a managed vault's shared core
+  (incident 2026-11-29).** Three pieces of repeated work are removed, and CPU
+  per fragment on the production image drops from 15.9 ms to 4.6 ms:
+  - The rules pre-pass regex-scanned each body once per keyword, about 950
+    scans per fragment (#2174).
+  - Every model dial rebuilt a TLS context, about 70 ms of CPU each on
+    OpenSSL 3.0 (#2175).
+  - The praxis post-pass re-parsed every fragment header after the loop
+    (#2176).
+
+  A `/v1` classification job on a managed vault is now held to 5% of one
+  core by `creek._pacing.CpuPacer`, below the `shared-cpu-1x` baseline of
+  6.25% (#2177). `POST /v1/uploads` sheds with the existing retryable
+  `503 temporarily_unavailable` + `Retry-After` when `MemAvailable` falls
+  below `CREEK_MIN_AVAILABLE_MEMORY_MB` (default 128; `0` disables) (#2178).
+  No wire change.
+
+- **Every essay writing path reports its end-state voice rating, and logs
+  off-voice instead of refusing it (contract 0.39).** `creek.draft`,
+  `creek.author` and `creek.mission` responses (and draft/author job results)
+  gain `voice_rating`; saved drafts and missions carry it in frontmatter, and
+  each rating goes to `00-Creek-Meta/voice-ratings.jsonl`. Owner-voiced
+  letters are rated into the ledger with no wire change. `creek.draft` over
+  MCP now runs the voice-fidelity guard like `creek draft`: it was never
+  given the owner's fingerprint, so every MCP draft read `skipped:disabled`.
+  The ledger now appends through `creek.audit.log.append_locked_line`, the
+  MCP audit log's per-path thread lock plus `flock`, so the writers sharing it
+  never interleave a line (#2168).
+
+- **`creek.revoice` is judged on its end state, and off-voice is logged, not
+  refused (contract 0.38).** The 0.30 gate counted changed words, rebuilt
+  sentences and a changed opening. It refused a light touch on a passage that
+  already read as the owner and could not tell a heavy rewrite into generic
+  prose from a voice.
+  - Each rewrite is rated against the vault's voice fingerprint by the new
+    shared `creek.generate.ai_style.rating` (`voice_distance` against
+    `ai_style.voice_distance_upper`) and checked for fidelity (headings,
+    citations). A first attempt that fails either gets the one bounded retry,
+    now carrying the fingerprint's own voice divergences.
+  - The better-rated attempt is **returned** whatever its rating.
+    `voice_check.voice_applied` is its `in_voice`, and the new
+    `voice_check.voice_rating` carries the numbers and closed feature keys
+    (`null` without a usable fingerprint). Only lost headings or citations
+    still refuse, as `fidelity_violation`; `insufficient_transformation` is
+    retired, with the word-change fields and the style-distance helpers.
+  - Every rating is appended to the vault's content-free
+    `00-Creek-Meta/voice-ratings.jsonl`, and an off-voice result logs a
+    `WARNING`, for monitoring and alerting.
+
+- **Your own writing no longer fails the voice check (#1945, no contract
+  change).** `voice_distance` scored a real journaler's own register samples
+  at a median 0.91 against the 0.35 ceiling, and every Writing Desk essay
+  failed, because one signature family, `one_line_fragment_density`, counted
+  its *under-use*: an essay has no standalone journal one-liners. The 0.25
+  weight meant to cap it was erased by any vault config reading
+  `feature_weights: {}`.
+  - Signature under-use is now reported in `ScanReport.signature_gaps` (and
+    `creek voice-check` text and `--json`, and the de-slop rewrite prompt)
+    but never scored. `voice_distance` measures slop only; `0.0` still holds
+    exactly when `findings` is empty. The stopgap weight is retired.
+  - The fingerprint pools rates by words instead of averaging per fragment,
+    and markdown headings no longer count as one-line paragraphs.
+    `FINGERPRINT_VERSION` is 3; a v2 file is ignored until
+    `creek report --type fingerprint` rebuilds it.
+  - Measured on a 33k-fragment vault: own register samples passing went
+    from 9/122 to 110/122; generic AI prose still scores 0.99.
+
 - **A loose Substack export's subscriber lists are refused, not ingested
   (#2133, no contract change).** Sent one file per `POST /v1/uploads`, an
   export's `email_list*.csv`, `*.delivers.csv` and `*.opens.csv` were read as

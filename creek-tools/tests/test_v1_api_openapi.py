@@ -118,9 +118,12 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.37.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.40.0.json"
 )
-"""The published document at contract 0.37.0.
+"""The published document at contract 0.40.0.
+
+0.40.0 (#2182) adds the optional ``journal_external_ids`` to
+``ClassificationRequest``; no path, response or status moves.
 
 0.37.0 (#2147) adds the optional ``totals`` to ``PipelineStatusResponse``, with
 the ``PipelineTotals`` and ``PipelineStageTotal`` models; no path or status

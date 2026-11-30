@@ -39,6 +39,8 @@ from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from creek._pacing import CpuPacer
+
 TOOL_NAME = "creek.link"
 
 CONFIG_UNAVAILABLE_PREFIX: Final[str] = "linking unavailable: "
@@ -58,6 +60,7 @@ def link_tool(
     rebuild: bool = False,
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Any]:
     """Run one linker stage and record it in the stage log (#2124).
 
@@ -72,6 +75,8 @@ def link_tool(
         rebuild: Recompute cached artefacts from scratch.
         privacy_tier_ceiling: Recorded for the audit trail.
         consumer: Who is calling, for the audit trail.
+        pacer: Holds the pass to a CPU duty cycle, or ``None`` (#2179). The
+            ``/v1`` job worker passes one on a managed vault.
 
     Returns:
         :func:`_link_pass`'s result, unchanged.
@@ -83,6 +88,7 @@ def link_tool(
         rebuild=rebuild,
         privacy_tier_ceiling=privacy_tier_ceiling,
         consumer=consumer,
+        pacer=pacer,
     )
     stage = link_stage(method)
     if stage is not None:
@@ -103,6 +109,7 @@ def _link_pass(
     rebuild: bool = False,
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Any]:
     """Run a single linker stage and return its counts.
 
@@ -157,6 +164,7 @@ def _link_pass(
             # pool (#1904, ADR-0018); everywhere else this is ``None`` and the
             # local sentence-transformer is unchanged.
             embedder=link_embedder(config.model_router),
+            pacer=pacer,
         )
     except (ContentMutationBusyError, VaultLockTimeoutError):
         # Acquiring the content lock past its wait is ContentMutationBusyError

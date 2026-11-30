@@ -113,7 +113,7 @@ def test_run_link_embeddings_save_oserror_does_not_crash(
     _write_fragment(vault=vault, fragment=fragment, body="body")
 
     with patch(
-        "creek.link.embeddings.EmbeddingLinker.save_cache",
+        "creek.link.embeddings.EmbeddingLinker.save_cache_matrix",
         side_effect=OSError("disk full"),
     ):
         summary = run_link(
@@ -1212,7 +1212,7 @@ def test_run_link_embeddings_save_failure_reports_zero_persisted(
     fragments = _seeded_embeddings_vault(vault, count=2)
 
     with patch(
-        "creek.link.embeddings.EmbeddingLinker.save_cache",
+        "creek.link.embeddings.EmbeddingLinker.save_cache_matrix",
         side_effect=OSError("disk full"),
     ):
         summary = run_link(

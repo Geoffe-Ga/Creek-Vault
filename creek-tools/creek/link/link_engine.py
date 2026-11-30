@@ -18,14 +18,14 @@ from __future__ import annotations
 import importlib
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Protocol, TypeVar
 
 import frontmatter
 
 from creek.link.eddies import EddyDetector
 from creek.link.embeddings import (
-    CachedEmbedding,
     EmbeddingLinker,
     content_hash_for_text,
     embeddings_cache_path,
@@ -33,13 +33,15 @@ from creek.link.embeddings import (
 )
 from creek.link.temporal import TemporalLinker
 from creek.link.threads import ThreadDetector
+from creek.link.vector_matrix import CacheRowMeta, GrowingMatrix
 from creek.vault.mutations import hold_content_mutation
 from creek.vault.reader import iter_vault_fragments
 from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
+    from creek._pacing import CpuPacer
     from creek.config import CreekConfig
     from creek.link.embeddings import TextEmbedder
     from creek.models import Fragment
@@ -66,6 +68,17 @@ _CACHE_STACK_MODULES: tuple[str, ...] = ("numpy", "pyarrow.parquet")
 
 Both ship in the ``embeddings-cache`` extra, which the managed image installs
 without the local model (#1904).
+"""
+
+EMBEDDING_CHECKPOINT_BATCH: Final[int] = 256
+"""Fragments embedded between two cache checkpoints of the bulk pass.
+
+The parquet is rewritten after every batch rather than once at the end, so a
+pass killed, timed out or restarted part-way keeps every finished batch and a
+retry embeds only what is left. Before this, a cold pass over a ~13k-fragment
+vault persisted nothing until the last vector, and no retry ever converged.
+Each checkpoint rewrites the whole cache, so the batch trades rewrite cost
+against the work an interruption can lose.
 """
 
 
@@ -170,7 +183,9 @@ class EmbeddingPass:
 
     Attributes:
         vectors: Fragment ID to embedding vector, covering every fragment
-            handed to the pass.
+            handed to the pass. The bulk pass hands back an
+            :class:`~creek.link.vector_matrix.EmbeddingMatrix` — one float32
+            matrix, not one Python list per fragment (#2179).
         computed: Vectors computed by the model on this pass (cache
             misses).
         reused: Vectors served verbatim from the on-disk parquet cache.
@@ -181,7 +196,7 @@ class EmbeddingPass:
             thing the field exists to make honest (#1337).
     """
 
-    vectors: dict[str, list[float]]
+    vectors: Mapping[str, list[float]]
     computed: int
     reused: int
     persisted: int
@@ -194,6 +209,7 @@ def run_link(
     method: str,
     rebuild: bool,
     embedder: TextEmbedder | None = None,
+    pacer: CpuPacer | None = None,
 ) -> LinkSummary:
     """Link a vault inside its shared load-to-write mutation boundary.
 
@@ -207,6 +223,8 @@ def run_link(
             a managed vault with no writer's key — or ``None`` for the local
             sentence-transformer. Each fragment's own tier reaches its
             chokepoint, so an INTIMATE fragment gets no vector on that route.
+        pacer: Holds the embed batches and resonance scan to a CPU duty
+            cycle (a managed vault's ``/v1`` job, #2179), or ``None``.
 
     Returns:
         A :class:`LinkSummary` capturing per-method counts.
@@ -225,6 +243,7 @@ def run_link(
             method=method,
             rebuild=rebuild,
             embedder=embedder,
+            pacer=pacer,
         )
 
 
@@ -235,6 +254,7 @@ def _run_link_with_content_lock_held(
     method: str,
     rebuild: bool,
     embedder: TextEmbedder | None = None,
+    pacer: CpuPacer | None = None,
 ) -> LinkSummary:
     """Implement :func:`run_link` while its content lock is held.
 
@@ -246,6 +266,7 @@ def _run_link_with_content_lock_held(
         rebuild: When ``True`` and ``method == "embeddings"``, delete
             the cached embeddings parquet before recomputing.
         embedder: The non-local embedding route, or ``None`` for local.
+        pacer: See :func:`run_link`.
 
     Returns:
         A :class:`LinkSummary` capturing per-method counts.
@@ -271,6 +292,7 @@ def _run_link_with_content_lock_held(
             config=config,
             cache_path=cache_path,
             embedder=embedder,
+            pacer=pacer,
         )
         return LinkSummary(
             method=method,
@@ -298,6 +320,7 @@ def _run_link_with_content_lock_held(
             cache_path=cache_path,
             embedder=embedder,
             vault_path=vault_path,
+            pacer=pacer,
         )
 
     # method == "eddies"
@@ -307,6 +330,7 @@ def _run_link_with_content_lock_held(
         cache_path=cache_path,
         embedder=embedder,
         vault_path=vault_path,
+        pacer=pacer,
     )
 
 
@@ -317,6 +341,7 @@ def _run_threads(
     cache_path: Path,
     embedder: TextEmbedder | None = None,
     vault_path: Path,
+    pacer: CpuPacer | None = None,
 ) -> LinkSummary:
     """Detect narrative threads and materialise one page per thread inline.
 
@@ -348,6 +373,7 @@ def _run_threads(
         config=config,
         cache_path=cache_path,
         embedder=embedder,
+        pacer=pacer,
     )
     detector = ThreadDetector.from_linking_config(
         embedding_pass.vectors,
@@ -411,6 +437,7 @@ def _run_eddies(
     cache_path: Path,
     embedder: TextEmbedder | None = None,
     vault_path: Path,
+    pacer: CpuPacer | None = None,
 ) -> LinkSummary:
     """Detect eddies and materialise them inline.
 
@@ -450,6 +477,7 @@ def _run_eddies(
         config=config,
         cache_path=cache_path,
         embedder=embedder,
+        pacer=pacer,
     )
     detector = EddyDetector.from_linking_config(
         embedding_pass.vectors,
@@ -654,6 +682,7 @@ def _run_embeddings(
     config: CreekConfig,
     cache_path: Path,
     embedder: TextEmbedder | None = None,
+    pacer: CpuPacer | None = None,
 ) -> tuple[int, EmbeddingPass]:
     """Compute embeddings, optionally re-using the on-disk cache.
 
@@ -661,6 +690,9 @@ def _run_embeddings(
         fragments: Fragments to embed.
         config: Loaded Creek configuration.
         cache_path: Where to read/write the cached embeddings parquet.
+        embedder: The non-local embedding route, or ``None`` for local.
+        pacer: Holds the embed batches and the scan's row-blocks to a CPU
+            duty cycle (a managed vault, #2179), or ``None`` to run unpaced.
 
     Returns:
         ``(resonance_edges_discovered, embedding_pass)``. The edge count is
@@ -678,6 +710,7 @@ def _run_embeddings(
         config=config,
         cache_path=cache_path,
         embedder=embedder,
+        pacer=pacer,
     )
 
     # FEAT-024: hierarchy-aware filtering needs both the fragment map
@@ -689,6 +722,10 @@ def _run_embeddings(
         embedding_pass.vectors,
         fragments_by_id,
         sibling_skip_window=config.linking.hierarchy_sibling_skip_window,
+        pacer=pacer,
+        # The vectors are already persisted and nothing reads them after the
+        # count, so the scan normalises them in place: one matrix, not two.
+        consume=True,
     )
     return edges, embedding_pass
 
@@ -699,6 +736,7 @@ def _load_or_compute_embeddings(
     config: CreekConfig,
     cache_path: Path,
     embedder: TextEmbedder | None = None,
+    pacer: CpuPacer | None = None,
 ) -> EmbeddingPass:
     """Return embeddings for *fragments*, hitting the cache when fresh.
 
@@ -709,10 +747,19 @@ def _load_or_compute_embeddings(
     file is deleted before this function runs), so a missing file
     naturally degrades to a full recompute.
 
+    Memory (#2179): every vector the pass holds lives in **one** float32
+    matrix, allocated once with a row per fragment. The fresh cache rows are
+    streamed into it straight from the parquet, a batch at a time, and each
+    embedded batch fills the next rows — so the pass's vectors cost
+    ``fragments x dimensions x 4`` bytes however many checkpoints it writes,
+    instead of one boxed Python list per vector and per copy.
+
     Args:
         fragments: Fragments to embed.
         config: Loaded Creek configuration.
         cache_path: Embedding cache path.
+        embedder: The non-local embedding route, or ``None`` for local.
+        pacer: Consulted after every embed batch, or ``None``.
 
     Returns:
         An :class:`EmbeddingPass` carrying the vectors, the split between
@@ -722,30 +769,129 @@ def _load_or_compute_embeddings(
     _require_cache_stack()
     linker = EmbeddingLinker(config=config.embeddings, embedder=embedder)
 
-    cached = _safe_load_cache(linker, cache_path)
-    fresh_ids = _ids_with_fresh_cache(fragments, cached)
+    store, fresh = _safe_load_cache(linker, cache_path, fragments)
+    fresh_ids = set(fresh)
+    metas = list(fresh.values())
 
-    new_vectors = linker.generate_embeddings(fragments, existing_ids=fresh_ids)
-
-    embeddings: dict[str, list[float]] = {
-        frag.id: cached[frag.id].vector for frag in fragments if frag.id in fresh_ids
-    }
-    embeddings.update(new_vectors)
-
-    persisted = _persist_cache(
-        linker,
-        fragments,
-        cached,
-        new_vectors,
-        fresh_ids,
-        cache_path,
+    persisted = _embed_with_checkpoints(
+        linker, fragments, fresh_ids, store, metas, cache_path, pacer
     )
     return EmbeddingPass(
-        vectors=embeddings,
-        computed=len(new_vectors),
-        reused=len(fresh_ids),
+        vectors=store.view(),
+        computed=len(store.ids) - len(fresh),
+        reused=len(fresh),
         persisted=persisted,
     )
+
+
+def _checkpoint_batches(
+    fragments: list[Fragment], fresh_ids: set[str]
+) -> list[list[Fragment]]:
+    """Split the fragments still needing a vector into checkpoint batches.
+
+    A fully warm run is one batch of the whole corpus — every fragment is
+    skipped, nothing is embedded, and the cache is still rewritten once, as
+    it always was (#1337).
+
+    Args:
+        fragments: All fragments in this run.
+        fresh_ids: Fragment IDs whose cached vector is still valid.
+
+    Returns:
+        Batches of at most :data:`EMBEDDING_CHECKPOINT_BATCH` fragments.
+    """
+    pending = [frag for frag in fragments if frag.id not in fresh_ids]
+    if not pending:
+        return [fragments]
+    size = EMBEDDING_CHECKPOINT_BATCH
+    return [pending[start : start + size] for start in range(0, len(pending), size)]
+
+
+def _embed_batch(
+    linker: EmbeddingLinker,
+    batch: list[Fragment],
+    fresh_ids: set[str],
+    store: GrowingMatrix,
+    metas: list[CacheRowMeta],
+) -> int:
+    """Embed one batch into *store* and *metas*; return how many it answered.
+
+    Args:
+        linker: Linker bound to the current embeddings config and route.
+        batch: The batch; a fragment in *fresh_ids* is skipped.
+        fresh_ids: Fragment IDs whose cached vector is still valid.
+        store: The pass's matrix; the answered rows are appended.
+        metas: The rows' cache metadata; extended in place.
+
+    Returns:
+        The number of fragments the route answered.
+    """
+    vectors = linker.generate_embeddings(batch, existing_ids=fresh_ids)
+    answered = [frag for frag in batch if frag.id in vectors]
+    if answered:
+        store.extend([f.id for f in answered], [vectors[f.id] for f in answered])
+        metas.extend(
+            linker.cache_metas(
+                answered,
+                dimensions=len(vectors[answered[0].id]),
+                computed_at=datetime.now(tz=UTC),
+            )
+        )
+    return len(answered)
+
+
+def _embed_with_checkpoints(
+    linker: EmbeddingLinker,
+    fragments: list[Fragment],
+    fresh_ids: set[str],
+    store: GrowingMatrix,
+    metas: list[CacheRowMeta],
+    cache_path: Path,
+    pacer: CpuPacer | None = None,
+) -> int:
+    """Embed the cache misses batch by batch, persisting after every batch.
+
+    An exception from the route or the model propagates exactly as before,
+    but every batch finished before it is already on disk, so the retry
+    resumes from there instead of from zero (#2173). A non-local route that
+    comes back short of what it was allowed to answer has stopped — the pool
+    stops at its first failed request — so the pass ends there rather than
+    dialling it once per remaining batch; what it did answer is kept.
+
+    Each batch's vectors go straight into *store* and its cache metadata
+    onto *metas*, and each checkpoint writes the filled rows from the
+    matrix, so no cache row is ever rebuilt as Python objects (#2179).
+
+    Args:
+        linker: Linker bound to the current embeddings config and route.
+        fragments: All fragments in this run.
+        fresh_ids: Fragment IDs whose cached vector is still valid.
+        store: The pass's matrix, already holding the fresh cache rows.
+        metas: Cache metadata for the rows *store* holds; extended in place.
+        cache_path: Embedding cache path.
+        pacer: Consulted after every batch, or ``None``.
+
+    Returns:
+        The rows the last checkpoint landed on disk.
+    """
+    persisted = 0
+    computed = 0
+    for batch in _checkpoint_batches(fragments, fresh_ids):
+        answered = _embed_batch(linker, batch, fresh_ids, store, metas)
+        computed += answered
+        persisted = _persist_cache(linker, metas, store, cache_path)
+        if pacer is not None:
+            pacer.pace()
+        if answered < linker.admitted(
+            [frag for frag in batch if frag.id not in fresh_ids]
+        ):
+            logger.warning(
+                "Embedding route stopped answering after %d new vector(s); "
+                "the rest are left for the next pass.",
+                computed,
+            )
+            break
+    return persisted
 
 
 def _require_cache_stack() -> None:
@@ -776,68 +922,54 @@ def _require_cache_stack() -> None:
 def _safe_load_cache(
     linker: EmbeddingLinker,
     cache_path: Path,
-) -> dict[str, CachedEmbedding]:
-    """Load the cache while degrading gracefully on corrupted files.
+    fragments: list[Fragment],
+) -> tuple[GrowingMatrix, dict[str, CacheRowMeta]]:
+    """Stream the still-fresh cache rows into a new pass matrix.
+
+    A corrupt or malformed file degrades to an empty cache — and a fresh,
+    empty matrix, since a read that failed part-way may have filled rows.
 
     Args:
         linker: Linker bound to the current embeddings config.
         cache_path: Cache parquet path.
+        fragments: All fragments in this run; the matrix has a row for each.
 
     Returns:
-        The cache mapping, or an empty dict if the file is unreadable.
+        The pass's matrix holding the fresh rows, and their metadata by id.
     """
+    expected = {
+        frag.id: content_hash_for_text(fragment_embedding_text(frag))
+        for frag in fragments
+    }
+
+    def _fresh(meta: CacheRowMeta) -> bool:
+        return expected.get(meta.fragment_id) == meta.content_hash
+
+    store = GrowingMatrix(len(fragments))
     try:
-        return linker.load_cache(cache_path)
+        fresh = linker.load_cache_into(cache_path, store, keep=_fresh)
     except (OSError, ValueError):
         logger.warning("Cached embeddings unreadable; recomputing")
-        return {}
-
-
-def _ids_with_fresh_cache(
-    fragments: list[Fragment],
-    cached: dict[str, CachedEmbedding],
-) -> set[str]:
-    """Return the IDs of fragments whose cache entry is still valid.
-
-    An entry is fresh when its ``content_hash`` matches the current
-    fragment text. Model invalidation is already applied by
-    :meth:`EmbeddingLinker.load_cache`, so any entry still in ``cached``
-    is from the active model.
-
-    Args:
-        fragments: All fragments in this run.
-        cached: Cache entries loaded from disk.
-
-    Returns:
-        Set of fragment IDs that can skip recomputation.
-    """
-    fresh: set[str] = set()
-    for frag in fragments:
-        entry = cached.get(frag.id)
-        if entry is None:
-            continue
-        expected_hash = content_hash_for_text(fragment_embedding_text(frag))
-        if entry.content_hash == expected_hash:
-            fresh.add(frag.id)
-    return fresh
+        return GrowingMatrix(len(fragments)), {}
+    return store, fresh
 
 
 def _persist_cache(
     linker: EmbeddingLinker,
-    fragments: list[Fragment],
-    cached: dict[str, CachedEmbedding],
-    new_vectors: dict[str, list[float]],
-    fresh_ids: set[str],
+    metas: list[CacheRowMeta],
+    store: GrowingMatrix,
     cache_path: Path,
 ) -> int:
-    """Write the merged cache back to disk, degrading gracefully on IO errors.
+    """Write the pass's rows back to disk, degrading gracefully on IO errors.
+
+    The rows are exactly this run's fragments with a vector: the fresh cache
+    hits followed by everything embedded so far, in the order they were
+    added — the same set and order the cache always held after a pass.
 
     Args:
         linker: Linker bound to the current embeddings config.
-        fragments: Fragments in this run; defines the IDs we keep.
-        cached: Cache entries loaded from disk before recompute.
-        new_vectors: Vectors produced this run.
-        fresh_ids: Fragment IDs whose cached entry is still valid.
+        metas: Cache metadata, one per filled row of *store*.
+        store: The pass's matrix.
         cache_path: Cache parquet path.
 
     Returns:
@@ -846,12 +978,9 @@ def _persist_cache(
         whole, so on a fully warm run this is the corpus size even though
         no vector was computed (#1337).
     """
-    new_entries = linker.build_cache_entries(fragments, new_vectors)
-    entries = {frag.id: cached[frag.id] for frag in fragments if frag.id in fresh_ids}
-    entries.update(new_entries)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        linker.save_cache(entries, cache_path)
+        return linker.save_cache_matrix(metas, store.filled(), cache_path)
     except OSError as exc:
         # Disk full / permission denied / read-only volume. Linking
         # itself succeeded — losing the cache only costs a recompute on
@@ -864,7 +993,6 @@ def _persist_cache(
             exc,
         )
         return 0
-    return len(entries)
 
 
 def _load_fragments(vault_path: Path) -> list[Fragment]:

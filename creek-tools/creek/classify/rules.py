@@ -14,6 +14,7 @@ import logging
 import operator
 import re
 from enum import Enum
+from functools import cache
 from typing import TypeVar
 
 from creek.classify.evidence import layer_determined_over
@@ -439,23 +440,51 @@ CONFIDENCE_SIGNALS: dict[Confidence, list[str]] = {
 """Mapping of confidence levels to keyword signals."""
 
 
+@cache
+def _keyword_pattern(keyword: str) -> re.Pattern[str]:
+    """Return the compiled word-boundary pattern for *keyword*, built once.
+
+    The keyword tables are fixed at import, so the cache holds at most one
+    pattern per table entry (a few hundred) and never grows with the corpus.
+
+    Args:
+        keyword: One entry of a signal table.
+
+    Returns:
+        ``\\b<keyword>\\b``, case-insensitive.
+    """
+    return re.compile(rf"\b{re.escape(keyword)}\b", re.IGNORECASE)
+
+
 def _count_keyword_matches(text: str, keywords: list[str]) -> int:
     """Count word-boundary keyword matches in text.
 
-    Uses ``re.findall`` with word boundaries to prevent partial-word
-    matches (e.g. 'power' won't match inside 'empower').
+    Uses word-boundary patterns to prevent partial-word matches (e.g.
+    'power' won't match inside 'empower').
+
+    A keyword that does not occur in the text as a substring cannot match it,
+    so for ASCII text the regex runs only for keywords that pass a C-level
+    substring test (#R3, incident 2026-11-29). Before this, every fragment
+    paid one full-body regex scan per table entry — about 950 scans of the
+    whole body per fragment, over half the per-fragment CPU of a classify
+    pass. The substring test is exact only where ``str.lower`` and
+    ``re.IGNORECASE`` agree, which is ASCII; non-ASCII text (``"K"``, the
+    Kelvin sign, matches ``k`` case-insensitively) and non-ASCII keywords
+    keep the full scan, so the count is unchanged for every input.
 
     Args:
-        text: The text to search (should already be lowercased).
+        text: The text to search.
         keywords: List of keywords to look for.
 
     Returns:
         Total number of keyword matches found.
     """
+    folded = text.lower() if text.isascii() else None
     count = 0
     for keyword in keywords:
-        escaped = re.escape(keyword)
-        count += len(re.findall(rf"\b{escaped}\b", text, re.IGNORECASE))
+        if folded is not None and keyword.isascii() and keyword.lower() not in folded:
+            continue
+        count += len(_keyword_pattern(keyword).findall(text))
     return count
 
 

@@ -105,6 +105,9 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.39",
+    "0.38",
+    "0.37",
     "0.36",
     "0.35",
     "0.34",
@@ -2597,14 +2600,39 @@ class LinkMethod(StrEnum):
     EMBEDDINGS = "embeddings"
 
 
-class ClassificationRequest(_WireModel):
-    """A whole-vault classification pass (#1570).
+CLASSIFICATION_SCOPE_SINCE_MINOR: Final[str] = "0.40"
+"""First minor whose ``ClassificationRequest`` takes ``journal_external_ids`` (#2182).
 
-    There is no fragment selector, and there will not be one. The pass is
-    idempotent and resumable — :func:`creek.classify.classify_engine.run_classify`
-    short-circuits on the ``classification_method`` stamp it already wrote — so
-    "classify everything" converges on retry, whereas a caller-supplied id list
-    would be an enumeration primitive on a corpus this consumer cannot read.
+A caller declaring an earlier minor that sends the field is refused
+``invalid_request``: its vendored schema has no such key, so honouring it would
+serve a request that contract never described. It is a literal for the reason
+:data:`_UPLOAD_MINOR` is.
+"""
+
+MAX_SCOPED_JOURNAL_IDS: Final[int] = 100
+"""The most journal entries one scoped classification pass may name (#2182).
+
+A bound rather than an open list so one request cannot turn back into a
+corpus-sized walk by naming every entry; a consumer with more sends more passes.
+"""
+
+
+class ClassificationRequest(_WireModel):
+    """A classification pass, over the whole vault or the caller's own entries (#1570).
+
+    The default is the whole vault. The pass is idempotent and resumable —
+    :func:`creek.classify.classify_engine.run_classify` short-circuits on the
+    ``classification_method`` stamp it already wrote — so "classify everything"
+    converges on retry.
+
+    From contract 0.40 (#2182) a caller may instead name its **own** journal
+    entries, by the ``external_id`` it wrote them under. That is still not a
+    fragment selector: the ids resolve only inside the caller's own journal
+    namespace, through the journal ledger, so a caller can address nothing it
+    did not write, an id that resolves to nothing is skipped silently, and the
+    response stays counts only. A caller-supplied *fragment* id list would be
+    an enumeration primitive on a corpus this consumer cannot read; this is
+    not one.
 
     Attributes:
         method: Which classifier to run. Defaults to the only served member so
@@ -2618,6 +2646,13 @@ class ClassificationRequest(_WireModel):
             anything: the engine merges the new verdict with
             ``escalate``, so a recorded tier is replaced only by a stricter one
             (#1106).
+        journal_external_ids: The caller's own journal entries to classify,
+            by ``external_id``, or absent for the whole vault. At most
+            :data:`MAX_SCOPED_JOURNAL_IDS`; served from
+            :data:`CLASSIFICATION_SCOPE_SINCE_MINOR`. A scoped pass walks only
+            the fragments those entries became and appends no vault-wide
+            stage-log line, so the pipeline status never reads it as having
+            covered the corpus.
     """
 
     method: ClassificationMethod = Field(
@@ -2627,6 +2662,68 @@ class ClassificationRequest(_WireModel):
     retier: bool = Field(
         default=False,
         description="Also re-derive an already-recorded tier, escalate-only.",
+    )
+    journal_external_ids: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_SCOPED_JOURNAL_IDS,
+        description="Classify only these own journal entries (0.40+).",
+    )
+
+    @field_validator("journal_external_ids")
+    @classmethod
+    def _bounded_ids(cls, value: list[str] | None) -> list[str] | None:
+        """Refuse an id no journal write could have been made under.
+
+        Args:
+            value: The submitted ids, or ``None``.
+
+        Returns:
+            *value*, unchanged.
+
+        Raises:
+            ValueError: When an id is blank, longer than
+                :data:`MAX_EXTERNAL_ID_CHARS`, or not printable.
+        """
+        if value is not None and not all(map(addressable_journal_id, value)):
+            msg = "journal_external_ids must be addressable journal ids"
+            raise ValueError(msg)
+        return value
+
+
+REPLACEMENT_CHARACTER: Final[str] = "\ufffd"
+"""U+FFFD, the marker that a path segment did not survive URL decoding.
+
+Its presence means the client's bytes and the server's string already differ, so
+the id the client would address the entry by is not the id the entry was written
+under. That is an idempotency key that silently does not work, which is worse
+than a refusal.
+"""
+
+
+def addressable_journal_id(raw: str) -> bool:
+    """Whether *raw* can serve as an ``external_id`` idempotency key.
+
+    The single rule behind
+    :func:`creek_mcp.httpapi.journal.admissible_external_id` (the path segment
+    of every keyed write) and ``ClassificationRequest.journal_external_ids``
+    (#2182), so a scope can name exactly the ids a write could have used.
+
+    Args:
+        raw: The decoded id.
+
+    Returns:
+        ``True`` when the id is non-blank, within :data:`MAX_EXTERNAL_ID_CHARS`
+        — the one bound both write surfaces share — free of
+        :data:`REPLACEMENT_CHARACTER`, and made entirely of printable
+        characters: a control byte would reach both the staged frontmatter and
+        the audit trail.
+    """
+    return (
+        bool(raw.strip())
+        and len(raw) <= MAX_EXTERNAL_ID_CHARS
+        and REPLACEMENT_CHARACTER not in raw
+        and raw.isprintable()
     )
 
 
