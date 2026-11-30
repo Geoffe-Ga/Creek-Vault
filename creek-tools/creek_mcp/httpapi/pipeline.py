@@ -213,7 +213,10 @@ def pipeline_refusal_code(reason: str) -> ErrorCode:
     answers an unreachable LLM provider with the fixed
     :data:`~creek.classify.classify_engine.LLM_PROVIDER_UNAVAILABLE_REASON`
     (#2073), not the engine's ``str(exc)``, and that constant is deliberately
-    left unmapped here so it still fails closed; the fallthrough is what keeps
+    left unmapped here so it still fails closed. No synchronous pass reaches
+    it, since an ``llm`` classification always runs as a durable job, whose
+    :func:`_failure_code` publishes it as ``inference_unavailable`` (#2152).
+    The fallthrough is what keeps
     any future reason — fixed or not — from being narrated before someone
     decides on purpose what it should publish.
 
@@ -619,7 +622,8 @@ _PipelineOutcome: TypeAlias = tuple[
     ClassificationResponse | LinkResponse | None, str | None, JobFailureCode | None
 ]
 """A pass's public result; why it failed when that result is ``None``, for the
-operator; and the closed code a caller is shown for a failure it can remedy."""
+operator; and the closed code a caller is shown when that code changes what it
+should do or say (#1877, narrowed by #2152)."""
 
 
 def _job_pacer() -> CpuPacer | None:

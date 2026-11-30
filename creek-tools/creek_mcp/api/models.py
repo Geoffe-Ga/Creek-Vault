@@ -3972,7 +3972,9 @@ class PipelineJobSummary(_WireModel):
         state: Its lifecycle state, read without side effects: a queued or
             running job no live worker owns reads ``failed``, as
             ``GET /v1/jobs/{job_id}`` would record it.
-        failure_code: Why a failed job failed, when the caller can remedy it.
+        failure_code: Why a failed job failed, when the code changes what the
+            caller should do or say; the same closed vocabulary, served by
+            the same per-minor rule, as ``GET /v1/jobs/{job_id}``.
         updated_at: When the job record last changed.
     """
 
@@ -3981,7 +3983,11 @@ class PipelineJobSummary(_WireModel):
     method: ClassificationMethod | LinkMethod = Field(description="The job's method.")
     state: JobState = Field(description="Current lifecycle state.")
     failure_code: JobFailureCode | None = Field(
-        description="Why a failed job failed, when remediable; null otherwise.",
+        description=(
+            "Why a failed job failed, when the code changes what the caller "
+            "should do: request_key_rejected, busy, or inference_unavailable "
+            "since contract 0.41 (do not resubmit); null otherwise."
+        ),
     )
     updated_at: AwareDatetime = Field(description="When the record last changed.")
 

@@ -916,7 +916,7 @@
       "capability": null,
       "model": "PipelineJobSummary",
       "path": "schemas/PipelineJobSummary.schema.json",
-      "sha256": "c074291433819df519fefc138fe874783dadbe2eefd8253ddc2c5373024b6312",
+      "sha256": "6533eddfd1f8d7d79479dc3ef81af446e2a32b968dc8d073821e7782aa5dc4d0",
       "state": null
     },
     {
@@ -944,7 +944,7 @@
       "capability": null,
       "model": "PipelineStatusResponse",
       "path": "schemas/PipelineStatusResponse.schema.json",
-      "sha256": "4a19a6794deaf95f3f39f268ebca884145da45d795b809ca84f2d478829e4b42",
+      "sha256": "5d2ac2374afc423cba2db8884bbf4e35cd5a7f72127d0efad5322f166ccbd179",
       "state": null
     },
     {

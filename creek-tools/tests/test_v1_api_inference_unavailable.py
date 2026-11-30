@@ -445,6 +445,10 @@ def test_an_earlier_minor_keeps_the_unavailable_it_always_received(
     body = response.json()
     assert body["code"] == "unavailable"
     assert body["message"] == ERROR_MESSAGES[ErrorCode.UNAVAILABLE]
+    # The whole envelope its minor published: no new key, no advisory header.
+    assert set(body) == {"code", "message", "request_id"}
+    assert "Retry-After" not in response.headers
+    assert "inference_unavailable" not in response.text
 
 
 @pytest.mark.parametrize(

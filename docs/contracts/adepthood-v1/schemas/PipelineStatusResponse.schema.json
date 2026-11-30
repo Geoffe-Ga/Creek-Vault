@@ -178,7 +178,7 @@
     },
     "PipelineJobSummary": {
       "additionalProperties": false,
-      "description": "One of this caller's durable pipeline jobs, counts-free.\n\nAttributes:\n    job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.\n    kind: ``classification`` or ``link``.\n    method: The method the job runs.\n    state: Its lifecycle state, read without side effects: a queued or\n        running job no live worker owns reads ``failed``, as\n        ``GET /v1/jobs/{job_id}`` would record it.\n    failure_code: Why a failed job failed, when the caller can remedy it.\n    updated_at: When the job record last changed.",
+      "description": "One of this caller's durable pipeline jobs, counts-free.\n\nAttributes:\n    job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.\n    kind: ``classification`` or ``link``.\n    method: The method the job runs.\n    state: Its lifecycle state, read without side effects: a queued or\n        running job no live worker owns reads ``failed``, as\n        ``GET /v1/jobs/{job_id}`` would record it.\n    failure_code: Why a failed job failed, when the code changes what the\n        caller should do or say; the same closed vocabulary, served by\n        the same per-minor rule, as ``GET /v1/jobs/{job_id}``.\n    updated_at: When the job record last changed.",
       "properties": {
         "failure_code": {
           "anyOf": [
@@ -189,7 +189,7 @@
               "type": "null"
             }
           ],
-          "description": "Why a failed job failed, when remediable; null otherwise."
+          "description": "Why a failed job failed, when the code changes what the caller should do: request_key_rejected, busy, or inference_unavailable since contract 0.41 (do not resubmit); null otherwise."
         },
         "job_id": {
           "description": "Opaque server-generated job identifier.",
