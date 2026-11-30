@@ -40,6 +40,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 def _seed_fragment(vault: Path) -> Fragment:
     """Write and return one source fragment for writer-boundary tests."""
     fragment = Fragment(
@@ -319,7 +327,7 @@ def test_ingest_then_classify_then_link_in_one_thread_releases_every_lock(
         input_path="inbox/note.md",
         privacy_tier_ceiling=TierCeiling.ALL,
     )
-    run_classify(vault_path=vault, config=CreekConfig(), method="rules", force=False)
+    run_classify(vault_path=vault, config=CreekConfig(), method="llm", force=False)
     run_link(vault_path=vault, config=CreekConfig(), method="eddies", rebuild=False)
 
     assert ingested["status"] == "ok", ingested
@@ -346,7 +354,7 @@ def _run_engine(name: str, vault: Path) -> object:
     """Call the public entry point of engine *name* over *vault*."""
     if name == "classify":
         return run_classify(
-            vault_path=vault, config=CreekConfig(), method="rules", force=False
+            vault_path=vault, config=CreekConfig(), method="llm", force=False
         )
     if name == "link":
         return run_link(

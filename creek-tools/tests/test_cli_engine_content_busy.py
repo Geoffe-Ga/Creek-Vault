@@ -1,8 +1,9 @@
 """Engine-backed CLI commands report a busy vault legibly (#2087).
 
 ``creek classify``, ``creek link`` and ``creek compile`` reach engines that
-take the vault content-mutation lock themselves; ``creek fill --upgrade`` and
-``creek process`` reach the same engines one step removed. Before #2087 each
+take the vault content-mutation lock themselves; ``creek process`` reaches the
+same engines one step removed (``creek fill --upgrade`` did too, until #2157
+deleted the keyword verdicts it upgraded). Before #2087 each
 let the engine's bare ``VaultLockTimeoutError`` escape as a traceback. Each now
 prints the one-line busy message and exits 1 — while a lock timeout raised
 *under* the engine's hold still propagates as itself, because by then the
@@ -22,6 +23,7 @@ from creek.config import CreekConfig
 from creek.link.link_engine import run_link
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.helpers import write_fragment_file
 from tests.test_mcp_content_mutation import (
     _content_lock_held_elsewhere,
@@ -53,7 +55,6 @@ _ENGINE_BODIES: dict[str, str] = {
     "classify": "creek.classify.classify_engine._run_classify_with_content_lock_held",
     "link": "creek.link.link_engine._run_link_with_content_lock_held",
     "compile": "creek.compile.engine._compile_to_vault_with_content_lock_held",
-    "fill": "creek.classify.classify_engine._run_classify_with_content_lock_held",
 }
 """Where each command's engine work runs once the lock is held."""
 
@@ -76,17 +77,16 @@ def _seed_vault(tmp_path: Path) -> Path:
     return vault
 
 
-def _offer_an_upgrade(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make ``creek fill`` find a ``rules`` -> LLM upgrade to apply."""
-    monkeypatch.setattr(
-        "creek.cli._detect_classify_upgrade", lambda _vault, _config: object()
-    )
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> CannedProvider:
+    """A reachable canned model: ``creek classify`` is model-only (#2157)."""
+    return install_canned_provider(monkeypatch, CannedProvider())
 
 
 def _invoke(command: str, vault: Path) -> Result:
     """Run engine-backed *command* against *vault* the way an operator would."""
     args: dict[str, list[str]] = {
-        "classify": ["classify", "--method", "rules"],
+        "classify": ["classify", "--method", "llm"],
         "link": ["link", "--method", "eddies"],
         "compile": [
             "compile",
@@ -96,12 +96,11 @@ def _invoke(command: str, vault: Path) -> Result:
             "--target-title",
             "Engine busy",
         ],
-        "fill": ["fill", "--upgrade"],
     }
     return runner.invoke(app, [*args[command], "--vault", str(vault)])
 
 
-_COMMANDS = pytest.mark.parametrize("command", ["classify", "link", "compile", "fill"])
+_COMMANDS = pytest.mark.parametrize("command", ["classify", "link", "compile"])
 
 
 @_COMMANDS
@@ -114,7 +113,6 @@ def test_a_busy_vault_is_one_line_and_exit_1(
     vault = _seed_vault(tmp_path)
     before = _fragment_digests(vault)
     _shorten_lock_wait(monkeypatch, "creek.vault.mutations")
-    _offer_an_upgrade(monkeypatch)
 
     with _content_lock_held_elsewhere(vault):
         result = _invoke(command, vault)
@@ -138,7 +136,6 @@ def test_a_timeout_under_the_engine_hold_propagates_as_itself(
     CLI must not tell the operator the vault was untouched.
     """
     vault = _seed_vault(tmp_path)
-    _offer_an_upgrade(monkeypatch)
 
     def _inner_times_out(**_kwargs: object) -> object:
         """Time out the way a contended inner lock does mid-pass."""

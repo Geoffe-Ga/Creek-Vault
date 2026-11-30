@@ -419,10 +419,8 @@ def _apply_frequency(
       wavelength and voice axes can, so stale secondaries from an earlier
       verdict are cleared rather than accumulated. The identical
       asymmetry is spelled out on the weighted path at
-      :meth:`~creek.classify.weighted.WeightedFragmentClassification.merge_onto`
-      and on the rules path at
-      ``creek.classify.rules.RuleClassifier._layer_over_fragment``; keep
-      the three in sync.
+      :meth:`~creek.classify.weighted.WeightedFragmentClassification.merge_onto`;
+      keep the two in sync.
     - **That asymmetry is why this axis cannot use**
       :func:`~creek.classify.evidence.layer_determined_over`. That helper
       dumps with ``exclude_defaults=True``, and ``secondary``'s default
@@ -779,8 +777,7 @@ def _apply_voice(
     :meth:`~creek.classify.privacy.PrivacyClassifier._is_high_confidence_confessional`
     — so the escalation that evidence should unlock never fired. That is
     a fail-open, and it is the single-pick LLM path's copy of the defect
-    fixed one layer earlier in
-    :meth:`~creek.classify.rules.RuleClassifier.classify`.
+    #1331 fixed in the (since-deleted, #2157) keyword classifier.
 
     Unlike the wavelength axes there is no FEAT-017 gating question
     here: ``voice_register`` and ``confidence`` are not in

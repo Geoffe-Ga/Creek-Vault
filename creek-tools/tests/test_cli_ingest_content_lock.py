@@ -215,18 +215,19 @@ def _invoke_sync(vault: Path) -> Result:
     return runner.invoke(app, ["sync", "--tier", "A", "--vault", str(vault)])
 
 
-def test_sync_tier_a_ingests_inside_the_lock_and_classifies_outside_it(
+def test_sync_tier_a_ingests_inside_the_lock_and_never_classifies(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The ingest holds the lock; it is released before the classify pass.
+    """The ingest holds the lock; Tier A runs no classify pass at all (#2157).
 
-    ``_sync_classify`` takes the same non-reentrant lock itself, so a hold
-    still open when it starts would deadlock the tick for the full timeout.
+    The keyword classify pass Tier A used to run after ingest (and that had to
+    start after the lock was released) is deleted; classification is Tier B's
+    model pass.
     """
     vault = _sync_vault(tmp_path, monkeypatch)
     ingest_held: list[bool] = []
-    classify_held: list[bool] = []
+    classified: list[Path] = []
     real = pipeline_mod.run_ingest
 
     def _probed(**kwargs: Any) -> IngestRunResult:
@@ -234,9 +235,9 @@ def test_sync_tier_a_ingests_inside_the_lock_and_classifies_outside_it(
         ingest_held.append(_content_lock_is_held(vault))
         return real(**kwargs)
 
-    def _classify_probe(vault_path: Path, _config: CreekConfig, _method: str) -> None:
-        """Record whether the lock is still held when classify starts."""
-        classify_held.append(_content_lock_is_held(vault_path))
+    def _classify_probe(vault_path: Path, _config: CreekConfig) -> None:
+        """Record any classify pass the tick starts."""
+        classified.append(vault_path)
 
     monkeypatch.setattr(pipeline_mod, "run_ingest", _probed)
     monkeypatch.setattr("creek.cli._sync_classify", _classify_probe)
@@ -245,7 +246,7 @@ def test_sync_tier_a_ingests_inside_the_lock_and_classifies_outside_it(
 
     assert result.exit_code == 0, result.output
     assert ingest_held == [True]
-    assert classify_held == [False]
+    assert classified == []
 
 
 def test_a_content_busy_sync_records_the_source_and_still_writes_last_run(
@@ -259,7 +260,7 @@ def test_a_content_busy_sync_records_the_source_and_still_writes_last_run(
     """
     vault = _sync_vault(tmp_path, monkeypatch)
     _shorten_lock_wait(monkeypatch, "creek.vault.mutations")
-    monkeypatch.setattr("creek.cli._sync_classify", lambda _v, _c, _m: None)
+    monkeypatch.setattr("creek.cli._sync_classify", lambda _v, _c: None)
 
     with _content_lock_held_elsewhere(vault):
         result = _invoke_sync(vault)
@@ -296,37 +297,30 @@ def _read_sync_state(vault: Path) -> dict[str, Any]:
     return loaded
 
 
-def test_a_content_busy_sync_classify_pass_is_skipped_and_last_run_still_written(
+def test_a_content_busy_tier_a_tick_still_writes_last_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A Tier-A tick whose rules-classify pass meets contention still records.
+    """A Tier-A tick whose ingest meets contention still records, and stops there.
 
-    ``_sync_classify`` is deliberately not stubbed: the real
-    :func:`~creek.classify.classify_engine.run_classify` takes the content
-    lock, and before #2087 its timeout escaped the tick as a traceback that
-    skipped ``_write_sync_state`` — losing the per-source busy record the
-    ingest step had just made.
+    Tier A ran a keyword classify pass after ingest until #2157 deleted it;
+    that pass's busy skip was what this test pinned. Now the tick is pull and
+    ingest only: the busy source is recorded and no classify step is tried.
     """
     vault = _sync_vault(tmp_path, monkeypatch)
     _shorten_lock_wait(monkeypatch, "creek.vault.mutations")
 
-    with (
-        _content_lock_held_elsewhere(vault),
-        caplog.at_level(logging.INFO, logger="creek.cli"),
-    ):
+    with _content_lock_held_elsewhere(vault):
         result = _invoke_sync(vault)
 
     assert result.exit_code == 0, result.output
     assert "Traceback" not in result.output
-    assert f"[sync] {_CLASSIFY_SKIPPED}" in _flat(result.output)
-    assert _SKIP_LOG_CLASSIFY in caplog.messages
+    assert _CLASSIFY_SKIPPED not in _flat(result.output)
     state = _read_sync_state(vault)
     assert state["sources"]["journal"]["failures"] == [
         f"skipped: {CONTENT_MUTATION_BUSY_REASON}"
     ]
-    assert state["skipped_steps"] == [_CLASSIFY_SKIPPED]
+    assert state["skipped_steps"] == []
     assert _fragment_digests(vault) == {}
 
 
@@ -355,6 +349,7 @@ def _invoke_tier_b(vault: Path) -> Result:
 def test_a_busy_tier_b_classify_skips_link_and_index_and_still_records(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Tier B stops after a busy classify, records why, and exits 0.
 
@@ -376,11 +371,16 @@ def test_a_busy_tier_b_classify_skips_link_and_index_and_still_records(
     monkeypatch.setattr("creek.cli._sync_link", _link_spy)
     monkeypatch.setattr("creek.cli._sync_index", _index_spy)
 
-    with _content_lock_held_elsewhere(vault):
+    with (
+        _content_lock_held_elsewhere(vault),
+        caplog.at_level(logging.INFO, logger="creek.cli"),
+    ):
         result = _invoke_tier_b(vault)
 
     assert result.exit_code == 0, result.output
     assert "Traceback" not in result.output
+    assert f"[sync] {_CLASSIFY_SKIPPED}" in _flat(result.output)
+    assert _SKIP_LOG_CLASSIFY in caplog.messages
     assert later_steps == []
     state = _read_sync_state(vault)
     assert state["tier"] == "B"
@@ -447,7 +447,7 @@ def test_a_timeout_under_the_sync_classify_hold_is_not_recorded_as_busy(
         _inner_times_out,
     )
 
-    result = _invoke_sync(vault)
+    result = _invoke_tier_b(vault)
 
     assert result.exception is inner
     assert _CLASSIFY_SKIPPED not in _flat(result.output)

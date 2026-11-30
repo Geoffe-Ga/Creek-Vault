@@ -609,17 +609,12 @@ def test_fill_hints_the_count_and_names_the_remedy(
     """
     import creek.cli as cli_mod
 
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     for index in range(3):
         _poison(vault, f"frag-0000poison{index}")
 
     assert len(iter_vault_fragments(vault / "01-Fragments")) == 3
-    cli_mod._maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     out = capsys.readouterr().out
     lines = [line for line in out.splitlines() if "classification_method" in line]
@@ -644,7 +639,6 @@ def test_fill_is_silent_when_nothing_is_mis_stamped(
     """
     import creek.cli as cli_mod
 
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     write_fragment_file(
         vault=vault,
@@ -658,11 +652,7 @@ def test_fill_is_silent_when_nothing_is_mis_stamped(
     )
 
     assert len(iter_vault_fragments(vault / "01-Fragments")) == 1
-    cli_mod._maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     assert "classification_method" not in capsys.readouterr().out
 
@@ -686,15 +676,14 @@ def test_unearned_llm_hint_failure_never_crashes_fill(
         raise OSError("unreadable fragment")
 
     monkeypatch.setattr(cli_mod, "_count_unearned_llm_fragments", _boom)
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
 
     # Must not raise.
-    cli_mod._maybe_upgrade_classification(
-        tmp_path, cli_mod._load_config_for_vault(tmp_path), upgrade=False
-    )
+    cli_mod._print_fill_hints(tmp_path)
 
 
-def test_classify_summary_reports_the_heal_even_at_zero(tmp_path: Path) -> None:
+def test_classify_summary_reports_the_heal_even_at_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The CLI summary always carries the healed count.
 
     Reported at zero so "my vault holds no unearned stamps" is an answer the
@@ -702,11 +691,14 @@ def test_classify_summary_reports_the_heal_even_at_zero(tmp_path: Path) -> None:
 
     Args:
         tmp_path: Pytest-provided scratch directory.
+        monkeypatch: Installs the canned model ``creek classify`` needs.
     """
     from typer.testing import CliRunner
 
     from creek.cli import app
+    from tests.canned_model import CannedProvider, install_canned_provider
 
+    install_canned_provider(monkeypatch, CannedProvider())
     vault = tmp_path / "vault"
     write_fragment_file(
         vault=vault,

@@ -40,6 +40,15 @@ from creek_mcp.tools.ingest import ingest_tool
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 _SHEET_NAMES = ("Budget", "Notes", "Q3")
 
 
@@ -160,9 +169,7 @@ def test_creek_process_writes_one_file_per_sheet(tmp_path: Path) -> None:
     # ``no_llm=True`` keeps this hermetic: without it the run reaches the
     # LLM classifier on any machine with ollama up or a provider key set,
     # which is network egress from a test that is about file counts.
-    result = Pipeline(config=CreekConfig(), no_llm=True).run(
-        source_path=source, vault_path=vault
-    )
+    result = Pipeline(config=CreekConfig()).run(source_path=source, vault_path=vault)
 
     assert result.errors == []
     files = _fragment_files(vault)

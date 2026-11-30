@@ -12,32 +12,15 @@ three times: #876 (``privacy_tier``), #877 (``praxis_potential``) and
 defect — it fails automatically on a fourth instance, without anyone
 remembering to extend a list of axes.
 
-**The invariant.** "Byte-identical frontmatter" is what one would like
-to say, and it is false as literally worded: ``run_classify`` adds
-``classification_method`` and ``classified_at``, which are not
-:class:`~creek.models.Fragment` model fields at all (see
-``_write_fragment``, ``creek/classify/classify_engine.py:2137``),
-and YAML key ordering plus timestamp round-tripping make a bytes
-comparison meaningless anyway. The true, stronger, testable contract is:
-
-    For a vault written by ``creek process`` with ``no_llm=True`` from
-    freshly-ingested, untiered fragments, a subsequent ``creek classify
-    --method rules --force`` changes **no ``Fragment`` model field**. The
-    only frontmatter delta is the *addition* of ``classification_method``
-    and ``classified_at``.
-
-**Preconditions**, each of which the test establishes deliberately:
-
-1. ``no_llm=True`` on the process side and ``--method rules`` on the
-   classify side. With ``--force``, a rules re-run would legitimately
-   overwrite LLM-derived ``frequency`` / ``wavelength`` / ``voice``, so
-   the invariant is scoped to the deterministic path where both
-   orchestrators are supposed to compute the same answer from the same
-   inputs. An LLM-vs-rules disagreement is not this defect class.
-2. Fragments enter **untiered**. An ingester-supplied ``privacy_tier``
-   lower than the heuristic's would be escalated by ``--force``, and the
-   resulting delta would be correct behaviour rather than a wiring hole.
-3. Compare *parsed metadata*, not bytes — see above.
+**The invariant.** For a vault written by ``creek process`` from
+freshly-ingested, untiered fragments under a stubbed model, a subsequent
+``creek classify --method llm --force`` under the same stub changes **no
+``Fragment`` model field**; the only frontmatter delta is the provenance
+keys ``run_classify`` stamps. Parsed metadata is compared, not bytes: YAML
+key ordering and timestamp round-tripping make a bytes comparison
+meaningless. The deterministic ``no_llm=True`` / ``--method rules`` scenario
+this module was first written around was deleted with the keyword pass
+(#2157).
 
 **The scope gap, and how it was closed (#974 → #1107).** The claim above
 that this module "fails automatically on a fourth instance" was for a long
@@ -88,7 +71,6 @@ from creek.models import (
     FragmentSource,
     Frequency,
     FrequencyClassification,
-    PraxisPotential,
     PrivacyTier,
     SourcePlatform,
     VoiceClassification,
@@ -213,80 +195,6 @@ def _snapshot(vault: Path) -> dict[str, dict[str, object]]:
     }
 
 
-def test_rules_classify_after_process_changes_no_fragment_field(
-    vault_path: Path,
-) -> None:
-    """A rules re-classify of a processed vault moves no model field.
-
-    This is the #876 / #877 / #937 defect class expressed as one
-    assertion pair. Half one pins that every shared key is unchanged;
-    half two pins that the only *new* keys are the two provenance stamps
-    in :data:`_CLASSIFY_ONLY_KEYS`. Neither half names an axis, so an
-    axis wired into ``run_classify`` but not into
-    :meth:`creek.pipeline.Pipeline._run_classification` fails here
-    without any test being updated.
-
-    ``result.errors == []`` and the classify summary's own counts are
-    asserted first: a silent vault-write failure, or a classify run that
-    matched zero files, would otherwise make the parity comparison pass
-    over an empty or half-written vault.
-
-    The off-default guard on the rich fixture is the other anti-vacuity
-    check: if a future edit blunted that body into something the privacy
-    heuristic leaves ``unclassified``, both snapshots would agree at the
-    default. The guard also pins that neither orchestrator stamps praxis
-    or audience without a model (#2158), the shape the #877 and #937
-    defects would take in reverse.
-    """
-    items = [
-        _ingested("frag-parityrich01", "The long way round", _RICH_BODY, "journal"),
-        _ingested("frag-parityneut01", "Walking notes", _NEUTRAL_BODY, "markdown"),
-    ]
-    pipeline = Pipeline(config=CreekConfig(), no_llm=True)
-    result = PipelineResult()
-
-    classified = pipeline._run_classification(items, vault_path, result)
-    pipeline._write_to_vault(classified, vault_path, result)
-
-    assert result.errors == []
-
-    before = _snapshot(vault_path)
-    assert set(before) == {"frag-parityrich01", "frag-parityneut01"}
-
-    rich = before["frag-parityrich01"]
-    assert (
-        rich["privacy_tier"],
-        rich["praxis_potential"],
-        rich["audience"],
-    ) == (
-        PrivacyTier.INTIMATE.value,
-        PraxisPotential.NONE.value,
-        None,
-    )
-
-    summary = run_classify(
-        vault_path=vault_path,
-        config=CreekConfig(),
-        method="rules",
-        force=True,
-    )
-
-    assert summary.errors == ()
-    assert summary.total == len(items)
-
-    after = _snapshot(vault_path)
-    assert set(after) == set(before)
-
-    for frag_id, before_meta in before.items():
-        after_meta = after[frag_id]
-        assert {
-            key: value
-            for key, value in after_meta.items()
-            if key not in _CLASSIFY_ONLY_KEYS
-        } == before_meta
-        assert set(after_meta) - set(before_meta) == _CLASSIFY_ONLY_KEYS
-
-
 # ---------------------------------------------------------------------------
 # The LLM path (#1107)
 # ---------------------------------------------------------------------------
@@ -375,17 +283,15 @@ def test_llm_classify_after_llm_process_changes_no_fragment_field(
 ) -> None:
     """The parity invariant must hold on the LLM path too (#1107).
 
-    Everything above this scenario is scoped to ``no_llm=True`` /
-    ``--method rules``, so an axis wired into one orchestrator and not the
-    other **behind an LLM verdict** was outside the detector's reach. This
-    closes that scope gap with one stubbed model driving both sides, so the
-    only thing that can differ is the orchestrator code.
+    A deterministic ``no_llm=True`` / ``--method rules`` scenario used to sit
+    above this one; both were deleted in #2157, and this is now the parity
+    detector: one stubbed model drives both sides, so the only thing that can
+    differ is the orchestrator code.
 
     The platform is ``markdown``, not ``journal``, deliberately:
-    ``Pipeline._needs_llm`` (``creek/pipeline.py:1055``) returns ``False`` for
-    any platform in ``human_review_sources``, whose default is
-    ``["journal"]`` -- a journal fixture would skip the LLM entirely on the
-    process side and the scenario would silently test the rules path twice.
+    ``creek process`` holds any platform in ``human_review_sources`` (default
+    ``["journal"]``) for a person and never sends it to the model, so a
+    journal fixture would skip the model entirely on the process side.
     """
     _stub_llm(monkeypatch)
 
@@ -393,7 +299,7 @@ def test_llm_classify_after_llm_process_changes_no_fragment_field(
         _ingested("frag-llmparity01", "The long way round", _RICH_BODY, "markdown"),
         _ingested("frag-llmparity02", "Walking notes", _NEUTRAL_BODY, "markdown"),
     ]
-    pipeline = Pipeline(config=CreekConfig(), no_llm=False)
+    pipeline = Pipeline(config=CreekConfig())
     result = PipelineResult()
 
     classified = pipeline._run_classification(items, vault_path, result)
@@ -411,7 +317,7 @@ def test_llm_classify_after_llm_process_changes_no_fragment_field(
     for frag_id, meta in before.items():
         assert meta["frequency"]["primary"] == Frequency.F7.value, (
             f"{frag_id}: the stubbed verdict never reached the process side, "
-            f"so this scenario is testing the rules path twice: {meta}"
+            f"so this scenario compares nothing: {meta}"
         )
         assert meta["voice"]["voice_register"] == VoiceRegister.CONFESSIONAL.value
         assert meta["privacy_tier"] == PrivacyTier.INTIMATE.value, (
@@ -469,7 +375,7 @@ def test_llm_classify_converges_in_one_pass_on_an_untiered_vault(
     items = [
         _ingested("frag-converge01", "Walking notes", _NEUTRAL_BODY, "markdown"),
     ]
-    Pipeline(config=CreekConfig(), no_llm=True)._write_to_vault(
+    Pipeline(config=CreekConfig())._write_to_vault(
         items,
         vault_path,
         PipelineResult(),

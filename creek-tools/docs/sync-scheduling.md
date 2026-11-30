@@ -11,8 +11,8 @@ creek sync --install-schedule launchd --vault /path/to/vault   # macOS laptop
 creek sync --install-schedule systemd --vault /path/to/vault   # Linux always-on box
 ```
 
-Both emit a **Tier A** unit (every 30 min by default: pull → incremental ingest
-→ rules-classify) and a **Tier B** unit (nightly ~03:00: LLM-classify → link →
+Both emit a **Tier A** unit (every 30 min by default: pull → incremental ingest;
+it does not classify since #2157 deleted the keyword pass) and a **Tier B** unit (nightly ~03:00: LLM-classify → link →
 index). The cadence comes from your config (`sync.tier_a_interval_minutes`,
 `sync.tier_b_hour`), so edit those before installing if you want a different
 rhythm. Pass `--schedule-out-dir <dir>` to write the units somewhere other than

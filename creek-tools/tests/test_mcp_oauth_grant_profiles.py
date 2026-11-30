@@ -66,6 +66,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 _OPT_IN_GRANTS: Final[frozenset[Grant]] = frozenset({Grant.JOURNAL, Grant.PIPELINE})
 """The two grants R3-5 keeps advertised and makes grantable."""
 
@@ -116,7 +124,7 @@ _MINIMAL_ARGS: Final[dict[str, dict[str, Any]]] = {
         "external_id": "agent-upload-1",
         "tier": _CEILING,
     },
-    "creek.classify": {"method": "rules"},
+    "creek.classify": {"method": "llm"},
     "creek.link": {"method": "eddies"},
     "creek.compile": {
         "fragment_ids": [_INTIMATE_ID],

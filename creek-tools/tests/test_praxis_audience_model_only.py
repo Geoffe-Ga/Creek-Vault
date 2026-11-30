@@ -156,12 +156,18 @@ def test_a_model_silent_about_praxis_leaves_it_unset(
     assert _praxis_pages(tmp_path) == []
 
 
-def test_a_rules_pass_writes_no_praxis(tmp_path: Path) -> None:
-    """With no model there is no praxis verdict at all (``--method rules``)."""
+def test_a_model_silent_on_praxis_writes_no_praxis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model answer with no ``praxis`` section is no praxis verdict at all.
+
+    The body is full of commitment language; nothing reads it but the model.
+    """
+    install_canned_provider(monkeypatch, CannedProvider())
     md = _seed(tmp_path, _fragment("norules"), _SIGNAL_BODY)
 
     summary = run_classify(
-        vault_path=tmp_path, config=_config(), method="rules", force=False
+        vault_path=tmp_path, config=_config(), method="llm", force=False
     )
 
     assert _meta(md)["praxis_potential"] == PraxisPotential.NONE.value
@@ -170,10 +176,11 @@ def test_a_rules_pass_writes_no_praxis(tmp_path: Path) -> None:
 
 
 def test_creek_process_without_a_model_writes_no_praxis_or_audience(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``creek process --no-llm`` stamps neither axis from keywords."""
-    pipeline = Pipeline(_config(), no_llm=True)
+    """``creek process`` with no model stamps neither axis from keywords."""
+    pipeline = Pipeline(_config())
+    monkeypatch.setattr(pipeline, "_model_available", lambda: False)
     item = IngestedFragment(
         fragment=_fragment("process", SourcePlatform.ESSAY), body=_SIGNAL_BODY
     )
@@ -257,11 +264,14 @@ def test_an_engine_pass_writes_the_model_audience_and_never_a_score(
     assert _meta(letter)["audience"] == "private"
 
 
-def test_a_rules_pass_writes_no_audience(tmp_path: Path) -> None:
+def test_a_model_silent_on_audience_writes_no_audience(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The essay platform no longer votes ``audience-facing`` on its own."""
+    install_canned_provider(monkeypatch, CannedProvider())
     md = _seed(tmp_path, _fragment("essay", SourcePlatform.ESSAY), _ESSAY_BODY)
 
-    run_classify(vault_path=tmp_path, config=_config(), method="rules", force=False)
+    run_classify(vault_path=tmp_path, config=_config(), method="llm", force=False)
 
     assert _meta(md)["audience"] is None
 

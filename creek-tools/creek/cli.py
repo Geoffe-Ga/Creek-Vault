@@ -92,7 +92,7 @@ _CONTENT_BUSY_MESSAGE: Final[str] = (
 """What a CLI command prints when the content-mutation lock is held.
 
 ``creek ingest`` (#2079), the engine-backed ``creek classify``,
-``creek link``, ``creek compile``, ``creek fill --upgrade`` and
+``creek link``, ``creek compile`` and
 ``creek process`` (#2087), and the ``creek purge`` commands, the
 ``creek ingest`` vault migrations and the ``creek discord`` exporter and Data
 Package paths (#2086) all print it through :func:`_exit_1_when_content_busy`.
@@ -529,7 +529,7 @@ def _exit_1_when_content_busy() -> Iterator[None]:
     (``creek ingest`` and its vault migrations, the ``creek purge`` commands,
     via :func:`_hold_content_or_exit_1` where they take it themselves) or
     through code that holds it (``creek classify``, ``creek link``,
-    ``creek compile``, ``creek fill --upgrade``, ``creek process``, and the
+    ``creek compile``, ``creek process``, and the
     ``creek discord`` exporter and Data Package paths). Contention is an
     ordinary operational outcome — a ``creek classify`` pass or a remote
     journal write holds the vault — so it is a message naming the reason and a
@@ -1479,8 +1479,8 @@ def _skip_when_content_busy(step: str, run: Callable[[], object]) -> str | None:
     return None
 
 
-def _sync_classify(vault_path: Path, config: CreekConfig, method: str) -> str | None:
-    """Run a classify pass for a sync tier (#678); report a busy skip (#2087).
+def _sync_classify(vault_path: Path, config: CreekConfig) -> str | None:
+    """Run Tier B's model classify pass (#678); report a busy skip (#2087).
 
     Returns:
         ``None`` when the pass ran, else its ``skipped_steps`` line.
@@ -1490,7 +1490,7 @@ def _sync_classify(vault_path: Path, config: CreekConfig, method: str) -> str | 
     return _skip_when_content_busy(
         _CLASSIFY_STEP,
         lambda: run_classify(
-            vault_path=vault_path, config=config, method=method, force=False
+            vault_path=vault_path, config=config, method="llm", force=False
         ),
     )
 
@@ -1525,15 +1525,14 @@ def _sync_run_tier_a(
 ) -> SyncTickOutcome:
     """Execute Tier A; return what each source and the tick did (#678/#2087).
 
-    Per source: pull + incremental ingest, then one rules-classify pass.
-    Linking and indexing are **never** invoked here (R6: they are O(n²)/global
-    and belong to Tier B).
+    Per source: pull + incremental ingest. Classification is a model's, so it
+    runs in Tier B only; the keyword pass Tier A used to run was deleted in
+    #2157. Linking and indexing are **never** invoked here either (R6: they
+    are O(n²)/global and belong to Tier B).
 
     A source's pull failures and its ingest failures are merged into one
     record, in that order: they happened to the same source in the same tick,
-    and the operator reads ``last-run.json`` by source, not by step. A rules
-    pass that meets content-lock contention is a ``skipped_steps`` line, not
-    an exception, so those records still reach ``last-run.json`` (#2087).
+    and the operator reads ``last-run.json`` by source, not by step.
     """
     records: dict[str, SourceRunRecord] = {}
     for source in sources:
@@ -1543,12 +1542,8 @@ def _sync_run_tier_a(
             ingested=record.ingested,
             failures=(*pull_failures, *record.failures),
         )
-    classify_skip = _sync_classify(vault_path, config, "rules")
     logger.info("sync.tier_a.done count=%d", len(sources))
-    return SyncTickOutcome(
-        records=records,
-        skipped_steps=() if classify_skip is None else (classify_skip,),
-    )
+    return SyncTickOutcome(records=records, skipped_steps=())
 
 
 def _sync_run_tier_b(config: CreekConfig, vault_path: Path) -> SyncTickOutcome:
@@ -1563,7 +1558,7 @@ def _sync_run_tier_b(config: CreekConfig, vault_path: Path) -> SyncTickOutcome:
     Returns:
         The steps contention skipped; Tier B records no per-source entries.
     """
-    classify_skip = _sync_classify(vault_path, config, "llm")
+    classify_skip = _sync_classify(vault_path, config)
     if classify_skip is not None:
         logger.info("sync.tier_b.done skipped=classify")
         return SyncTickOutcome(skipped_steps=(classify_skip,))
@@ -1819,12 +1814,10 @@ def _sync_dispatch_guarded(
     ``last-run.json`` can record a pass that never ran.
 
     The handler wraps the whole dispatch rather than only the Tier-B branch,
-    which is wider than the risk it covers but cannot misfire: Tier A always
-    classifies with ``method="rules"``, and
-    :func:`~creek.classify.classify_engine.run_classify` only builds the
-    provider-backed tier classifiers — the sole thing that raises this — when
-    the method is ``"llm"``. Keeping one handler here rather than two keeps
-    ``sync`` itself free of a ``try`` block.
+    which is wider than the risk it covers but cannot misfire: Tier A does
+    not classify at all (#2157), so only Tier B's model pass can raise it.
+    Keeping one handler here rather than two keeps ``sync`` itself free of a
+    ``try`` block.
 
     Args:
         tier_norm: The normalised tier, ``"A"`` or ``"B"``.
@@ -1902,8 +1895,8 @@ def sync(
 ) -> None:
     """Run a scheduled sync pass, emit schedule units, or show status.
 
-    ``--tier A`` is the cheap per-source pass (pull -> incremental ingest ->
-    rules classify) for each enabled source; ``--tier B`` is the nightly global
+    ``--tier A`` is the cheap per-source pass (pull -> incremental ingest) for
+    each enabled source; ``--tier B`` is the nightly global
     pass (LLM classify -> link -> index). Linking and indexing run only in Tier
     B (R6). A bare invocation executes the chosen tier; ``--dry-run`` is the
     opt-in that echoes the ordered plan and runs nothing.
@@ -2209,17 +2202,6 @@ def process(
         "-y",
         help="Skip the consent prompt for first-time sources (logged).",
     ),
-    no_llm: bool = typer.Option(
-        False,
-        "--no-llm",
-        help=(
-            "Skip Pass 3 (LLM classification). Pass 1 (deterministic) "
-            "and Pass 2 (local model: embeddings, OCR) still run; "
-            "residue is reported but never sent to Anthropic / Ollama. "
-            "Wins over LLMConfig.provider — safe to combine with "
-            "provider: anthropic for an audited zero-egress run."
-        ),
-    ),
 ) -> None:
     """Run the full pipeline: redact, ingest, classify, link, index.
 
@@ -2229,10 +2211,10 @@ def process(
     prompt for confirmation before ingestion. Use ``--yes`` to skip the
     prompt in non-interactive contexts (the bypass is logged).
 
-    Pass ``--no-llm`` to run the deterministic and local-model passes
-    end-to-end without ever invoking Pass 3 (LLM classification). The
-    pre-LLM yield line emitted at the end of the run reports the
-    deterministic / local-model / residue counts.
+    Every fragment is classified by the configured model (#2157). With no
+    reachable model the run ingests and writes the fragments, tiered and
+    unclassified, then stops before linking and exits ``1``: classification
+    needs a model. There is no keyword pass and no ``--no-llm``.
     """
     config = _load_config_for_vault(vault)
     source_path = source or config.source_drive
@@ -2240,8 +2222,7 @@ def process(
 
     console.print(
         f"[bold green]Running full pipeline: "
-        f"source={source_path}, vault={vault_path}"
-        f"{' (no-LLM)' if no_llm else ''}[/bold green]"
+        f"source={source_path}, vault={vault_path}[/bold green]"
     )
 
     # Above ``_gate_consent``, never below it — see the helper's docstring
@@ -2255,11 +2236,7 @@ def process(
         assume_yes=yes,
     )
 
-    pipeline = Pipeline(
-        config=config,
-        consent_manager=consent_manager,
-        no_llm=no_llm,
-    )
+    pipeline = Pipeline(config=config, consent_manager=consent_manager)
 
     result = _run_pipeline_or_exit(
         pipeline, source_path=source_path, vault_path=vault_path
@@ -2271,10 +2248,9 @@ def process(
     _print_link_summaries(result)
     console.print(f"[bold]Indexes generated:[/bold] {result.indexes_generated}")
     console.print(
-        f"[bold]Deterministic:[/bold] {result.deterministic_classified} classified | "
+        f"[bold]Model:[/bold] {result.model_classified} classified | "
         f"[bold]Local-model:[/bold] {result.local_model_processed} embedded/OCR'd | "
-        f"[bold]Residue:[/bold] {result.residue} "
-        "(would go to LLM if Pass-3 enabled)"
+        f"[bold]Unclassified:[/bold] {result.unclassified} (no model verdict)"
     )
     _print_source_coverage(result)
     error_count = len(result.errors)
@@ -2282,6 +2258,35 @@ def process(
     console.print(f"[bold {error_style}]Errors:[/bold {error_style}] {error_count}")
     for err in result.errors:
         console.print(f"  [dim]{err}[/dim]")
+    _exit_when_classification_unavailable(result)
+
+
+def _exit_when_classification_unavailable(result: PipelineResult) -> None:
+    """Exit ``1`` with the remediation when the run had no model (#2157).
+
+    The fragments are on disk, tiered and unclassified, and linking did not
+    run. There is no keyword pass to fall back on: classification needs a
+    model, and saying so beats reporting a clean run.
+
+    Args:
+        result: The completed pipeline result.
+
+    Raises:
+        typer.Exit: With code ``1`` when no model could classify.
+    """
+    if not result.classification_unavailable:
+        return
+    console.print(
+        "[red]Classification needs a model: no provider configured for the "
+        "`classification` stage is reachable, so the fragments were written "
+        "unclassified and linking did not run.[/red]",
+    )
+    console.print(
+        "[yellow]Start the local model (Ollama) or configure a provider under "
+        "`llm:` in creek_config.yaml, then run [bold]creek classify --method "
+        "llm[/bold] and [bold]creek process[/bold] again.[/yellow]",
+    )
+    raise typer.Exit(code=1)
 
 
 def _print_source_coverage(result: PipelineResult) -> None:
@@ -2826,7 +2831,13 @@ def redact(
     )
 
 
-_CLASSIFY_METHODS = ("rules", "llm")
+_CLASSIFY_METHODS = ("llm",)
+"""The one classifier ``creek classify --method`` accepts.
+
+``rules``, the keyword classifier, was deleted in #2157 (epic #2155). The
+flag stays so a script that names ``--method llm`` keeps working; a script
+that names ``rules`` is refused with the reason.
+"""
 
 _REATOMIZE_DIRECTIONS: Final[tuple[str, ...]] = get_args(
     ClassificationConfig.model_fields["reatomize_direction"].annotation,
@@ -2849,8 +2860,8 @@ would read as a typo rather than as a deliberate removal.
 
 
 _CLASSIFY_METHOD_HELP: str = (
-    "Classification method (rules|llm). "
-    "'rules' is local and offline. 'llm' calls the provider configured "
+    "Classification method: llm, the only one (the keyword 'rules' "
+    "classifier was deleted). It calls the provider configured "
     "under llm: in creek_config.yaml; the default 'ollama' provider is "
     "local, while any cloud provider (e.g. 'anthropic') requires its API "
     "key plus CREEK_CLOUD_CONSENT=1 (the legacy CREEK_ANTHROPIC_CONSENT is "
@@ -2942,8 +2953,7 @@ def _preflight_cloud_consent(config: CreekConfig) -> None:
     )
     console.print(
         "[dim]To keep classification fully local instead, set "
-        "[bold]llm.provider: ollama[/bold] in your creek_config.yaml "
-        "or pass [bold]--method rules[/bold].[/dim]",
+        "[bold]llm.provider: ollama[/bold] in your creek_config.yaml.[/dim]",
     )
     raise typer.Exit(code=1)
 
@@ -2951,7 +2961,7 @@ def _preflight_cloud_consent(config: CreekConfig) -> None:
 @app.command()
 def classify(
     vault: Path | None = typer.Option(None, help="Obsidian vault path"),
-    method: str = typer.Option("rules", help=_CLASSIFY_METHOD_HELP),
+    method: str = typer.Option("llm", help=_CLASSIFY_METHOD_HELP),
     force: bool = typer.Option(
         False,
         "--force",
@@ -2998,10 +3008,10 @@ def classify(
         False,
         "--reatomize",
         help=(
-            "Enable confidence-driven re-atomization for this run "
-            "regardless of the YAML default. Below-threshold or unclassified "
-            "fragments are split and re-classified until a leaf clears the "
-            "threshold or a terminal level is reached."
+            "Enable re-atomization for this run regardless of the YAML "
+            "default. A fragment the model gave no verdict, or left "
+            "unclassified, is split and its children classified by the model "
+            "until one is accepted or a terminal level is reached."
         ),
     ),
     reatomize_direction: str = typer.Option(
@@ -3015,9 +3025,9 @@ def classify(
 ) -> None:
     """Run classification on existing vault fragments.
 
-    ``--method rules`` runs the keyword-based classifier locally.
-    ``--method llm`` sends every eligible fragment to the configured LLM
-    provider; a call that fails writes no verdict (#2156). Fragments with
+    Every eligible fragment is sent to the configured model (``--method
+    llm``, the default and the only method: the keyword ``rules`` classifier
+    was deleted in #2157); a call that fails writes no verdict (#2156). Fragments with
     ``classification.method: manual`` are preserved unless ``--force``
     is supplied.
 
@@ -3052,7 +3062,9 @@ def classify(
     if method not in _CLASSIFY_METHODS:
         console.print(
             f"[red]Unknown method {method!r}. "
-            f"Supported: {', '.join(_CLASSIFY_METHODS)}.[/red]",
+            f"Supported: {', '.join(_CLASSIFY_METHODS)}. Classification is "
+            "the model's or nothing: the keyword 'rules' classifier was "
+            "deleted.[/red]",
         )
         raise typer.Exit(code=2)
     if reatomize_direction not in _REATOMIZE_DIRECTIONS:
@@ -3064,12 +3076,11 @@ def classify(
         raise typer.Exit(code=2)
 
     config = _load_config_for_vault(vault)
-    if method == "llm":
-        # Issue #320 / #606: surface the cloud-egress consent gate before
-        # any vault iteration. The provider's own __init__ also raises,
-        # but only after the engine has already started — by then the
-        # operator has waited through vault load and per-fragment setup.
-        _preflight_cloud_consent(config)
+    # Issue #320 / #606: surface the cloud-egress consent gate before any
+    # vault iteration. The provider's own __init__ also raises, but only
+    # after the engine has already started — by then the operator has waited
+    # through vault load and per-fragment setup.
+    _preflight_cloud_consent(config)
     if reatomize:
         # Late-bind the FEAT-023 CLI overrides into the loaded config so
         # downstream call-sites only ever look at the config object, not
@@ -3594,93 +3605,6 @@ def _format_fill_summary(vault_path: Path) -> str:
 
 
 @dataclass(frozen=True)
-class _ClassifyUpgradeOffer:
-    """A quality-aware classification upgrade ``creek fill`` can offer (#736).
-
-    Attributes:
-        count: Number of ``rules``-classified fragments that a now-available
-            higher-fidelity method would improve.
-        non_intimate_label: ``provider/model`` the non-Intimate route would use.
-        intimate_label: ``provider/model`` the Intimate route would use (always
-            local — Intimate is never proposed a cloud upgrade).
-    """
-
-    count: int
-    non_intimate_label: str
-    intimate_label: str
-
-    def context(self) -> str:
-        """The bold context line printed before the prompt."""
-        return (
-            f"[yellow][fill] {self.count} fragment(s) were classified by `rules`; "
-            "a higher-fidelity method is now available "
-            f"({self.non_intimate_label} for non-Intimate; "
-            f"{self.intimate_label} for Intimate, kept local).[/yellow]"
-        )
-
-    def hint(self) -> str:
-        """The non-interactive hint (printed when no upgrade is performed)."""
-        return (
-            f"[dim][fill] {self.count} `rules`-classified fragment(s) could be "
-            f"upgraded ({self.non_intimate_label} / {self.intimate_label}); "
-            "re-run with --upgrade to apply (Intimate stays local).[/dim]"
-        )
-
-
-def _classification_route_label(config: CreekConfig, *, intimate: bool) -> str:
-    """Return a ``provider/model`` label for the classification route."""
-    from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
-
-    router = config.model_router
-    try:
-        cfg = router.resolve(
-            "classification",
-            PrivacyTier.INTIMATE if intimate else NON_INTIMATE_ROUTE,
-        )
-    except IntimateRoutingError:
-        return "rules (no local backend)"
-    return f"{cfg.provider}/{cfg.model}" if cfg.model else cfg.provider
-
-
-def _detect_classify_upgrade(
-    vault_path: Path, config: CreekConfig
-) -> _ClassifyUpgradeOffer | None:
-    """Return an upgrade offer when ``rules`` artifacts could now do better.
-
-    A fragment is upgradeable when it was classified by ``rules`` and its tier's
-    best-available method (per the fidelity ladder) outranks ``rules`` — i.e. an
-    LLM is now reachable. Returns ``None`` when no LLM is available or no
-    ``rules`` fragment would benefit (so the offer never appears spuriously).
-    """
-    from creek.classify.constants import (
-        CLASSIFICATION_METHOD_KEY,
-        RULES_METHOD,
-    )
-    from creek.classify.fidelity import RANK_RULES, best_available
-    from creek.classify.privacy_filter import tier_of
-    from creek.vault.reader import iter_vault_fragments
-
-    best = best_available(config)
-    if not best.any_llm_available():
-        return None
-    upgradeable = 0
-    for _path, fragment, _body, raw in iter_vault_fragments(
-        vault_path / "01-Fragments"
-    ):
-        if raw.get(CLASSIFICATION_METHOD_KEY) != RULES_METHOD:
-            continue
-        if best.for_tier(tier_of(fragment)) > RANK_RULES:
-            upgradeable += 1
-    if upgradeable == 0:
-        return None
-    return _ClassifyUpgradeOffer(
-        count=upgradeable,
-        non_intimate_label=_classification_route_label(config, intimate=False),
-        intimate_label=_classification_route_label(config, intimate=True),
-    )
-
-
-@dataclass(frozen=True)
 class _FillGapCounts:
     """What one walk of the vault found for ``creek fill``'s hints.
 
@@ -3925,8 +3849,8 @@ def _hint_untiered_fragments(
 ) -> None:
     """Print the ``creek classify`` nudge when untiered fragments remain.
 
-    Best-effort and advisory, exactly like the classify-upgrade probe it
-    sits beside (#736): an unreadable fragment must never abort ``creek
+    Best-effort and advisory, exactly like the other ``creek fill`` hints it
+    sits beside: an unreadable fragment must never abort ``creek
     fill`` before a single step has run. Silent on a fully-tiered vault so
     the nag cannot become permanent.
 
@@ -3971,15 +3895,9 @@ def _hint_tags_backfill(
     :func:`creek.classify.classify_engine._write_tags_only` backfills the
     ``tags`` key and nothing else.
 
-    Two commands it deliberately does **not** name, both of which it used
-    to. ``--method llm --force`` works but re-sends the vault to the
-    configured provider to recover data already on local disk.
-    ``--method rules --force`` is free but destructive: on that path
-    :func:`creek.classify.classify_engine._classify_one` returns
-    :meth:`~creek.classify.rules.RuleClassifier.classify`'s answer, which
-    overwrites ``frequency`` / ``wavelength`` / ``voice`` wholesale and
-    re-stamps ``classification_method: rules``, trading every considered
-    LLM classification for keyword output.
+    It deliberately does **not** name ``--method llm --force``, which it used
+    to: that works but re-sends the vault to the configured provider to
+    recover data already on local disk.
 
     Args:
         vault_path: Vault root.
@@ -4094,68 +4012,24 @@ def _hint_unearned_llm(
     )
 
 
-def _run_classify_upgrade(vault_path: Path, config: CreekConfig) -> None:
-    """Re-classify ``rules`` fragments via the LLM, preserving manual/llm.
-
-    Runs ``classify --method llm`` WITHOUT ``--force``: the resume-skip leaves
-    ``llm``/``manual`` fragments untouched, so only the ``rules`` ones are
-    upgraded, and the per-tier ModelRouter keeps Intimate content local.
-    """
-    from creek.classify.classify_engine import run_classify
-
-    console.print(
-        "[bold green][fill] upgrading classify: rules → LLM "
-        "(non-Intimate per config; Intimate kept local) …[/bold green]"
-    )
-    run_classify(vault_path=vault_path, config=config, method="llm", force=False)
-
-
-def _maybe_upgrade_classification(
-    vault_path: Path, config: CreekConfig, *, upgrade: bool
-) -> None:
-    """Surface / apply a quality-aware classification upgrade before filling.
-
-    Non-interactive default is a safe no-op (never silently overwrites, never
-    silently egresses): it only prints a hint. ``--upgrade`` applies the upgrade
-    without a prompt; an interactive TTY prompts ``[y/N]`` (default No).
+def _print_fill_hints(vault_path: Path) -> None:
+    """Print ``creek fill``'s advisory hints before the steps run.
 
     The #876 untiered-fragment hint, the #878 tags-backfill hint, the #1106
-    retier hint and the #1357 unearned-``llm`` hint all fire first,
-    ahead of every early return: the
-    vault that most needs them (rules-classified, no LLM reachable, every
-    fragment untiered) is exactly the one where there is no upgrade to offer.
-    All of them read one shared vault walk so ``creek fill`` parses every
-    fragment once, not once per hint.
+    retier hint and the #1357 unearned-``llm`` hint, all from one shared vault
+    walk so ``creek fill`` parses every fragment once, not once per hint. The
+    ``--upgrade`` offer that used to follow them re-classified keyword
+    (``rules``) verdicts; the keyword classifier was deleted in #2157, and a
+    model pass over the vault is ``creek classify --method llm``.
+
+    Args:
+        vault_path: Vault root.
     """
     gaps = _scan_fill_gaps_quietly(vault_path)
     _hint_untiered_fragments(vault_path, gaps)
     _hint_tags_backfill(vault_path, gaps)
     _hint_retier(vault_path, gaps)
     _hint_unearned_llm(vault_path, gaps)
-    try:
-        offer = _detect_classify_upgrade(vault_path, config)
-    except Exception as exc:
-        # The upgrade check is best-effort: a provider/config hiccup (an
-        # unexpected build_provider error, a malformed routing block) must not
-        # crash fill before any step runs. Skip the offer and carry on.
-        logger.warning("fill: skipping classify-upgrade check: %s", exc)
-        return
-    if offer is None:
-        return
-    if upgrade:
-        _run_classify_upgrade(vault_path, config)
-        return
-    if not sys.stdin.isatty():
-        console.print(offer.hint())
-        return
-    console.print(offer.context())
-    if typer.confirm("Re-run classification to upgrade?", default=False):
-        _run_classify_upgrade(vault_path, config)
-    else:
-        console.print(
-            "[dim][fill] declined — existing classifications kept "
-            "(second run is a clean no-op).[/dim]"
-        )
 
 
 @app.command()
@@ -4168,15 +4042,6 @@ def fill(
         False,
         "--with-compost",
         help="Also run the compost overview report (off by default).",
-    ),
-    upgrade: bool = typer.Option(
-        False,
-        "--upgrade",
-        help=(
-            "Re-classify `rules`-stamped fragments with the best LLM now "
-            "available before filling (Intimate stays local). Non-interactive "
-            "opt-in; without it a TTY is prompted and other runs are a no-op."
-        ),
     ),
 ) -> None:
     """Run the deterministic vault-population sequence in dependency order.
@@ -4205,13 +4070,7 @@ def fill(
             console.print(f"  {index_:>2}. {label}")
         return
 
-    # Quality-aware upgrade (#736): offer/apply re-classification of `rules`
-    # fragments before the steps consume them. Safe no-op unless --upgrade or an
-    # interactive yes; the ModelRouter keeps Intimate content local.
-    # The upgrade is the one fill step that is not individually non-fatal: a
-    # busy vault stops it before any step runs, as one line and exit 1 (#2087).
-    with _exit_1_when_content_busy():
-        _maybe_upgrade_classification(vault_path, config, upgrade=upgrade)
+    _print_fill_hints(vault_path)
 
     for label, action in steps:
         console.print(f"[dim][fill] {label} …[/dim]")

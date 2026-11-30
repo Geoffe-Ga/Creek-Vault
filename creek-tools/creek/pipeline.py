@@ -16,13 +16,20 @@ vault.
 
 The pipeline runs in three named passes (FEAT-005):
 
-* **Pass 1 (deterministic, local):** redaction scan, ingestion, rules-based
-  classification, frontmatter generation. No network egress.
+* **Pass 1 (deterministic, local):** redaction scan, ingestion, the
+  escalate-only privacy-tier pass, frontmatter generation. No network
+  egress.
 * **Pass 2 (local model-based):** embeddings, OCR, future Whisper. Local
   model inference; still no network egress.
-* **Pass 3 (network if opted in):** LLM classification of residue. Skipped
-  entirely when ``no_llm`` is set, in which case the privacy claim
-  "network egress only in Pass 3" is enforced by construction.
+* **Pass 3 (the configured model):** classification of every fragment, by
+  the provider its privacy tier routes to (INTIMATE stays local).
+
+Classification is the model's or nothing (#2157, epic #2155: "I'd rather fail
+than pass on keywords and rules"). The keyword pass that used to run first and
+decide which fragments the model saw, and the ``--no-llm`` flag that kept it
+as the only pass, are deleted. A run with no reachable model ingests and
+writes its fragments, tiered and unclassified, then stops before linking and
+says so: :attr:`PipelineResult.classification_unavailable`.
 """
 
 import logging
@@ -38,13 +45,14 @@ from creek.audit.yield_summary import (
     format_yield_line,
     write_yield_summary,
 )
-from creek.classify.classify_engine import build_tier_classifiers
+from creek.classify.classify_engine import TierClassifiers, build_tier_classifiers
+from creek.classify.llm import LLMClassifier
+from creek.classify.llm.router import IntimateRoutingError
 from creek.classify.praxis_writer import write_praxis_pages
 from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
 from creek.classify.privacy_pass import PRIVACY_TIER_KEY, apply_tier, reassess
 from creek.classify.review import ReviewQueueGenerator
-from creek.classify.rules import RuleClassifier
 from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
@@ -59,7 +67,7 @@ from creek.ingest.pipeline import record_source_provenance, run_ingestor
 from creek.ingest.routing import SKIPPED_DIRECTORY_NAMES, Arbitration, arbitrate
 from creek.link.cluster_names import cluster_namer_from_config
 from creek.link.link_engine import LinkSummary, run_link
-from creek.models import Fragment, Frequency
+from creek.models import Fragment
 from creek.redact.scanner import RedactionScanner
 from creek.vault.mutations import hold_content_mutation
 from creek.vault.writer import VaultWriter
@@ -122,9 +130,10 @@ def sync_ingest_type(source: str) -> str:
 def resolve_tier_a_plan(source: str) -> list[str]:
     """Return the ordered Tier-A subcommand plan for *source* (#676).
 
-    Tier A is the cheap, per-source pass: pull the source, incrementally
-    ingest it, then run the offline rules classifier. This is a *plan* (an
-    ordered list of human-readable step strings), which is all
+    Tier A is the cheap, per-source pass: pull the source and incrementally
+    ingest it. It does not classify: classification is a model's, and runs in
+    Tier B (#2157 deleted the keyword pass Tier A used to run). This is a
+    *plan* (an ordered list of human-readable step strings), which is all
     ``creek sync --tier A --dry-run`` prints. A bare ``creek sync --tier A``
     does not use this function at all: #678 shipped real execution, and the
     equivalent steps are run for real by
@@ -135,7 +144,6 @@ def resolve_tier_a_plan(source: str) -> list[str]:
     return [
         "pull",
         f"ingest --type {ingest_type} --since <ledger>",
-        "classify --method rules",
     ]
 
 
@@ -340,7 +348,8 @@ class PipelineResult(BaseModel):
     Attributes:
         files_scanned: Number of source files scanned for sensitive data.
         fragments_created: Number of fragments produced by ingestion.
-        classifications_made: Number of fragments classified.
+        classifications_made: Number of fragments the model classified;
+            the same count as :attr:`model_classified`.
         links_found: Link artefacts this run **persisted to the vault**:
             eddy pages written under ``03-Eddies/`` plus thread pages
             written under ``02-Threads/{Active,Dormant,Resolved}/``.
@@ -355,10 +364,7 @@ class PipelineResult(BaseModel):
             entry in :data:`_PROCESS_LINK_METHODS`, in execution order.
             Empty when the run had no fragments to link.
         indexes_generated: Number of index notes generated.
-        deterministic_classified: Fragments confidently resolved by Pass 1
-            (rules + ``human_review_sources`` short-circuit). Reported on
-            every run so the audit report (FEAT-006) can graph the
-            deterministic-pass yield over time.
+        model_classified: Fragments the model gave a verdict this run.
         local_model_processed: Pass-2 local-model work done by this run —
             in practice the embedding vectors the sentence-transformer
             actually computed. Fragments served from the embeddings
@@ -366,12 +372,14 @@ class PipelineResult(BaseModel):
             unchanged corpus honestly reports near-zero local-model work
             rather than re-billing the whole vault (#1303). Nothing adds
             an OCR count here today, despite Pass 2 nominally covering
-            OCR; the field's older docstring claimed otherwise. The
-            ``--no-llm`` flag does not change this number.
-        residue: Fragments the rule classifier left uncertain — i.e.
-            would have been routed to the LLM if Pass 3 were enabled.
-            Always reported, even on normal runs that did dispatch the
-            residue.
+            OCR; the field's older docstring claimed otherwise.
+        unclassified: Fragments this run wrote without a verdict: a failed
+            model call, no model at all, an INTIMATE fragment with no local
+            route, or a ``human_review_sources`` fragment held for review.
+        classification_unavailable: ``True`` when no model could classify
+            at all. The run then wrote its fragments tiered and unclassified
+            and stopped before linking; ``creek process`` exits non-zero
+            with a "classification needs a model" message.
         praxis_pages_written: ``04-Praxis/`` pages written for ``explicit``
             fragments that had none (#2122), by the same post-pass
             ``creek classify`` runs.
@@ -396,13 +404,33 @@ class PipelineResult(BaseModel):
     links_found: int = 0
     link_summaries: list[LinkSummary] = Field(default_factory=list)
     indexes_generated: int = 0
-    deterministic_classified: int = 0
+    model_classified: int = 0
     local_model_processed: int = 0
-    residue: int = 0
+    unclassified: int = 0
+    classification_unavailable: bool = False
     praxis_pages_written: int = 0
     errors: list[str] = Field(default_factory=list)
     contested_sources: list[str] = Field(default_factory=list)
     unclaimed_sources: list[str] = Field(default_factory=list)
+
+
+def _classifier_for(
+    tier_classifiers: TierClassifiers, fragment: Fragment
+) -> LLMClassifier | None:
+    """Return the classifier *fragment*'s tier routes to, or ``None``.
+
+    Args:
+        tier_classifiers: The run's per-tier classifiers.
+        fragment: A tiered fragment.
+
+    Returns:
+        The classifier, or ``None`` for an INTIMATE fragment with no local
+        route (the router refused; it is left unclassified, never sent).
+    """
+    try:
+        return tier_classifiers.for_tier(tier_of(fragment))
+    except IntimateRoutingError:
+        return None
 
 
 class Pipeline:
@@ -420,7 +448,6 @@ class Pipeline:
     Attributes:
         config: The Creek configuration governing all subsystems.
         scanner: The redaction scanner for PII detection.
-        rule_classifier: Keyword-based classifier.
         privacy_classifier: Assigns each fragment's privacy tier before the
             per-tier router reads it (#876).
         tier_classifiers: Per-tier LLM classifiers (#666/#706) — the fragment's
@@ -433,8 +460,6 @@ class Pipeline:
         self,
         config: CreekConfig,
         consent_manager: ConsentManager | None = None,
-        *,
-        no_llm: bool = False,
     ) -> None:
         """Initialise the pipeline and all subsystem components.
 
@@ -442,19 +467,10 @@ class Pipeline:
             config: Top-level Creek configuration.
             consent_manager: Optional consent manager. When provided,
                 ``run()`` checks for prior consent before ingesting.
-            no_llm: When ``True``, skip Pass 3 (LLM classification)
-                entirely. The deterministic and local-model passes still
-                run; the run summary records ``no_llm: true`` and the
-                pipeline never invokes the LLM classifier —
-                guaranteeing zero network egress along the LLM path.
-                The flag wins over ``LLMConfig.provider`` so passing
-                ``no_llm=True`` with ``provider: anthropic`` is safe.
         """
         self.config = config
         self.consent_manager = consent_manager
-        self.no_llm = no_llm
         self.scanner = RedactionScanner(config=config.redaction)
-        self.rule_classifier = RuleClassifier()
         # Issue #876: a freshly-ingested fragment is always ``unclassified``,
         # so without this the per-tier router below saw "not INTIMATE" for
         # every fragment and shipped journal entries to the cloud.
@@ -463,7 +479,7 @@ class Pipeline:
         # provider its privacy tier resolves to — Intimate stays local even when
         # ``classification`` is cloud. Building here is safe with any config:
         # build_tier_classifiers defers IntimateRoutingError (it never raises at
-        # construction), so a rules-only or all-cloud ``process`` run is fine.
+        # construction), so an all-cloud ``process`` run is fine.
         self.tier_classifiers = build_tier_classifiers(config)
         self.review_generator = ReviewQueueGenerator(config=config.classification)
 
@@ -478,7 +494,8 @@ class Pipeline:
             0. Consent check (if consent_manager configured)
             1. Redaction scan on source files
             2. Ingestion (discover ingestors for source type)
-            3. Classification (rule -> LLM -> review queue)
+            3. Classification (tier -> model -> review queue); with no model
+               the fragments are written unclassified and the run stops after 4
             4. Vault write (persist classified fragments + bodies)
                -- stages 2-4 hold the vault content-mutation lock (#2086)
             5. Linking (eddies then threads, each persisted to the vault;
@@ -518,6 +535,12 @@ class Pipeline:
 
         # Stages 2-4 under the content-mutation lock; released before stage 5.
         classified = self._ingest_classify_write(source_path, vault_path, result)
+        if result.classification_unavailable:
+            # #2157: no model, so nothing was classified. The fragments are on
+            # disk, tiered; linking and indexing an unclassified corpus would
+            # report work that is not there, so the run stops here and says so.
+            self._emit_yield_summary(vault_path, result)
+            return result
 
         # Stage 5: Linking
         fragments_only = [item.fragment for item in classified]
@@ -584,7 +607,7 @@ class Pipeline:
 
             # Stage 3: Classification
             classified = self._run_classification(ingested, vault_path, result)
-            result.classifications_made = len(classified)
+            result.classifications_made = result.model_classified
 
             # Stage 4: Vault write -- persist classified fragments+bodies.
             self._write_to_vault(classified, vault_path, result)
@@ -614,16 +637,16 @@ class Pipeline:
         """
         summary = PreLLMYieldSummary(
             run_id=uuid.uuid4().hex,
-            deterministic_classified=result.deterministic_classified,
+            model_classified=result.model_classified,
             local_model_processed=result.local_model_processed,
-            residue=result.residue,
-            no_llm=self.no_llm,
+            unclassified=result.unclassified,
+            classification_unavailable=result.classification_unavailable,
         )
         try:
             write_yield_summary(vault_path=vault_path, summary=summary)
         except OSError:
             logger.exception(
-                "Failed to write pre-LLM yield summary under %s",
+                "Failed to write the run yield summary under %s",
                 vault_path,
             )
         logger.info(format_yield_line(summary))
@@ -931,70 +954,38 @@ class Pipeline:
         vault_path: Path,
         result: PipelineResult,
     ) -> list[IngestedFragment]:
-        """Classify fragments through rules, optional LLM, and review queue.
+        """Tier every fragment, then send each to the model, or none of them.
 
-        Runs the rule-based classifier first, then escalates to the LLM
-        only for fragments that the rules left below
-        ``ClassificationConfig.confidence_threshold`` or with an
-        unclassified primary frequency. Fragments whose source platform
-        is in ``human_review_sources`` are never sent to the LLM — they
-        always go to the review queue for a human decision.
+        Classification is the model's or nothing (#2157). Every fragment
+        whose source is not in ``human_review_sources`` is sent to the
+        provider its privacy tier routes to; a failed call leaves it
+        unclassified. The keyword pass that used to classify first, and
+        decide from its own confidence which fragments the model saw, is
+        deleted. When no model can run at all the fragments are still
+        tiered and written, unclassified, and
+        :attr:`PipelineResult.classification_unavailable` is set so the run
+        stops before linking.
 
-        When ``self.no_llm`` is true, the LLM dispatch is skipped
-        regardless of confidence. The fragment keeps whatever the rule
-        classifier gave it, and the residue counter still increments so
-        the run summary records what *would* have been routed to Pass 3.
-
-        Every fragment is stamped with a real privacy tier between the
-        rules pass and the LLM dispatch (#876), because the per-tier
-        router reads that tier to keep Intimate content off cloud
-        providers and a freshly-ingested fragment carries none.
+        Every fragment is stamped with a real privacy tier before the
+        dispatch (#876), because the per-tier router reads that tier to keep
+        Intimate content off cloud providers and a freshly-ingested fragment
+        carries none. An INTIMATE fragment with no local route is left
+        unclassified rather than sent anywhere.
 
         The praxis-potential and audience axes are judgments, so only the
-        model writes them (#2158): a fragment Pass 3 does not reach (the
-        rules sufficed, or ``no_llm``) keeps both unset. The keyword praxis
-        table and the weighted audience score that used to stamp every
-        fragment here are gone (epic #2155).
+        model writes them (#2158).
 
         Every fragment then gets one more privacy look, and that look is
-        the last mutation before the write (#974). The pre-pass above has
-        to precede the LLM for the router's sake, so it cannot see
-        ``voice_register`` / ``confidence``, and self-authored +
-        confessional + conviction is ``classify_tier``'s third INTIMATE
-        trigger (``creek/classify/privacy.py:141``). Without this second
-        look ``creek process`` stamped ``personal`` +
-        ``voice_proxy_eligible: true`` on content ``creek classify``
-        stamps ``intimate`` + ``false`` — so which command the user
-        happened to run decided whether intimate content stayed
-        voice-proxy eligible. Running it last is safe because it is
-        escalate-only (:func:`~creek.classify.privacy_pass.escalate`): it
-        can never lower a tier, so it can never regress the tier→router
-        ordering above.
-
-        That second look is unconditional, because ``reassess`` carries
-        its own gate (#1105): it acts only when *this run's*
-        classification made the privacy heuristic **strictly more
-        restrictive** than it was on the fragment as ingested. So a tier
-        already on record — which ``apply_tier`` correctly declines to
-        overwrite when ``force`` is ``False`` — is disturbed only by
-        evidence that did not exist when it was set, never by a re-run
-        over the same input. The predicate replaces an ``owns_tier``
-        guard that asked "did this frontmatter still owe us a tier?";
-        that proxy answered ``False`` for every already-tiered fragment,
-        so it discarded exactly the confessional verdicts the second look
-        exists to catch.
-
-        The ``baseline`` handed to ``reassess`` is computed on
-        ``item.fragment`` *before* the rule classifier runs, mirroring the
-        engine, which computes it on the fragment as loaded from disk
-        before any of its own classification
-        (``creek.classify.classify_engine._prepare_fragment``). Both
-        therefore mean "the heuristic's verdict on untouched input", and
-        the two entry points stay gated identically — which is the whole
-        point of an issue about them disagreeing. Taking it *after* the
-        rules pass here would make a rules-derived confessional register
-        count as new evidence on this path but not on the engine's, and
-        re-open the divergence in a subtler place.
+        the last mutation before the write (#974): the pre-pass has to
+        precede the model for the router's sake, so it cannot see the voice
+        axes the model fills in, and self-authored + confessional +
+        conviction is ``classify_tier``'s third INTIMATE trigger. The look
+        is escalate-only (:func:`~creek.classify.privacy_pass.escalate`) and
+        carries its own gate (#1105): it acts only when *this run's*
+        classification made the heuristic strictly more restrictive than it
+        was on the fragment as ingested, which ``baseline`` records before
+        anything else runs — mirroring the classify engine's
+        ``_prepare_fragment``.
 
         Classification operates on the inner :class:`Fragment`; the body
         is preserved unchanged on the returned :class:`IngestedFragment`.
@@ -1002,68 +993,54 @@ class Pipeline:
         Args:
             ingested: Ingested fragment+body bundles to classify.
             vault_path: Vault path for writing the review queue.
-            result: Pipeline result; mutated to track per-pass yield
-                counts (``deterministic_classified`` / ``residue``).
+            result: Pipeline result; mutated with ``model_classified``,
+                ``unclassified`` and ``classification_unavailable``.
 
         Returns:
-            List of classified :class:`IngestedFragment` items.
+            List of :class:`IngestedFragment` items, classified or not.
         """
         if not ingested:
             logger.info("No fragments to classify.")
             return []
 
+        available = self._model_available()
+        result.classification_unavailable = not available
+        if not available:
+            logger.warning(
+                "Classification needs a model and none is reachable; "
+                "fragments are written unclassified."
+            )
         classified: list[IngestedFragment] = []
         for item in ingested:
             # Issue #1105: the heuristic's verdict on the fragment as ingested,
             # taken before ANY of this run's classification touches the axes it
-            # reads. The reassess below compares against it to tell new evidence
-            # from an echo of what was already there. Mirrors the point at which
-            # the classify engine takes its own baseline.
+            # reads. Mirrors the point at which the classify engine takes its
+            # own baseline.
             baseline = self.privacy_classifier.classify_tier(
                 item.fragment,
                 content=item.body,
             )
-            frag = self.rule_classifier.classify(item.fragment, content=item.body)
             # Issue #876: assign a real privacy tier BEFORE ``for_tier`` picks
             # a provider, or an Intimate fragment routes to the cloud on the
             # very run meant to classify it (Intimate-never-cloud, ADR-0003).
-            # There is no frontmatter on disk yet, so the fragment's own tier
-            # is the "raw" state a manual override would have to come through.
-            raw: dict[str, object] = {PRIVACY_TIER_KEY: frag.privacy_tier}
+            raw: dict[str, object] = {PRIVACY_TIER_KEY: item.fragment.privacy_tier}
             frag = apply_tier(
-                frag,
+                item.fragment,
                 item.body,
                 raw=raw,
                 force=False,
                 classifier=self.privacy_classifier,
             )
-            if self._needs_llm(frag, item.body):
-                result.residue += 1
-                if not self.no_llm:
-                    classifier = self.tier_classifiers.for_tier(tier_of(frag))
-                    frag = classifier.classify(frag, content=item.body)
-            else:
-                result.deterministic_classified += 1
-            # Issue #974: the tier pass above had to run before the LLM, so it
-            # never saw the voice axes Pass 3 just filled in. Look once more,
-            # last and escalate-only, exactly where the engine looks. Issue
-            # #1105: unconditional — ``reassess`` compares against ``baseline``
-            # itself and declines unless this run made the heuristic stricter,
-            # so a tier already on record moves only on new evidence.
+            frag = self._model_verdict(frag, item.body, result, available=available)
+            # Issue #974/#1105: last, escalate-only, gated on ``baseline``.
             frag = reassess(
                 frag,
                 item.body,
                 baseline=baseline,
                 classifier=self.privacy_classifier,
             )
-            # ``extra_frontmatter`` is carried through, not rebuilt: this bundle
-            # is a re-wrap of ``item`` around a classified ``Fragment``, and the
-            # passthrough keys are provenance the ingestor already resolved
-            # (#1392). Dropping them here silently emptied the dict the write
-            # stage forwards, so ``creek process`` wrote a workbook fragment
-            # with no ``sheet``/``rows``/``columns`` while ``creek ingest``
-            # wrote all three for the same file. Classification never touches
-            # them, so copying is the whole of the contract.
+            # ``extra_frontmatter`` is carried through, not rebuilt: it is
+            # provenance the ingestor already resolved (#1392).
             classified.append(
                 IngestedFragment(
                     fragment=frag,
@@ -1078,43 +1055,54 @@ class Pipeline:
         )
         return classified
 
-    def _needs_llm(self, fragment: Fragment, content: str) -> bool:
-        """Return ``True`` when the rule classifier left this fragment uncertain.
-
-        A fragment is sent to the LLM when:
-
-        * its source platform is not in
-          :attr:`ClassificationConfig.human_review_sources` (those go
-          straight to the review queue without LLM assistance), and
-        * the rule classifier left its primary frequency unclassified
-          *or* its rule-derived confidence sits below
-          :attr:`ClassificationConfig.confidence_threshold`.
-
-        Fragments whose source platform is in ``auto_classify_sources``
-        and whose rules already produced a confident answer are skipped,
-        which is the cost-saving fast path for cleanly-classified bulk
-        imports.
-
-        Args:
-            fragment: Fragment after the rule-classifier pass.
-            content: Markdown body the rule classifier scored.
+    def _model_available(self) -> bool:
+        """Return whether the non-intimate classification model can run.
 
         Returns:
-            ``True`` if :class:`LLMClassifier` should be invoked.
+            ``True`` when the provider the ``classification`` stage routes
+            OPEN and PERSONAL fragments to is reachable.
         """
-        classification = self.config.classification
+        return bool(self.tier_classifiers.non_intimate.available)
 
-        if fragment.source.platform in classification.human_review_sources:
-            return False
+    def _model_verdict(
+        self,
+        fragment: Fragment,
+        content: str,
+        result: PipelineResult,
+        *,
+        available: bool,
+    ) -> Fragment:
+        """Return the model's classification of *fragment*, or *fragment* as is.
 
-        if fragment.frequency.primary == Frequency.UNCLASSIFIED:
-            return True
+        Left unclassified: every fragment when no model is *available*, a
+        ``human_review_sources`` fragment (held for a person, never sent),
+        an INTIMATE fragment with no local route, and a failed call.
 
-        confidence = self.rule_classifier.confidence_score(
-            fragment,
-            content=content,
+        Args:
+            fragment: The tiered fragment.
+            content: Its markdown body.
+            result: Mutated with ``model_classified`` / ``unclassified``.
+            available: Whether a model can run at all this pass.
+
+        Returns:
+            The classified fragment, or *fragment* unchanged.
+        """
+        review = self.config.classification.human_review_sources
+        held = fragment.source.platform in review
+        classifier = (
+            _classifier_for(self.tier_classifiers, fragment)
+            if available and not held
+            else None
         )
-        return confidence < classification.confidence_threshold
+        if classifier is None:
+            result.unclassified += 1
+            return fragment
+        outcome = classifier.classify_with_reasoning(fragment, content=content)
+        if not outcome.succeeded:
+            result.unclassified += 1
+            return fragment
+        result.model_classified += 1
+        return outcome.fragment
 
     def _write_to_vault(
         self,

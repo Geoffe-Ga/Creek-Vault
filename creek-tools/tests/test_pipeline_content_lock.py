@@ -14,6 +14,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from typer.testing import CliRunner
 
 from creek import pipeline as pipeline_mod
@@ -31,8 +32,16 @@ from tests.test_mcp_upload import _content_lock_is_held
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
     from typer.testing import Result
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
 
 runner = CliRunner()
 
@@ -70,7 +79,6 @@ def _invoke_process(source: Path, vault: Path) -> Result:
             "--vault",
             str(vault),
             "--yes",
-            "--no-llm",
         ],
     )
 

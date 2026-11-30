@@ -1,7 +1,7 @@
 """Vault-driven classification engine for the ``creek classify`` command.
 
 Loads every fragment from ``<vault>/01-Fragments/``, dispatches to the
-configured classifier (rules or LLM), and rewrites each fragment file
+configured model classifier, and rewrites each fragment file
 in place with the updated frontmatter. Records the chosen ``method``
 and ``classified_at`` timestamp on each fragment so that subsequent
 ``creek classify`` runs can preserve manual decisions and resume
@@ -109,8 +109,8 @@ Praxis (issues #877, #2158)
 model writes it: the ``praxis`` section of the classification answer, merged
 escalate-only by :func:`creek.classify.llm.parsing._apply_praxis`. The keyword
 signal table that used to run after every classifier — rules and ``llm``
-alike — is gone (epic #2155), so a ``rules`` pass leaves the axis as it was
-and a body full of commitment language is not praxis unless the model says
+alike — is gone (epic #2155), and so is the rules pass itself (#2157); a body
+full of commitment language is not praxis unless the model says
 so. :attr:`ClassifySummary.praxis_marked` compares the fragment as loaded with
 the fragment as written, so it counts exactly the model's raises.
 
@@ -228,7 +228,6 @@ from creek.classify.constants import (
     CLASSIFY_TRACE_LOG_FILENAME,
     LLM_METHOD,
     MANUAL_METHOD,
-    RULES_METHOD,
 )
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.pool_boundary import declared_pool_request, pool_wire_tier
@@ -251,7 +250,6 @@ from creek.classify.reatomize import (
     bubble_up_weighted,
     classify_reatomize,
 )
-from creek.classify.rules import RuleClassifier
 from creek.classify.tags_pass import TAGS_KEY, apply_tags
 from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
@@ -354,9 +352,8 @@ class ClassifyOutcome(Enum):
     model's verdict or no verdict at all.
 
     Attributes:
-        CLASSIFIED: The classifier the run asked for produced the verdict —
-            the rule classifier on a ``--method rules`` run, the LLM on a
-            ``--method llm`` run that reached the provider.
+        CLASSIFIED: The model produced the verdict. (A ``--method rules``
+            run was the other producer until #2157 deleted it.)
         LLM_FAILED: ``--method llm`` invoked the provider and the call
             produced nothing (unavailable, retries exhausted, transport error,
             malformed response). No verdict is written: the fragment keeps
@@ -382,9 +379,8 @@ class ClassifySummary:
         total: Number of Creek fragments visited (non-fragment markdown
             files in ``01-Fragments`` are silently skipped and not
             counted here).
-        classified: Fragments whose classification this run wrote — the
-            rule verdict on a ``--method rules`` run, the model's on a
-            ``--method llm`` run. A failed model call is never counted
+        classified: Fragments whose classification this run wrote: the
+            model's verdict. A failed model call is never counted
             here (#2156); it is :attr:`llm_call_failed`.
         preserved_manual: Fragments left unchanged because a human
             previously stamped ``classification_method: manual`` and
@@ -423,9 +419,9 @@ class ClassifySummary:
             :attr:`errors`.
         praxis_marked: Fragments this run raised to a stronger
             :class:`~creek.models.PraxisPotential` (issue #877). Since
-            #2158 only the model's verdict can raise it, so a ``rules``
-            pass always reports ``0``. The merge is escalate-only, so a
-            model agreeing with the verdict on record raises nothing.
+            #2158 only the model's verdict can raise it. The merge is
+            escalate-only, so a model agreeing with the verdict on record
+            raises nothing.
             Fragments the resume short-circuit preserved are **not**
             counted: they are not given a praxis verdict at all without
             ``--force`` (see the module docstring). Like
@@ -725,7 +721,9 @@ def run_classify(
     Args:
         vault_path: Vault root.
         config: Loaded Creek configuration.
-        method: ``"rules"`` or ``"llm"``.
+        method: ``"llm"``, the only classifier (#2157). Anything else is
+            refused with :class:`ValueError`; the keyword ``rules`` method
+            was deleted.
         force: Whether to overwrite preserved classifications.
         retier: Whether to apply the opt-in escalate-only retiering pass.
         request_scoped: A writer's request-scoped provider for OPEN/PERSONAL
@@ -749,7 +747,12 @@ def run_classify(
             hold — by a lock taken while working — propagates as itself.
         LLMProviderUnavailableError: When the requested provider is
             unavailable.
+        ValueError: When *method* is not ``"llm"``; raised before the
+            content lock is taken.
     """
+    if method != LLM_METHOD:
+        msg = f"unknown classify method {method!r}; only {LLM_METHOD!r} exists"
+        raise ValueError(msg)
     with hold_content_mutation(vault_path):
         return _run_classify_with_content_lock_held(
             vault_path=vault_path,
@@ -805,7 +808,7 @@ def _run_classify_with_content_lock_held(
     Args:
         vault_path: Vault root.
         config: Loaded Creek configuration.
-        method: ``"rules"`` or ``"llm"``.
+        method: ``"llm"``; :func:`run_classify` refused anything else.
         force: When ``True``, overwrite ``classification_method:
             manual`` decisions.
         retier: When ``True``, also re-derive the privacy tier of
@@ -825,7 +828,7 @@ def _run_classify_with_content_lock_held(
         A :class:`ClassifySummary` reporting per-method counts.
 
     Raises:
-        LLMProviderUnavailableError: When ``method == "llm"`` and the
+        LLMProviderUnavailableError: When the
             configured provider fails its availability check. Raised
             *before* any fragment is processed so the vault is not
             polluted with bogus ``classification_method: llm`` stamps
@@ -835,36 +838,30 @@ def _run_classify_with_content_lock_held(
     if not fragments_root.exists():
         return ClassifySummary(0, 0, 0, 0, ())
 
-    rules = RuleClassifier()
     # Per-stage + per-tier routing (#646/#666): non-Intimate fragments use the
     # configured ``classification`` provider; Intimate fragments are redirected
     # to a local provider by the ModelRouter chokepoint (Intimate-never-cloud,
     # #647). Resolving here also fails the run loudly (IntimateRoutingError) when
     # classification is cloud and no local default exists to route Intimate to.
-    tier_classifiers = (
-        build_tier_classifiers(config, request_scoped) if method == LLM_METHOD else None
-    )
+    tier_classifiers = build_tier_classifiers(config, request_scoped)
     files = _fragment_files(vault_path, fragments_root, fragment_ids)
     _require_classifiers(
         tier_classifiers, files, force=force, retier=retier, pacer=pacer
     )
     counts = _RunCounts()
-    progress_path: Path | None = None
-    trace_log_path: Path | None = None
-    if method == LLM_METHOD:
-        progress_dir = vault_path.joinpath(*_PROCESSING_LOG_SUBDIR)
-        # Create the directory once, not per fragment — a 10k-fragment
-        # vault would otherwise issue 10k redundant ``mkdir`` syscalls
-        # in ``_record_llm_progress``.
-        progress_dir.mkdir(parents=True, exist_ok=True)
-        progress_path = progress_dir / LLM_PROGRESS_FILENAME
-        trace_log_path = progress_dir / CLASSIFY_TRACE_LOG_FILENAME
+    progress_dir = vault_path.joinpath(*_PROCESSING_LOG_SUBDIR)
+    # Create the directory once, not per fragment — a 10k-fragment
+    # vault would otherwise issue 10k redundant ``mkdir`` syscalls
+    # in ``_record_llm_progress``.
+    progress_dir.mkdir(parents=True, exist_ok=True)
+    progress_path: Path | None = progress_dir / LLM_PROGRESS_FILENAME
+    trace_log_path: Path | None = progress_dir / CLASSIFY_TRACE_LOG_FILENAME
 
     # The vault writer is only needed when re-atomization is enabled —
     # building it eagerly avoids per-fragment construction cost and
     # surfaces a missing ``01-Fragments`` once, here, rather than
     # mid-loop.
-    reatomize_enabled = method == LLM_METHOD and config.classification.reatomize
+    reatomize_enabled = config.classification.reatomize
     vault_writer: VaultWriter | None = (
         VaultWriter(vault_path=vault_path) if reatomize_enabled else None
     )
@@ -877,8 +874,7 @@ def _run_classify_with_content_lock_held(
     # which must not inherit the cloud stage's width (#783). The outer pool is
     # sized as the SUM of the distinct providers' widths so both tiers can
     # saturate their own cap at the same time without oversubscribing either.
-    # Re-atomization shares one writer, so it stays serial (workers forced to 1);
-    # the rules path builds no throttle and also stays serial.
+    # Re-atomization shares one writer, so it stays serial (workers forced to 1).
     throttle, workers = _build_classify_throttle(tier_classifiers)
     if vault_writer is not None:
         workers = 1
@@ -888,7 +884,6 @@ def _run_classify_with_content_lock_held(
         method=method,
         force=force,
         retier=retier,
-        rules=rules,
         # Issue #876: stateless and read-only for the duration of the
         # run, so one instance is safe to share across worker threads.
         privacy=PrivacyClassifier(),
@@ -934,7 +929,7 @@ def _run_classify_with_content_lock_held(
 
 
 def _build_classify_throttle(
-    tier_classifiers: TierClassifiers | None,
+    tier_classifiers: TierClassifiers,
 ) -> tuple[dict[int, threading.BoundedSemaphore], int]:
     """Size the classify pool and build per-provider concurrency permits (#783).
 
@@ -955,15 +950,12 @@ def _build_classify_throttle(
     thread count ever surprises someone profiling (#799).
 
     Args:
-        tier_classifiers: The per-tier classifier set, or ``None`` for the
-            rules path (which runs serially with no provider to throttle).
+        tier_classifiers: The per-tier classifier set.
 
     Returns:
         ``(throttle, workers)``: the ``id(classifier) -> semaphore`` map and the
-        summed pool width. ``({}, 1)`` for the rules path.
+        summed pool width.
     """
-    if tier_classifiers is None:
-        return {}, 1
     throttle: dict[int, threading.BoundedSemaphore] = {}
     workers = 0
     for classifier in tier_classifiers.distinct():
@@ -983,15 +975,13 @@ def _classify_permit(
     Wraps only the leaf ``_classify_one`` call (#783): the permit is acquired
     OUTSIDE the shared ``lock`` — exactly where the expensive provider call
     already runs unlocked (#764) — and released on the way out, including on
-    exception. When there is no matching semaphore (the rules path, where
-    ``llm`` is ``None``, or a provider with no registered permit) this yields
-    without throttling.
+    exception. When there is no matching semaphore (``llm`` is ``None``, or a
+    provider with no registered permit) this yields without throttling.
 
     Args:
         throttle: The ``id(classifier) -> semaphore`` map from
             :func:`_build_classify_throttle`.
-        llm: The classifier resolved for this fragment's tier, or ``None`` on
-            the rules path.
+        llm: The classifier resolved for this fragment's tier, or ``None``.
 
     Yields:
         ``None`` while the permit (if any) is held.
@@ -1055,8 +1045,8 @@ def _resolve_resume(
 
     The fabricated all-zero ``weighted`` block is dropped here rather than
     left for the classifier to overwrite, because the classifier may not get
-    the chance: if the provider is still down the write path stamps
-    ``rules``, and carrying the block across would trade the false claim "an
+    the chance: if the provider is still down no verdict is written, and
+    carrying the block across would trade the false claim "an
     LLM classified this" for the equally false "a weighted detection ran".
 
     Args:
@@ -1125,7 +1115,7 @@ def _record_tags(
         counts.tags_extracted += 1
 
 
-def _assert_classifiers_available(tier_classifiers: TierClassifiers | None) -> None:
+def _assert_classifiers_available(tier_classifiers: TierClassifiers) -> None:
     """Raise if any per-tier classifier's provider is unreachable (#666).
 
     Refuses to iterate when a provider is unreachable so the vault is never
@@ -1135,13 +1125,11 @@ def _assert_classifiers_available(tier_classifiers: TierClassifiers | None) -> N
     hint instead of burying it in stderr.
 
     Args:
-        tier_classifiers: The per-tier classifier set, or ``None`` for rules.
+        tier_classifiers: The per-tier classifier set.
 
     Raises:
         LLMProviderUnavailableError: When a configured provider is unavailable.
     """
-    if tier_classifiers is None:
-        return
     for classifier in tier_classifiers.distinct():
         # ``.available`` is read for every classifier — it is also the serial
         # pre-warm the concurrent pass relies on — before deciding whether an
@@ -1154,7 +1142,7 @@ def _assert_classifiers_available(tier_classifiers: TierClassifiers | None) -> N
 
 
 def _require_classifiers(
-    tier_classifiers: TierClassifiers | None,
+    tier_classifiers: TierClassifiers,
     files: list[Path],
     *,
     force: bool,
@@ -1172,7 +1160,7 @@ def _require_classifiers(
     the vault has no model. Nothing else is written: no verdict, no stamp.
 
     Args:
-        tier_classifiers: The run's classifiers, or ``None`` for rules.
+        tier_classifiers: The run's classifiers.
         files: The fragment files the pass would have visited.
         force: The run's ``--force``, the tier merge's switch.
         retier: The run's ``--retier``.
@@ -1411,8 +1399,7 @@ class _PreparedFragment:
         body: Its markdown body.
         raw: Its frontmatter exactly as read from disk (non-Fragment
             keys are preserved through the rewrite).
-        llm: The classifier the fragment's tier resolved to, or ``None``
-            on the rules path.
+        llm: The classifier the fragment's tier resolved to.
         tier_baseline: The privacy heuristic's verdict on the fragment
             **as loaded**, taken before this run classified anything.
             :func:`~creek.classify.privacy_pass.reassess` compares its
@@ -1504,7 +1491,7 @@ def _prepare_fragment(
     force: bool,
     retier: bool,
     privacy: PrivacyClassifier,
-    tier_classifiers: TierClassifiers | None,
+    tier_classifiers: TierClassifiers,
     counts: _RunCounts,
 ) -> _PreparedFragment | None:
     """Load *md_file*, tier it, and resolve its classifier — or short-circuit.
@@ -1540,8 +1527,7 @@ def _prepare_fragment(
             takes the ordinary classification path it would have taken
             anyway, carrying the raised tier with it.
         privacy: Shared :class:`PrivacyClassifier`.
-        tier_classifiers: Per-tier :class:`LLMClassifier` set, or ``None``
-            on the rules path.
+        tier_classifiers: Per-tier :class:`LLMClassifier` set.
         counts: Mutable per-run counters; mutated in place.
 
     Returns:
@@ -1597,11 +1583,7 @@ def _prepare_fragment(
     # privacy tier. ``tier_of`` fails closed to INTIMATE for an unrecognised
     # tier, so an unknown fragment is classified locally rather than risking
     # cloud egress.
-    llm = (
-        tier_classifiers.for_tier(tier_of(fragment))
-        if tier_classifiers is not None
-        else None
-    )
+    llm = tier_classifiers.for_tier(tier_of(fragment))
 
     # Skip fragments whose previous run already settled the classification.
     # Tracked on distinct counters so the CLI summary can label "manual
@@ -1652,9 +1634,8 @@ def _process_file(
     method: str,
     force: bool,
     retier: bool,
-    rules: RuleClassifier,
     privacy: PrivacyClassifier,
-    tier_classifiers: TierClassifiers | None,
+    tier_classifiers: TierClassifiers,
     classification_config: ClassificationConfig,
     counts: _RunCounts,
     progress_path: Path | None,
@@ -1667,23 +1648,22 @@ def _process_file(
 
     Args:
         md_file: The file to consider.
-        method: ``"rules"`` or ``"llm"``.
+        method: ``"llm"``.
         force: Whether to overwrite previously-classified fragments.
         retier: Whether to re-derive an already-concrete privacy tier and
             persist it when the new verdict is stricter (issue #1106).
-        rules: Shared :class:`RuleClassifier` instance.
         privacy: Shared :class:`PrivacyClassifier`; assigns the #876
             privacy tier before the router reads it and re-checks it once
             classification has hardened the fragment's voice signals.
-        tier_classifiers: Per-tier :class:`LLMClassifier` set (when
-            ``method == "llm"``); the fragment's tier selects the provider so
-            Intimate content is classified locally (#666). ``None`` for rules.
+        tier_classifiers: Per-tier :class:`LLMClassifier` set; the
+            fragment's tier selects the provider so
+            Intimate content is classified locally (#666).
         classification_config: Full FEAT-023-aware classification config.
             Drives the weighted-classification and ``reatomize`` opt-ins.
         counts: Mutable per-run counters; mutated in place.
         progress_path: Optional path to the LLM-progress checkpoint file
             (OPS-001). When set, the fragment ID is appended after a
-            successful LLM classification. Manual, rules and failed-call
+            successful LLM classification. Manual and failed-call
             paths are not appended — only paid LLM verdicts need to be
             recovered on resume.
         trace_log_path: Optional path to the FEAT-017 reasoning trace
@@ -1697,8 +1677,7 @@ def _process_file(
             ``id(classifier)`` (#783). The classifier resolved for this
             fragment's tier acquires its own bounded semaphore around the
             classify call, so a mixed-tier vault never applies the cloud
-            stage's width to the local Intimate provider. Empty on the rules
-            path (no provider to throttle).
+            stage's width to the local Intimate provider.
         lock: Guards the shared-state sections (``counts`` mutation, the
             progress/trace-log appends, and the re-atomization writer) so this
             function is safe to run on many worker threads at once. The
@@ -1733,8 +1712,6 @@ def _process_file(
         new_fragment, outcome, reasoning = _classify_one(
             fragment=prepared.fragment,
             body=body,
-            method=method,
-            rules=rules,
             llm=llm,
             weighted_classification=classification_config.weighted_classification,
         )
@@ -1788,9 +1765,8 @@ def _process_file(
             _maybe_reatomize_and_persist(
                 root_fragment=new_fragment,
                 body=body,
-                rules=rules,
                 # #1877: the tier may have risen since ``llm`` was picked.
-                llm=_reatomize_classifier_for(tier_classifiers, new_fragment, llm),
+                llm=_reatomize_classifier_for(tier_classifiers, new_fragment),
                 classification_config=classification_config,
                 vault_writer=vault_writer,
                 counts=counts,
@@ -1891,32 +1867,30 @@ def _without_unearned_stamp(
 
 
 def _reatomize_classifier_for(
-    tier_classifiers: TierClassifiers | None,
+    tier_classifiers: TierClassifiers,
     fragment: Fragment,
-    picked: LLMClassifier | None,
 ) -> LLMClassifier | None:
     """Re-resolve the classifier for re-atomizing *fragment* at its final tier.
 
-    ``picked`` was chosen from the tier the fragment had *before* it was
+    The fragment's classifier was chosen from the tier it had *before* it was
     classified, and ``reassess`` may since have raised that tier to INTIMATE.
     Splitting it and handing its children to the classifier that served it as
     PERSONAL — the cloud one, on a request-scoped run — would send INTIMATE
     content to a vendor (#1877). So the tier is read again here, through the
     same :meth:`TierClassifiers.for_tier` gate. When the INTIMATE route does
-    not exist the children take the rules pass (``None``): raising the
-    deferred routing error mid-run would abort the whole pass over one
-    fragment the router would never have let reach the cloud anyway.
+    not exist the fragment is not re-atomized at all (``None``): its children
+    would have no model to classify them (#2157), and raising the deferred
+    routing error mid-run would abort the whole pass over one fragment the
+    router would never have let reach the cloud anyway.
 
     Args:
-        tier_classifiers: The run's per-tier classifiers, or ``None`` (rules).
+        tier_classifiers: The run's per-tier classifiers.
         fragment: The fragment as classified and reassessed.
-        picked: The classifier the fragment was classified with.
 
     Returns:
-        The classifier for the fragment's final tier, or ``None`` for rules.
+        The classifier for the fragment's final tier, or ``None`` when no
+        route may serve it.
     """
-    if tier_classifiers is None:
-        return picked
     try:
         return tier_classifiers.for_tier(tier_of(fragment))
     except IntimateRoutingError:
@@ -2281,27 +2255,20 @@ def _classify_one(
     *,
     fragment: Fragment,
     body: str,
-    method: str,
-    rules: RuleClassifier,
     llm: LLMClassifier | None,
     weighted_classification: bool = False,
 ) -> tuple[Fragment, ClassifyOutcome, str]:
-    """Run the chosen classifier on a single fragment.
+    """Run the model classifier on a single fragment.
 
-    An ``llm`` fragment always reaches the model, and the model is handed
-    *fragment* as loaded (#2156). The rule classifier is not consulted at all
-    on that path: before #2156 its keyword confidence could skip the call,
-    and its verdict was the base the model's was layered over, so every axis
-    the model was silent about was written with the keyword answer under an
-    ``llm`` stamp.
+    Every fragment reaches the model, and the model is handed *fragment* as
+    loaded (#2156). Before #2156 the rule classifier's keyword confidence
+    could skip the call, and its verdict was the base the model's was layered
+    over; #2157 deleted the rule classifier.
 
     Args:
         fragment: Fragment to classify.
         body: Markdown body, shown to the classifier.
-        method: ``"rules"`` or ``"llm"``.
-        rules: Shared :class:`RuleClassifier` instance, used only by
-            ``--method rules``.
-        llm: :class:`LLMClassifier` instance when ``method == "llm"``.
+        llm: The fragment's tier's :class:`LLMClassifier`.
         weighted_classification: When ``True``, the LLM path
             dispatches through
             :func:`creek.classify.weighted.classify_weighted`, persists
@@ -2310,25 +2277,21 @@ def _classify_one(
             single-pick fields over the fragment via
             :meth:`WeightedFragmentClassification.merge_onto` — a
             dimension the profile is silent about keeps its prior
-            value rather than being reset. Has no effect on
-            the rules path; on a failed call :attr:`Fragment.weighted`
+            value rather than being reset. On a failed call :attr:`Fragment.weighted`
             stays what it was. The *merge* itself is no longer particular
-            to this flag: since #1331 the rule pass and the single-pick
-            LLM parse layer their verdicts the same way, through the one
-            shared rule in :mod:`creek.classify.evidence`.
+            to this flag: since #1331 the single-pick LLM parse layers its
+            verdict the same way, through the one shared rule in
+            :mod:`creek.classify.evidence`.
 
     Returns:
         ``(updated_fragment, outcome, reasoning)``. On
         :attr:`ClassifyOutcome.LLM_FAILED` the fragment is *fragment*,
         unchanged, and the caller writes no verdict. ``reasoning`` is the
-        LLM's reasoning trace (FEAT-017); empty string for the rules path
-        or when the LLM produced no preamble.
+        LLM's reasoning trace (FEAT-017); empty string when the LLM
+        produced no preamble.
     """
-    if method == RULES_METHOD:
-        return rules.classify(fragment, content=body), ClassifyOutcome.CLASSIFIED, ""
-
     if llm is None:  # pragma: no cover  # no issue: defensive guard, unreachable
-        msg = "LLM classifier required when method='llm'"
+        msg = "a model classifier is required"
         raise RuntimeError(msg)
     if weighted_classification:
         return _classify_one_weighted(fragment, body, llm.config)
@@ -2336,7 +2299,7 @@ def _classify_one(
     if not llm_result.succeeded:
         # The call failed (provider unavailable / retries exhausted) and
         # returned the fragment unchanged. No verdict is written (#2156): not
-        # a lying ``llm`` stamp (#744) and not a rules verdict in its place.
+        # a lying ``llm`` stamp (#744) and not a keyword verdict in its place.
         return fragment, ClassifyOutcome.LLM_FAILED, ""
     return llm_result.fragment, ClassifyOutcome.CLASSIFIED, llm_result.reasoning
 
@@ -2404,22 +2367,17 @@ def _classify_one_weighted(
     return updated, ClassifyOutcome.CLASSIFIED, weighted.reasoning
 
 
-def _build_reatomize_classifier(
-    *,
-    rules: RuleClassifier,
-    llm: LLMClassifier | None,
-) -> Classifier:
+def _build_reatomize_classifier(llm: LLMClassifier) -> Classifier:
     """Build a :class:`Classifier` closure for :func:`classify_reatomize`.
 
-    Each call reuses the same rule + LLM dispatch logic as the legacy
-    single-pass path (:func:`_classify_one`), but returns the
-    ``(IngestedFragment, confidence)`` shape FEAT-023 expects so the
-    orchestrator can recurse on low-confidence results.
+    Each call reuses the model dispatch of the single-pass path
+    (:func:`_classify_one`) and returns the ``(IngestedFragment, verdict)``
+    shape FEAT-023 expects, so the orchestrator recurses on a unit the model
+    gave no verdict. A failed call leaves the unit as it was: unclassified,
+    never a keyword stand-in (#2157).
 
     Args:
-        rules: Shared :class:`RuleClassifier`.
-        llm: Shared :class:`LLMClassifier`; ``None`` short-circuits to
-            the rule result + the rule-derived confidence score.
+        llm: The :class:`LLMClassifier` for the root fragment's final tier.
 
     Returns:
         A callable matching the FEAT-023 :data:`Classifier` protocol.
@@ -2427,18 +2385,15 @@ def _build_reatomize_classifier(
 
     def _classify(
         ingested: IngestedFragment,
-    ) -> tuple[IngestedFragment, float]:
-        classified, _outcome, _reasoning = _classify_one(
+    ) -> tuple[IngestedFragment, bool]:
+        classified, outcome, _reasoning = _classify_one(
             fragment=ingested.fragment,
             body=ingested.body,
-            method=LLM_METHOD if llm is not None else RULES_METHOD,
-            rules=rules,
             llm=llm,
         )
-        confidence = rules.confidence_score(classified, content=ingested.body)
         return (
             IngestedFragment(fragment=classified, body=ingested.body),
-            confidence,
+            outcome is ClassifyOutcome.CLASSIFIED,
         )
 
     return _classify
@@ -2448,7 +2403,6 @@ def _maybe_reatomize_and_persist(
     *,
     root_fragment: Fragment,
     body: str,
-    rules: RuleClassifier,
     llm: LLMClassifier | None,
     classification_config: ClassificationConfig,
     vault_writer: VaultWriter,
@@ -2465,21 +2419,27 @@ def _maybe_reatomize_and_persist(
     Persistence errors are appended to :attr:`_RunCounts.errors` so
     a single failed child does not abort the run.
 
+    Re-atomizing needs a model: every child is classified by it or left
+    unclassified (#2157). With no classifier for the fragment's final tier,
+    nothing is split and no child is written.
+
     Args:
         root_fragment: The already-classified root fragment.
         body: The root fragment's markdown body (for the splitter).
-        rules: Shared :class:`RuleClassifier`.
-        llm: Shared :class:`LLMClassifier`.
-        classification_config: Drives the FEAT-023 knobs (threshold,
-            max-depth, direction).
+        llm: The :class:`LLMClassifier` for the fragment's final tier, or
+            ``None`` when no route may serve it.
+        classification_config: Drives the FEAT-023 knobs (max-depth,
+            direction).
         vault_writer: Reusable writer for child fragment files.
         counts: Mutable per-run counters; child write failures are
             recorded as errors here.
     """
+    if llm is None:
+        return
     reatomize_config = ReatomizeConfig.from_classification_config(
         classification_config,
     )
-    classifier = _build_reatomize_classifier(rules=rules, llm=llm)
+    classifier = _build_reatomize_classifier(llm)
     tree = classify_reatomize(
         IngestedFragment(fragment=root_fragment, body=body),
         classifier,
@@ -2602,14 +2562,13 @@ def _route_reasoning(
     Args:
         fragment: The fragment whose tier dictates routing.
         reasoning: The raw reasoning preamble; may be empty.
-        method: ``"rules"`` (no-op routing), ``"llm"``, or
-            ``"manual"``.
+        method: ``"llm"`` or ``"manual"`` (no-op routing).
         trace_log_path: Destination for intimate-tier full traces.
 
     Returns:
         The string the engine should store in
         ``classification_reasoning`` frontmatter. Empty when there is
-        no reasoning to persist (rules path) or the fragment is
+        no reasoning to persist or the fragment is
         intimate (the full trace goes to the log file instead).
     """
     if method != LLM_METHOD or not reasoning:
@@ -2716,7 +2675,7 @@ def _write_fragment(
         md_file: Destination file (rewritten in place).
         fragment: Updated fragment metadata.
         body: Markdown body to retain below the frontmatter.
-        method: ``"rules"``, ``"llm"``, or ``"manual"``.
+        method: ``"llm"`` or ``"manual"``.
         raw: Original frontmatter dict — used to preserve any
             non-Fragment keys (e.g. operator-applied tags).
         reasoning: Per-FEAT-017 ``classification_reasoning`` value
@@ -2726,7 +2685,7 @@ def _write_fragment(
             (e.g. ``anthropic`` / ``ollama``). Stamped as
             ``classification_provider`` for ``llm`` writes so a
             quality-aware re-run can tell local-LLM from cloud-LLM;
-            cleared for ``rules`` / ``manual`` so no stale value lingers.
+            cleared for ``manual`` so no stale value lingers.
     """
     new_metadata = raw.copy()
     new_metadata.update(fragment.model_dump(mode="json"))

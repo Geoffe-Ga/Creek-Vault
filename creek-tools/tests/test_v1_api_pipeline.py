@@ -50,17 +50,19 @@ import frontmatter
 import pytest
 
 from creek._fslock import VaultLockTimeoutError
-from creek.classify.classify_engine import LLM_PROVIDER_UNAVAILABLE_REASON, run_classify
+from creek.classify.classify_engine import (
+    LLM_PROVIDER_UNAVAILABLE_REASON,
+    tier_without_classifying,
+)
 from creek.classify.llm import LLMClassificationResult
 from creek.classify.llm.providers import REQUEST_KEY_REJECTED_REASON
-from creek.classify.rules import FREQUENCY_SIGNALS, WAVELENGTH_PHASE_SIGNALS
-from creek.config import EmbeddingsConfig, load_vault_config
+from creek.config import EmbeddingsConfig
 from creek.link import embeddings as embeddings_module
 from creek.link.embeddings import (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
     EmbeddingRefusedError,
 )
-from creek.models import Frequency, Phase, PrivacyTier
+from creek.models import Frequency, PrivacyTier
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
     CONTRACT_MINOR,
@@ -134,13 +136,11 @@ itself.
 """
 
 _F3_SIGNALS: Final[tuple[str, ...]] = ("power", "dominance", "control", "conquest")
-"""Four :data:`creek.classify.rules.FREQUENCY_SIGNALS` keywords for ``F3``.
+"""Words about power, for a document body.
 
-The rules classifier answers :attr:`creek.models.Frequency.UNCLASSIFIED` when
-no keyword fires, and *still* reports the fragment as classified. A fixture of
-neutral prose would therefore make this module's central assertion unreachable
-without an LLM. These four are checked against the live table below, so the
-fixture cannot drift from the classifier it is aimed at.
+They were once the keyword classifier's ``F3`` signals; that classifier was
+deleted in #2157 and the model the tests fake decides the verdict, so these
+are only prose now.
 """
 
 _RISING_SIGNALS: Final[tuple[str, ...]] = (
@@ -149,13 +149,13 @@ _RISING_SIGNALS: Final[tuple[str, ...]] = (
     "growing",
     "momentum",
 )
-"""Four ``WAVELENGTH_PHASE_SIGNALS`` keywords for :attr:`creek.models.Phase.RISING`."""
+"""Words about momentum, for a document body; prose only, as above."""
 
 _RECOVERY_BODY: Final[str] = (
     "ninety days of sobriety today and the walk home felt shorter, "
     "my relapse last spring is still close enough to touch"
 )
-"""Prose the rules tier pass reads as intimate.
+"""Prose the privacy-tier pass reads as intimate.
 
 Used only where the *tier* verdict is what is under test. It is never uploaded
 through ``/v1`` in that role: an upload declares its own tier, so the untiered
@@ -164,12 +164,10 @@ starting state this exercises can only be built on disk.
 
 
 def _signal_body() -> str:
-    """Return document prose that fires both rules tables.
+    """Return ordinary document prose.
 
     Returns:
-        A sentence carrying four ``F3`` frequency signals and four ``rising``
-        phase signals, so a ``method=rules`` run produces real values on both
-        axes rather than the ``unclassified`` a keywordless body earns.
+        A sentence about power and momentum.
     """
     return (
         "The team took "
@@ -317,26 +315,22 @@ def test_unclassified_is_admitted_at_the_personal_ceiling() -> None:
     )
 
 
-def test_rules_classification_escalates_an_untiered_fragment_to_intimate(
+def test_the_tier_pass_escalates_an_untiered_fragment_to_intimate(
     vault: Path,
 ) -> None:
-    """A ``method=rules`` pass moves recovery prose from untiered to ``intimate``.
+    """The privacy-tier pass moves recovery prose from untiered to ``intimate``.
 
     The second premise: classification *tightens*. Refusing to run it under a
     ``personal`` ceiling would leave this fragment sitting at ``unclassified``,
-    which the test above shows is served to that very consumer.
+    which the test above shows is served to that very consumer. The tier pass
+    is not a model judgment, so it runs even with no model; it was a
+    ``method=rules`` pass that exercised it here until #2157.
     """
     target = _write_fragment(vault, "untiered", _RECOVERY_BODY, tier=None)
     assert _tier_of(target) == PrivacyTier.UNCLASSIFIED.value
 
-    summary = run_classify(
-        vault_path=vault,
-        config=load_vault_config(vault),
-        method="rules",
-        force=False,
-    )
+    tier_without_classifying(vault_path=vault, force=False)
 
-    assert summary.privacy_tiers_assigned == 1
     assert _tier_of(target) == PrivacyTier.INTIMATE.value
 
 
@@ -350,17 +344,6 @@ def test_the_pipeline_minor_outranks_every_single_digit_minor() -> None:
     assert minor_at_least(PIPELINE_MINOR, "0.9")
     assert minor_at_least(PIPELINE_MINOR, PIPELINE_MINOR)
     assert not minor_at_least("0.9", PIPELINE_MINOR)
-
-
-def test_the_fixture_keywords_are_live_rules_signals() -> None:
-    """The e2e fixture's keywords really are in the classifier's own tables.
-
-    Without this, a renamed signal would turn the end-to-end test's
-    ``frequency != unclassified`` assertion into one that can never pass, and
-    the failure would read as a broken route rather than a stale fixture.
-    """
-    assert set(_F3_SIGNALS) <= set(FREQUENCY_SIGNALS[Frequency.F3])
-    assert set(_RISING_SIGNALS) <= set(WAVELENGTH_PHASE_SIGNALS[Phase.RISING])
 
 
 # --------------------------------------------------------------------------- #

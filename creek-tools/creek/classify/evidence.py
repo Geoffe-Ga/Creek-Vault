@@ -46,8 +46,6 @@ under the per-file coverage floor.
 
 Callers:
 
-- :meth:`creek.classify.rules.RuleClassifier.classify`, through its
-  ``_layer_over_fragment`` step (#1331).
 - :meth:`creek.classify.weighted.WeightedFragmentClassification.merge_onto`
   (#1309).
 - ``creek.classify.llm.parsing._apply_voice``, the single-pick LLM
@@ -77,14 +75,13 @@ sentinel. A named primary is supposed to replace the secondaries
 wholesale so stale ones from an earlier verdict do not accumulate — the
 asymmetry
 :meth:`~creek.classify.weighted.WeightedFragmentClassification.merge_onto`
-and ``creek.classify.rules.RuleClassifier._layer_over_fragment`` both
-spell out. Dumping such a verdict with ``exclude_defaults=True`` would
+spells out (as the keyword classifier's ``_layer_over_fragment`` did
+until #2157 deleted it). Dumping such a verdict with ``exclude_defaults=True`` would
 drop that empty list and let the stale secondaries survive, inverting
 the intended behaviour. So ``_apply_frequency`` carries bespoke
 key-presence logic: primary layered, secondary replaced. Do not "tidy"
-it into a call to this function; the four places that reasoning is
-written down (here, that function, ``merge_onto``, and
-``_layer_over_fragment``) must stay in sync.
+it into a call to this function; the three places that reasoning is
+written down (here, that function, and ``merge_onto``) must stay in sync.
 """
 
 from __future__ import annotations

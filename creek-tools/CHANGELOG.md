@@ -9,6 +9,36 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The keyword classifier is gone (contract 0.48, breaking for one MCP
+  argument, #2157).** Epic #2155: classification is the model's or nothing.
+  - Deleted: `creek/classify/rules.py` (`RuleClassifier`), `RULES_METHOD`,
+    `creek/classify/fidelity.py`, `creek fill --upgrade` and its offer,
+    `creek process --no-llm`, Tier A's `classify --method rules` step, and
+    `classification.confidence_threshold` / `reatomize_threshold` (old
+    configs still load; the keys do nothing).
+  - `creek classify --method` defaults to and accepts only `llm`; `rules` is
+    refused with the reason. MCP `creek.classify` defaults to `llm` and
+    refuses `rules`.
+  - `creek process` sends every eligible fragment to the model. With no
+    reachable model it writes the fragments tiered and unclassified, stops
+    before linking and exits 1 ("Classification needs a model"). The run
+    summary (`run-summary.jsonl`, State report) carries `model_classified`,
+    `unclassified` and `classification_unavailable` instead of
+    `deterministic_classified`, `residue` and `no_llm`.
+  - Re-atomization recurses on the model's verdict, not a keyword
+    confidence score: every child is classified by the model or left
+    unclassified, and with no model for the fragment's tier nothing is split.
+  - The ontology specialist reads each fragment's classification on disk
+    (the model's verdict) instead of re-classifying bodies by keyword.
+  - `creek.classify.entry` still reports a legacy `rules` stamp a vault may
+    carry until the #2163 reset.
+  - Contract 0.48.0: MCP `creek.classify` takes `method="llm"` only (`rules`
+    is refused `unknown method 'rules'; supported: llm`, nothing written or
+    audited). No `/v1` route, model, status or error code moves; `0.47`
+    stays served. Version constant, supported minors, OpenAPI golden
+    (`openapi-0.48.0.json`), adepthood-v1 bundle, both contract ADR change
+    logs, api.md, mcp.md and the bundle README updated.
+
 - **Every link stage is model-backed or refuses (contract 0.47, breaking,
   #2159).** Epic #2155.
   - `temporal` is deleted (`creek/link/temporal.py`, `LinkMethod`,

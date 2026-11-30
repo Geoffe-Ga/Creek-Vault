@@ -53,6 +53,15 @@ from creek_mcp.tier_ceiling import TierCeiling
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 # ---------------------------------------------------------------------------
 # Harness
 # ---------------------------------------------------------------------------
@@ -1007,7 +1016,7 @@ def test_classify_tool_hands_run_classify_the_classified_vaults_config(
     )
 
     for vault in (tuned, control):
-        classify_mod.classify_tool(vault_path=vault, method="rules")
+        classify_mod.classify_tool(vault_path=vault, method="llm")
 
     assert seen == ["ollama", "anthropic"], (
         f"classify_tool handed run_classify the providers {seen}, but the two "

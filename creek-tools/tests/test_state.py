@@ -7,7 +7,7 @@ vault layer — it never re-runs classification, linking, or compile.
 Sections covered:
 
 1. Vault summary (counts + frequency distribution)
-2. What the rules alone could name — the pre-LLM yield (latest line of
+2. What the last run classified — the pre-LLM yield (latest line of
    ``run-summary.jsonl``)
 3. Active eddies (top-N by ``fragment_count``)
 4. Active threads (top-N by ``last_seen`` recency)
@@ -329,10 +329,10 @@ def populated_vault(tmp_path: Path) -> Path:
         [
             {
                 "run_id": "run-1",
-                "deterministic_classified": 7,
+                "model_classified": 7,
                 "local_model_processed": 5,
-                "residue": 2,
-                "no_llm": True,
+                "unclassified": 2,
+                "classification_unavailable": True,
                 "timestamp": "2026-05-08T12:00:00+00:00",
             },
         ],
@@ -408,33 +408,33 @@ def test_frequency_distribution_sorts_numerically_not_lexicographically(
 
 
 def test_section_pre_llm_yield_reads_latest_run(populated_vault: Path) -> None:
-    """The pre-LLM yield section reflects the most recent run-summary line.
+    """The run yield section reflects the most recent run-summary line.
 
-    The populated fixture's only yield entry has ``no_llm: True``, so this
-    test pins both the count rendering and the truthy ``--no-llm`` token.
+    The populated fixture's only yield entry records a model-less run, so
+    this test pins both the count rendering and the "no model" token.
     """
     section = StateReportGenerator(
         vault_path=populated_vault,
     ).section_pre_llm_yield()
 
-    assert section.startswith("## What the rules alone could name")
-    assert "Deterministic: 7" in section
+    assert section.startswith("## What the last run classified")
+    assert "Model: 7 classified" in section
     assert "Local-model: 5" in section
-    assert "Residue: 2" in section
-    assert "`--no-llm`: yes" in section
+    assert "Unclassified: 2" in section
+    assert "Classification model available: no" in section
 
 
-def test_section_pre_llm_yield_renders_no_llm_false(empty_vault: Path) -> None:
-    """When the latest run is *not* ``--no-llm``, the renderer prints ``no``."""
+def test_section_pre_llm_yield_renders_a_model_run(empty_vault: Path) -> None:
+    """When the latest run had a model, the renderer says so."""
     _write_yield_jsonl(
         empty_vault,
         [
             {
                 "run_id": "run-pass3",
-                "deterministic_classified": 4,
+                "model_classified": 4,
                 "local_model_processed": 3,
-                "residue": 1,
-                "no_llm": False,
+                "unclassified": 1,
+                "classification_unavailable": False,
                 "timestamp": "2026-05-01T00:00:00+00:00",
             },
         ],
@@ -444,7 +444,34 @@ def test_section_pre_llm_yield_renders_no_llm_false(empty_vault: Path) -> None:
         vault_path=empty_vault,
     ).section_pre_llm_yield()
 
-    assert "`--no-llm`: no" in section
+    assert "Classification model available: yes" in section
+    assert "Model: 4 classified" in section
+
+
+def test_section_pre_llm_yield_reads_a_line_from_before_2157(
+    empty_vault: Path,
+) -> None:
+    """A line the keyword-pass era wrote renders ``?``, not a guessed count."""
+    _write_yield_jsonl(
+        empty_vault,
+        [
+            {
+                "run_id": "run-legacy",
+                "deterministic_classified": 4,
+                "local_model_processed": 3,
+                "residue": 1,
+                "no_llm": True,
+                "timestamp": "2026-05-01T00:00:00+00:00",
+            },
+        ],
+    )
+
+    section = StateReportGenerator(
+        vault_path=empty_vault,
+    ).section_pre_llm_yield()
+
+    assert "Model: ? classified" in section
+    assert "Unclassified: ? (no model verdict)" in section
 
 
 def test_section_pre_llm_yield_empty(empty_vault: Path) -> None:
@@ -1239,7 +1266,7 @@ def test_render_emits_feat007_section_order(populated_vault: Path) -> None:
     ordered_headers = [
         "## Wavelength snapshot",
         "## Vault summary",
-        "## What the rules alone could name",
+        "## What the last run classified",
         "## Liminal Watch",
         "## Active eddies",
         "## Active threads",

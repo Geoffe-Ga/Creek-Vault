@@ -31,7 +31,7 @@ constants forever, on every call, with every one of its tests passing.
 
 ``classification_method`` is what makes the answer legible. The stamp is
 written *unconditionally* on any classify write, even when the verdict is
-``unclassified``, so ``method="rules"`` with ``frequency="unclassified"`` means
+``unclassified``, so ``method="llm"`` with ``frequency="unclassified"`` means
 *a pass ran and genuinely could not classify this*, while ``method="none"``
 means *no pass has run*. The sentinel is ``"none"`` and not ``"unclassified"``
 on purpose: that word is already a :class:`~creek.models.Frequency`,
@@ -147,7 +147,6 @@ from creek.classify.constants import (
     CLASSIFICATION_METHOD_KEY,
     LLM_METHOD,
     MANUAL_METHOD,
-    RULES_METHOD,
 )
 from creek.classify.privacy_filter import fragment_tier, max_source_tier
 from creek.vault.mutations import (
@@ -179,14 +178,23 @@ pass ran" while the first means "a pass ran and declined" — which is precisely
 the distinction this field exists to make legible without it.
 """
 
+LEGACY_RULES_METHOD: Final[str] = "rules"
+"""The stamp the keyword classifier wrote before #2157 deleted it.
+
+Nothing writes it any more, but a vault classified before then still carries
+it until the owner-triggered reset (#2163) clears it, and this tool reports
+what is on disk rather than pretending such a fragment was never classified.
+"""
+
 _PUBLISHED_METHODS: Final[frozenset[str]] = frozenset(
-    {RULES_METHOD, LLM_METHOD, MANUAL_METHOD}
+    {LEGACY_RULES_METHOD, LLM_METHOD, MANUAL_METHOD}
 )
 """The only ``classification_method`` values that reach the wire.
 
-Imported from :mod:`creek.classify.constants` rather than retyped: that
-module exists because a rename in one writer that a reader misses is the
-failure it is there to prevent.
+The live two are imported from :mod:`creek.classify.constants` rather than
+retyped: that module exists because a rename in one writer that a reader
+misses is the failure it is there to prevent. The legacy one has no writer
+left to rename it.
 """
 
 BLANK_ENTRY_REF_REASON: Final[str] = "entry_ref must not be blank"

@@ -316,7 +316,6 @@ def test_every_router_call_site_states_a_tier() -> None:
     for expected in (
         "creek/cli.py",
         "creek/classify/classify_engine.py",
-        "creek/classify/fidelity.py",
         "creek/author/client.py",
         "creek_mcp/server.py",
         "creek_mcp/tools/classify.py",

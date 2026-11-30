@@ -31,6 +31,15 @@ from tests.helpers import write_fragment_file
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 _REJECTED: Final[str] = "Anthropic API call failed: AuthenticationError (HTTP 401)"
 """The redacted message a rejected request key arrives as."""
 
@@ -231,7 +240,6 @@ def test_a_request_scoped_run_ends_at_the_first_rejection(tmp_path: Path) -> Non
         )
     provider = _RejectingProvider()
     config = CreekConfig()
-    config.classification.confidence_threshold = 1.0
     config.llm.default.max_concurrent = 1
     stage = LLMConfig(provider="anthropic", max_concurrent=1)
 
@@ -287,7 +295,6 @@ def test_a_fragment_raised_to_intimate_is_reatomized_off_the_cloud(
     )
     config = CreekConfig()
     config.classification.reatomize = True
-    config.classification.confidence_threshold = 1.0
     served: list[str] = []
 
     def _classify(
@@ -336,7 +343,6 @@ def test_a_raised_fragment_with_no_intimate_route_reatomizes_by_rules(
     )
     config = CreekConfig()
     config.classification.reatomize = True
-    config.classification.confidence_threshold = 1.0
     config.llm.default = LLMConfig(provider="anthropic")
     served: list[str] = []
 

@@ -28,7 +28,6 @@ from creek.author.models import (
     WalkStats,
 )
 from creek.classify.privacy_filter import PrivacyTierOverride, tier_within_override
-from creek.classify.rules import RuleClassifier
 from creek.classify.weighted import WeightedDimension
 from creek.generate.paradox import OPPOSITE_CONFIDENCE_PAIRS, OPPOSITE_PHASE_PAIRS
 from creek.link.embeddings import (
@@ -1139,34 +1138,24 @@ class _FragmentSignal:
 
     __slots__ = ("confidence", "dosage", "frequency", "mode", "phase", "voice_register")
 
-    def __init__(self, fragment: Fragment, body: str) -> None:
-        """Classify *fragment* deterministically, keeping any frontmatter dosage.
+    def __init__(self, fragment: Fragment) -> None:
+        """Read *fragment*'s own classification, the model's verdict on disk.
 
-        The rule classifier supplies frequency, phase, mode, voice register,
-        and confidence from ``title + body`` keyword signal; the rule
-        classifier does not detect dosage, so dosage is read from the
-        fragment's existing frontmatter (``wavelength.dosage``) instead.
-        Reading the *original* fragment for that used to be load-bearing:
-        the rule pass rebuilt the whole wavelength block and blanked the
-        dosage on its way past, so ``classified.wavelength.dosage`` was a
-        sentinel. Since #1331 the pass merges instead, and the two agree —
-        the explicit read is kept because it still states the intent, not
-        because it is the only thing that works.
-        ``voice_register`` and ``confidence`` are ``None`` when no keyword
-        fired (neither enum has an ``UNCLASSIFIED`` member).
+        The signal is what ``creek classify`` wrote — the model's verdict, or
+        ``unclassified`` where there is none (#2157). The specialist used to
+        re-classify every fragment with the keyword ``RuleClassifier`` on the
+        fly, which put keyword output into the ontology analysis whatever the
+        model had said. ``voice_register`` and ``confidence`` are ``None`` when
+        the fragment carries none.
 
         Args:
-            fragment: The corpus fragment to scan.
-            body: The fragment's markdown body.
+            fragment: The corpus fragment to read.
         """
-        classified = RuleClassifier().classify(
-            fragment, content=body, title=fragment.title
-        )
-        self.frequency: Frequency = Frequency(classified.frequency.primary)
-        self.phase: Phase = Phase(classified.wavelength.phase)
-        self.mode: Mode = Mode(classified.wavelength.mode)
+        self.frequency: Frequency = Frequency(fragment.frequency.primary)
+        self.phase: Phase = Phase(fragment.wavelength.phase)
+        self.mode: Mode = Mode(fragment.wavelength.mode)
         self.dosage: Dosage = Dosage(fragment.wavelength.dosage)
-        register = classified.voice.voice_register
+        register = fragment.voice.voice_register
         # ``use_enum_values=True`` on ``VoiceClassification`` surfaces the
         # register as its plain ``str`` value (or ``None``); rewrap it into the
         # canonical enum so aggregation sorts on ``.value`` like the other axes.
@@ -1175,7 +1164,7 @@ class _FragmentSignal:
         )
         # Confidence is likewise surfaced as a plain ``str`` (or ``None``);
         # rewrap it so the confidence-paradox detector can compare enum members.
-        confidence = classified.voice.confidence
+        confidence = fragment.voice.confidence
         self.confidence: Confidence | None = (
             Confidence(confidence) if confidence is not None else None
         )
@@ -1399,8 +1388,8 @@ def _build_analysis(
 class OntologySpecialist:
     """Ontology specialist — deterministic APTITUDE analytics over the corpus.
 
-    Classifies every corpus fragment with the deterministic
-    :class:`~creek.classify.rules.RuleClassifier` (no LLM, no embeddings),
+    Reads every corpus fragment's own classification — the model's verdict
+    ``creek classify`` wrote, never a keyword re-classification (#2157) — and
     aggregates canonical frequencies / phases / modes / dosages / voice
     registers into weighted dimensions, and surfaces — never resolves — the
     dosage and phase contradictions it finds (Ontology §10.2; INC-019 canonical
@@ -1438,7 +1427,7 @@ class OntologySpecialist:
         if not corpus:
             return EvidenceBundle()
         signals = [
-            (fragment.id, _FragmentSignal(fragment, body)) for fragment, body in corpus
+            (fragment.id, _FragmentSignal(fragment)) for fragment, _body in corpus
         ]
         # Analysis only, never a claim. The analysis steers which phase and
         # register skills condition the voice; it is not evidence about the

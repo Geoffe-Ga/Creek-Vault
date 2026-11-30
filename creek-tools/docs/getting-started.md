@@ -44,8 +44,6 @@ llm:
 embeddings:
   model: all-MiniLM-L6-v2
   similarity_threshold: 0.78    # cosine cutoff for a resonance edge
-classification:
-  confidence_threshold: 0.7
 ```
 
 The full schema with every field is documented in [configuration.md](configuration.md).

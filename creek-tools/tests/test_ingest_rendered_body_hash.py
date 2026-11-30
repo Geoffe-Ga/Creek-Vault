@@ -57,6 +57,15 @@ from creek_mcp.tools.upload import UPLOAD_LEDGER_SOURCE, upload_tool
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 _TS = "2026-06-20T10:00:00+00:00"
 """Fixed upload timestamp, so no assertion here depends on the wall clock."""
 
@@ -654,9 +663,7 @@ def _process(vault: Path, source: Path) -> Any:
     Returns:
         The :class:`~creek.pipeline.PipelineResult`.
     """
-    return Pipeline(config=CreekConfig(), no_llm=True).run(
-        source_path=source, vault_path=vault
-    )
+    return Pipeline(config=CreekConfig()).run(source_path=source, vault_path=vault)
 
 
 def test_creek_process_writes_the_dimension_keys_creek_ingest_writes(

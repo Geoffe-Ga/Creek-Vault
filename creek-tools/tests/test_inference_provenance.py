@@ -254,7 +254,7 @@ class TestRecorder:
 
 
 class TestClassificationPassLabelling:
-    """One pass, one configured stage, one label — or none for ``rules``."""
+    """One pass, one configured stage, one label."""
 
     @staticmethod
     def _vault(tmp_path: Path, provider: str) -> Path:
@@ -294,19 +294,9 @@ class TestClassificationPassLabelling:
         monkeypatch.setenv(POOL_URL_ENV, "https://pool.vendor.test")
         config = load_vault_config(self._vault(tmp_path, provider))
 
-        source = classify_module._pass_inference_source(config, "llm", None, None)
+        source = classify_module._pass_inference_source(config, None, None)
 
         assert source == expected
-
-    def test_a_rules_pass_is_unlabelled_whatever_the_stage_says(
-        self, tmp_path: Path
-    ) -> None:
-        """No model ran, so there is no route — the stage is irrelevant."""
-        config = load_vault_config(self._vault(tmp_path, "pool"))
-
-        assert (
-            classify_module._pass_inference_source(config, "rules", None, None) is None
-        )
 
 
 class TestMinorGateEdges:
@@ -407,8 +397,7 @@ class TestFragmentTierDeclaration:
     def test_a_prepared_fragment_declares_nothing_by_default(self) -> None:
         """The default is the fail-closed one, not ``open``.
 
-        A rules pass builds no classifier and declares no tier, and a future
-        caller that forgets the keyword inherits "declare nothing" rather than
+        A future caller that forgets the keyword inherits "declare nothing" rather than
         "declare the most permissive tier".
         """
         assert _PreparedFragment.__dataclass_fields__["pool_tier"].default is None

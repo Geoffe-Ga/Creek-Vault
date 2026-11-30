@@ -35,15 +35,11 @@ Fixture facts that are load-bearing, each verified against source:
   drift to 0.0, so the rank correlation short-circuits to 0.0 and the
   cluster survives. Jitter makes that filter fire on a large fraction of
   ingestion orderings at n=6 — it is what would make this test flaky.
-* **The topic keyword lives in the H1.**
+* **The topic word lives in the H1.**
   ``fragment_embedding_text`` returns the *title* only and the markdown
-  ingestor derives the title from the H1, so the same word drives both
-  the embedding and — at ``TITLE_WEIGHT`` 3 against a
-  ``PRIMARY_THRESHOLD`` of 3 — the rule classifier's
-  ``frequency.primary``. A classified primary frequency is what makes
-  threads reachable on a ``--no-llm`` corpus:
-  ``ThreadDetector._topic_consistent`` short-circuits on
-  ``_frequency_overlap``, which treats ``unclassified`` as no signal.
+  ingestor derives the title from the H1, so the same word drives the
+  embedding. Classification is a canned model's (``creek process`` is
+  model-only since #2157, and exits 1 with no model).
 """
 
 from __future__ import annotations
@@ -66,11 +62,20 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.e2e
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reachable canned classification model (#2157: process is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    install_canned_provider(monkeypatch, CannedProvider())
+
+
 _TOPIC_A = "strategy"
-"""An F5 keyword (``creek/classify/rules.py``), one per topic-A H1."""
+"""One topic word per topic-A H1."""
 
 _TOPIC_B = "community"
-"""An F6 keyword, one per topic-B H1."""
+"""One topic word per topic-B H1."""
 
 _NOTES_PER_TOPIC = 6
 """Floor, not preference: ``eddy_min_samples``/``eddy_min_fragments`` are 5."""
@@ -179,7 +184,6 @@ def _run_process(source: Path, vault: Path) -> str:
             "--vault",
             str(vault),
             "--yes",
-            "--no-llm",
         ],
     )
     assert result.exit_code == 0, (

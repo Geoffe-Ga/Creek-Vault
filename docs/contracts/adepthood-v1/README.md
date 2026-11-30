@@ -102,6 +102,15 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## No keyword classifier anywhere (contract `0.48`)
+
+Nothing on `/v1` moves: `POST /v1/classifications` has taken `method: "llm"`
+only since `0.42`. Over MCP, `creek.classify` now defaults `method` to `llm`
+and refuses `rules` (`unknown method 'rules'; supported: llm`, nothing
+written) — drop any `rules` you send. `creek.classify.entry` may still report
+a legacy `classification_method: rules` on an older vault; render it as
+"classified before the model-only pipeline", not as a live method.
+
 ## Model-named links, no `temporal` (contract `0.47`)
 
 `temporal` is gone from `LinkMethod`: it wrote nothing. A body naming it is

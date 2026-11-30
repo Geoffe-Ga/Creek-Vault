@@ -39,6 +39,14 @@ if TYPE_CHECKING:
     from creek.ingest.pipeline import IngestRunResult
 
 
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 _STATIC_BUSY_DETAIL = "busy at a private synthetic path"
 
 
@@ -84,7 +92,7 @@ def test_classify_refuses_when_content_mutation_is_busy(
 
     monkeypatch.setattr(classify_mod, "run_classify", raise_busy)
 
-    _assert_content_free_refusal(classify_tool(vault_path=tmp_path, method="rules"))
+    _assert_content_free_refusal(classify_tool(vault_path=tmp_path, method="llm"))
 
 
 @_BUSY_SIGNALS
@@ -484,7 +492,7 @@ def _seed_open_fragment(vault: Path) -> Fragment:
 def _call_tool(tool: str, vault: Path) -> dict[str, Any]:
     """Invoke MCP tool *tool* over *vault* with arguments that pass its gates."""
     if tool == "classify":
-        return classify_tool(vault_path=vault, method="rules")
+        return classify_tool(vault_path=vault, method="llm")
     if tool == "link":
         return link_tool(vault_path=vault, method="eddies")
     return compile_tool(

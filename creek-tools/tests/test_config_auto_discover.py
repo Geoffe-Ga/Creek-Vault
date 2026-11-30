@@ -223,6 +223,9 @@ def test_classify_with_vault_does_not_warn(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """``creek classify --vault <vault>`` discovers the vault's config silently."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    install_canned_provider(monkeypatch, CannedProvider())
     monkeypatch.delenv(CONFIG_PATH_ENV_VAR, raising=False)
     monkeypatch.chdir(tmp_path)
     vault = tmp_path / "vault"
@@ -231,7 +234,7 @@ def test_classify_with_vault_does_not_warn(
     # Edit the vault's config so we can later assert the override path
     # would also load values from the file (no built-in defaults).
     data = yaml.safe_load(config_path.read_text()) or {}
-    data["classification"] = {"confidence_threshold": 0.42}
+    data["classification"] = {"reatomize_max_depth": 3}
     config_path.write_text(yaml.dump(data))
 
     with caplog.at_level(logging.WARNING, logger="creek.config"):

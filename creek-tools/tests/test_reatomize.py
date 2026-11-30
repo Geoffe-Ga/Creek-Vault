@@ -1,4 +1,8 @@
-"""Tests for the FEAT-023 confidence-driven re-atomization orchestrator."""
+"""Tests for the FEAT-023 verdict-driven re-atomization orchestrator.
+
+The classifier reports whether the model gave a verdict, not a keyword
+confidence score; that score and its threshold were deleted in #2157.
+"""
 
 from __future__ import annotations
 
@@ -78,26 +82,26 @@ def _classified(
     )
 
 
-def _accepting_classifier(confidence: float = 0.95) -> Classifier:
-    """A classifier that always confidently classifies its input."""
+def _accepting_classifier() -> Classifier:
+    """A model that always classifies its input."""
 
-    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, float]:
+    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, bool]:
         return (
             IngestedFragment(
                 fragment=_classified(ingested.fragment),
                 body=ingested.body,
             ),
-            confidence,
+            True,
         )
 
     return _classify
 
 
-def _rejecting_classifier(confidence: float = 0.2) -> Classifier:
-    """A classifier that returns ``unclassified`` results below threshold."""
+def _rejecting_classifier() -> Classifier:
+    """A model whose call produced nothing: no verdict, input unchanged."""
 
-    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, float]:
-        return ingested, confidence
+    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, bool]:
+        return ingested, False
 
     return _classify
 
@@ -109,30 +113,24 @@ class TestReatomizeConfig:
     """Defaults, factory, and projection from :class:`ClassificationConfig`."""
 
     def test_defaults_mirror_spec(self) -> None:
-        """Defaults match the FEAT-023 spec (disabled / 0.7 / 4 / auto)."""
+        """Defaults match the FEAT-023 spec (disabled / 4 / auto)."""
         cfg = ReatomizeConfig()
         assert cfg.enabled is False
-        assert cfg.threshold == pytest.approx(0.7)
         assert cfg.max_depth == 4
         assert cfg.direction == "auto"
 
-    def test_from_classification_config_inherits_confidence_threshold(self) -> None:
-        """A missing reatomize_threshold falls back to confidence_threshold."""
-        cls_cfg = ClassificationConfig(confidence_threshold=0.8, reatomize=True)
-        cfg = ReatomizeConfig.from_classification_config(cls_cfg)
-        assert cfg.threshold == pytest.approx(0.8)
-        assert cfg.enabled is True
+    def test_from_classification_config_projects_the_live_knobs(self) -> None:
+        """Enabled, depth and direction carry over; there is no threshold.
 
-    def test_from_classification_config_uses_explicit_reatomize_threshold(
-        self,
-    ) -> None:
-        """An explicit reatomize_threshold overrides confidence_threshold."""
+        ``confidence_threshold`` and ``reatomize_threshold`` were the keyword
+        classifier's floor and were deleted with it (#2157).
+        """
         cls_cfg = ClassificationConfig(
-            confidence_threshold=0.8,
-            reatomize_threshold=0.4,
+            reatomize=True, reatomize_max_depth=2, reatomize_direction="split"
         )
         cfg = ReatomizeConfig.from_classification_config(cls_cfg)
-        assert cfg.threshold == pytest.approx(0.4)
+        assert (cfg.enabled, cfg.max_depth, cfg.direction) == (True, 2, "split")
+        assert not hasattr(cfg, "threshold")
 
 
 # ---- Re-atomization vocabulary ---------------------------------------------
@@ -252,13 +250,13 @@ class TestDisabled:
         assert tree.children == ()
         assert tree.depth == 0
 
-    def test_disabled_does_not_split_even_when_below_threshold(self) -> None:
+    def test_disabled_does_not_split_even_without_a_verdict(self) -> None:
         body = "# H1\n\nfirst para.\n\nsecond para."
         ingested = _make_ingested(body=body, level="document")
         tree = classify_reatomize(
             ingested,
             _rejecting_classifier(),
-            config=ReatomizeConfig(enabled=False, threshold=0.9),
+            config=ReatomizeConfig(enabled=False),
         )
         assert tree.stop_reason == "disabled"
         assert tree.children == ()
@@ -268,32 +266,32 @@ class TestDisabled:
 
 
 class TestAccepted:
-    """Confidence ≥ threshold and required dimensions set → leaf accepted."""
+    """A model verdict with both required dimensions set → leaf accepted."""
 
     def test_accepts_when_classifier_returns_confident(self) -> None:
         ingested = _make_ingested(body="anything", level="document")
         tree = classify_reatomize(
             ingested,
-            _accepting_classifier(0.95),
-            config=ReatomizeConfig(enabled=True, threshold=0.7),
+            _accepting_classifier(),
+            config=ReatomizeConfig(enabled=True),
         )
         assert tree.stop_reason == "accepted"
-        assert tree.confidence == pytest.approx(0.95)
+        assert tree.verdict is True
         assert tree.children == ()
 
     def test_rejects_when_required_dimension_unclassified(self) -> None:
-        """Even a high score doesn't accept if frequency.primary is unset."""
+        """Even a model verdict doesn't accept if frequency.primary is unset."""
 
-        def _classifier(ig: IngestedFragment) -> tuple[IngestedFragment, float]:
-            # High confidence but frequency stays UNCLASSIFIED.
-            return ig, 0.99
+        def _classifier(ig: IngestedFragment) -> tuple[IngestedFragment, bool]:
+            # The model answered, but left frequency UNCLASSIFIED.
+            return ig, True
 
         body = "Paragraph one.\n\nParagraph two."
         ingested = _make_ingested(body=body, level="document")
         tree = classify_reatomize(
             ingested,
             _classifier,
-            config=ReatomizeConfig(enabled=True, threshold=0.7),
+            config=ReatomizeConfig(enabled=True),
         )
         assert tree.stop_reason == "split"
         assert len(tree.children) >= 1
@@ -311,7 +309,7 @@ class TestTerminalLevels:
         tree = classify_reatomize(
             ingested,
             _rejecting_classifier(),
-            config=ReatomizeConfig(enabled=True, threshold=0.9),
+            config=ReatomizeConfig(enabled=True),
         )
         assert tree.stop_reason == "terminal"
         assert tree.children == ()
@@ -326,7 +324,7 @@ class TestMaxDepth:
         tree = classify_reatomize(
             ingested,
             _rejecting_classifier(),
-            config=ReatomizeConfig(enabled=True, threshold=0.9, max_depth=0),
+            config=ReatomizeConfig(enabled=True, max_depth=0),
         )
         assert tree.stop_reason == "max_depth"
         assert tree.children == ()
@@ -338,7 +336,7 @@ class TestMaxDepth:
         tree = classify_reatomize(
             ingested,
             _rejecting_classifier(),
-            config=ReatomizeConfig(enabled=True, threshold=0.9, max_depth=1),
+            config=ReatomizeConfig(enabled=True, max_depth=1),
         )
         assert tree.stop_reason == "split"
         assert tree.children
@@ -355,7 +353,7 @@ class TestNoDecomposition:
         tree = classify_reatomize(
             ingested,
             _rejecting_classifier(),
-            config=ReatomizeConfig(enabled=True, threshold=0.9),
+            config=ReatomizeConfig(enabled=True),
         )
         assert tree.stop_reason == "no_decomposition"
         assert tree.children == ()
@@ -384,7 +382,7 @@ class TestNoOperator:
         tree = classify_reatomize(
             ingested,
             _rejecting_classifier(),
-            config=ReatomizeConfig(enabled=True, threshold=0.9),
+            config=ReatomizeConfig(enabled=True),
         )
         assert tree.stop_reason == "no_operator"
         assert tree.children == ()
@@ -419,11 +417,11 @@ class TestZoomInIntegration:
     def _mock_section_classifier() -> Classifier:
         """LLM mock: roots stay unclassified, sections classify by heading."""
 
-        def _classify(ig: IngestedFragment) -> tuple[IngestedFragment, float]:
+        def _classify(ig: IngestedFragment) -> tuple[IngestedFragment, bool]:
             level = ig.fragment.level
             title = ig.fragment.title.lower()
             if level == "document":
-                return ig, 0.2
+                return ig, False
             if "power" in title:
                 return (
                     IngestedFragment(
@@ -434,7 +432,7 @@ class TestZoomInIntegration:
                         ),
                         body=ig.body,
                     ),
-                    0.92,
+                    True,
                 )
             if "order" in title:
                 return (
@@ -446,9 +444,9 @@ class TestZoomInIntegration:
                         ),
                         body=ig.body,
                     ),
-                    0.88,
+                    True,
                 )
-            return ig, 0.1
+            return ig, False
 
         return _classify
 
@@ -456,7 +454,7 @@ class TestZoomInIntegration:
         tree = classify_reatomize(
             self._polyphonic_doc(),
             self._mock_section_classifier(),
-            config=ReatomizeConfig(enabled=True, threshold=0.7),
+            config=ReatomizeConfig(enabled=True),
         )
         assert tree.stop_reason == "split"
         leaves = _collect_leaves(tree)
@@ -469,7 +467,7 @@ class TestZoomInIntegration:
     def test_idempotent_reruns_yield_identical_tree(self) -> None:
         """Acceptance criterion: re-running produces no duplicate children."""
         classifier = self._mock_section_classifier()
-        cfg = ReatomizeConfig(enabled=True, threshold=0.7)
+        cfg = ReatomizeConfig(enabled=True)
         first = classify_reatomize(self._polyphonic_doc(), classifier, config=cfg)
         second = classify_reatomize(self._polyphonic_doc(), classifier, config=cfg)
         assert _shape_signature(first) == _shape_signature(second)
@@ -521,7 +519,7 @@ direction heuristic away from ``split``.
 """
 
 
-def _inheriting_classifier(confidence: float = 0.95) -> Classifier:
+def _inheriting_classifier(*, verdict: bool = True) -> Classifier:
     """A classifier that leaves an already-classified fragment alone.
 
     Models the decided semantics of issue #1422: a split child arrives
@@ -530,19 +528,19 @@ def _inheriting_classifier(confidence: float = 0.95) -> Classifier:
     inherited values.
 
     Args:
-        confidence: Score to report for every fragment.
+        verdict: Whether the model answered, for every fragment.
 
     Returns:
-        A :data:`Classifier` that is a pass-through plus a score.
+        A :data:`Classifier` that is a pass-through plus a verdict.
     """
 
-    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, float]:
-        return (ingested, confidence)
+    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, bool]:
+        return (ingested, verdict)
 
     return _classify
 
 
-def _derived_only_classifier(confidence: float = 0.95) -> Classifier:
+def _derived_only_classifier() -> Classifier:
     """A classifier that blanks the required dimensions it did not derive.
 
     Models the semantics issue #1422 considered and rejected: only a value
@@ -550,23 +548,21 @@ def _derived_only_classifier(confidence: float = 0.95) -> Classifier:
     required dimensions on the way out is the cheapest faithful stand-in,
     because ``_is_accepted`` reads exactly those two.
 
-    Args:
-        confidence: Score to report for every fragment — held at the same
-            value the inheriting classifier reports, so the comparison
-            isolates provenance and nothing else.
+    It reports a verdict, as the inheriting classifier does, so the
+    comparison isolates provenance and nothing else.
 
     Returns:
         A :data:`Classifier` that returns dimensionless fragments.
     """
 
-    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, float]:
+    def _classify(ingested: IngestedFragment) -> tuple[IngestedFragment, bool]:
         blanked = ingested.fragment.model_copy(
             update={
                 "frequency": FrequencyClassification(),
                 "wavelength": WavelengthClassification(),
             },
         )
-        return (IngestedFragment(fragment=blanked, body=ingested.body), confidence)
+        return (IngestedFragment(fragment=blanked, body=ingested.body), True)
 
     return _classify
 
@@ -603,11 +599,11 @@ class TestInheritedDimensionsBoundRecursion:
     ``classification.reatomize`` is off by default, so nothing at scale
     exercises the path; the substitute is this fixed synthetic tree with
     stub classifiers, which measures the same quantity deterministically.
-    Both classifiers report the identical confidence, so the only variable
+    Both classifiers report a verdict, so the only variable
     between the two runs is whether an inherited dimension counts.
     """
 
-    _CONFIG = ReatomizeConfig(enabled=True, threshold=0.7, max_depth=4)
+    _CONFIG = ReatomizeConfig(enabled=True, max_depth=4)
 
     def _seeded_root(self) -> IngestedFragment:
         """Return the fixed document with both required dimensions set.
@@ -658,17 +654,17 @@ class TestInheritedDimensionsBoundRecursion:
             "no_decomposition",
         }
 
-    def test_the_confidence_half_still_rejects_an_inherited_child(self) -> None:
-        """Provenance-blindness is bounded by the child's own score.
+    def test_the_verdict_half_still_rejects_an_inherited_child(self) -> None:
+        """Provenance-blindness is bounded by the model's own answer.
 
-        The same pass-through classifier, reporting a score below the
-        threshold, does not accept — so the decision recorded in
+        The same pass-through classifier, reporting that the model gave no
+        verdict, does not accept — so the decision recorded in
         ``_is_accepted``'s docstring rests on a conjunction, not on the
         dimension check alone.
         """
         tree = classify_reatomize(
             self._seeded_root(),
-            _inheriting_classifier(0.2),
+            _inheriting_classifier(verdict=False),
             config=self._CONFIG,
         )
 

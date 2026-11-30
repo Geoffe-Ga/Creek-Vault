@@ -14,7 +14,11 @@ from __future__ import annotations
 from typing import Final
 
 CLASSIFICATION_METHOD_KEY: Final[str] = "classification_method"
-"""Frontmatter key carrying ``rules | llm | manual``."""
+"""Frontmatter key carrying ``llm | manual``.
+
+A vault classified before #2157 may still carry ``rules`` here; nothing writes
+it any more, and the owner-triggered reset (#2163) clears it.
+"""
 
 CLASSIFIED_AT_KEY: Final[str] = "classified_at"
 """Frontmatter key carrying the ISO-8601 classification timestamp."""
@@ -22,16 +26,13 @@ CLASSIFIED_AT_KEY: Final[str] = "classified_at"
 MANUAL_METHOD: Final[str] = "manual"
 """Sentinel ``classification_method`` value reserved for human review."""
 
-RULES_METHOD: Final[str] = "rules"
-"""``classification_method`` value emitted by the rule classifier."""
-
 LLM_METHOD: Final[str] = "llm"
 """``classification_method`` value emitted by the LLM classifier."""
 
 CLASSIFICATION_PROVIDER_KEY: Final[str] = "classification_provider"
 """Frontmatter key naming the LLM provider behind an ``llm`` classification
 (e.g. ``anthropic`` / ``ollama``). Lets a quality-aware re-run tell a local-LLM
-classification apart from a cloud-LLM one; absent for ``rules`` / ``manual``."""
+classification apart from a cloud-LLM one; absent for ``manual``."""
 
 CLASSIFICATION_REASONING_KEY: Final[str] = "classification_reasoning"
 """Frontmatter key carrying the truncated LLM reasoning trace (FEAT-017).

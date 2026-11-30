@@ -603,15 +603,11 @@ class LinkingConfig(BaseModel):
 
 
 class ClassificationConfig(BaseModel):
-    """Classification pipeline configuration."""
+    """Classification pipeline configuration.
 
-    confidence_threshold: float = 0.7
-    """Minimum rule-classifier confidence ``creek process`` and re-atomization accept.
-
-    It no longer gates ``creek classify --method llm`` or a ``/v1`` pass
-    (#2156): those send every eligible fragment to the model. Its remaining
-    readers, ``creek process``'s rules pass and FEAT-023 re-atomization, are
-    #2157's to remove.
+    Unknown keys are ignored, so a ``creek_config.yaml`` still carrying the
+    keyword classifier's ``confidence_threshold`` or ``reatomize_threshold``
+    (both deleted in #2157) loads unchanged; neither has any effect.
     """
 
     reclassify_on_edit_threshold: float = Field(default=0.9, ge=0.0, le=1.0)
@@ -637,26 +633,18 @@ class ClassificationConfig(BaseModel):
     """Sources that require human review after classification."""
 
     reatomize: bool = False
-    """Opt-in switch for FEAT-023 confidence-driven re-atomization.
+    """Opt-in switch for FEAT-023 verdict-driven re-atomization.
 
     When ``False`` (default) the classify pipeline behaves exactly as
     it did before FEAT-023: a single pass over each fragment, no
-    structural decomposition. When ``True``, low-confidence /
-    ``unclassified`` results trigger the zoom-in splitter (FEAT-021),
-    recursing until a leaf reaches the confidence threshold, a terminal
-    level, or :attr:`reatomize_max_depth`. Fragments the splitter is
+    structural decomposition. When ``True``, a unit the model gave no
+    verdict, or left ``unclassified`` on a required dimension, triggers the
+    zoom-in splitter (FEAT-021), recursing until the model accepts a leaf,
+    a terminal level, or :attr:`reatomize_max_depth`. Every child is
+    classified by the model or left unclassified (#2157). Fragments the splitter is
     the wrong tool for — chat messages, which the retired FEAT-022
     aggregator was to have coarsened (issue #1342, ADR-0011) — are left
     exactly as they are.
-    """
-
-    reatomize_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
-    """Confidence floor that triggers re-atomization (FEAT-023).
-
-    ``None`` (default) means "use :attr:`confidence_threshold`" — the
-    same floor that already gates a paid LLM call. Set this lower than
-    the main threshold to keep the rules-vs-LLM gate at one place but
-    only fire re-atomization on truly hopeless fragments.
     """
 
     reatomize_max_depth: int = Field(default=4, ge=1)

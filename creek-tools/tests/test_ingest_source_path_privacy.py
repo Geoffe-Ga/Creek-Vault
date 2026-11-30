@@ -83,6 +83,15 @@ from creek_mcp.tools.upload import upload_tool
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157: classify is model-only)."""
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 runner = CliRunner()
 
 _HOST_PATH_SHAPES: Final[tuple[re.Pattern[str], ...]] = (
@@ -429,7 +438,7 @@ def test_creek_process_records_no_host_path(tmp_path: Path) -> None:
     source_dir.mkdir(parents=True)
     (source_dir / "ridge-notes.md").write_bytes(_BODY)
 
-    Pipeline(config=CreekConfig(vault_path=vault), no_llm=True).run(source_dir, vault)
+    Pipeline(config=CreekConfig(vault_path=vault)).run(source_dir, vault)
 
     recorded = _recorded_sources(vault)
     _assert_discloses_no_host_path(recorded)

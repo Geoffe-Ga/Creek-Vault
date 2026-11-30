@@ -43,6 +43,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import frontmatter
+import pytest
 from typer.testing import CliRunner
 
 import creek.cli as cli_mod
@@ -54,13 +55,18 @@ from creek.cli import app
 from creek.config import CreekConfig
 from creek.models import PrivacyTier
 from creek.vault.reader import iter_vault_fragments
+from tests.canned_model import CannedProvider, install_canned_provider
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> CannedProvider:
+    """Classify with a canned model; the keyword ``rules`` pass is gone (#2157)."""
+    return install_canned_provider(monkeypatch, CannedProvider())
 
 
 def _seed(
@@ -257,9 +263,6 @@ def test_fill_hints_the_retierable_count_on_its_own_line(
     remediation command, and — per the config-oracle rule (#846/#848) —
     reports a count only, never a fragment id.
     """
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     for index in range(3):
         _seed(vault, f"frag-mis-{index}", tier="personal", method="llm")
@@ -267,11 +270,7 @@ def test_fill_hints_the_retierable_count_on_its_own_line(
         _seed(vault, f"frag-keyless-{index}", tier=None)
 
     assert _walked(vault) == 10, "positive control: the walk must see every fixture"
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     out = capsys.readouterr().out
     retier_lines = [line for line in out.splitlines() if "--retier" in line]
@@ -291,19 +290,12 @@ def test_fill_is_silent_when_nothing_is_retierable(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A vault with no mis-stamped fragment gets no retier nag."""
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed(vault, "frag-ok", tier="intimate")
     _seed(vault, "frag-weaker", tier="intimate", platform="essay")
 
     assert _walked(vault) == 2, "positive control: the walk must see every fixture"
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
+    cli_mod._print_fill_hints(vault)
 
     assert "--retier" not in capsys.readouterr().out
 
@@ -317,25 +309,21 @@ def test_retier_hint_failure_never_crashes_fill(
     Its own guard, not the untiered hint's: sharing one ``try`` would let
     a single failing count silently suppress the other hint too.
     """
-    from creek.cli import _maybe_upgrade_classification
 
     def _boom(*_a: object) -> int:
         raise OSError("unreadable fragment")
 
     monkeypatch.setattr(cli_mod, "_count_retierable_fragments", _boom)
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
 
     # Must not raise.
-    _maybe_upgrade_classification(
-        tmp_path, cli_mod._load_config_for_vault(tmp_path), upgrade=False
-    )
+    cli_mod._print_fill_hints(tmp_path)
 
 
 # ---- the remediation -----------------------------------------------------
 
 
 def _run(vault: Path, *, retier: bool, force: bool = False) -> object:
-    """Run the rules-path classify engine over *vault*.
+    """Run the classify engine over *vault*, with the canned model.
 
     Args:
         vault: Vault root.
@@ -348,7 +336,7 @@ def _run(vault: Path, *, retier: bool, force: bool = False) -> object:
     return run_classify(
         vault_path=vault,
         config=CreekConfig(),
-        method="rules",
+        method="llm",
         force=force,
         retier=retier,
     )
@@ -399,8 +387,8 @@ def test_retier_raises_the_tier_and_the_derived_flag_on_disk(tmp_path: Path) -> 
 def test_retier_preserves_provenance_and_manual_curation(tmp_path: Path) -> None:
     """Provenance and curation survive the retier — that is why it is narrow.
 
-    ``--method rules --force`` would fix the tier too, but it re-stamps
-    ``classification_method: llm → rules`` and bypasses the preserved
+    ``--method llm --force`` would fix the tier too, but it re-classifies
+    (and re-pays for) the fragment and bypasses the preserved
     short-circuit that honours ``manual``. Driving the retier through the
     existing tier-only writer instead leaves every other key, and the
     body's bytes, exactly as they were.
@@ -555,10 +543,11 @@ def test_classify_without_the_flag_reports_zero_retiered(tmp_path: Path) -> None
 def test_retier_also_remediates_a_fragment_the_short_circuit_does_not_preserve(
     tmp_path: Path,
 ) -> None:
-    """The other engine path: a ``rules``-stamped fragment is re-tiered too.
+    """The other engine path: a legacy ``rules``-stamped fragment is re-tiered too.
 
     ``_record_if_preserved`` short-circuits only ``manual`` and ``llm``
-    fragments, so a ``rules``-stamped one runs the full classification
+    fragments, so one carrying the pre-#2157 ``rules`` stamp runs the full
+    classification
     path and is written by ``_finalise_fragment_write``, not by the narrow
     tier-only writer. The flag has to land on **both** paths or the
     detector would keep reporting a fragment the remediation silently

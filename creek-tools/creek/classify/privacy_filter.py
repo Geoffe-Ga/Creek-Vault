@@ -265,7 +265,7 @@ def _effective_tier(fragment: Fragment) -> PrivacyTier:
     filter agrees with the rank cutoff in :func:`tier_within_override`,
     which reads the same equivalence out of :data:`_TIER_RANK`. Kept
     separate from :func:`tier_of` deliberately: ``tier_of`` is the
-    router's and the fidelity ladder's input (#666) and must keep
+    router's input (#666) and must keep
     reporting the tier that is genuinely on the fragment.
     """
     tier = tier_of(fragment)

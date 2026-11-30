@@ -118,9 +118,12 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.47.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.48.0.json"
 )
-"""The published document at contract 0.47.0.
+"""The published document at contract 0.48.0.
+
+0.48.0 (#2157) moves nothing on ``/v1``: only the version and the served
+minors change (the MCP ``creek.classify`` method narrows to ``llm``).
 
 0.47.0 (#2159) drops ``temporal`` from ``LinkMethod`` and ``linked:temporal``
 from ``PipelineStage`` (so the status totals hold six stages), and adds

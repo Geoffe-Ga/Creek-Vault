@@ -38,7 +38,6 @@ from creek.classify.llm.parsing import _MAX_TEXTURE_CHARS, _MAX_TEXTURES
 from creek.classify.llm.prompts import EMOTIONAL_TEXTURE_VOCABULARY
 from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_pass import reassess
-from creek.classify.rules import RuleClassifier
 from creek.classify.weighted import (
     _ALLOWED_TOP_LEVEL_KEYS,
     _FREQUENCY_TO_COLOR,
@@ -1183,7 +1182,6 @@ class TestClassifyEngineWiring:
         # by ``classify_weighted`` so no live provider is needed and a
         # canned response anchors the assertions.
         from creek.classify.classify_engine import ClassifyOutcome, _classify_one
-        from creek.classify.rules import RuleClassifier
 
         fake_invoke[0] = _weighted_yaml_payload()
         fragment = Fragment(
@@ -1218,8 +1216,6 @@ class TestClassifyEngineWiring:
         updated, outcome, reasoning = _classify_one(
             fragment=fragment,
             body="A short body that mentions a Red Frequency phenomenon.",
-            method="llm",
-            rules=RuleClassifier(),
             llm=stub_llm,  # type: ignore[arg-type]
             weighted_classification=True,
         )
@@ -1250,19 +1246,10 @@ class TestClassifyEngineWiring:
 # HEAD and proves nothing. Every test below asserts the tier goes UP, at
 # parity with the single-pick path.
 
-# A body the rule classifier has no opinion about: no recovery keyword, no
-# voice-register trigger, no frequency keyword. Verified at HEAD —
-# ``RuleClassifier.classify`` returns the fragment with voice and wavelength
-# untouched and ``frequency.primary == UNCLASSIFIED``, so ``_classify_one``
-# cannot short-circuit on rule confidence and is forced down the LLM path.
-#
-# This body is load-bearing, not incidental. ``RuleClassifier._build_updates``
-# rebuilds ``VoiceClassification`` from scratch under an OR guard, so a body
-# the voice matcher DOES fire on (e.g. "I confess ...") arrives at the
-# weighted classifier with ``confidence`` already destroyed — before any code
-# under test here runs. That is a separate, out-of-scope defect (see the
-# follow-up issue referenced in the PR body); each test below pins the
-# precondition explicitly so the boundary is visible rather than implied.
+# A body with no recovery keyword and no voice-register trigger, so the
+# privacy heuristic's baseline is OPEN and any escalation below is the
+# model's. The keyword rule pass it was once chosen to stay inert under was
+# deleted in #2157.
 _RULE_INERT_BODY = "A plain paragraph about gardening tools and afternoon light."
 
 # The single-pick wire format: top-level ``frequency:``/``wavelength:``/
@@ -1347,8 +1334,6 @@ def _run_weighted(
     updated, _outcome, _reasoning = _classify_one(
         fragment=fragment,
         body=body,
-        method="llm",
-        rules=RuleClassifier(),
         llm=cast("LLMClassifier", _WeightedOnlyLLM(config)),
         weighted_classification=True,
     )
@@ -1384,15 +1369,6 @@ class TestWeightedPreservesEvidence:
                 descriptor="Social Anxiety",
             ),
         )
-
-        # PRECONDITION, asserted rather than assumed: the rule classifier
-        # leaves all three values intact for this body, so a failure below is
-        # attributable to the weighted merge and not to rules.py destroying
-        # the evidence first.
-        pre = RuleClassifier().classify(fragment, content=_RULE_INERT_BODY)
-        assert pre.voice.confidence == Confidence.CONVICTION
-        assert pre.wavelength.descriptor == "Social Anxiety"
-        assert pre.wavelength.mode == Mode.EXPRESS
 
         fake_invoke[0] = _weighted_yaml_payload(
             frequencies="  - value: F6\n    weight: 0.8",
@@ -1445,12 +1421,6 @@ class TestWeightedPrivacyParity:
         )
         assert baseline == PrivacyTier.OPEN
 
-        # Precondition: the rule pass contributes no voice evidence here, so
-        # both arms start from the same empty state.
-        pre = RuleClassifier().classify(fragment, content=_RULE_INERT_BODY)
-        assert pre.voice.confidence is None
-        assert pre.voice.voice_register is None
-
         # --- weighted arm -------------------------------------------------
         fake_invoke[0] = _weighted_yaml_payload(
             frequencies="  - value: F6\n    weight: 0.8",
@@ -1482,8 +1452,6 @@ class TestWeightedPrivacyParity:
             single_out, _outcome, _reasoning = _classify_one(
                 fragment=fragment,
                 body=_RULE_INERT_BODY,
-                method="llm",
-                rules=RuleClassifier(),
                 llm=LLMClassifier(config=llm_config),
                 weighted_classification=False,
             )
@@ -1751,8 +1719,6 @@ class TestSucceededButEmptyProfile:
         updated, outcome, _reasoning = _classify_one(
             fragment=fragment,
             body=_RULE_INERT_BODY,
-            method="llm",
-            rules=RuleClassifier(),
             llm=cast("LLMClassifier", _WeightedOnlyLLM(llm_config)),
             weighted_classification=True,
         )

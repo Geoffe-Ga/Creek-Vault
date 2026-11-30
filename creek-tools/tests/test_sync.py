@@ -45,12 +45,9 @@ class TestPlanResolvers:
     """The tier plans are ordered and route sources to ingest types."""
 
     def test_tier_a_plan_order_and_routing(self) -> None:
-        """Tier A is pull -> ingest --type <t> --since -> rules classify."""
+        """Tier A is pull -> ingest --type <t> --since; no classify (#2157)."""
         plan = resolve_tier_a_plan("journal")
-        assert plan[0] == "pull"
-        assert plan[1] == "ingest --type markdown --since <ledger>"
-        assert plan[2] == "classify --method rules"
-        assert "link" not in " ".join(plan)
+        assert plan == ["pull", "ingest --type markdown --since <ledger>"]
 
     def test_tier_a_unknown_source_routes_to_itself(self) -> None:
         """An unmapped source name is used as its own ingest type."""
@@ -94,7 +91,7 @@ class TestSyncCommand:
             app, ["sync", "--tier", "A", "--dry-run", "--vault", str(vault)]
         )
         assert result.exit_code == 0, result.output
-        assert "classify --method rules" in result.output
+        assert "classify" not in result.output
         assert "ingest --type markdown" in result.output  # journal -> markdown
         assert "link" not in result.output
         assert "index" not in result.output

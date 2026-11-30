@@ -63,8 +63,8 @@ def _seed_register_skill(vault: Path, register: str, sentinel: str) -> None:
     (registers / f"{register}.SKILL.md").write_text(sentinel, encoding="utf-8")
 
 
-# Dense with analytical voice-register signals (VOICE_REGISTER_SIGNALS) so the
-# real Ontology specialist resolves a dominant ``analytical`` register.
+# Analytical prose; the fragment's frontmatter carries the model's
+# ``analytical`` register, which the real Ontology specialist reads (#2157).
 _ANALYTICAL_BODY = (
     "analyze examine consider therefore evidence hypothesis framework "
     "systematically data observe"
@@ -72,19 +72,20 @@ _ANALYTICAL_BODY = (
 
 
 def _seed_classified_fragment(vault: Path, frag_id: str, title: str, body: str) -> None:
-    """Write a fragment whose body carries dense rule-classifier signal.
+    """Write a fragment the model classified as ``analytical``.
 
-    ``privacy_tier: open`` is explicit for the #876 reason above: the
-    register assertions read the *body*, and an untiered fragment now
-    reaches the specialists as a title-only summary, which carries none
-    of the signal keywords these tests depend on.
+    The Ontology specialist reads the classification on disk; it no longer
+    re-classifies bodies by keyword (#2157). ``privacy_tier: open`` is explicit
+    for the #876 reason above: an untiered fragment reaches the specialists as
+    a title-only summary.
     """
     folder = vault / "01-Fragments" / "Notes"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{frag_id}.md").write_text(
         f'---\ntype: fragment\nid: {frag_id}\ntitle: "{title}"\n'
         f"privacy_tier: open\n"
-        f"source:\n  platform: journal\n  author: self\n---\n{body}\n",
+        f"source:\n  platform: journal\n  author: self\n"
+        f"voice:\n  voice_register: analytical\n---\n{body}\n",
         encoding="utf-8",
     )
 

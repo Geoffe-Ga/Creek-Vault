@@ -23,6 +23,7 @@ from creek.link.link_engine import LinkSummary
 from creek.models import Fragment, FragmentSource, SourcePlatform
 from creek.pipeline import Pipeline, PipelineResult
 from creek.redact import ScanSummary
+from tests.canned_model import CannedProvider, install_canned_provider
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -50,6 +51,38 @@ VAULT_DIRS: list[str] = [
     "08-Decisions/Active",
     "08-Decisions/Archive",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> CannedProvider:
+    """Classify with a canned model: ``creek process`` is model-only (#2157).
+
+    Without a reachable model the pipeline writes its fragments unclassified
+    and stops before linking, so every full-run test here needs one.
+    """
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
+def _answered(classify):
+    """Wrap a ``(fragment, content) -> fragment`` stub as a model verdict.
+
+    ``creek process`` reads :meth:`LLMClassifier.classify_with_reasoning`, so a
+    test scripting the model's answer patches that method.
+
+    Args:
+        classify: Returns the fragment the stubbed model answers with.
+
+    Returns:
+        A stand-in for ``classify_with_reasoning``.
+    """
+    from creek.classify.llm.orchestrator import LLMClassificationResult
+
+    def _with_reasoning(fragment, content=""):
+        return LLMClassificationResult(
+            fragment=classify(fragment, content=content), reasoning=""
+        )
+
+    return _with_reasoning
 
 
 @pytest.fixture()
@@ -175,10 +208,10 @@ class TestPipelineInit:
         pipeline = Pipeline(config=config)
         assert pipeline.scanner is not None
 
-    def test_creates_rule_classifier(self, config):
-        """Test that Pipeline initialises a RuleClassifier."""
+    def test_creates_no_rule_classifier(self, config):
+        """The keyword classifier is gone (#2157); nothing stands in for it."""
         pipeline = Pipeline(config=config)
-        assert pipeline.rule_classifier is not None
+        assert not hasattr(pipeline, "rule_classifier")
 
     def test_creates_tier_classifiers(self, config):
         """Test that Pipeline initialises the per-tier classifiers (#706)."""
@@ -1124,7 +1157,13 @@ class TestPipelineConsent:
 
 
 class TestPipelineClassificationGating:
-    """Tests that LLM classification only runs when rules are uncertain."""
+    """Every eligible fragment reaches the model; no keyword gate decides (#2157).
+
+    The confidence gate this class used to pin (BUG-003) let a keyword pass
+    skip the model for any fragment it scored highly; it is deleted with the
+    keyword pass. What stays is the one deliberate exception: a
+    ``human_review_sources`` fragment is held for a person, never sent.
+    """
 
     def _make_ingested(
         self,
@@ -1142,85 +1181,16 @@ class TestPipelineClassificationGating:
         )
         return IngestedFragment(fragment=fragment, body="body text")
 
-    def test_high_confidence_skips_llm(self, config, vault_path):
-        """If rules give high confidence, LLM is not invoked."""
+    def test_every_fragment_invokes_the_model(self, config, vault_path):
+        """A fragment reaches the model whatever its body would have scored."""
         pipeline = Pipeline(config=config)
         item = self._make_ingested()
 
-        with (
-            patch.object(
-                pipeline.rule_classifier,
-                "classify",
-                side_effect=lambda f, content="": f.model_copy(
-                    update={
-                        "frequency": f.frequency.model_copy(
-                            update={"primary": "F5"},
-                        ),
-                    },
-                ),
-            ),
-            patch.object(
-                pipeline.rule_classifier,
-                "confidence_score",
-                return_value=0.95,
-            ),
-            patch.object(
-                pipeline.tier_classifiers.non_intimate, "classify"
-            ) as mock_llm,
-        ):
-            pipeline._run_classification([item], vault_path, PipelineResult())
-
-        mock_llm.assert_not_called()
-
-    def test_low_confidence_invokes_llm(self, config, vault_path):
-        """If rules give low confidence, LLM is invoked."""
-        pipeline = Pipeline(config=config)
-        item = self._make_ingested()
-
-        with (
-            patch.object(
-                pipeline.rule_classifier,
-                "classify",
-                side_effect=lambda f, content="": f.model_copy(
-                    update={
-                        "frequency": f.frequency.model_copy(
-                            update={"primary": "F5"},
-                        ),
-                    },
-                ),
-            ),
-            patch.object(
-                pipeline.rule_classifier,
-                "confidence_score",
-                return_value=0.1,
-            ),
-            patch.object(
-                pipeline.tier_classifiers.non_intimate,
-                "classify",
-                side_effect=lambda f, content="": f,
-            ) as mock_llm,
-        ):
-            pipeline._run_classification([item], vault_path, PipelineResult())
-
-        mock_llm.assert_called_once()
-
-    def test_unclassified_invokes_llm(self, config, vault_path):
-        """If rules leave fragment unclassified, LLM is invoked."""
-        pipeline = Pipeline(config=config)
-        item = self._make_ingested()
-
-        with (
-            patch.object(
-                pipeline.rule_classifier,
-                "classify",
-                side_effect=lambda f, content="": f,
-            ),
-            patch.object(
-                pipeline.tier_classifiers.non_intimate,
-                "classify",
-                side_effect=lambda f, content="": f,
-            ) as mock_llm,
-        ):
+        with patch.object(
+            pipeline.tier_classifiers.non_intimate,
+            "classify_with_reasoning",
+            side_effect=_answered(lambda f, content="": f),
+        ) as mock_llm:
             pipeline._run_classification([item], vault_path, PipelineResult())
 
         mock_llm.assert_called_once()
@@ -1232,16 +1202,9 @@ class TestPipelineClassificationGating:
         pipeline = Pipeline(config=config)
         item = self._make_ingested(platform="journal")
 
-        with (
-            patch.object(
-                pipeline.rule_classifier,
-                "classify",
-                side_effect=lambda f, content="": f,
-            ),
-            patch.object(
-                pipeline.tier_classifiers.non_intimate, "classify"
-            ) as mock_llm,
-        ):
+        with patch.object(
+            pipeline.tier_classifiers.non_intimate, "classify_with_reasoning"
+        ) as mock_llm:
             pipeline._run_classification([item], vault_path, PipelineResult())
 
         mock_llm.assert_not_called()
@@ -1292,21 +1255,17 @@ class TestPipelineTierRouting:
             pipeline.tier_classifiers.intimate
             is not pipeline.tier_classifiers.non_intimate
         )
-        # Force the LLM path: rules leave each fragment unclassified.
-        monkeypatch.setattr(
-            pipeline.rule_classifier, "classify", lambda f, content="": f
-        )
 
         seen: dict[str, list[str]] = {"local": [], "cloud": []}
         monkeypatch.setattr(
             pipeline.tier_classifiers.intimate,
-            "classify",
-            lambda f, content="": (seen["local"].append(f.id), f)[1],
+            "classify_with_reasoning",
+            _answered(lambda f, content="": (seen["local"].append(f.id), f)[1]),
         )
         monkeypatch.setattr(
             pipeline.tier_classifiers.non_intimate,
-            "classify",
-            lambda f, content="": (seen["cloud"].append(f.id), f)[1],
+            "classify_with_reasoning",
+            _answered(lambda f, content="": (seen["cloud"].append(f.id), f)[1]),
         )
 
         pipeline._run_classification(
@@ -1366,21 +1325,17 @@ class TestPipelineTierRouting:
             pipeline.tier_classifiers.intimate
             is not pipeline.tier_classifiers.non_intimate
         )
-        # Force the LLM path: rules leave every fragment unclassified.
-        monkeypatch.setattr(
-            pipeline.rule_classifier, "classify", lambda f, content="": f
-        )
 
         seen: dict[str, list[str]] = {"local": [], "cloud": []}
         monkeypatch.setattr(
             pipeline.tier_classifiers.intimate,
-            "classify",
-            lambda f, content="": (seen["local"].append(f.id), f)[1],
+            "classify_with_reasoning",
+            _answered(lambda f, content="": (seen["local"].append(f.id), f)[1]),
         )
         monkeypatch.setattr(
             pipeline.tier_classifiers.non_intimate,
-            "classify",
-            lambda f, content="": (seen["cloud"].append(f.id), f)[1],
+            "classify_with_reasoning",
+            _answered(lambda f, content="": (seen["cloud"].append(f.id), f)[1]),
         )
 
         classified = pipeline._run_classification(
@@ -1430,12 +1385,9 @@ class TestPipelinePrivacyReassess:
     This is the same wired-into-one-caller defect class as #876 / #877 /
     #937, and it slipped past
     :mod:`tests.test_process_classify_parity` because that detector is
-    scoped to ``no_llm=True`` (see the note in its module docstring). So
+    scoped to a model-less pass (see the note in its module docstring). So
     every test here that pins the gap drives the **LLM** path with a
-    stubbed verdict; on the rules path the bug cannot manifest, because
-    ``_run_classification`` runs the rule classifier *before*
-    ``apply_tier`` and a rules-derived confessional register is therefore
-    already visible to the pre-pass.
+    stubbed verdict.
     """
 
     # Deliberately free of RECOVERY_KEYWORDS (``creek/classify/privacy.py``)
@@ -1523,7 +1475,9 @@ class TestPipelinePrivacyReassess:
             pipeline.tier_classifiers.intimate,
             pipeline.tier_classifiers.non_intimate,
         ):
-            monkeypatch.setattr(classifier, "classify", _classify)
+            monkeypatch.setattr(
+                classifier, "classify_with_reasoning", _answered(_classify)
+            )
 
     @staticmethod
     def _tiers(classified) -> dict[str, str]:
@@ -1583,11 +1537,6 @@ class TestPipelinePrivacyReassess:
         from creek.models import Confidence, PrivacyTier, VoiceRegister
 
         pipeline = Pipeline(config=CreekConfig())
-        # Rules leaving the frequency unclassified is what routes the
-        # fragment to Pass 3 at all.
-        monkeypatch.setattr(
-            pipeline.rule_classifier, "classify", lambda f, content="": f
-        )
         self._stub_llm_voice(
             pipeline,
             monkeypatch,
@@ -1649,9 +1598,6 @@ class TestPipelinePrivacyReassess:
         config = CreekConfig()
         config.classification.human_review_sources = []
         pipeline = Pipeline(config=config)
-        monkeypatch.setattr(
-            pipeline.rule_classifier, "classify", lambda f, content="": f
-        )
         self._stub_llm_voice(
             pipeline,
             monkeypatch,
@@ -1711,9 +1657,6 @@ class TestPipelinePrivacyReassess:
         from creek.models import Confidence, PrivacyTier, VoiceRegister
 
         pipeline = Pipeline(config=CreekConfig())
-        monkeypatch.setattr(
-            pipeline.rule_classifier, "classify", lambda f, content="": f
-        )
         self._stub_llm_voice(
             pipeline,
             monkeypatch,
@@ -1783,9 +1726,6 @@ class TestPipelinePrivacyReassess:
         from creek.models import Confidence, PrivacyTier, VoiceRegister
 
         pipeline = Pipeline(config=CreekConfig())
-        monkeypatch.setattr(
-            pipeline.rule_classifier, "classify", lambda f, content="": f
-        )
         self._stub_llm_voice(
             pipeline,
             monkeypatch,
@@ -1833,23 +1773,21 @@ class TestPipelinePrivacyReassess:
             "frag-reassess012": VoiceRegister.ANALYTICAL.value,
         }
 
-    def test_a_no_llm_run_changes_no_tier(self, vault_path: Path) -> None:
-        """With no LLM in the run, the second look is a strict no-op.
+    def test_a_run_with_no_model_changes_no_tier(
+        self, vault_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With no model in the run, the second look is a strict no-op.
 
-        The real rule classifier runs here (not a stub) over neutral
-        bodies that carry no voice signal, so nothing hardens between the
-        pre-pass and the write and every tier must come out exactly as
-        the source platform dictates. That is the claim
-        :mod:`tests.test_process_classify_parity` depends on: its whole
-        invariant is scoped to ``no_llm=True`` / ``--method rules``, so if
-        the #974 fix moved any tier on the deterministic path it would
-        break process/classify parity on every axis at once.
+        No model answers (#2157: nothing stands in for one), so nothing
+        hardens between the pre-pass and the write and every tier must come
+        out exactly as the source platform dictates.
 
         Four fragments, three distinct expected tiers, keyed by id.
         """
         from creek.models import PrivacyTier
 
-        pipeline = Pipeline(config=CreekConfig(), no_llm=True)
+        pipeline = Pipeline(config=CreekConfig())
+        monkeypatch.setattr(pipeline, "_model_available", lambda: False)
 
         classified = pipeline._run_classification(
             [
@@ -1903,15 +1841,18 @@ class TestPipelinePraxisPass:
         )
         return IngestedFragment(fragment=fragment, body=body)
 
-    def test_no_llm_run_writes_no_praxis_from_keywords(self, vault_path: Path) -> None:
+    def test_a_run_with_no_model_writes_no_praxis_from_keywords(
+        self, vault_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A task checkbox is not a praxis verdict when no model runs (#2158).
 
-        ``no_llm=True`` guarantees Pass 3 never runs; the keyword table that
-        used to raise the checkbox fragment to ``explicit`` is gone.
+        No model answers; the keyword table that used to raise the checkbox
+        fragment to ``explicit`` is gone.
         """
         from creek.models import PraxisPotential
 
-        pipeline = Pipeline(config=CreekConfig(), no_llm=True)
+        pipeline = Pipeline(config=CreekConfig())
+        monkeypatch.setattr(pipeline, "_model_available", lambda: False)
 
         classified = pipeline._run_classification(
             [
@@ -1959,15 +1900,7 @@ class TestPipelinePraxisPass:
             "From now on I sit every morning.\nI will keep it short.",
         )
         result = PipelineResult()
-        with (
-            patch.object(Pipeline, "_run_ingestion", return_value=[item]),
-            # Rules leaving the fragment unclassified routes it to Pass 3.
-            patch.object(
-                pipeline.rule_classifier,
-                "classify",
-                side_effect=lambda f, content="": f,
-            ),
-        ):
+        with patch.object(Pipeline, "_run_ingestion", return_value=[item]):
             pipeline._ingest_classify_write(vault_path, vault_path, result)
 
         pages = sorted((vault_path / "04-Praxis").rglob("*.md"))
@@ -1977,7 +1910,9 @@ class TestPipelinePraxisPass:
             "frag-praxispipe2122"
         ]
 
-    def test_praxis_pass_never_demotes_an_llm_verdict(self, vault_path: Path) -> None:
+    def test_praxis_pass_never_demotes_an_llm_verdict(
+        self, vault_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A fragment already ``latent`` is not reset to ``none`` without a model.
 
         A re-processed fragment can carry an earlier model verdict; a run
@@ -1992,7 +1927,8 @@ class TestPipelinePraxisPass:
             SourcePlatform,
         )
 
-        pipeline = Pipeline(config=CreekConfig(), no_llm=True)
+        pipeline = Pipeline(config=CreekConfig())
+        monkeypatch.setattr(pipeline, "_model_available", lambda: False)
         item = IngestedFragment(
             fragment=Fragment(
                 id="frag-praxispipe03",
@@ -2017,9 +1953,8 @@ class TestPipelinePraxisPass:
     ) -> None:
         """A model answering ``latent`` cannot lower a recorded ``explicit``.
 
-        The sibling test above runs with ``no_llm=True``, so it proves
-        nothing about the LLM path. This one drives the real path: the
-        rules leave the fragment unclassified, and the stubbed provider
+        The sibling test above runs with no model, so it proves nothing
+        about the LLM path. This one drives the real path: the stubbed provider
         answers ``praxis.potential: latent`` for a fragment already at
         ``explicit``. Nothing after the model could repair a demotion.
 
@@ -2056,13 +1991,6 @@ class TestPipelinePraxisPass:
         result = PipelineResult()
 
         with (
-            # Rules leaving the frequency unclassified is what routes the
-            # fragment to Pass 3 at all.
-            patch.object(
-                pipeline.rule_classifier,
-                "classify",
-                side_effect=lambda f, content="": f,
-            ),
             patch.object(LLMClassifier, "_check_availability", return_value=True),
             patch.object(LLMClassifier, "_invoke_llm", return_value=response),
         ):
@@ -2120,12 +2048,7 @@ class TestPipelineAudiencePass:
             body="felt wrung out today. couldn't say why. went to bed early.",
         )
 
-        with patch.object(
-            pipeline.rule_classifier, "classify", side_effect=lambda f, content="": f
-        ):
-            classified = pipeline._run_classification(
-                [item], vault_path, PipelineResult()
-            )
+        classified = pipeline._run_classification([item], vault_path, PipelineResult())
 
         assert classified[0].fragment.audience == "audience-facing"
 
@@ -2347,7 +2270,7 @@ def test_process_refuses_an_escaping_symlink_with_redaction_disabled(
 
     config = CreekConfig()
     config.redaction.enabled = False
-    pipeline = Pipeline(config=config, no_llm=True)
+    pipeline = Pipeline(config=config)
 
     with pytest.raises(EscapingSymlinkError) as excinfo:
         pipeline.run(source_path=source, vault_path=vault_path)

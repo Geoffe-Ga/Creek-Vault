@@ -266,11 +266,9 @@ still writing ([#2079](https://github.com/Geoffe-Ga/Creek-Vault/issues/2079)).
 - `creek sync --tier A` does not exit when a source's *ingest* meets
   contention: that source is marked `skipped: vault content mutation busy`, the
   remaining sources are tried, and the next tick's incremental ingest picks it
-  up. The tick's rules-classify pass takes the same lock with the same
-  10-second bound; if it is busy too, it is skipped rather than raised, the
-  console prints `[sync] classify skipped: vault content mutation busy`, and
-  `last-run.json` records it under a top-level `skipped_steps` list beside the
-  per-source records. The tick exits **0** either way
+  up. Tier A does not classify (the keyword pass it ran was deleted in
+  [#2157](https://github.com/Geoffe-Ga/Creek-Vault/issues/2157)); classification
+  is Tier B's model pass. The tick exits **0** either way
   ([#2087](https://github.com/Geoffe-Ga/Creek-Vault/issues/2087)).
 - `creek sync --tier B` records contention the same way, in this order: a busy
   LLM classify is recorded and the tick stops there — link and the index
@@ -279,7 +277,7 @@ still writing ([#2079](https://github.com/Geoffe-Ga/Creek-Vault/issues/2079)).
   re-derives both. A busy link (after a classify that ran) is recorded and the
   index still rebuilds. `creek sync --status` prints each recorded line as
   `Skipped last tick: …`, even when no source ran.
-- `creek classify`, `creek link`, `creek compile`, `creek fill --upgrade` and
+- `creek classify`, `creek link`, `creek compile` and
   `creek process` print the same busy line and exit **1** when the engine they
   call cannot take the lock. The engines (`run_classify`, `run_link`,
   `compile_to_vault`) take it through `hold_content_mutation` and raise

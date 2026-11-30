@@ -1,8 +1,8 @@
-"""Pre-LLM yield summary writer (FEAT-005).
+"""Run yield summary writer (FEAT-005).
 
-After every ``creek process`` run the pipeline reports how much work the
-deterministic and local-model passes (Pass 1 + Pass 2) accomplished
-without ever invoking the network LLM (Pass 3). This module owns the
+After every ``creek process`` run the pipeline reports how many fragments
+the model classified, how many the local-model pass (embeddings / OCR)
+processed, and how many were left without a verdict. This module owns the
 on-disk format: one JSONL line per run, appended to
 ``<vault>/00-Creek-Meta/Processing-Log/run-summary.jsonl``.
 
@@ -28,42 +28,38 @@ _LOG_SUBPATH = ("00-Creek-Meta", "Processing-Log", "run-summary.jsonl")
 
 
 class PreLLMYieldSummary(BaseModel):
-    """One pipeline run's deterministic / local-model / residue counts.
+    """One pipeline run's model / local-model / unclassified counts.
+
+    The keyword pass that made up "Pass 1" was deleted in #2157 (epic #2155),
+    and with it the ``deterministic_classified``, ``residue`` and ``no_llm``
+    fields: every fragment is classified by the model or left unclassified.
+    A line an older run wrote still carries them; readers must tolerate both.
 
     Attributes:
         run_id: Stable identifier for the pipeline run; used to correlate
             the summary line with provenance and audit entries.
-        deterministic_classified: Fragments confidently classified by
-            Pass 1 (rules) — including ``human_review_sources`` whose
-            policy is to skip the LLM entirely.
+        model_classified: Fragments the model gave a verdict this run.
         local_model_processed: Fragments that went through Pass 2
-            (embeddings / OCR). On a normal run this equals the count of
-            fragments handed to the linker; ``--no-llm`` does not change
-            this number.
-        residue: Fragments that the rule classifier left uncertain —
-            i.e. would have been routed to the LLM if Pass 3 were
-            enabled. Reported even when Pass 3 ran, so audit consumers
-            can see the deterministic-pass yield for any run.
-        no_llm: Whether the run was launched with ``--no-llm``. False
-            for normal runs that did dispatch residue to the LLM.
+            (embeddings / OCR).
+        unclassified: Fragments this run left without a verdict: a failed
+            model call, no model at all, an INTIMATE fragment with no local
+            route, or a ``human_review_sources`` fragment held for review.
+        classification_unavailable: Whether the run had no model to classify
+            with, so it ingested and stopped before linking.
         timestamp: UTC timestamp of summary emission, populated
             automatically when omitted.
     """
 
     run_id: str
-    deterministic_classified: int
+    model_classified: int
     local_model_processed: int
-    residue: int
-    no_llm: bool
+    unclassified: int
+    classification_unavailable: bool
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 def format_yield_line(summary: PreLLMYieldSummary) -> str:
-    """Return the human-readable stdout line documented in FEAT-005.
-
-    The exact wording is pinned by the FEAT and consumed verbatim by the
-    audit report (FEAT-006), so the format string is intentionally
-    rigid — do not localise or reorder the segments.
+    """Return the human-readable stdout line for one run's yield.
 
     Args:
         summary: The yield counts to render.
@@ -72,9 +68,9 @@ def format_yield_line(summary: PreLLMYieldSummary) -> str:
         A single-line string suitable for ``console.print`` or stdout.
     """
     return (
-        f"Deterministic: {summary.deterministic_classified} classified | "
+        f"Model: {summary.model_classified} classified | "
         f"Local-model: {summary.local_model_processed} embedded/OCR'd | "
-        f"Residue: {summary.residue} (would go to LLM if Pass-3 enabled)"
+        f"Unclassified: {summary.unclassified} (no model verdict)"
     )
 
 

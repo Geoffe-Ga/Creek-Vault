@@ -20,8 +20,17 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.47.0"
+CONTRACT_VERSION: Final[str] = "0.48.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.48.0 (#2157), **breaking for one MCP argument**: the keyword classifier is
+deleted everywhere (epic #2155). ``creek.classify`` defaults ``method`` to
+``llm`` and accepts only ``llm``; ``method="rules"`` is refused
+``unknown method 'rules'; supported: llm`` with nothing written or audited,
+where it used to run the keyword ``RuleClassifier``. ``creek.classify.entry``
+still reports a legacy ``classification_method: rules`` an older vault may
+carry. No ``/v1`` route, wire model, status or error code moves (``/v1`` has
+been model-only since 0.42); ``0.47`` stays served.
 
 0.47.0 (#2159), **breaking**: every link stage either writes a model-backed
 result or refuses (epic #2155). The ``temporal`` stage is deleted: it scored

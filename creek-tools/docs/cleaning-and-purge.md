@@ -153,11 +153,11 @@ Pass exactly one of the two modes; mixing them is a usage error. Both modes reco
 
 ### `creek purge classifications`
 
-Resets every fragment's classification fields to `unclassified` without deleting the fragments themselves. Run this after editing the keyword atlas if you want a clean slate before re-classifying:
+Resets every fragment's classification fields to `unclassified` without deleting the fragments themselves. Run this when you want a clean slate before the model re-classifies:
 
 ```bash
 creek purge classifications --vault ~/Obsidian/Creek-Vault
-creek classify --vault ~/Obsidian/Creek-Vault --method rules --force
+creek classify --vault ~/Obsidian/Creek-Vault --method llm --force
 ```
 
 ### `creek purge daterange`

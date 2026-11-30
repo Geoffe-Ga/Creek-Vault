@@ -100,7 +100,7 @@ logger = logging.getLogger(__name__)
 
 _HEADER_WAVELENGTH: str = "## Wavelength snapshot"
 _HEADER_VAULT_SUMMARY: str = "## Vault summary"
-_HEADER_PRE_LLM_YIELD: str = "## What the rules alone could name"
+_HEADER_PRE_LLM_YIELD: str = "## What the last run classified"
 _HEADER_LIMINAL_WATCH: str = "## Liminal Watch"
 _HEADER_ACTIVE_EDDIES: str = "## Active eddies"
 _HEADER_ACTIVE_THREADS: str = "## Active threads"
@@ -1194,16 +1194,19 @@ class StateReportGenerator:
         latest = self._state.latest_yield
         if latest is None:
             return _section(_HEADER_PRE_LLM_YIELD, [])
-        deterministic = latest.get("deterministic_classified", "?")
+        # A line written before #2157 carries the deleted keyword-pass keys
+        # instead; its model count reads ``?`` rather than a guess.
+        model = latest.get("model_classified", "?")
         local_model = latest.get("local_model_processed", "?")
-        residue = latest.get("residue", "?")
+        unclassified = latest.get("unclassified", "?")
+        unavailable = latest.get("classification_unavailable")
         body = [
             f"- Run: `{latest.get('run_id', '?')}` "
             f"(timestamp `{latest.get('timestamp', '?')}`)",
-            f"- Deterministic: {deterministic} classified",
+            f"- Model: {model} classified",
             f"- Local-model: {local_model} embedded/OCR'd",
-            f"- Residue: {residue} (would go to LLM if Pass-3 enabled)",
-            f"- `--no-llm`: {'yes' if latest.get('no_llm') else 'no'}",
+            f"- Unclassified: {unclassified} (no model verdict)",
+            f"- Classification model available: {'no' if unavailable else 'yes'}",
         ]
         return _HEADER_PRE_LLM_YIELD + "\n\n" + "\n".join(body)
 

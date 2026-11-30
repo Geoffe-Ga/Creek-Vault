@@ -15,6 +15,20 @@ from creek.ingest.gdrive import DownloadResult, DriveFile
 
 runner = CliRunner()
 
+
+@pytest.fixture(autouse=True)
+def _canned_model(monkeypatch: pytest.MonkeyPatch) -> object:
+    """A reachable canned classification model (#2157).
+
+    ``creek classify`` and ``creek process`` are model-only: with no model the
+    first refuses and the second writes its fragments unclassified and exits
+    1. These tests are about everything around the verdict, so they get one.
+    """
+    from tests.canned_model import CannedProvider, install_canned_provider
+
+    return install_canned_provider(monkeypatch, CannedProvider())
+
+
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 # Must match ``_TEST_TERMINAL_COLUMNS`` in ``tests/conftest.py``.
@@ -103,7 +117,6 @@ def _process_argv(source: Path, vault: Path) -> list[str]:
         "--vault",
         str(vault),
         "--yes",
-        "--no-llm",
     ]
 
 
@@ -747,33 +760,19 @@ def test_classify_llm_anthropic_skips_warning_when_consent_set(
     assert "Set CREEK_ANTHROPIC_CONSENT" not in plain
 
 
-def test_classify_rules_does_not_warn_about_anthropic_consent(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``--method rules`` never touches the cloud and must not nag.
-
-    Local-only runs must remain quiet even when the YAML's
-    ``llm.provider`` is ``anthropic`` and consent is unset, because
-    the rules path never opens a network connection.
-    """
-    from creek.classify.llm.providers import AnthropicProvider
-
-    monkeypatch.delenv(AnthropicProvider.CONSENT_ENV, raising=False)
-    monkeypatch.delenv(AnthropicProvider.API_KEY_ENV, raising=False)
-
+def test_classify_refuses_the_deleted_rules_method(tmp_path: Path) -> None:
+    """``--method rules`` is refused with the reason, and nothing is touched."""
     vault = tmp_path / "vault"
     (vault / "01-Fragments").mkdir(parents=True)
-    config_path = _write_anthropic_config(vault)
-    monkeypatch.setenv("CREEK_CONFIG", str(config_path))
 
     result = runner.invoke(
         app, ["classify", "--vault", str(vault), "--method", "rules"]
     )
 
-    assert result.exit_code == 0, result.output
-    plain = _strip_ansi(result.output)
-    assert "CREEK_ANTHROPIC_CONSENT" not in plain
+    assert result.exit_code == 2
+    plain = " ".join(_strip_ansi(result.output).split())
+    assert "Unknown method 'rules'" in plain
+    assert "the keyword 'rules' classifier was deleted" in plain
 
 
 def test_classify_llm_ollama_does_not_warn_about_anthropic(
@@ -796,8 +795,8 @@ def test_classify_llm_ollama_does_not_warn_about_anthropic(
     assert "CREEK_ANTHROPIC_CONSENT" not in plain
 
 
-def test_classify_rules_writes_method_to_frontmatter(tmp_path: Path) -> None:
-    """``creek classify --method rules`` stamps the method on each fragment."""
+def test_classify_writes_method_to_frontmatter(tmp_path: Path) -> None:
+    """``creek classify`` stamps ``llm`` on each fragment the model classified."""
     import frontmatter
 
     from creek.models import Fragment, FragmentSource, SourcePlatform
@@ -825,11 +824,11 @@ def test_classify_rules_writes_method_to_frontmatter(tmp_path: Path) -> None:
 
     result = runner.invoke(
         app,
-        ["classify", "--vault", str(vault), "--method", "rules"],
+        ["classify", "--vault", str(vault), "--method", "llm"],
     )
     assert result.exit_code == 0, result.output
     reloaded = frontmatter.load(str(file))
-    assert reloaded["classification_method"] == "rules"
+    assert reloaded["classification_method"] == "llm"
     assert "classified_at" in reloaded.metadata
 
 
@@ -859,7 +858,7 @@ def test_classify_preserves_manual_without_force(tmp_path: Path) -> None:
 
     result = runner.invoke(
         app,
-        ["classify", "--vault", str(vault), "--method", "rules"],
+        ["classify", "--vault", str(vault), "--method", "llm"],
     )
     assert result.exit_code == 0
     reloaded = frontmatter.load(str(file))
@@ -896,13 +895,13 @@ def test_classify_force_overrides_manual(tmp_path: Path) -> None:
             "--vault",
             str(vault),
             "--method",
-            "rules",
+            "llm",
             "--force",
         ],
     )
     assert result.exit_code == 0
     reloaded = frontmatter.load(str(file))
-    assert reloaded["classification_method"] == "rules"
+    assert reloaded["classification_method"] == "llm"
 
 
 def test_classify_summary_distinguishes_manual_and_prior_llm(tmp_path: Path) -> None:
@@ -942,7 +941,7 @@ def test_classify_summary_distinguishes_manual_and_prior_llm(tmp_path: Path) -> 
 
     result = runner.invoke(
         app,
-        ["classify", "--vault", str(vault), "--method", "rules"],
+        ["classify", "--vault", str(vault), "--method", "llm"],
     )
     assert result.exit_code == 0, result.output
     # Rich/Typer may hard-wrap the summary at terminal width, so
