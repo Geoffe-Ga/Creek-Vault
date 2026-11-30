@@ -22,6 +22,7 @@ from creek.classify.llm.parsing import (
     _apply_audience,
     _apply_frequency,
     _apply_praxis,
+    _apply_praxis_type,
     _apply_texture,
     _apply_voice,
     _split_reasoning_and_yaml,
@@ -329,6 +330,9 @@ class LLMClassifier:
         # ``Fragment.model_config`` sets ``use_enum_values=True``, so the
         # attribute is a plain ``str`` at runtime.
         _apply_praxis(data, updates, PraxisPotential(fragment.praxis_potential))
+        # Issue #2186: the page type (and so the 04-Praxis folder) is the
+        # model's too; no keyword map reads it off the body.
+        _apply_praxis_type(data, updates, fragment.praxis_type)
         # Issue #878: ``emotional_texture`` merges as a union, so it needs the
         # list the fragment already carries — a model that saw only part of a
         # long fragment must not be able to delete a tag an earlier run (or the

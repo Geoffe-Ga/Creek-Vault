@@ -182,7 +182,7 @@ def uploads(today: date) -> list[Upload]:
         Upload("shopping-list.md", _dated("shopping-list.md", recent)),  # Notes
         Upload("config-notes.md", _dated("config-notes.md", recent)),  # Technical
         # 04-Praxis: one practice per cadence (habit, commitment, anything
-        # else), each of which the lane's canned model calls explicit.
+        # else), each of which the lane's canned model calls explicit and types.
         Upload("morning-sit.md", _dated("morning-sit.md", recent)),
         Upload("manuscript.md", _dated("manuscript.md", recent)),
         Upload("reading.md", _dated("reading.md", recent)),

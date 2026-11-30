@@ -20,8 +20,19 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.43.0"
+CONTRACT_VERSION: Final[str] = "0.44.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.44.0 (#2186): the model, not keywords, decides a praxis page's type and
+folder. The classification answer's ``praxis`` section gains ``type``
+(``habit`` | ``commitment`` | ``insight``), and the ``04-Praxis`` post-pass
+of ``POST /v1/classifications`` (and ``creek.classify``) files a page under
+``Daily``, ``Seasonal`` or ``Situational`` from that answer alone; the
+keyword map that read "daily"/"morning" or "commit"/"vow" off the body is
+deleted. An ``explicit`` fragment the model gave no type gets no page: the
+pass records one error for it, so the result's ``complete`` is ``false`` and
+the ``praxis_scanned`` stage reads ``partial`` until a later pass gets a type.
+No route, wire model field, status or error code moves; ``0.43`` stays served.
 
 0.43.0 (#2158): praxis potential is the model's verdict or nothing (epic
 #2155). An ``llm`` pass over ``POST /v1/classifications`` (and

@@ -58,9 +58,9 @@ _TITLE: Final[str] = "Cushion notes"
 
 _MODEL_ANSWER: Final[str] = (
     "voice:\n  voice_register: analytical\n  confidence: settled\n"
-    "praxis:\n  potential: explicit\n"
+    "praxis:\n  potential: explicit\n  type: habit\n"
 )
-"""The model's verdict: an explicit practice, in a non-INTIMATE voice."""
+"""The model's verdict: an explicit habit, in a non-INTIMATE voice."""
 
 _QUOTE: Final[str] = "I'm committing to a 10-minute morning sit"
 """A verbatim span of :data:`_BODY`, so the stub's note survives the quote gate."""

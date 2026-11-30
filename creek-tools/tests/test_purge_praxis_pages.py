@@ -23,6 +23,7 @@ from creek.models import (
     Fragment,
     FragmentSource,
     PraxisPotential,
+    PraxisType,
     PrivacyTier,
     SourcePlatform,
 )
@@ -53,6 +54,7 @@ def _vault(tmp_path: Path) -> Path:
                 platform=SourcePlatform.MARKDOWN, author=Authorship.SELF
             ),
             praxis_potential=PraxisPotential.EXPLICIT,
+            praxis_type=PraxisType.HABIT,
             privacy_tier=PrivacyTier.PERSONAL,
         ),
         body=_BODY,

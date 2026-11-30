@@ -627,6 +627,13 @@ counts the model's raises, measured from the fragment as loaded, and the
 changes shape; a caller declaring `0.42` reads the same model-only counts, and
 `0.42` stays in the window.
 
+`0.44.0` (#2186) makes the model decide a praxis page's type and folder: the
+model's `praxis.type` (`habit` → `Daily/`, `commitment` → `Seasonal/`,
+`insight` → `Situational/`), never a keyword in the body. An `explicit`
+fragment the model gave no type gets no page and counts as one pass error, so
+`complete` is `false` and `praxis_scanned` reads `partial` until a later pass
+types it. No body changes shape; `0.43` stays in the window.
+
 `0.9.0` (#1527) is the second such bump, and the first to publish a capability
 served by **three** routes: `drive-connector`, over `GET`/`DELETE
 /v1/connectors/drive` and `POST /v1/connectors/drive/syncs`. It is additive in

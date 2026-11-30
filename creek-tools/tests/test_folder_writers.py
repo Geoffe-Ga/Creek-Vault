@@ -11,6 +11,7 @@ from creek.models import (
     Fragment,
     FragmentSource,
     PraxisPotential,
+    PraxisType,
     PrivacyTier,
     SourcePlatform,
 )
@@ -28,12 +29,12 @@ if TYPE_CHECKING:
 
 _META_ROOT = "00-Creek-Meta"
 
-_PRAXIS_BODIES = {
-    "frag-habit": "A daily walk after lunch.",
-    "frag-commitment": "I commit to finishing the manuscript this year.",
-    "frag-insight": "I should read more slowly.",
+_PRAXIS_TYPES = {
+    "frag-habit": PraxisType.HABIT,
+    "frag-commitment": PraxisType.COMMITMENT,
+    "frag-insight": PraxisType.INSIGHT,
 }
-"""One explicit body per cadence the praxis post-pass maps to (#2122)."""
+"""One explicit fragment per type the model can answer (#2122, #2186)."""
 
 
 def test_the_registry_covers_exactly_the_scaffolded_ontology_folders() -> None:
@@ -113,7 +114,7 @@ def test_every_folder_the_praxis_writer_fills_is_registered_to_it(
     up on the status route as an empty folder that is in fact filling.
     """
     (tmp_path / _META_ROOT).mkdir()
-    for fragment_id, body in _PRAXIS_BODIES.items():
+    for fragment_id, praxis_type in _PRAXIS_TYPES.items():
         fragment = Fragment(
             id=fragment_id,
             title="Notes",
@@ -121,9 +122,10 @@ def test_every_folder_the_praxis_writer_fills_is_registered_to_it(
                 platform=SourcePlatform.MARKDOWN, author=Authorship.SELF
             ),
             praxis_potential=PraxisPotential.EXPLICIT,
+            praxis_type=praxis_type,
             privacy_tier=PrivacyTier.PERSONAL,
         )
-        write_fragment_file(vault=tmp_path, fragment=fragment, body=body)
+        write_fragment_file(vault=tmp_path, fragment=fragment, body="A practice.")
 
     summary = write_praxis_pages(tmp_path)
     filled = {
@@ -132,7 +134,7 @@ def test_every_folder_the_praxis_writer_fills_is_registered_to_it(
     }
     writers = {folder.path: folder.writer for folder in ONTOLOGY_FOLDERS}
 
-    assert summary.written == len(_PRAXIS_BODIES)
+    assert summary.written == len(_PRAXIS_TYPES)
     assert filled == {
         "04-Praxis/Daily",
         "04-Praxis/Seasonal",

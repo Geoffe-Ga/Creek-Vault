@@ -275,8 +275,16 @@ _MODEL_VOICE: Final[str] = (
 )
 """The canned model's voice for every fragment: not an INTIMATE signal."""
 
-_MODEL_PRAXIS_TITLES: Final[tuple[str, ...]] = ("Morning sit", "Manuscript", "Reading")
-"""The corpus's three practices, which the canned model calls ``explicit``."""
+_MODEL_PRAXIS_TYPES: Final[dict[str, str]] = {
+    "Morning sit": "habit",
+    "Manuscript": "commitment",
+    "Reading": "insight",
+}
+"""The corpus's three practices and the type the canned model gives each.
+
+One per ``04-Praxis`` folder (Daily, Seasonal, Situational), decided by the
+model's ``praxis.type`` (#2186), not by the bodies' wording.
+"""
 
 
 def _classify(run: _Run) -> None:
@@ -285,13 +293,16 @@ def _classify(run: _Run) -> None:
     An ``llm`` job, the only classification method since contract 0.42
     (#2156), on a canned model (:mod:`tests.canned_model`): the real prompt
     and parser run. Praxis is model-only since #2158, so the three practices
-    are ``explicit`` because the model says so, not because of their wording.
+    are ``explicit``, and land in their folders, because the model says so,
+    not because of their wording.
     """
-    explicit = _MODEL_VOICE + "praxis:\n  potential: explicit\n"
     install_canned_provider(
         run.monkeypatch,
         CannedProvider(
-            dict.fromkeys(_MODEL_PRAXIS_TITLES, explicit),
+            {
+                title: f"{_MODEL_VOICE}praxis:\n  potential: explicit\n  type: {kind}\n"
+                for title, kind in _MODEL_PRAXIS_TYPES.items()
+            },
             default_section=_MODEL_VOICE,
         ),
     )
