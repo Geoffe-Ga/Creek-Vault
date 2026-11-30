@@ -16,6 +16,8 @@
 - **Vault-alert amendment**: [Amended by #2049](#amended-by-2049-2026-11-01)
   carries alerts raised inside a vault to the operator: the control plane
   pulls them.
+- **Owner-answer note**: [Noted 2026-11-30 (ADR-0019)](#noted-2026-11-30-adr-0019)
+  records the word "confidential", the allocation and the fleet target.
 - **Consumer counterpart**: Adepthood ADR 0007, "Confidential vaults are
   provisioned on demand, not at signup"
 
@@ -296,3 +298,21 @@ the same as the fleet budget departure. In the control plane's log the two are
 different lines: `vault alert kind=monthly_budget_departure count=1` for the
 vault's alert, and `fleet alert kind=monthly_budget_departure` for the fleet
 estimate, which is raised again on every pass while it holds.
+
+## Noted 2026-11-30 (ADR-0019)
+
+This record stays as written. The owner's decisions of 2026-11-30,
+recorded in [ADR-0019](0019-managed-vault-use-case-and-capacity-envelope.md) (#2209), answer three things it left open.
+
+- **"Confidential" is historical.** The "Consumer counterpart" line
+  of the header cites the consumer counterpart by its earlier title, "Confidential vaults are provisioned on
+  demand, not at signup" (adepthood ADR 0007 is now titled "Managed vaults
+  are provisioned on demand, not at signup"; its file name keeps the old
+  word). A managed vault is not confidential compute.
+- **Allocation (Decision 3, its "configurable driver policy" paragraph).** The size stays configurable
+  driver policy, and the answer for the managed vault is to keep
+  `shared-cpu-1x` and 1 GB: stay small, go incremental.
+- **Fleet (Decision 7, its review triggers).** The design target is about 100
+  activated vaults. The review trigger at 500 activated vaults stays, and
+  [ADR-0017](0017-release-pilot-budget-15-allocations-usd-60.md)'s cap of 15
+  live allocations is unchanged until the owner raises it.

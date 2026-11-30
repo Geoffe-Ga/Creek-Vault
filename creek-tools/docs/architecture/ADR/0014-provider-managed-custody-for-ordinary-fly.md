@@ -11,6 +11,9 @@
   [adepthood ADR 0009](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/adr/0009-privacy-custody-and-inference-architecture.md)
   (2026-10-07). See the section at the end. Everything below stays as written
   and still governs until adepthood B13 phases (b) and (c) land.
+- **Amended 2026-11-30 by**: [ADR-0019](0019-managed-vault-use-case-and-capacity-envelope.md) (#2209). The
+  supersession's ciphertext-only target is withdrawn for the managed vault;
+  see the last section.
 
 ## Context
 
@@ -128,6 +131,51 @@ content, which stays operator-readable.
 The "Revisit when" conditions above still govern any return to a
 user-held-unlock *volume* ceremony. They do not govern journal content, which
 is decided to become user-held under adepthood ADR 0009.
+
+Nothing here is a public claim. Each claim waits for adepthood B24
+([adepthood#3076](https://github.com/Geoffe-Ga/adepthood/issues/3076)).
+
+## Amended by ADR-0019 (2026-11-30): the managed vault keeps working plaintext
+
+On 2026-11-30 the owner decided that a managed vault reads its content "in
+the vault, any time": it keeps working plaintext (or its own key), so
+background passes run unattended. [ADR-0019](0019-managed-vault-use-case-and-capacity-envelope.md) records it, with
+[adepthood ADR 0011](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/adr/0011-vault-use-case-and-capacity.md)
+and the amendment to adepthood ADR 0009 on the consumer side. Everything
+above stays as written.
+
+- **The ciphertext-only target is withdrawn for the managed vault.** The
+  first bullet under "What is decided to replace it for journal content"
+  above, that journal content
+  reach a managed vault only as ciphertext under the person's key, no longer
+  describes the managed vault's intended custody.
+- **`provider_managed`, operator-readable custody continues to describe the
+  managed vault**, for journal content as well as operational state. The
+  original Decision above governs it.
+- **The cost, recorded in the decision sheet's own words:** "The operator
+  cannot read your journal" is not true at rest in the vault.
+- **It is accepted together with the safeguards of epic
+  [adepthood#3885](https://github.com/Geoffe-Ga/adepthood/issues/3885)**,
+  split as the epic splits them. Not implemented yet: each is an open issue.
+  - *Now, Creek's part:* #2210 (a content-free, separately hash-chained
+    access log for shipping off the vault), #2211 (no plaintext in operator
+    logs), #2212 (Fly API allowlist and body handling), #2213 (time-boxed,
+    read-only operator grants), #2214 (no standing Fly access, `needs-spec`)
+    and #2215 (snapshot retention, `needs-spec`).
+  - *Now, Adepthood's part:* adepthood#3886 (the access log copied off the
+    vault and shown to the owner), adepthood#3887 (break-glass, consent
+    first), adepthood#3888 (least privilege for the Adepthood platform,
+    `needs-spec`), adepthood#3889 (no admin route returns prose), adepthood
+    B10 #3064 (content-free telemetry) and adepthood#3890 (truthful wording).
+  - *Later:* #2216 (per-vault data keys wrapped by an external, audited key
+    service, `needs-spec`). The epic also lists, unfiled: reads that need the
+    writer present, a transparency report, a two-person rule for
+    break-glass, and confidential computing for the vault Machine.
+- **No public claim may describe a managed vault's stored content as
+  unreadable by the operator.** A person with control of the platform
+  account can still, in principle, read a running vault; the safeguards make
+  that access neither routine nor invisible.
+- **INTIMATE remains local**, as above.
 
 Nothing here is a public claim. Each claim waits for adepthood B24
 ([adepthood#3076](https://github.com/Geoffe-Ga/adepthood/issues/3076)).

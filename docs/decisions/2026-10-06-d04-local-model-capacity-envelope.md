@@ -37,6 +37,7 @@ the code at `a5d28a5` shape the decisions below.
    boundary.
 2. **Allocation.** Either keep `shared-cpu-1x / 1024 MB` or resize. A resize
    raises spend and is a per-account migration, which needs a volume-safe plan.
+   **Answered 2026-11-30: keep** (see the note below).
 3. **Concurrency caps.** Decide whether to lower `limits.py` caps to the
    measured fitting level. This narrows behaviour, so it should wait for real
    numbers.
@@ -72,3 +73,21 @@ as it can check it. It refuses:
   the operator opts in with `--allow-remote-host` (recorded in the report).
 
 It cannot see past a local address it is pointed at.
+
+## Note, 2026-11-30: owner answers (ADR-0019)
+
+This record stays proposed; its text above is unchanged except for the
+marker on item 2. The owner's decisions of 2026-11-30 are recorded in
+[ADR-0019](../../creek-tools/docs/architecture/ADR/0019-managed-vault-use-case-and-capacity-envelope.md)
+(#2209).
+
+- **Decided:** item 2, allocation. Keep `shared-cpu-1x / 1024 MB`; the
+  Machine is not resized and pacing is permanent ("stay small, go
+  incremental").
+- **Set:** the capacity envelope is 50,000 fragments per managed vault, to be
+  measured by the pipeline capacity harness of
+  [#2205](https://github.com/Geoffe-Ga/Creek-Vault/issues/2205) and replaced
+  by its committed report where they differ.
+- **Still pending:** items 1 (model and license), 3 (concurrency caps), 4
+  (sync vs async reflection protocol) and 5 (USD per account-month and the
+  allowance), and the evidence plan above.
