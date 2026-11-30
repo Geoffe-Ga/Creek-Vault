@@ -116,7 +116,7 @@ def _probe_link_stage(
 ) -> None:
     """Record the lock state at stage 5, then take the real link hold.
 
-    The real :func:`run_link` runs (``temporal``, which loads no model), so a
+    The real :func:`run_link` runs (``eddies``, over the conftest's mock model), so a
     stage 5 still nested inside the stage 2-4 hold would meet the
     non-reentrant lock for real rather than merely be reported as nested.
     """
@@ -127,7 +127,7 @@ def _probe_link_stage(
         return run_link(
             vault_path=kwargs["vault_path"],
             config=kwargs["config"],
-            method="temporal",
+            method="eddies",
             rebuild=False,
         )
 

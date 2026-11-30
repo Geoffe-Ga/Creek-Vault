@@ -1,0 +1,552 @@
+"""Model-named eddies and threads, within the privacy-tier ceiling (#2159).
+
+A cluster's name is a semantic judgment, so only a model makes it (epic
+#2155: "I'd rather fail than pass on keywords and rules"). The TF-IDF over
+member titles that used to name every eddy and thread is deleted; this module
+is what replaced it.
+
+How a cluster is named
+----------------------
+
+:class:`ClusterNamer` holds the *routes* this pass may use, each a built
+provider plus the ``LLMConfig.provider`` string the privacy gate reads. For
+one cluster it picks the route that may see the most members — asking
+:func:`~creek.classify.llm.router.refuses_off_device` of **each member's own
+tier**, the same chokepoint the embedder and the classifier ask — and sends
+that route excerpts of those members only. An INTIMATE member never reaches a
+provider that is not intimate-eligible: a cluster with INTIMATE members is
+named by the vault's local route when it has one, else from its non-intimate
+members alone, else not at all.
+
+A cluster no route may see, or one whose call failed or came back unusable,
+gets :func:`placeholder_title` — the structural label from
+:func:`creek.link.naming.structural_label` plus its cluster id, unique across
+runs — and the :data:`NEEDS_NAME_TAG` tag. Membership is still written: the
+clustering is the embedding model's work and stands on its own; only the name
+step refused, and the pass reports it as ``names_pending``.
+
+Stability
+---------
+
+A page already on disk for the same cluster id keeps its title, and the model
+is not asked again: membership is what the id hashes, and a name that moved on
+every run would strand the ``[[wiki-links]]`` members already carry. Only a
+page still tagged :data:`NEEDS_NAME_TAG` is named again; when a model names
+it, the placeholder page is removed so the named one replaces it, and
+:func:`rename_member_links` moves the members' links across.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, Protocol
+
+import frontmatter
+
+from creek.classify.llm.providers import (
+    PROVIDER_CALL_FAILURES,
+    RequestKeyRejectedError,
+    build_provider,
+)
+from creek.classify.llm.router import (
+    NON_INTIMATE_ROUTE,
+    IntimateRoutingError,
+    refuses_off_device,
+)
+from creek.link import naming
+from creek.models import PrivacyTier
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+    from pathlib import Path
+
+    from creek.classify.llm.base import LLMProvider
+    from creek.config import CreekConfig, LLMConfig
+    from creek.models import Fragment
+
+logger = logging.getLogger(__name__)
+
+NEEDS_NAME_TAG: Final[str] = "needs-name"
+"""Tag on an eddy or thread page whose title is a structural placeholder.
+
+Written when no model could name the cluster; a later pass with a model
+names the page and drops the tag.
+"""
+
+NAMING_STAGE: Final[str] = "classification"
+"""The routing stage a cluster name is asked of.
+
+Naming is a judgment over vault content, as classification is, so it rides the
+route the operator configured (and, on a managed vault, pinned) for reading
+that content rather than the writing stage.
+"""
+
+MAX_NAMING_MEMBERS: Final[int] = 8
+"""Members whose excerpts one naming prompt carries, in chronological order."""
+
+MAX_EXCERPT_CHARS: Final[int] = 600
+"""Characters of one member's body a naming prompt carries."""
+
+MAX_NAME_CHARS: Final[int] = 60
+"""Longest name kept; a longer answer is cut at a word boundary."""
+
+NAME_MAX_TOKENS: Final[int] = 32
+"""Completion ceiling for one naming call: a few words, never prose."""
+
+NAMING_PROMPT: Final[str] = (
+    "You name a cluster of notes from one person's private knowledge vault.\n"
+    "A linker grouped the {count} notes below into one {kind} because their "
+    "meaning is close. Answer with a short name for what they share: two to "
+    "six words, title case, no quotes, no trailing punctuation, and nothing "
+    "else.\n\n{excerpts}"
+)
+"""The naming prompt; ``{kind}`` is ``eddy`` or ``thread``."""
+
+_EDDIES_DIR: Final[str] = "03-Eddies"
+_THREADS_DIR: Final[str] = "02-Threads"
+_DECORATION: Final[str] = "\"'`*_#>-:.!?;, "
+"""Quotes, markdown and punctuation a model wraps a name in; stripped."""
+
+
+@dataclass(frozen=True)
+class NamingRoute:
+    """One provider a naming pass may call.
+
+    Attributes:
+        provider: The built provider.
+        provider_name: Its ``LLMConfig.provider`` string, which the privacy
+            gate reads to decide which members it may be shown.
+    """
+
+    provider: LLMProvider
+    provider_name: str
+
+    def admits(self, fragment: Fragment) -> bool:
+        """Return whether this route may be shown *fragment*.
+
+        Args:
+            fragment: A cluster member.
+
+        Returns:
+            ``False`` for a member the chokepoint refuses this provider.
+        """
+        return not refuses_off_device(fragment.privacy_tier, self.provider_name)
+
+
+class _NamedModel(Protocol):
+    """An eddy or thread as the naming step sees it."""
+
+    id: str
+    title: str
+    tags: list[str]
+
+
+@dataclass
+class ClusterNamer:
+    """Names clusters with the first route that may see the most members.
+
+    Routes are resolved on first use, not at construction: building a
+    provider can probe a local endpoint, and a pass that detects no cluster
+    should not pay for that.
+
+    Attributes:
+        resolve_routes: Returns the routes this pass may use, in preference
+            order. An empty answer means no model is available and every
+            name is refused.
+        bodies: A loader for member bodies, keyed by fragment id; called at
+            most once, and only when a model is asked.
+    """
+
+    resolve_routes: Callable[[], tuple[NamingRoute, ...]]
+    bodies: Callable[[], Mapping[str, str]] = field(default=dict)
+    _routes: tuple[NamingRoute, ...] | None = field(
+        default=None, init=False, repr=False
+    )
+    _loaded: Mapping[str, str] | None = field(default=None, init=False, repr=False)
+
+    @classmethod
+    def of(cls, *routes: NamingRoute) -> ClusterNamer:
+        """Return a namer over fixed, already-built *routes*.
+
+        Args:
+            *routes: The routes, in preference order.
+
+        Returns:
+            The namer.
+        """
+        return cls(resolve_routes=lambda: routes)
+
+    @property
+    def routes(self) -> tuple[NamingRoute, ...]:
+        """The routes this pass may use, resolved once."""
+        if self._routes is None:
+            self._routes = self.resolve_routes()
+        return self._routes
+
+    @property
+    def available(self) -> bool:
+        """Whether any route may be asked at all."""
+        return bool(self.routes)
+
+    def with_bodies(self, bodies: Callable[[], Mapping[str, str]]) -> ClusterNamer:
+        """Return this namer reading member bodies through *bodies*.
+
+        Args:
+            bodies: Loader for member bodies keyed by fragment id.
+
+        Returns:
+            A namer resolving the same routes, once.
+        """
+        return ClusterNamer(resolve_routes=lambda: self.routes, bodies=bodies)
+
+    def name(self, members: Sequence[Fragment], *, kind: str) -> str | None:
+        """Ask a model for *members*' cluster name, or refuse with ``None``.
+
+        Args:
+            members: The cluster's members, chronologically ordered.
+            kind: ``"eddy"`` or ``"thread"``, named in the prompt.
+
+        Returns:
+            A wiki-link-safe name, or ``None`` when no route may see any
+            member, the call failed, or the answer was unusable.
+
+        Raises:
+            RequestKeyRejectedError: When the writer's relayed key was
+                refused by its vendor; every later call would be too.
+        """
+        chosen = self._route_for(members)
+        if chosen is None:
+            return None
+        route, shown = chosen
+        prompt = self._prompt(shown, kind)
+        try:
+            completion = route.provider.complete(prompt, max_tokens=NAME_MAX_TOKENS)
+        except RequestKeyRejectedError:
+            raise
+        except PROVIDER_CALL_FAILURES as exc:
+            # The type only: a provider's message can carry a URL or request.
+            logger.warning("Naming a %s failed: %s", kind, type(exc).__name__)
+            return None
+        return parse_name(completion.text)
+
+    def _route_for(
+        self, members: Sequence[Fragment]
+    ) -> tuple[NamingRoute, list[Fragment]] | None:
+        """Pick the route that may see the most members, first one on a tie.
+
+        Args:
+            members: The cluster's members.
+
+        Returns:
+            The route and the members it may see, or ``None`` when no route
+            may see any of them.
+        """
+        best: tuple[NamingRoute, list[Fragment]] | None = None
+        for route in self.routes:
+            shown = [member for member in members if route.admits(member)]
+            if shown and (best is None or len(shown) > len(best[1])):
+                best = (route, shown)
+        return best
+
+    def _prompt(self, shown: Sequence[Fragment], kind: str) -> str:
+        """Build the naming prompt from the members a route may see.
+
+        Args:
+            shown: Members the chosen route admits.
+            kind: ``"eddy"`` or ``"thread"``.
+
+        Returns:
+            The formatted prompt.
+        """
+        if self._loaded is None:
+            self._loaded = self.bodies()
+        excerpts = []
+        for index, member in enumerate(shown[:MAX_NAMING_MEMBERS], start=1):
+            body = " ".join(self._loaded.get(member.id, "").split())
+            excerpts.append(
+                f"Note {index}: {member.title}\n{body[:MAX_EXCERPT_CHARS]}".rstrip()
+            )
+        return NAMING_PROMPT.format(
+            count=len(excerpts), kind=kind, excerpts="\n\n".join(excerpts)
+        )
+
+
+def parse_name(text: str) -> str | None:
+    """Return the usable name in a model's answer, or ``None``.
+
+    The first non-empty line, stripped of quotes and markdown decoration,
+    made wiki-link safe and cut at a word boundary to
+    :data:`MAX_NAME_CHARS`.
+
+    Args:
+        text: The completion text.
+
+    Returns:
+        The name, or ``None`` for an answer with no usable line.
+    """
+    line = next((row for row in text.splitlines() if row.strip()), "")
+    name = naming.wiki_safe(line.strip(_DECORATION)).strip(_DECORATION)
+    if len(name) > MAX_NAME_CHARS:
+        name = name[:MAX_NAME_CHARS].rsplit(" ", 1)[0].strip(_DECORATION)
+    return name or None
+
+
+def cluster_namer_from_config(
+    config: CreekConfig,
+    *,
+    admit: Callable[[LLMProvider], bool] | None = None,
+    leading: Sequence[NamingRoute] = (),
+) -> ClusterNamer:
+    """Build the namer a link pass uses from the vault's model routing.
+
+    Two routes are resolved for :data:`NAMING_STAGE`: the one non-intimate
+    content takes, and the one INTIMATE content takes (the router redirects
+    gated content to the vault's local ``default``, or refuses). A route
+    whose provider cannot be built — a cloud key or the consent variable
+    missing, an unknown provider — or reports itself unavailable is left out,
+    so a vault with no reachable model gets a namer that refuses every name.
+
+    Args:
+        config: The vault's own configuration.
+        admit: An extra test a built provider must pass, or ``None``. The
+            MCP surface passes the model pin here.
+        leading: Routes to prefer over the configured ones — the writer's
+            relayed key on ``/v1``.
+
+    Returns:
+        The namer; its routes, possibly none, are resolved on first use.
+    """
+
+    def resolve() -> tuple[NamingRoute, ...]:
+        """Build the configured routes, leaving out any that cannot serve.
+
+        Returns:
+            The leading routes, then the usable configured ones.
+        """
+        configs: list[LLMConfig] = [
+            config.model_router.resolve(NAMING_STAGE, NON_INTIMATE_ROUTE)
+        ]
+        try:
+            configs.append(
+                config.model_router.resolve(NAMING_STAGE, PrivacyTier.INTIMATE)
+            )
+        except IntimateRoutingError:
+            logger.debug("No local route for intimate cluster members")
+        routes = list(leading)
+        distinct = [cfg for i, cfg in enumerate(configs) if cfg not in configs[:i]]
+        for cfg in distinct:
+            route = _configured_route(cfg, admit)
+            if route is not None:
+                routes.append(route)
+        return tuple(routes)
+
+    return ClusterNamer(resolve_routes=resolve)
+
+
+def _configured_route(
+    cfg: LLMConfig, admit: Callable[[LLMProvider], bool] | None
+) -> NamingRoute | None:
+    """Build one configured route, or ``None`` when it cannot serve.
+
+    Args:
+        cfg: The resolved stage config.
+        admit: The extra test, or ``None``.
+
+    Returns:
+        The route, or ``None``.
+    """
+    try:
+        provider = build_provider(cfg)
+    except (RuntimeError, ValueError) as exc:
+        logger.info("Cluster naming route %s unavailable: %s", cfg.provider, exc)
+        return None
+    if not provider.available or (admit is not None and not admit(provider)):
+        logger.info("Cluster naming route %s unavailable", cfg.provider)
+        return None
+    return NamingRoute(provider=provider, provider_name=cfg.provider)
+
+
+@dataclass(frozen=True)
+class ExistingPage:
+    """An eddy or thread page already on disk.
+
+    Attributes:
+        path: The page file.
+        title: Its ``title``.
+        needs_name: Whether it carries :data:`NEEDS_NAME_TAG`.
+    """
+
+    path: Path
+    title: str
+    needs_name: bool
+
+
+def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
+    """Index the *kind* pages already on disk by their ``id``.
+
+    Args:
+        vault_path: Vault root.
+        kind: ``"eddy"`` or ``"thread"``.
+
+    Returns:
+        Page by id; a page that cannot be read, or carries no ``id`` or
+        ``title``, is left out.
+    """
+    root = vault_path / (_EDDIES_DIR if kind == "eddy" else _THREADS_DIR)
+    pages: dict[str, ExistingPage] = {}
+    for path in sorted(root.rglob("*.md")) if root.is_dir() else []:
+        try:
+            post = frontmatter.load(path)
+        except FRONTMATTER_LOAD_ERRORS as exc:
+            logger.debug("Skipping unreadable %s page %s: %s", kind, path, exc)
+            continue
+        meta = post.metadata
+        page_id, title, tags = meta.get("id"), meta.get("title"), meta.get("tags")
+        if isinstance(page_id, str) and isinstance(title, str) and title:
+            tagged = isinstance(tags, list) and NEEDS_NAME_TAG in tags
+            pages[page_id] = ExistingPage(path=path, title=title, needs_name=tagged)
+    return pages
+
+
+@dataclass
+class NamingOutcome:
+    """What one naming step did.
+
+    Attributes:
+        pending: Clusters left on a placeholder, tagged ``needs-name``.
+        renamed: Placeholder title to model name, by cluster id, for pages
+            a model named this pass; their old page was removed.
+    """
+
+    pending: int = 0
+    renamed: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+def name_clusters(
+    models: Sequence[_NamedModel],
+    members: Mapping[str, Sequence[Fragment]],
+    *,
+    namer: ClusterNamer | None,
+    pages: Mapping[str, ExistingPage],
+    kind: str,
+) -> NamingOutcome:
+    """Name each cluster in place, then make every title unique.
+
+    Args:
+        models: The detected eddies or threads, each titled with its
+            structural placeholder.
+        members: Each model's members by its id, chronologically ordered.
+        namer: The pass's namer, or ``None`` for no model at all.
+        pages: The pages already on disk for this kind, by id.
+        kind: ``"eddy"`` or ``"thread"``.
+
+    Returns:
+        The step's :class:`NamingOutcome`.
+
+    Raises:
+        RequestKeyRejectedError: From :meth:`ClusterNamer.name`.
+    """
+    outcome = NamingOutcome()
+    for model in models:
+        cluster = members.get(model.id, ())
+        _name_one(model, cluster, pages.get(model.id), namer, kind, outcome)
+    for model, title in zip(
+        models, naming.disambiguate([m.title for m in models]), strict=True
+    ):
+        model.title = title
+        if model.id in outcome.renamed:
+            outcome.renamed[model.id] = (outcome.renamed[model.id][0], title)
+    return outcome
+
+
+def _name_one(
+    model: _NamedModel,
+    cluster: Sequence[Fragment],
+    page: ExistingPage | None,
+    namer: ClusterNamer | None,
+    kind: str,
+    outcome: NamingOutcome,
+) -> None:
+    """Title one cluster: its named page's title, the model's, or a placeholder.
+
+    Args:
+        model: The eddy or thread, titled in place.
+        cluster: Its members.
+        page: Its page already on disk, or ``None``.
+        namer: The pass's namer, or ``None``.
+        kind: ``"eddy"`` or ``"thread"``.
+        outcome: Updated with a pending name or a rename.
+    """
+    if page is not None and not page.needs_name:
+        model.title = page.title
+        return
+    name = None
+    if namer is not None and namer.available:
+        name = namer.name(cluster, kind=kind)
+    if name is None:
+        model.title = (
+            page.title if page is not None else placeholder_title(cluster, model.id)
+        )
+        model.tags = [*model.tags, NEEDS_NAME_TAG]
+        outcome.pending += 1
+        return
+    model.title = name
+    if page is not None:
+        outcome.renamed[model.id] = (page.title, name)
+
+
+def placeholder_title(members: Sequence[Fragment], cluster_id: str) -> str:
+    """Return the title a page no model could name carries.
+
+    The structural label (dominant source and date span) says where and when;
+    the cluster id makes it unique across runs, not only within one. Two
+    clusters from one channel in one month share a label, and a membership
+    change mints a new id while the old page stays behind, so a label alone
+    would point two pages' aliases, and their members' links, at one name.
+
+    Args:
+        members: The cluster's members.
+        cluster_id: Its membership-derived id.
+
+    Returns:
+        A wiki-link-safe placeholder, e.g. ``"Studio, Mar 2023 (eddy-1a2b3c4d)"``.
+    """
+    return f"{naming.structural_label(members)} ({cluster_id})"
+
+
+def drop_placeholder_pages(
+    outcome: NamingOutcome, pages: Mapping[str, ExistingPage]
+) -> None:
+    """Remove the placeholder pages a model named this pass.
+
+    The writer keeps an existing page for an id rather than rewriting it, so
+    the placeholder must go before the named page is written.
+
+    Args:
+        outcome: The naming step's outcome.
+        pages: The pages already on disk, by id.
+    """
+    for cluster_id in outcome.renamed:
+        try:
+            pages[cluster_id].path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Could not remove placeholder page %s: %s", cluster_id, exc)
+
+
+def rename_member_links(
+    links: Sequence[str], renamed: Mapping[str, tuple[str, str]]
+) -> list[str]:
+    """Move a member's ``[[placeholder]]`` links to the model's names.
+
+    Args:
+        links: A fragment's ``eddies`` or ``threads`` list.
+        renamed: :attr:`NamingOutcome.renamed`, for written pages only.
+
+    Returns:
+        The list with each renamed placeholder link replaced, deduplicated
+        in order.
+    """
+    moved = {f"[[{old}]]": f"[[{new}]]" for old, new in renamed.values()}
+    return list(dict.fromkeys(moved.get(link, link) for link in links))

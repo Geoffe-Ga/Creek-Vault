@@ -23,7 +23,12 @@ from creek.classify.llm.providers import (
     REQUEST_KEY_REJECTED_REASON,
     RequestKeyRejectedError,
 )
-from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
+from creek.config import CONFIG_LOAD_FAILURES, CreekConfig, load_vault_config
+from creek.link.cluster_names import (
+    ClusterNamer,
+    NamingRoute,
+    cluster_namer_from_config,
+)
 from creek.link.embeddings import (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
     EmbeddingModelUnavailableError,
@@ -37,6 +42,12 @@ from creek.vault.mutations import (
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
 from creek_mcp.grounding_route import link_embedder
+from creek_mcp.model_pin import (
+    build_request_scoped_provider,
+    model_pin_enforced,
+    pinned_model_serves,
+    request_key_admitted,
+)
 from creek_mcp.stage_recording import record_pass, utc_now
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 
@@ -44,6 +55,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek._pacing import CpuPacer
+    from creek.classify.llm.base import LLMProvider
     from creek.classify.llm.request_key import RequestKey
 
 TOOL_NAME = "creek.link"
@@ -181,6 +193,7 @@ def _link_pass(
             # unchanged.
             embedder=link_embedder(config.model_router, request_key),
             pacer=pacer,
+            namer=link_namer(config, request_key),
         )
     except (ContentMutationBusyError, VaultLockTimeoutError):
         # Acquiring the content lock past its wait is ContentMutationBusyError
@@ -249,4 +262,50 @@ def _link_pass(
         # Fragments an off-device route refused by tier and never sent
         # (#2154): skipped, not failed, and a count that names none of them.
         "intimate_skipped": summary.intimate_skipped,
+        # Pages written under a structural placeholder because no model could
+        # name them (#2159). A refused name step is left for a retry, so the
+        # stage log records the pass ``partial``.
+        "names_pending": summary.names_pending,
     }
+
+
+def _admitted_by_pin(provider: LLMProvider) -> bool:
+    """Return whether the model pin lets *provider* name a cluster.
+
+    Args:
+        provider: A built, available naming provider.
+
+    Returns:
+        ``True`` outside both pin modes; otherwise only the pinned model at
+        its digest (#1849), as for classification.
+    """
+    return not model_pin_enforced() or pinned_model_serves(provider)
+
+
+def link_namer(config: CreekConfig, request_key: RequestKey | None) -> ClusterNamer:
+    """Return the namer for a link pass on this surface (#2159).
+
+    The writer's relayed key leads when this vault admits it (ADR-0015): its
+    vendor names clusters from OPEN and PERSONAL members only, because each
+    member's own tier is asked of the chokepoint before a prompt is built. The
+    vault's own ``classification`` routes follow, under the model pin. With
+    neither, every name is refused and counted in ``names_pending``.
+
+    Args:
+        config: The linked vault's configuration.
+        request_key: The writer's relayed key, or ``None``.
+
+    Returns:
+        The namer; its routes are resolved on first use.
+    """
+    leading: tuple[NamingRoute, ...] = ()
+    if request_key is not None and request_key_admitted(
+        request_key.stage_config(), request_key
+    ):
+        leading = (
+            NamingRoute(
+                provider=build_request_scoped_provider(request_key),
+                provider_name=request_key.stage_config().provider,
+            ),
+        )
+    return cluster_namer_from_config(config, admit=_admitted_by_pin, leading=leading)

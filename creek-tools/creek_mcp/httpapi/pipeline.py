@@ -104,6 +104,7 @@ from creek_mcp.api.models import (
     CLASSIFICATION_SCOPE_SINCE_MINOR,
     INFERENCE_UNAVAILABLE_SINCE_MINOR,
     JOB_FAILURE_CODE_SINCE_MINOR,
+    LINK_NAMES_SINCE_MINOR,
     LINK_REQUEST_KEY_SINCE_MINOR,
     OK_STATUS,
     PROVENANCE_SINCE_MINOR,
@@ -198,6 +199,15 @@ _V1JobKind: TypeAlias = Literal["classification", "link", "voice"]
 
 _INTIMATE_SKIPPED: Final[str] = "intimate_skipped"
 """The ``LinkResponse`` key published from contract 0.46 (#2154)."""
+
+_NAMES_PENDING: Final[str] = "names_pending"
+"""The ``LinkResponse`` key published from contract 0.47 (#2159)."""
+
+_LINK_FIELD_SINCE: Final[tuple[tuple[str, str], ...]] = (
+    (_INTIMATE_SKIPPED, LINK_REQUEST_KEY_SINCE_MINOR),
+    (_NAMES_PENDING, LINK_NAMES_SINCE_MINOR),
+)
+"""Each optional ``LinkResponse`` key and the first minor that publishes it."""
 
 _Request = TypeVar("_Request", bound=BaseModel)
 """Which published request one of the two handlers below is parsing."""
@@ -407,28 +417,47 @@ def _link(
     )
 
 
+def _served_link_fields(request: Request) -> frozenset[str]:
+    """Return the optional ``LinkResponse`` keys this caller's minor publishes.
+
+    Args:
+        request: The request, whose declared minor decides.
+
+    Returns:
+        The keys of :data:`_LINK_FIELD_SINCE` served to it.
+    """
+    return frozenset(
+        key
+        for key, since in _LINK_FIELD_SINCE
+        if declared_minor_at_least(request, since)
+    )
+
+
 def _without_unserved_link_fields(
-    body: dict[str, Any], *, serve: bool
+    body: dict[str, Any], *, served: frozenset[str]
 ) -> dict[str, Any]:
-    """Return *body* without an ``intimate_skipped`` its caller cannot read.
+    """Return *body* without an optional link key its caller cannot read.
 
     A caller below contract 0.46 vendored a closed ``LinkResponse`` without
-    the key (#2154). Applied at the top level of a synchronous link answer and
-    to the ``result`` nested in ``GET /v1/jobs/{job_id}``; a key that is
-    absent or ``None`` (a record written before 0.46) is dropped too.
+    ``intimate_skipped`` (#2154), and one below 0.47 without
+    ``names_pending`` (#2159). Applied at the top level of a synchronous link
+    answer and to the ``result`` nested in ``GET /v1/jobs/{job_id}``; a key
+    that is absent or ``None`` (a record written before its minor) is dropped
+    too.
 
     Args:
         body: A ``model_dump(mode="json")`` mapping, mutated in place.
-        serve: Whether this caller's declared minor publishes the key.
+        served: The keys this caller's declared minor publishes.
 
     Returns:
         *body*, for use as an expression.
     """
     for level in (body, body.get("result")):
-        if isinstance(level, dict) and (
-            not serve or level.get(_INTIMATE_SKIPPED) is None
-        ):
-            level.pop(_INTIMATE_SKIPPED, None)
+        if not isinstance(level, dict):
+            continue
+        for key, _since in _LINK_FIELD_SINCE:
+            if key not in served or level.get(key) is None:
+                level.pop(key, None)
     return body
 
 
@@ -438,7 +467,7 @@ def _rendered(
     build: Callable[[dict[str, Any]], _Response],
     *,
     serve_inference_unavailable: bool = False,
-    serve_link_fields: bool = False,
+    served_link_fields: frozenset[str] = frozenset(),
 ) -> Response:
     """Project one tool's return onto its published response.
 
@@ -458,8 +487,8 @@ def _rendered(
             name ``inference_unavailable`` (0.41). Defaults to the downgrade,
             so a route that forgets it serves the older ``unavailable``
             rather than a code its caller cannot parse.
-        serve_link_fields: Whether the caller's minor publishes
-            ``intimate_skipped`` (0.46). Defaults to withholding it.
+        served_link_fields: The optional link keys the caller's minor
+            publishes. Defaults to withholding every one.
 
     Returns:
         The ``200``, or the published refusal.
@@ -490,7 +519,7 @@ def _rendered(
         return error_response(ErrorCode.INTERNAL_ERROR, context)
     return json_response(
         _without_unserved_link_fields(
-            payload.model_dump(mode="json"), serve=serve_link_fields
+            payload.model_dump(mode="json"), served=served_link_fields
         ),
         HTTP_OK,
     )
@@ -561,6 +590,8 @@ def _link_model(result: dict[str, Any]) -> LinkResponse:
         oversized_discarded=int(result["oversized_discarded"]),
         # ``.get``: a job record written before contract 0.46 has no such key.
         intimate_skipped=result.get(_INTIMATE_SKIPPED),
+        # And one written before contract 0.47 has no ``names_pending``.
+        names_pending=result.get(_NAMES_PENDING),
     )
 
 
@@ -1070,7 +1101,7 @@ async def handle_link(request: Request) -> Response:
         context,
         _link_model,
         serve_inference_unavailable=serve_inference,
-        serve_link_fields=keyed,
+        served_link_fields=_served_link_fields(request),
     )
 
 
@@ -1117,9 +1148,7 @@ async def handle_job_status(request: Request) -> Response:
     if not declared_minor_at_least(request, JOB_FAILURE_CODE_SINCE_MINOR):
         # A caller below 0.26 vendored a closed body without the key (#1877).
         body.pop("failure_code")
-    _without_unserved_link_fields(
-        body, serve=declared_minor_at_least(request, LINK_REQUEST_KEY_SINCE_MINOR)
-    )
+    _without_unserved_link_fields(body, served=_served_link_fields(request))
     return json_response(
         withheld_provenance_dropped(
             body, serve=declared_minor_at_least(request, PROVENANCE_SINCE_MINOR)

@@ -106,7 +106,7 @@ def effective_authored_at(fragment: Fragment) -> datetime:
 
     Single source of truth for the authored-date precedence pinned by
     FEAT-031: every downstream surface that buckets fragments by time —
-    the State report, the wavelength tracker, the temporal linker, any
+    the State report, the wavelength tracker, the thread linker, any
     future "what changed this week" view — MUST route through this
     helper so the precedence stays consistent.
 

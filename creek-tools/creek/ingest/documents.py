@@ -387,7 +387,7 @@ every numeric directive match one *or* two digits, so an ungated
 **wrong** date rather than rejecting it: ``D:20241345`` became
 2024-01-03 04:05 and ``D:99999999`` became 9999-09-09 09:09, both then
 written to ``authored_at`` with no signal (#1632). A wrong date
-propagates into threads, eddies and temporal linking, so guessing is the
+propagates into threads, eddies and every time-bucketed report, so guessing is the
 one thing the FEAT-031 contract forbids.
 
 The count covers only the leading digit run. The ``%z`` suffix is

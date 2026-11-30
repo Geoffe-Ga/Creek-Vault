@@ -177,9 +177,6 @@ are satisfied the new per-page fragments are right.
 
 ```yaml
 linking:
-  # Temporal proximity linker
-  temporal_window_hours: 168
-
   # Minimum sizes
   thread_min_fragments: 3
   eddy_min_fragments: 5
@@ -192,7 +189,6 @@ linking:
   # Thread detector thresholds
   thread_window_days: 30
   thread_similarity_threshold: 0.6
-  thread_union_without_embeddings: false
 
   # Cluster-size guardrail
   cluster_size_ceiling: 500
@@ -207,11 +203,12 @@ linking:
   stream_episode_max_span_days: 30
 ```
 
+`temporal_window_hours` and `thread_union_without_embeddings` were deleted in [#2159](https://github.com/Geoffe-Ga/Creek-Vault/issues/2159) with the temporal linker and the frequency-only thread mode. A config that still carries either loads unchanged; the keys do nothing.
+
 ### Windows and minimum sizes
 
 | Field                  | Default | Notes |
 |------------------------|---------|-------|
-| `temporal_window_hours`| `168`   | Sliding-window width (1 week) for the **temporal proximity linker** only (`creek link --method temporal`). It has never influenced thread detection — see `thread_window_days` for that. |
 | `thread_min_fragments` | `3`     | Minimum chain length for a thread. |
 | `eddy_min_fragments`   | `5`     | Minimum cluster size for an eddy. |
 
@@ -224,9 +221,8 @@ Previously hard-coded module constants, exposed by [ADR-0008](architecture/ADR/0
 | `eddy_eps`                        | `0.3`   | Maximum cosine **distance** for a DBSCAN neighbour — `0.3` means an edge at cosine similarity ≥ `0.70`. Range `(0.0, 1.0)`. Lowering it tightens every cluster but cannot, on its own, separate a continuous message stream (that is what `stream_platforms` is for). |
 | `eddy_min_samples`                | `5`     | Minimum neighbourhood size for a DBSCAN core point. Minimum `1`. |
 | `eddy_correlation_threshold`      | `0.3`   | Absolute Spearman ceiling above which a candidate cluster is judged *thread-like* (content drift correlates with chronological rank) and filtered out of the eddy set. Range `[0.0, 1.0]`. |
-| `thread_window_days`              | `30`    | Sliding-window width, in days, for **thread detection**. Distinct from `temporal_window_hours`. Minimum `1`. |
+| `thread_window_days`              | `30`    | Sliding-window width, in days, for **thread detection**. Minimum `1`. |
 | `thread_similarity_threshold`     | `0.6`   | Cosine similarity a pair must *strictly exceed* to join one thread. Range `[0.0, 1.0]`. |
-| `thread_union_without_embeddings` | `false` | Whether a pair missing an embedding may union on frequency agreement alone. On a *partially* embedded vault this fallback silently chains fragments the similarity gate would have rejected, so it is closed by default. (A vault with **no** embeddings at all still falls back to frequency agreement by design.) |
 
 ### Cluster-size guardrail
 

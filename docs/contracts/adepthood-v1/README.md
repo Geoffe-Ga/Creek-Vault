@@ -102,6 +102,19 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Model-named links, no `temporal` (contract `0.47`)
+
+`temporal` is gone from `LinkMethod`: it wrote nothing. A body naming it is
+`422 invalid_request` at every served minor, and `linked:temporal` is no
+longer a `PipelineStage`, so the status totals hold six stages; drop both from
+anything you send or render. `threads` joins on embedding similarity only and
+is `503 inference_unavailable` when the pass has no vector at all. Eddy and
+thread pages are named by a model (the writer's relayed key first on `/v1`);
+INTIMATE members are never shown to a non-local model. A page no model could
+name keeps a placeholder title tagged `needs-name`, its membership written,
+and is counted in `LinkResponse.names_pending` from `0.47`; non-zero reads
+the stage `partial`. Show it as "named later", not as a failure.
+
 ## Links on the writer's key (contract `0.46`)
 
 `POST /v1/links` accepts `X-Creek-Provider` and `X-Creek-Provider-Key` from

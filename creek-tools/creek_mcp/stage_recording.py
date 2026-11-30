@@ -30,6 +30,7 @@ UNKNOWN_METHOD_PREFIX: Final[str] = "unknown method "
 _LEFTOVER_KEYS: Final[tuple[str, ...]] = (
     "errors",
     "llm_call_failed",
+    "names_pending",
     "oversized_discarded",
     "skipped_materialisation",
 )

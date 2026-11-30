@@ -1,7 +1,7 @@
 """Vault-driven linking engine for the ``creek link`` command.
 
 Loads every fragment from ``<vault>/01-Fragments/``, dispatches to the
-chosen linker stage (embeddings, temporal, eddies, or threads), and reports
+chosen linker stage (embeddings, eddies, or threads), and reports
 the resulting link count back to the CLI. Honours ``--rebuild`` by deleting
 the cached embeddings parquet so the embedding linker recomputes from
 scratch.
@@ -11,6 +11,12 @@ one markdown page per detected cluster/thread (under ``03-Eddies/`` /
 ``02-Threads/{status}/``) and update each member fragment's ``eddies:`` /
 ``threads:`` frontmatter with the corresponding wiki-link, so the CLI's
 summary counts match what operators see on disk.
+
+Each page is named by a model (#2159): between detection and the write,
+:func:`creek.link.cluster_names.name_clusters` asks the pass's
+:class:`~creek.link.cluster_names.ClusterNamer`, within each member's privacy
+tier. A cluster no model named keeps its structural placeholder, tagged
+``needs-name``, and is counted in :attr:`LinkSummary.names_pending`.
 """
 
 from __future__ import annotations
@@ -20,18 +26,26 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
-from typing import TYPE_CHECKING, Final, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
 
 import frontmatter
 
+from creek.link.cluster_names import (
+    ClusterNamer,
+    NamingOutcome,
+    drop_placeholder_pages,
+    existing_pages,
+    name_clusters,
+    rename_member_links,
+)
 from creek.link.eddies import EddyDetector
 from creek.link.embeddings import (
     EmbeddingLinker,
+    EmbeddingModelUnavailableError,
     content_hash_for_text,
     embeddings_cache_path,
     fragment_embedding_text,
 )
-from creek.link.temporal import TemporalLinker
 from creek.link.threads import ThreadDetector
 from creek.link.vector_matrix import CacheRowMeta, GrowingMatrix
 from creek.vault.mutations import hold_content_mutation
@@ -51,12 +65,13 @@ class _Materialisable(Protocol):
     """A detected link model that can be written to the vault as a page.
 
     Both :class:`~creek.models.Eddy` and :class:`~creek.models.Thread` satisfy
-    this — the generic materialiser only needs an ``id`` and ``title`` for
-    logging.
+    this — the generic materialiser needs an ``id`` and ``title`` for logging,
+    and the naming step sets ``title`` and ``tags`` (#2159).
     """
 
     id: str
     title: str
+    tags: list[str]
 
 
 _M = TypeVar("_M", bound=_Materialisable)
@@ -95,12 +110,12 @@ class LinkSummary:
     be used as an operator-facing "how much was persisted" number.
 
     Attributes:
-        method: Linker that was run (``embeddings`` / ``temporal`` /
-            ``eddies`` / ``threads``).
+        method: Linker that was run (``embeddings`` / ``eddies`` /
+            ``threads``).
         fragment_count: Number of fragments loaded from the vault.
         link_count: Generic count for back-compat; mirrors the
-            method-specific count (resonance edges, temporal links, or
-            eddies detected).
+            method-specific count (resonance edges, eddies detected, or
+            threads detected).
         similarity_edges: Pairwise cosine-similarity edges discovered in
             memory. **Not persisted** — the parquet caches the embedding
             *vectors*, not the edges between them, and there is no
@@ -156,8 +171,13 @@ class LinkSummary:
         intimate_skipped: Fragments an off-device route's chokepoint refused
             by tier — INTIMATE, or no recognisable tier — so they were never
             sent and carry no vector (#2154). Skipped, not failed: ``0`` on
-            the local route, which embeds every fragment on the device, and
-            for ``temporal``, which embeds nothing.
+            the local route, which embeds every fragment on the device.
+        names_pending: Eddies or threads written under their structural
+            placeholder, tagged ``needs-name``, because no model could name
+            them: none configured or reachable, none allowed to see any
+            member by tier, or a failed or unusable answer (#2159). Their
+            membership is written; only the name was refused. ``0`` for
+            ``embeddings``.
     """
 
     method: str
@@ -176,6 +196,7 @@ class LinkSummary:
     vectors_persisted: int = 0
     skipped_materialisation: int = 0
     intimate_skipped: int = 0
+    names_pending: int = 0
 
 
 @dataclass(frozen=True)
@@ -216,14 +237,14 @@ def run_link(
     rebuild: bool,
     embedder: TextEmbedder | None = None,
     pacer: CpuPacer | None = None,
+    namer: ClusterNamer | None = None,
 ) -> LinkSummary:
     """Link a vault inside its shared load-to-write mutation boundary.
 
     Args:
         vault_path: Vault root.
         config: Loaded Creek configuration.
-        method: ``"embeddings"``, ``"temporal"``, ``"eddies"``, or
-            ``"threads"``.
+        method: ``"embeddings"``, ``"eddies"``, or ``"threads"``.
         rebuild: Whether to invalidate the embeddings cache first.
         embedder: A non-local embedding route (#1904) — the attested pool on
             a managed vault with no writer's key — or ``None`` for the local
@@ -231,11 +252,17 @@ def run_link(
             chokepoint, so an INTIMATE fragment gets no vector on that route.
         pacer: Holds the embed batches and resonance scan to a CPU duty
             cycle (a managed vault's ``/v1`` job, #2179), or ``None``.
+        namer: Names the eddies and threads the pass writes (#2159), or
+            ``None`` when no model is available: every page then keeps its
+            structural placeholder and counts in ``names_pending``.
 
     Returns:
         A :class:`LinkSummary` capturing per-method counts.
 
     Raises:
+        EmbeddingModelUnavailableError: When the ``threads`` stage got no
+            vector at all for a non-empty vault: threads join on similarity
+            only, so there is nothing to join on (#2159).
         creek.vault.mutations.ContentMutationBusyError: When another content
             mutation held the shared boundary past its bounded wait, so the
             pass never started (#2087). A
@@ -250,6 +277,7 @@ def run_link(
             rebuild=rebuild,
             embedder=embedder,
             pacer=pacer,
+            namer=namer,
         )
 
 
@@ -261,25 +289,26 @@ def _run_link_with_content_lock_held(
     rebuild: bool,
     embedder: TextEmbedder | None = None,
     pacer: CpuPacer | None = None,
+    namer: ClusterNamer | None = None,
 ) -> LinkSummary:
     """Implement :func:`run_link` while its content lock is held.
 
     Args:
         vault_path: Vault root.
         config: Loaded Creek configuration.
-        method: ``"embeddings"``, ``"temporal"``, ``"eddies"``, or
-            ``"threads"``.
+        method: ``"embeddings"``, ``"eddies"``, or ``"threads"``.
         rebuild: When ``True`` and ``method == "embeddings"``, delete
             the cached embeddings parquet before recomputing.
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: See :func:`run_link`.
+        namer: See :func:`run_link`.
 
     Returns:
         A :class:`LinkSummary` capturing per-method counts.
     """
     cache_path = embeddings_cache_path(vault_path)
     # ``--rebuild`` is documented as "invalidate the embeddings cache",
-    # so only act on it for the embeddings linker. Temporal and eddy
+    # so only act on it for the embeddings linker. The eddy and thread
     # methods don't own the cache and shouldn't side-effect it — eddy
     # *consumes* the cache, so blowing it away under that method would
     # silently force a recompute the operator didn't ask for.
@@ -300,8 +329,9 @@ def _run_link_with_content_lock_held(
         vault_path=vault_path,
         embedder=embedder,
         pacer=pacer,
+        namer=namer,
     )
-    if embedder is None or method == "temporal":
+    if embedder is None:
         return summary
     withheld = sum(embedder.refuses(fragment.privacy_tier) for fragment in fragments)
     return replace(summary, intimate_skipped=withheld)
@@ -316,21 +346,27 @@ def _dispatch(
     vault_path: Path,
     embedder: TextEmbedder | None,
     pacer: CpuPacer | None,
+    namer: ClusterNamer | None,
 ) -> LinkSummary:
     """Run the one stage *method* names over the loaded *fragments*.
 
     Args:
-        method: ``"embeddings"``, ``"temporal"``, ``"eddies"``, or
-            ``"threads"``.
+        method: ``"embeddings"``, ``"eddies"``, or ``"threads"``.
         fragments: The loaded corpus, never empty.
         config: Loaded Creek configuration.
         cache_path: The embeddings parquet.
         vault_path: Vault root.
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: See :func:`run_link`.
+        namer: See :func:`run_link`.
 
     Returns:
         The stage's :class:`LinkSummary`.
+
+    Raises:
+        ValueError: For a method no stage answers to — ``temporal`` among
+            them since #2159 — rather than running another stage under its
+            name.
     """
     if method == "embeddings":
         link_count, embedding_pass = _run_embeddings(
@@ -348,17 +384,6 @@ def _dispatch(
             fragments_embedded=embedding_pass.computed,
             vectors_persisted=embedding_pass.persisted,
         )
-    if method == "temporal":
-        temporal = TemporalLinker()
-        links = temporal.find_temporal_links(
-            fragments,
-            window_hours=config.linking.temporal_window_hours,
-        )
-        return LinkSummary(
-            method=method,
-            fragment_count=len(fragments),
-            link_count=len(links),
-        )
     if method == "threads":
         return _run_threads(
             fragments=fragments,
@@ -367,9 +392,12 @@ def _dispatch(
             embedder=embedder,
             vault_path=vault_path,
             pacer=pacer,
+            namer=namer,
         )
 
-    # method == "eddies"
+    if method != "eddies":
+        msg = f"unknown link method {method!r}"
+        raise ValueError(msg)
     return _run_eddies(
         fragments=fragments,
         config=config,
@@ -377,6 +405,7 @@ def _dispatch(
         embedder=embedder,
         vault_path=vault_path,
         pacer=pacer,
+        namer=namer,
     )
 
 
@@ -388,6 +417,7 @@ def _run_threads(
     embedder: TextEmbedder | None = None,
     vault_path: Path,
     pacer: CpuPacer | None = None,
+    namer: ClusterNamer | None = None,
 ) -> LinkSummary:
     """Detect narrative threads and materialise one page per thread inline.
 
@@ -399,20 +429,29 @@ def _run_threads(
     when an operator ran ``creek compile`` per thread, leaving 02-Threads
     near-empty while fragments carried ``threads:`` links to non-existent pages.
 
-    Detection semantics are unchanged — embeddings are loaded from cache to feed
-    the detector's semantic topic-consistency exactly as the pipeline does, and
-    ``thread_min_fragments`` comes from config. The function then writes one page
-    per thread and rewrites each member fragment's ``threads:`` frontmatter so
-    the wiki-links resolve to the pages now on disk.
+    Embeddings are loaded from cache to feed the detector's similarity join —
+    the only join since #2159 — and ``thread_min_fragments`` comes from
+    config. The function then names each thread, writes one page per thread
+    and rewrites each member fragment's ``threads:`` frontmatter so the
+    wiki-links resolve to the pages now on disk.
 
     Args:
         fragments: Fragments loaded from the vault.
         config: Loaded Creek configuration.
         cache_path: Embeddings parquet path.
+        embedder: The non-local embedding route, or ``None`` for local.
         vault_path: Vault root.
+        pacer: See :func:`run_link`.
+        namer: See :func:`run_link`.
 
     Returns:
         A populated :class:`LinkSummary` for the threads method.
+
+    Raises:
+        EmbeddingModelUnavailableError: When the pass holds no vector at
+            all: threads join on similarity only (#2159), so a pass with
+            nothing to compare is refused rather than reported as a clean
+            pass that found no thread.
     """
     embedding_pass = _load_or_compute_embeddings(
         fragments=fragments,
@@ -421,6 +460,12 @@ def _run_threads(
         embedder=embedder,
         pacer=pacer,
     )
+    if not embedding_pass.vectors:
+        msg = (
+            f"threads need embedding vectors and none of {len(fragments)} "
+            "fragment(s) has one"
+        )
+        raise EmbeddingModelUnavailableError(msg)
     detector = ThreadDetector.from_linking_config(
         embedding_pass.vectors,
         config.linking,
@@ -441,23 +486,18 @@ def _run_threads(
             vectors_persisted=embedding_pass.persisted,
         )
 
-    # Materialise first, then stamp: a member must never cite a page a
-    # failed write left absent from the vault (#1382).
-    written_threads = _materialise_link_models(
+    written_threads, fragments_updated, pending = _name_write_and_stamp(
         threads,
-        vault_path,
-        kind="thread",
-        write=lambda writer, thread: writer.write_thread(thread),
-    )
-    updated_fragments = detector.assign_fragments_to_threads(
-        fragments,
-        written_threads,
-    )
-    fragments_updated = _persist_fragment_link_updates(
-        original=fragments,
-        updated=updated_fragments,
+        detector.thread_members,
+        _ClusterKind(
+            name="thread",
+            write=lambda writer, thread: writer.write_thread(thread),
+            assign=detector.assign_fragments_to_threads,
+            links_field="threads",
+        ),
+        fragments=fragments,
         vault_path=vault_path,
-        changed=lambda before, after: before.threads != after.threads,
+        namer=namer,
     )
 
     return LinkSummary(
@@ -468,6 +508,7 @@ def _run_threads(
         threads_written=len(written_threads),
         skipped_materialisation=len(threads) - len(written_threads),
         member_fragments_updated=fragments_updated,
+        names_pending=pending,
         largest_cluster_fragments=_largest_cluster(detector.thread_members),
         clusters_split=detector.clusters_split,
         oversized_discarded=detector.oversized_discarded,
@@ -484,6 +525,7 @@ def _run_eddies(
     embedder: TextEmbedder | None = None,
     vault_path: Path,
     pacer: CpuPacer | None = None,
+    namer: ClusterNamer | None = None,
 ) -> LinkSummary:
     """Detect eddies and materialise them inline.
 
@@ -513,7 +555,10 @@ def _run_eddies(
         fragments: Fragments loaded from the vault.
         config: Loaded Creek configuration.
         cache_path: Embeddings parquet path.
+        embedder: The non-local embedding route, or ``None`` for local.
         vault_path: Vault root.
+        pacer: See :func:`run_link`.
+        namer: See :func:`run_link`.
 
     Returns:
         A populated :class:`LinkSummary` for the eddies method.
@@ -545,20 +590,18 @@ def _run_eddies(
             vectors_persisted=embedding_pass.persisted,
         )
 
-    # Materialise first, then stamp: a member must never cite a page a
-    # failed write left absent from the vault (#1382).
-    written_eddies = _materialise_link_models(
+    written_eddies, fragments_updated, pending = _name_write_and_stamp(
         eddies,
-        vault_path,
-        kind="eddy",
-        write=lambda writer, eddy: writer.write_eddy(eddy),
-    )
-    updated_fragments = detector.assign_fragments_to_eddies(fragments, written_eddies)
-    fragments_updated = _persist_fragment_link_updates(
-        original=fragments,
-        updated=updated_fragments,
+        detector.eddy_members,
+        _ClusterKind(
+            name="eddy",
+            write=lambda writer, eddy: writer.write_eddy(eddy),
+            assign=detector.assign_fragments_to_eddies,
+            links_field="eddies",
+        ),
+        fragments=fragments,
         vault_path=vault_path,
-        changed=lambda before, after: before.eddies != after.eddies,
+        namer=namer,
     )
 
     return LinkSummary(
@@ -569,6 +612,7 @@ def _run_eddies(
         eddies_written=len(written_eddies),
         skipped_materialisation=len(eddies) - len(written_eddies),
         member_fragments_updated=fragments_updated,
+        names_pending=pending,
         largest_cluster_fragments=_largest_cluster(detector.eddy_members),
         clusters_split=detector.clusters_split,
         oversized_discarded=detector.oversized_discarded,
@@ -589,6 +633,132 @@ def _largest_cluster(members_by_id: dict[str, list[str]]) -> int:
         The largest membership size, or ``0`` when nothing was detected.
     """
     return max((len(members) for members in members_by_id.values()), default=0)
+
+
+@dataclass(frozen=True)
+class _ClusterKind(Generic[_M]):
+    """How one cluster kind is written and stamped onto its members.
+
+    Attributes:
+        name: ``"eddy"`` or ``"thread"``.
+        write: The :class:`VaultWriter` method that persists one page.
+        assign: The detector's member-stamping method.
+        links_field: The fragment field the stamp writes.
+    """
+
+    name: str
+    write: Callable[[VaultWriter, _M], Path]
+    assign: Callable[[list[Fragment], list[_M]], list[Fragment]]
+    links_field: str
+
+
+def _name_write_and_stamp(
+    models: list[_M],
+    members_by_id: Mapping[str, Sequence[str]],
+    kind: _ClusterKind[_M],
+    *,
+    fragments: list[Fragment],
+    vault_path: Path,
+    namer: ClusterNamer | None,
+) -> tuple[list[_M], int, int]:
+    """Name the detected clusters, write their pages, then stamp members.
+
+    Materialise first, then stamp: a member must never cite a page a failed
+    write left absent from the vault (#1382). A placeholder page a model named
+    this pass is replaced, and its members' links move to the new name.
+
+    Args:
+        models: The detected eddies or threads.
+        members_by_id: Member fragment ids by cluster id.
+        kind: How this kind is written and stamped.
+        fragments: The loaded corpus.
+        vault_path: Vault root.
+        namer: The pass's namer, or ``None``.
+
+    Returns:
+        ``(written, fragments_updated, names_pending)``.
+    """
+    by_id = {fragment.id: fragment for fragment in fragments}
+    members = {
+        cluster_id: [by_id[fid] for fid in ids if fid in by_id]
+        for cluster_id, ids in members_by_id.items()
+    }
+    pages = existing_pages(vault_path, kind.name)
+    outcome = name_clusters(
+        models,
+        members,
+        namer=None if namer is None else namer.with_bodies(_bodies(vault_path)),
+        pages=pages,
+        kind=kind.name,
+    )
+    drop_placeholder_pages(outcome, pages)
+    written = _materialise_link_models(
+        models, vault_path, kind=kind.name, write=kind.write
+    )
+    updated = _renamed_links(
+        kind.assign(fragments, written), outcome, written, kind.links_field
+    )
+    field = kind.links_field
+    fragments_updated = _persist_fragment_link_updates(
+        original=fragments,
+        updated=updated,
+        vault_path=vault_path,
+        changed=lambda before, after: getattr(before, field) != getattr(after, field),
+    )
+    return written, fragments_updated, outcome.pending
+
+
+def _bodies(vault_path: Path) -> Callable[[], dict[str, str]]:
+    """Return a loader for every fragment body, by id, read when called.
+
+    Args:
+        vault_path: Vault root.
+
+    Returns:
+        A zero-argument loader.
+    """
+
+    def load() -> dict[str, str]:
+        records = iter_vault_fragments(vault_path / "01-Fragments")
+        return {fragment.id: body for _path, fragment, body, _raw in records}
+
+    return load
+
+
+def _renamed_links(
+    updated: list[Fragment],
+    outcome: NamingOutcome,
+    written: Sequence[_Materialisable],
+    links_field: str,
+) -> list[Fragment]:
+    """Move members' placeholder links to the names a model gave this pass.
+
+    Only a cluster whose named page was written moves: a failed write keeps
+    the placeholder link, which still resolves to nothing new.
+
+    Args:
+        updated: Fragments as stamped by the detector.
+        outcome: The naming step's outcome.
+        written: The models whose pages landed.
+        links_field: ``"eddies"`` or ``"threads"``.
+
+    Returns:
+        The fragments, with each renamed link moved.
+    """
+    landed = {model.id for model in written}
+    renamed = {cid: pair for cid, pair in outcome.renamed.items() if cid in landed}
+    if not renamed:
+        return updated
+    moved: list[Fragment] = []
+    for fragment in updated:
+        links = getattr(fragment, links_field)
+        relinked = rename_member_links(links, renamed)
+        moved.append(
+            fragment
+            if relinked == links
+            else fragment.model_copy(update={links_field: relinked})
+        )
+    return moved
 
 
 def _materialise_link_models(

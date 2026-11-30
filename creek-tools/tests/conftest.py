@@ -244,6 +244,29 @@ def mock_sentence_transformer() -> Iterator[MagicMock]:
         yield mock_load
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_naming_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every link pass no configured naming model unless a test adds one.
+
+    Since #2159 eddy and thread pages are named by the vault's
+    ``classification`` route, which defaults to a local Ollama on
+    ``localhost``. A developer running Ollama with that model would see pages
+    named by a real model, and every other machine would see placeholders, so
+    a test's outcome would depend on the host. The configured routes are
+    built by :func:`creek.link.cluster_names._configured_route`; here it
+    builds none. A test that wants a model passes a
+    :class:`~creek.link.cluster_names.ClusterNamer` over a fake provider, or
+    restores the original builder to test it. Deferred import for the reason
+    :func:`_reset_elevated_attempt_budget` gives.
+
+    Args:
+        monkeypatch: Restores the builder when the test finishes.
+    """
+    from creek.link import cluster_names
+
+    monkeypatch.setattr(cluster_names, "_configured_route", lambda _cfg, _admit: None)
+
+
 class ShortWriteController:
     """Stand-in for ``os.write`` that simulates partial (short) writes.
 

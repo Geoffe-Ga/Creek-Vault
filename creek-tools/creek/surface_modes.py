@@ -37,14 +37,14 @@ from typing import Final
 
 LINK_METHODS: Final[tuple[str, ...]] = (
     "embeddings",
-    "temporal",
     "eddies",
     "threads",
 )
 """Linker stages ``creek link`` / ``creek.link`` accept, in help-text order.
 
 Mirrors the dispatch inside :func:`creek.link.link_engine.run_link`, which is
-where each name is turned into a linker.
+where each name is turned into a linker. ``temporal`` is gone (#2159): it
+scored pairs by a hand-weighted label score and persisted nothing.
 """
 
 REPORT_TYPES: Final[tuple[str, ...]] = (

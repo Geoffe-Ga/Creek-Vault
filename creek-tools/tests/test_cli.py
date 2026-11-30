@@ -114,9 +114,9 @@ def test_process_summary_reports_persistence_not_a_bare_link_count(
 
     That line was the operator-facing face of #1303: it summed four
     in-memory counts over a link graph the pipeline then discarded, two
-    of which (resonance and temporal edges) nothing in this codebase can
-    persist. It is replaced by the same per-stage phrasing ``creek link``
-    uses, plus a total that counts pages written to disk.
+    of which (resonance and the since-deleted temporal edges) nothing in
+    this codebase could persist. It is replaced by the same per-stage
+    phrasing ``creek link`` uses, plus a total that counts pages written to disk.
     """
     source = tmp_path / "source"
     source.mkdir()

@@ -16,7 +16,7 @@ Which paths reach the loader, and therefore which are pinned here:
   default), ``eddies`` and ``threads`` each reach
   ``creek.link.link_engine._load_or_compute_embeddings`` and embed every
   uncached fragment before writing anything, so a refusal leaves no partial
-  write. ``temporal`` needs no vectors.
+  write. (``temporal``, which needed none, was deleted in #2159.)
 - ``creek.report unnamed`` — ``UnnamedDigestGenerator.detect_unnamed_clusters``
   embeds the week's fragments before the digest or history file is written.
 - ``creek.report paradox`` / ``synchronicity`` are **cache-only**: both read the

@@ -1,13 +1,12 @@
 {
   "$defs": {
     "PipelineStage": {
-      "description": "A stage a document can have been through, in pipeline order.\n\nAttributes:\n    INGESTED: The upload landed as one or more fragments.\n    CLASSIFIED: A classify pass ran over the vault after it landed.\n    PRAXIS_SCANNED: The praxis passes ran (inside classify): the model's\n        verdict (since contract 0.43), then the ``04-Praxis`` page\n        post-pass.\n    LINKED_EMBEDDINGS: The ``embeddings`` linker stage ran after it landed.\n    LINKED_TEMPORAL: The ``temporal`` linker stage ran after it landed.\n    LINKED_EDDIES: The ``eddies`` linker stage ran after it landed.\n    LINKED_THREADS: The ``threads`` linker stage ran after it landed.",
+      "description": "A stage a document can have been through, in pipeline order.\n\nAttributes:\n    INGESTED: The upload landed as one or more fragments.\n    CLASSIFIED: A classify pass ran over the vault after it landed.\n    PRAXIS_SCANNED: The praxis passes ran (inside classify): the model's\n        verdict (since contract 0.43), then the ``04-Praxis`` page\n        post-pass.\n    LINKED_EMBEDDINGS: The ``embeddings`` linker stage ran after it landed.\n    LINKED_EDDIES: The ``eddies`` linker stage ran after it landed.\n    LINKED_THREADS: The ``threads`` linker stage ran after it landed.",
       "enum": [
         "ingested",
         "classified",
         "praxis_scanned",
         "linked:embeddings",
-        "linked:temporal",
         "linked:eddies",
         "linked:threads"
       ],
@@ -65,8 +64,8 @@
       "items": {
         "$ref": "#/$defs/PipelineStageTotal"
       },
-      "maxItems": 7,
-      "minItems": 7,
+      "maxItems": 6,
+      "minItems": 6,
       "title": "Stages",
       "type": "array"
     }

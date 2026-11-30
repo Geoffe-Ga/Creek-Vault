@@ -1,8 +1,8 @@
 {
   "agent_mcp": null,
   "capabilities": [],
-  "contract_minor": "0.46",
-  "contract_version": "0.46.0",
+  "contract_minor": "0.47",
+  "contract_version": "0.47.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -15,6 +15,7 @@
   ],
   "status": "uninitialized",
   "supported_contract_minors": [
+    "0.47",
     "0.46",
     "0.45",
     "0.44",

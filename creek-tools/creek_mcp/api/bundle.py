@@ -555,13 +555,14 @@ vault.
 _LINK_EMPTY: Final[dict[str, Any]] = {
     "status": OK_STATUS,
     "tier_ceiling": WireTierCeiling.PERSONAL.value,
-    "method": LinkMethod.TEMPORAL.value,
+    "method": LinkMethod.EDDIES.value,
     "fragment_count": 0,
     "link_count": 0,
     "largest_cluster_fragments": 0,
     "clusters_split": 0,
     "oversized_discarded": 0,
     "intimate_skipped": 0,
+    "names_pending": 0,
 }
 """A linker stage over a vault with nothing in it: all zeroes, and a success.
 

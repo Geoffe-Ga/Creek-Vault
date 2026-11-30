@@ -170,7 +170,6 @@ def test_a_damaged_line_is_skipped_and_the_rest_survive(
     ("method", "stage"),
     [
         ("embeddings", PassStage.LINKED_EMBEDDINGS),
-        ("temporal", PassStage.LINKED_TEMPORAL),
         ("eddies", PassStage.LINKED_EDDIES),
         ("threads", PassStage.LINKED_THREADS),
     ],
@@ -185,13 +184,43 @@ def test_an_unknown_link_method_names_no_stage() -> None:
     assert link_stage("bogus") is None
 
 
+def test_the_deleted_temporal_stage_names_no_stage() -> None:
+    """``temporal`` was deleted (#2159), so it records nothing."""
+    assert link_stage("temporal") is None
+
+
+def test_a_line_an_older_server_wrote_for_temporal_is_skipped(
+    tmp_path: Path,
+) -> None:
+    """A vault's ``linked:temporal`` history reads as no run, the rest intact."""
+    vault = _vault(tmp_path)
+    record_stage_run(
+        vault,
+        stage=PassStage.LINKED_EDDIES,
+        outcome=StageOutcome.OK,
+        started_at=_START,
+        finished_at=_FINISH,
+    )
+    line = json.dumps(
+        {
+            "stage": "linked:temporal",
+            "outcome": "ok",
+            "started_at": _START.isoformat(),
+            "finished_at": _FINISH.isoformat(),
+        }
+    )
+    with stage_log_path(vault).open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+    assert [run.stage for run in read_stage_runs(vault)] == [PassStage.LINKED_EDDIES]
+
+
 def test_the_stage_vocabulary_is_pinned() -> None:
     """The closed stage vocabulary is part of the published contract."""
     assert [stage.value for stage in PassStage] == [
         "classified",
         "praxis_scanned",
         "linked:embeddings",
-        "linked:temporal",
         "linked:eddies",
         "linked:threads",
     ]

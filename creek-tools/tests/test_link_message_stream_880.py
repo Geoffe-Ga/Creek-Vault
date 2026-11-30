@@ -115,11 +115,6 @@ _SPLIT_MAX_DEPTH = 3
 #: the only thing standing between the corpus and a 600-fragment mega-page.
 _SINGLE_EPISODE_SPACING_HOURS = 1
 
-#: How many of a planted topic's own words its generated title must carry
-#: before the title counts as naming that topic rather than merely being
-#: distinct from the others.
-_MIN_SHARED_TITLE_TOKENS = 2
-
 
 def _unit_vector(rng: np.random.Generator) -> np.ndarray:
     """Draw a uniformly random unit vector in the walk subspace.
@@ -644,7 +639,8 @@ def test_planted_topics_survive_as_distinct_eddies_and_threads() -> None:
     across the stream's whole time range, and carry real distinct titles,
     so each must come back as *exactly one* cluster holding *exactly* its
     own twelve members — no stream fragment absorbed, no member shed — and
-    the three must carry three different, topic-bearing titles.
+    the three must carry three different titles. Which words those titles
+    hold is a model's call since #2159, so no title token is asserted here.
 
     Run at the production default :class:`SplitPolicy`, so the stream is
     clustered alongside the topics rather than being discarded out from
@@ -665,16 +661,12 @@ def test_planted_topics_survive_as_distinct_eddies_and_threads() -> None:
 
     for run in runs:
         claimed: dict[str, int] = {}
-        for topic_index, (label, _) in enumerate(_PLANTED_TOPICS):
+        for topic_index, _topic in enumerate(_PLANTED_TOPICS):
             wanted = _topic_members(topic_index)
             claimants = _claimants(run.members, wanted)
             assert len(claimants) == 1
             cluster_id, membership = next(iter(claimants.items()))
             assert membership == wanted
-            shared = set(_title_tokens(run.titles[cluster_id])) & set(
-                _title_tokens(label)
-            )
-            assert len(shared) >= _MIN_SHARED_TITLE_TOKENS
             claimed[cluster_id] = topic_index
         assert len(claimed) == len(_PLANTED_TOPICS)
         assert len({run.titles[cid] for cid in claimed}) == len(_PLANTED_TOPICS)

@@ -453,10 +453,12 @@ class OCRConfig(BaseModel):
 
 
 class LinkingConfig(BaseModel):
-    """Linking pipeline configuration."""
+    """Linking pipeline configuration.
 
-    temporal_window_hours: int = 168
-    """Time window (hours) for temporal proximity linking (default 1 week)."""
+    Unknown keys are ignored, so a ``creek_config.yaml`` still carrying the
+    deleted ``temporal_window_hours`` or ``thread_union_without_embeddings``
+    (#2159) loads unchanged; neither has any effect.
+    """
 
     thread_min_fragments: int = 3
     """Minimum fragments required to form a Thread."""
@@ -504,24 +506,10 @@ class LinkingConfig(BaseModel):
     """
 
     thread_window_days: int = Field(default=30, ge=1)
-    """Sliding-window width, in days, for thread detection.
-
-    Distinct from ``temporal_window_hours``, which feeds only the temporal
-    *proximity* linker and has never influenced threads.
-    """
+    """Sliding-window width, in days, for thread detection."""
 
     thread_similarity_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
     """Cosine similarity a pair must strictly exceed to join one thread."""
-
-    thread_union_without_embeddings: bool = False
-    """Whether a pair missing an embedding may union on frequency alone.
-
-    When the detector has *no* embeddings at all, thread detection falls
-    back to frequency agreement by design. On a *partially* embedded vault
-    the same fallback fires per pair, silently chaining fragments the
-    similarity gate would have rejected — so it is closed by default and
-    must be opted into.
-    """
 
     # ---- Cluster-size guardrail (issue #880) ----
 

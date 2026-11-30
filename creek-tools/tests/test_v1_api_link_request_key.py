@@ -494,19 +494,44 @@ def test_a_self_connected_handshake_names_no_embedding_key_vendor(
 def test_the_skip_count_is_withheld_from_an_older_caller(
     http: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ``0.45`` caller's closed ``LinkResponse`` has no ``intimate_skipped``."""
+    """A ``0.45`` caller's closed ``LinkResponse`` has no ``intimate_skipped``.
+
+    The tool's answer is fixed so the projection by minor is all that varies:
+    ``temporal``, the stage this used to drive, was deleted in #2159 and every
+    remaining synchronous stage embeds. ``names_pending`` (0.47) is withheld
+    from both minors here.
+    """
     _Vendor(monkeypatch)
+    monkeypatch.setattr(
+        pipeline_module,
+        "link_tool",
+        lambda **_kwargs: {
+            "status": "ok",
+            "tool": "creek.link",
+            "tier_ceiling": "open",
+            "method": "eddies",
+            "fragment_count": 0,
+            "link_count": 0,
+            "largest_cluster_fragments": 0,
+            "clusters_split": 0,
+            "oversized_discarded": 0,
+            "intimate_skipped": 0,
+            "names_pending": 0,
+        },
+    )
 
     older = http.post(
-        LINKS_PATH, json={"method": "temporal"}, headers=headers(minor=_BELOW)
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=_BELOW)
     )
     current = http.post(
-        LINKS_PATH, json={"method": "temporal"}, headers=headers(minor=_MINOR)
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=_MINOR)
     )
 
     assert older.status_code == current.status_code == _HTTP_OK
     assert "intimate_skipped" not in older.json()
     assert current.json()["intimate_skipped"] == 0
+    assert "names_pending" not in older.json()
+    assert "names_pending" not in current.json()
 
 
 def test_the_skip_count_is_withheld_from_an_older_job_reader(

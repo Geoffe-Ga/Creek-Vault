@@ -1,77 +1,50 @@
-"""Cluster naming for the linker — titles, descriptions, and uniqueness.
+"""Deterministic cluster labels for the linker: placeholders and uniqueness.
 
 Both detectors (:mod:`creek.link.eddies` and :mod:`creek.link.threads`)
-need the same thing once they have a set of member fragments: a short
-human-readable name, a one-line description, and a guarantee that the
-name does not collide with another cluster from the same run. This
-module is the single home for that logic, and for the small text
-helpers the two detectors previously carried in duplicate.
+need the same things once they have a set of member fragments: a
+placeholder title, a one-line description, and a guarantee that a title
+does not collide with another cluster from the same run. This module is
+the single home for that logic, and for the small text helpers the two
+detectors previously carried in duplicate.
 
 Why it exists as its own module
 -------------------------------
 
-The naive implementation — a :class:`collections.Counter` over member
-fragment titles, take the three most common words — has a failure mode
-that is invisible on a small corpus and catastrophic on a large one.
-A :class:`~creek.models.Fragment` carries no body or content field, so
-its ``title`` is the *only* text the linker ever sees. When an ingestor
-does not supply a title the vault falls back to the source filename, and
-a whole platform's worth of fragments can therefore share one identical,
-meaningless title. Raw frequency then hands that word to every cluster
-in the corpus.
+Cluster *names* are a semantic judgment, and since #2159 (epic #2155) only a
+model makes them: :mod:`creek.link.cluster_names` asks one, within the
+privacy-tier ceiling. Nothing here scores words. What stays is deterministic:
 
-Three properties make that impossible here:
-
-*Inverse document frequency.* :func:`distinctive_terms` scores a term by
-``tf * log(corpus_size / (1 + df))`` and hard-drops any term whose
-document frequency reaches :attr:`NamingPolicy.ubiquity_floor`. A word
-carried by most of the corpus carries no information about which cluster
-it is in, so it can never become a title. IDF is deliberately *not*
-applied below :attr:`NamingPolicy.min_idf_corpus` documents: document
-frequency over a handful of documents is noise rather than evidence, and
-a two-cluster corpus puts every legitimate topic word at ``df/n == 0.5``
-through no fault of its own.
-
-*A structural fallback.* Suppression can leave a cluster with no text at
-all — which is exactly what happens to a stream of identically-titled
-messages. :func:`structural_label` then names the cluster from what is
-still distinctive about it: the dominant source identity (channel,
-conversation, or interlocutor, falling back to the platform) plus the
-date span its members cover.
+*A structural placeholder.* :func:`structural_label` names a cluster from
+where its members came from (the dominant channel, conversation or
+interlocutor, falling back to the platform) and the date span they cover. It
+is the title a page carries, beside a ``needs-name`` tag, until a model names
+it; it is never presented as a topic.
 
 *Uniqueness.* :func:`disambiguate` separates titles that would otherwise
 collide, because the eddy assigner interpolates a title straight into a
 ``[[...]]`` wiki-link; two clusters sharing a name means every member
 fragment links to whichever page resolves first.
+
+The small text helpers (:func:`tokenize`, :func:`content_words`,
+:data:`STOPWORDS`) stay for the author desk's lexical checks, which import
+them from here.
 """
 
 from __future__ import annotations
 
-import math
 import re
 from collections import Counter
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from creek.time import effective_authored_date
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Sequence
     from datetime import date
 
     from creek.models import Fragment
 
-TITLE_TOP_WORDS = 3
 MIN_TITLE_WORD_LEN = 3
-
-#: Document-frequency ratio at (or above) which a term is discarded as
-#: uninformative. Inclusive: a term in exactly this share of the corpus
-#: is suppressed.
-DEFAULT_UBIQUITY_FLOOR = 0.6
-
-#: Smallest corpus for which inverse document frequency is trusted.
-#: Below this, ranking falls back to raw in-cluster counts.
-DEFAULT_MIN_IDF_CORPUS = 20
 
 _UNKNOWN_SOURCE = "Unsourced"
 _UNTITLED = "Untitled"
@@ -231,35 +204,6 @@ STOPWORDS: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class NamingPolicy:
-    """Tunable knobs for cluster naming.
-
-    Attributes:
-        ubiquity_floor: Document-frequency ratio at or above which a
-            term is discarded outright. ``0.6`` means "a term carried by
-            60% or more of the corpus tells us nothing about which
-            cluster we are looking at". The comparison is inclusive, so
-            a term sitting exactly on the floor is suppressed.
-        min_idf_corpus: Smallest corpus size for which inverse document
-            frequency is applied at all. Below it, terms are ranked by
-            raw in-cluster frequency and nothing is suppressed — document
-            frequency over a dozen documents is noise, and a two-cluster
-            corpus necessarily puts each cluster's own topic word at
-            ``df / corpus_size == 0.5``.
-        title_terms: Maximum number of distinctive terms to compose a
-            title from.
-    """
-
-    ubiquity_floor: float = DEFAULT_UBIQUITY_FLOOR
-    min_idf_corpus: int = DEFAULT_MIN_IDF_CORPUS
-    title_terms: int = TITLE_TOP_WORDS
-
-
-#: The policy used when a caller does not supply one.
-DEFAULT_NAMING_POLICY = NamingPolicy()
-
-
 # ---- Text helpers ----
 
 
@@ -323,7 +267,7 @@ def _collapse(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
-def _wiki_safe(text: str) -> str:
+def wiki_safe(text: str) -> str:
     """Make *text* safe to interpolate into an Obsidian ``[[wiki-link]]``.
 
     Bracket, pipe, hash and caret characters would terminate the link,
@@ -339,117 +283,6 @@ def _wiki_safe(text: str) -> str:
         ``#`` or ``^``.
     """
     return _collapse(_WIKI_HOSTILE_RE.sub(" ", text))
-
-
-# ---- Document frequency and distinctive terms ----
-
-
-def document_frequency(fragments: Iterable[Fragment]) -> dict[str, int]:
-    """Count how many corpus fragments carry each content word.
-
-    Document frequency, not term frequency: a word repeated three times
-    inside one title counts once. This is the corpus-wide statistic
-    :func:`distinctive_terms` needs to tell a topic word apart from a
-    word that merely happens to be everywhere.
-
-    Args:
-        fragments: The whole corpus under consideration — not just one
-            cluster. Passing a single cluster makes every one of its
-            terms look ubiquitous.
-
-    Returns:
-        A mapping of content word to the number of fragments whose title
-        contains it.
-    """
-    counts: Counter[str] = Counter()
-    for frag in fragments:
-        counts.update(set(content_words(frag.title)))
-    return dict(counts)
-
-
-def _is_ubiquitous(term_df: int, corpus_size: int, policy: NamingPolicy) -> bool:
-    """Report whether a term is carried by enough of the corpus to be useless.
-
-    Args:
-        term_df: How many corpus fragments carry the term.
-        corpus_size: Total number of corpus fragments.
-        policy: Naming policy supplying the ubiquity floor.
-
-    Returns:
-        ``True`` when ``term_df / corpus_size`` reaches
-        :attr:`NamingPolicy.ubiquity_floor`.
-    """
-    return corpus_size > 0 and term_df / corpus_size >= policy.ubiquity_floor
-
-
-def _score_terms(
-    tf: Mapping[str, int],
-    df: Mapping[str, int],
-    corpus_size: int,
-    policy: NamingPolicy,
-) -> list[tuple[float, str]]:
-    """Score each in-cluster term, dropping the corpus-ubiquitous ones.
-
-    Args:
-        tf: In-cluster term frequencies.
-        df: Corpus-wide document frequencies.
-        corpus_size: Total number of corpus fragments.
-        policy: Naming policy supplying the floor and the IDF cut-in.
-
-    Returns:
-        ``(score, term)`` pairs for every term that survived suppression.
-    """
-    apply_idf = corpus_size >= max(policy.min_idf_corpus, 1)
-    scored: list[tuple[float, str]] = []
-    for term, count in tf.items():
-        term_df = df.get(term, 0)
-        if not apply_idf:
-            scored.append((float(count), term))
-            continue
-        if _is_ubiquitous(term_df, corpus_size, policy):
-            continue
-        scored.append((count * math.log(corpus_size / (1 + term_df)), term))
-    return scored
-
-
-def distinctive_terms(
-    cluster: Sequence[Fragment],
-    df: Mapping[str, int],
-    corpus_size: int,
-    *,
-    policy: NamingPolicy = DEFAULT_NAMING_POLICY,
-) -> list[str]:
-    """Return the terms that best distinguish *cluster* from the corpus.
-
-    Implements the TF-IDF-lite the linker's docstrings have long claimed:
-    in-cluster term frequency scaled by ``log(corpus_size / (1 + df))``,
-    with a hard ubiquity cut so a term carried by most of the corpus
-    contributes nothing at all. Ties break alphabetically so a run over
-    the same corpus always produces the same title.
-
-    Args:
-        cluster: Member fragments of one cluster (may be empty).
-        df: Corpus-wide document frequencies from
-            :func:`document_frequency`.
-        corpus_size: Total number of fragments the ``df`` mapping was
-            built from.
-        policy: Naming policy. Defaults to
-            :data:`DEFAULT_NAMING_POLICY`.
-
-    Returns:
-        Up to :attr:`NamingPolicy.title_terms` lowercase terms, best
-        first. Empty when the cluster carries no content words, or when
-        every one of them is corpus-ubiquitous — which is the normal
-        outcome for a stream of identically-titled message fragments.
-    """
-    tf: Counter[str] = Counter()
-    for frag in cluster:
-        tf.update(content_words(frag.title))
-    if not tf:
-        return []
-    scored = _score_terms(tf, df, corpus_size, policy)
-    scored.sort(key=lambda pair: (-pair[0], pair[1]))
-    return [term for _, term in scored[: policy.title_terms]]
 
 
 # ---- Structural labels ----
@@ -528,14 +361,13 @@ def _date_span(cluster: Sequence[Fragment]) -> str:
 
 
 def structural_label(cluster: Sequence[Fragment]) -> str:
-    """Name *cluster* from its structure when it has no usable text.
+    """Name *cluster* from its structure: the placeholder before a model names it.
 
-    This is the only naming path available to a cluster of
-    identically-titled fragments: once IDF has suppressed the shared
-    word there is no text left, because :class:`~creek.models.Fragment`
-    stores no body. What remains distinctive is *where* the fragments
-    came from and *when* — so the label is the dominant source identity
-    plus the date span, e.g. ``"Aspiring Drag Queens, Mar 2023"``.
+    No word in a member's title or body is read. The label is the dominant
+    source identity plus the date span, e.g. ``"Aspiring Drag Queens, Mar
+    2023"``: a factual description of where and when, which a page carries
+    beside the ``needs-name`` tag until a model names it (#2159). It also
+    names a clustering domain in the splitter's discard warnings.
 
     Args:
         cluster: Member fragments (may be empty).
@@ -546,64 +378,24 @@ def structural_label(cluster: Sequence[Fragment]) -> str:
     source = _dominant_source(cluster)
     span = _date_span(cluster)
     label = f"{source}, {span}" if span else source
-    return _wiki_safe(label) or _UNTITLED
+    return wiki_safe(label) or _UNTITLED
 
 
-# ---- Composed titles and descriptions ----
+# ---- Descriptions and uniqueness ----
 
 
-def cluster_title(
-    cluster: Sequence[Fragment],
-    df: Mapping[str, int],
-    corpus_size: int,
-    *,
-    policy: NamingPolicy = DEFAULT_NAMING_POLICY,
-) -> str:
-    """Return a short, non-empty, wiki-link-safe title for *cluster*.
-
-    Prefers the cluster's distinctive terms; falls back to
-    :func:`structural_label` when IDF leaves no term standing. The result
-    is not yet guaranteed unique across a run — pass the full set of
-    titles through :func:`disambiguate` for that.
-
-    Args:
-        cluster: Member fragments (may be empty).
-        df: Corpus-wide document frequencies.
-        corpus_size: Total number of corpus fragments.
-        policy: Naming policy. Defaults to
-            :data:`DEFAULT_NAMING_POLICY`.
-
-    Returns:
-        A non-empty title containing none of ``[``, ``]``, ``|``, ``#``
-        or ``^``.
-    """
-    terms = distinctive_terms(cluster, df, corpus_size, policy=policy)
-    if not terms:
-        return structural_label(cluster)
-    return _wiki_safe(" ".join(term.capitalize() for term in terms)) or _UNTITLED
-
-
-def cluster_description(
-    cluster: Sequence[Fragment],
-    df: Mapping[str, int],
-    corpus_size: int,
-    *,
-    policy: NamingPolicy = DEFAULT_NAMING_POLICY,
-) -> str:
+def cluster_description(cluster: Sequence[Fragment]) -> str:
     """Return a one-line, never-empty description of *cluster*.
 
     Generated eddy and thread pages historically shipped
     ``description: ''`` because neither detector ever supplied one. The
     line here carries what an operator needs to triage a page without
-    opening it: how many fragments, where they came from, when, and
-    which terms recur.
+    opening it, all of it counted rather than judged: how many fragments,
+    where they came from, and when. The "recurring terms" tail it used to
+    carry was TF-IDF over titles and is gone with it (#2159).
 
     Args:
         cluster: Member fragments (may be empty).
-        df: Corpus-wide document frequencies.
-        corpus_size: Total number of corpus fragments.
-        policy: Naming policy. Defaults to
-            :data:`DEFAULT_NAMING_POLICY`.
 
     Returns:
         A single-line, non-empty sentence safe to serialise as a YAML
@@ -615,9 +407,7 @@ def cluster_description(
     span = _date_span(cluster)
     if span:
         head = f"{head}, {span}"
-    terms = distinctive_terms(cluster, df, corpus_size, policy=policy)
-    tail = f"; recurring terms: {', '.join(terms)}" if terms else ""
-    return _collapse(f"{head}{tail}.")
+    return _collapse(f"{head}.")
 
 
 def disambiguate(titles: Sequence[str]) -> list[str]:

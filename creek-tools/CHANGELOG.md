@@ -9,6 +9,25 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Every link stage is model-backed or refuses (contract 0.47, breaking,
+  #2159).** Epic #2155.
+  - `temporal` is deleted (`creek/link/temporal.py`, `LinkMethod`,
+    `linked:temporal`, `creek link --method temporal`, `creek fill`'s
+    `link/temporal`, `linking.temporal_window_hours`): it wrote nothing.
+    `POST /v1/links {"method": "temporal"}` is `422 invalid_request`.
+  - Threads join on cosine similarity only. The frequency-label gate, the
+    frequency-only mode and `linking.thread_union_without_embeddings` are
+    gone; a thread pass with no vectors is `inference_unavailable`. Old
+    config keys still load and do nothing.
+  - Eddy and thread pages are named by a model (new
+    `creek.link.cluster_names`; the `classification` route, and on `/v1` the
+    writer's relayed key first) from member excerpts, each member's tier
+    checked first so INTIMATE never reaches a non-local model. TF-IDF naming
+    is deleted from `creek.link.naming`. With no model, pages keep a
+    structural placeholder tagged `needs-name`, counted in
+    `LinkSummary.names_pending` / `LinkResponse.names_pending` (0.47) and the
+    CLI summary; the stage records `partial`.
+
 - **`POST /v1/links` accepts the writer's relayed provider key (contract
   0.46, #2154).** A managed vault links by meaning before the shared pool is
   live. `link_embedder` resolves the pool, then the relayed key's vendor

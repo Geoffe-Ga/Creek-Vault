@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.46",
     "0.45",
     "0.44",
     "0.43",
@@ -546,6 +547,14 @@ writer's own OpenAI key when no pool answers; ``LinkResponse`` carries
 the key headers ignored on this route, exactly as before, and is served
 byte-identical bodies without either field. It is a literal for the reason
 :data:`_UPLOAD_MINOR` is.
+"""
+
+LINK_NAMES_SINCE_MINOR: Final[str] = "0.47"
+"""First minor whose ``LinkResponse`` carries ``names_pending`` (#2159).
+
+From it, eddy and thread pages are named by a model and a page no model could
+name is counted. A caller declaring an earlier minor is served the body
+without the key. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 REQUEST_KEYS_SINCE_MINOR: Final[str] = "0.18"
@@ -2654,10 +2663,12 @@ class ClassificationMethod(StrEnum):
 class LinkMethod(StrEnum):
     """The linker stages ``POST /v1/links`` serves.
 
-    All four :data:`creek.surface_modes.LINK_METHODS` values are expressible.
+    All three :data:`creek.surface_modes.LINK_METHODS` values are expressible.
     ``embeddings`` uses the durable job surface because it is the O(n²)
-    pairwise-similarity stage; the other three retain their synchronous
-    byte-identical ``200`` responses.
+    pairwise-similarity stage; the other two answer synchronously with
+    ``200``. ``temporal`` was deleted at contract 0.47 (#2159): it scored
+    pairs by a hand-weighted label score and wrote nothing, and a body naming
+    it is refused ``422 invalid_request`` at every served minor.
 
     **Excluding it does not make every served member cheap, and the schema
     should not be read as promising that.** ``eddies`` and ``threads`` both
@@ -2667,22 +2678,17 @@ class LinkMethod(StrEnum):
     They are served anyway because the parquet is a *cache*: the work a
     timed-out first call performs still lands, so a retry converges instead of
     starting over. Nothing about that reaches a network provider; the model is
-    local (ADR-0004). Budget for the first call on a cold vault, and prefer
-    ``temporal`` when you only need the corpus navigable.
+    local (ADR-0004). Budget for the first call on a cold vault.
 
     Attributes:
-        TEMPORAL: Same-window adjacency links. The one genuinely cheap stage —
-            no vectors, no model — and the one that makes a freshly-seeded
-            corpus navigable at all.
         EDDIES: Topic clusters, materialised under ``03-Eddies/``. Embeds on a
-            cold cache.
+            cold cache; each page is named by a model (0.47).
         THREADS: Narrative currents, materialised under ``02-Threads/``. Embeds
-            on a cold cache, and reads the APTITUDE labels a classification
-            pass writes, so run classification first.
+            on a cold cache; joins on embedding similarity only and is refused
+            ``inference_unavailable`` with no vector at all (0.47).
         EMBEDDINGS: Pairwise similarity links, returned as a durable job handle.
     """
 
-    TEMPORAL = "temporal"
     EDDIES = "eddies"
     THREADS = "threads"
     EMBEDDINGS = "embeddings"
@@ -2922,8 +2928,8 @@ class LinkResponse(_WireModel):
         tier_ceiling: The ceiling the call ran at.
         method: The stage that ran, echoed for correlation.
         fragment_count: Fragments loaded from the vault.
-        link_count: The stage's own count — temporal links, eddies detected,
-            or threads detected.
+        link_count: The stage's own count — similarity edges, eddies
+            detected, or threads detected.
         largest_cluster_fragments: Members of the biggest cluster emitted; the
             proof that no single cluster swallowed the corpus (#880).
         clusters_split: Clusters re-clustered at a tighter parameter for
@@ -2936,9 +2942,15 @@ class LinkResponse(_WireModel):
         intimate_skipped: Fragments an off-device embedding route (the pool,
             or the writer's relayed key) refused by tier and never sent:
             INTIMATE, or with no recognisable tier. Skipped, not failed; they
-            carry no embedding link. ``0`` on the local route and for
-            ``temporal``. Since contract 0.46, and omitted for a caller
-            declaring an earlier minor (#2154).
+            carry no embedding link. ``0`` on the local route. Since contract
+            0.46, and omitted for a caller declaring an earlier minor (#2154).
+        names_pending: Eddy or thread pages written under a structural
+            placeholder (source and date span) and tagged ``needs-name``,
+            because no model could name them: none reachable, none allowed to
+            see any member by tier, or a failed answer. Membership is written;
+            only the name was refused, and a later pass with a model names
+            them. ``0`` for ``embeddings``. Since contract 0.47, and omitted
+            for a caller declaring an earlier minor (#2159).
     """
 
     status: Literal["ok"] = Field(description="Always ok; failure is an error.")
@@ -2953,6 +2965,11 @@ class LinkResponse(_WireModel):
         default=None,
         ge=0,
         description="Fragments withheld from an off-device route by tier (0.46+).",
+    )
+    names_pending: int | None = Field(
+        default=None,
+        ge=0,
+        description="Pages no model could name, left on a placeholder (0.47+).",
     )
 
 
@@ -3908,7 +3925,6 @@ class PipelineStage(StrEnum):
             verdict (since contract 0.43), then the ``04-Praxis`` page
             post-pass.
         LINKED_EMBEDDINGS: The ``embeddings`` linker stage ran after it landed.
-        LINKED_TEMPORAL: The ``temporal`` linker stage ran after it landed.
         LINKED_EDDIES: The ``eddies`` linker stage ran after it landed.
         LINKED_THREADS: The ``threads`` linker stage ran after it landed.
     """
@@ -3917,7 +3933,6 @@ class PipelineStage(StrEnum):
     CLASSIFIED = "classified"
     PRAXIS_SCANNED = "praxis_scanned"
     LINKED_EMBEDDINGS = "linked:embeddings"
-    LINKED_TEMPORAL = "linked:temporal"
     LINKED_EDDIES = "linked:eddies"
     LINKED_THREADS = "linked:threads"
 

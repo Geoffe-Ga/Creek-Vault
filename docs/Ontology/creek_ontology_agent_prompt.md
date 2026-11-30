@@ -989,7 +989,7 @@ creek-tools/
 │   ├── link/
 │   │   ├── __init__.py
 │   │   ├── embeddings.py           # Semantic similarity via embeddings
-│   │   ├── temporal.py             # Time-based proximity linking
+│   │   ├── cluster_names.py        # Model-named eddies and threads
 │   │   ├── threads.py              # Thread detection
 │   │   └── eddies.py               # Eddy/cluster formation
 │   ├── generate/
@@ -1114,7 +1114,6 @@ ocr:
   languages: ["eng"]
 
 linking:
-  temporal_window_hours: 168  # 1 week window for the temporal proximity linker
   thread_min_fragments: 3     # minimum fragments to form a thread
   eddy_min_fragments: 5       # minimum fragments to form an eddy
 
@@ -1124,7 +1123,6 @@ linking:
   eddy_correlation_threshold: 0.3     # above this |Spearman|, it is a thread
   thread_window_days: 30              # sliding window for thread pairing
   thread_similarity_threshold: 0.6    # cosine a pair must exceed to union
-  thread_union_without_embeddings: false  # never union on frequency alone
 
   # Cluster-size guardrail — no eddy/thread may swallow the vault
   cluster_size_ceiling: 500     # never split a cluster below this size
@@ -1521,9 +1519,9 @@ Before processing any data source for the first time, the CLI should:
 
 21. Generate embeddings for all fragments
 22. Run semantic similarity linking
-23. Run temporal proximity linking
-24. Implement Thread detection
-25. Implement Eddy formation
+23. Implement Thread detection (time window + embedding similarity)
+24. Implement Eddy formation
+25. Name each eddy and thread with a model, within the privacy tier
 26. Generate all wiki-links
 
 ### Phase 5: Intelligence (Listen to the creek)

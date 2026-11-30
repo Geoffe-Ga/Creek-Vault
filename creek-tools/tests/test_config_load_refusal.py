@@ -301,7 +301,7 @@ def test_one_shared_tuple_names_every_config_load_failure() -> None:
 
 _MCP_ROWS: Final[list[tuple[str, dict[str, Any], str]]] = [
     ("creek.classify", {"method": "rules"}, "classification unavailable: "),
-    ("creek.link", {"method": "temporal"}, "linking unavailable: "),
+    ("creek.link", {"method": "eddies"}, "linking unavailable: "),
     (
         "creek.redact.scan",
         {"input_path": "00-Creek-Meta/Inbound"},
@@ -496,7 +496,7 @@ def test_an_unrelated_link_engine_value_error_still_escapes(
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
     with pytest.raises(ToolError, match="engine bug"):
-        asyncio.run(server.call_tool("creek.link", {"method": "temporal"}))
+        asyncio.run(server.call_tool("creek.link", {"method": "eddies"}))
 
 
 def test_an_unrelated_classify_engine_os_error_still_escapes(
@@ -799,8 +799,8 @@ _LETTER_BODY: Final[dict[str, Any]] = {
 _V1_ROWS: Final[list[tuple[str, dict[str, Any]]]] = [
     (_LETTER_PATH, _LETTER_BODY),
     ("/v1/reading-recommendations", reading_request().model_dump(mode="json")),
-    (LINKS_PATH, {"method": "temporal"}),
     (LINKS_PATH, {"method": "eddies"}),
+    (LINKS_PATH, {"method": "threads"}),
 ]
 """``(path, body)`` for each ``/v1`` route that builds from the vault config."""
 
@@ -814,8 +814,8 @@ _V1_ROWS: Final[list[tuple[str, dict[str, Any]]]] = [
     ids=[
         "letters",
         "reading-recommendations",
-        "link-temporal",
         "link-eddies",
+        "link-threads",
     ],
 )
 def test_an_unloadable_vault_config_is_a_503_without_its_path(

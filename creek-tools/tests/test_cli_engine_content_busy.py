@@ -87,7 +87,7 @@ def _invoke(command: str, vault: Path) -> Result:
     """Run engine-backed *command* against *vault* the way an operator would."""
     args: dict[str, list[str]] = {
         "classify": ["classify", "--method", "rules"],
-        "link": ["link", "--method", "temporal"],
+        "link": ["link", "--method", "eddies"],
         "compile": [
             "compile",
             _FRAGMENT_ID,
@@ -169,7 +169,7 @@ def _invoke_process(vault: Path, source: Path) -> Result:
 
 def _stage_5_link(vault: Path) -> None:
     """Run one real link stage the way ``Pipeline._run_linking`` does."""
-    run_link(vault_path=vault, config=CreekConfig(), method="temporal", rebuild=False)
+    run_link(vault_path=vault, config=CreekConfig(), method="eddies", rebuild=False)
 
 
 def test_creek_process_exits_1_legibly_when_its_link_stage_is_busy(

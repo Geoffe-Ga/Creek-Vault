@@ -1,8 +1,8 @@
 """Tests for creek.link module — component linkers.
 
-Tests cover EmbeddingLinker, TemporalLinker (with TemporalLink scoring),
-ThreadDetector and EddyDetector. Orchestration is covered against the one
-surviving orchestrator, ``creek.link.link_engine.run_link``, in
+Tests cover EmbeddingLinker, ThreadDetector and EddyDetector. The temporal
+linker and its scoring tests were deleted with it (#2159). Orchestration is
+covered against the one surviving orchestrator, ``creek.link.link_engine.run_link``, in
 ``tests/test_link_engine.py`` — the count-only ``LinkingPipeline`` that
 used to be exercised here was deleted in #1303.
 """
@@ -14,14 +14,10 @@ from creek.config import EmbeddingsConfig
 from creek.link import (
     EddyDetector,
     EmbeddingLinker,
-    TemporalLink,
-    TemporalLinker,
     ThreadDetector,
 )
 from creek.link.eddies import EddyDetector as EddyDetectorDirect
 from creek.link.embeddings import EmbeddingLinker as EmbeddingLinkerDirect
-from creek.link.temporal import TemporalLink as TemporalLinkDirect
-from creek.link.temporal import TemporalLinker as TemporalLinkerDirect
 from creek.link.threads import ThreadDetector as ThreadDetectorDirect
 from creek.models import (
     Fragment,
@@ -35,6 +31,26 @@ from creek.models import (
     ThreadStatus,
     WavelengthClassification,
 )
+
+_TOPIC_VECTORS: dict[str, list[float]] = {}
+"""A fake embedder's answers, filled by :func:`_make_fragment` (#2159).
+
+Threads join on embedding similarity only, so a detector needs vectors. Each
+classified fragment gets the unit vector of its primary frequency, standing
+in for "these notes mean the same thing"; an unclassified one gets none. The
+frequency is only the test's way of naming a topic: the detector never reads
+it to join, it reads these vectors.
+"""
+
+_FREQUENCY_AXES: tuple[Frequency, ...] = tuple(
+    f for f in Frequency if f is not Frequency.UNCLASSIFIED
+)
+
+
+def _topic_vector(primary: Frequency) -> list[float]:
+    """Return the fake embedder's unit vector for *primary*."""
+    index = _FREQUENCY_AXES.index(primary)
+    return [1.0 if axis == index else 0.0 for axis in range(len(_FREQUENCY_AXES))]
 
 
 def _make_fragment(
@@ -60,7 +76,7 @@ def _make_fragment(
     from creek.models import synthetic_fragment_id
 
     timestamp = created or datetime.now()
-    return Fragment(
+    fragment = Fragment(
         id=fid if fid is not None else synthetic_fragment_id(),
         title=title,
         source=FragmentSource(platform=platform),
@@ -73,6 +89,9 @@ def _make_fragment(
         wavelength=WavelengthClassification(phase=phase, mode=mode),
         emotional_texture=emotional_texture or [],
     )
+    if primary_freq is not Frequency.UNCLASSIFIED:
+        _TOPIC_VECTORS[fragment.id] = _topic_vector(primary_freq)
+    return fragment
 
 
 # ---- Package __init__ re-exports ----
@@ -84,14 +103,6 @@ class TestPackageExports:
     def test_embedding_linker_reexported(self) -> None:
         """EmbeddingLinker should be importable from creek.link."""
         assert EmbeddingLinker is EmbeddingLinkerDirect
-
-    def test_temporal_link_reexported(self) -> None:
-        """TemporalLink should be importable from creek.link."""
-        assert TemporalLink is TemporalLinkDirect
-
-    def test_temporal_linker_reexported(self) -> None:
-        """TemporalLinker should be importable from creek.link."""
-        assert TemporalLinker is TemporalLinkerDirect
 
     def test_thread_detector_reexported(self) -> None:
         """ThreadDetector should be importable from creek.link."""
@@ -182,715 +193,6 @@ class TestEmbeddingLinker:
         assert any("resonance" in r.message.lower() for r in caplog.records)
 
 
-# ---- TemporalLink Model Tests ----
-
-
-class TestTemporalLink:
-    """Tests for the TemporalLink Pydantic model."""
-
-    def test_creation_with_all_fields(self) -> None:
-        """TemporalLink should accept all required fields."""
-        link = TemporalLink(
-            fragment_a_id="frag-aaaaaaaa",
-            fragment_b_id="frag-bbbbbbbb",
-            time_delta_hours=24.0,
-            overlap_score=0.6,
-            shared_dimensions=["primary_frequency", "wavelength_phase"],
-        )
-        assert link.fragment_a_id == "frag-aaaaaaaa"
-        assert link.fragment_b_id == "frag-bbbbbbbb"
-        assert link.time_delta_hours == 24.0
-        assert link.overlap_score == 0.6
-        assert link.shared_dimensions == ["primary_frequency", "wavelength_phase"]
-
-    def test_model_dump(self) -> None:
-        """TemporalLink model_dump should produce a serializable dict."""
-        link = TemporalLink(
-            fragment_a_id="frag-a",
-            fragment_b_id="frag-b",
-            time_delta_hours=12.5,
-            overlap_score=0.3,
-            shared_dimensions=["mode"],
-        )
-        dump = link.model_dump()
-        assert dump["fragment_a_id"] == "frag-a"
-        assert dump["overlap_score"] == 0.3
-        assert dump["shared_dimensions"] == ["mode"]
-
-    def test_empty_shared_dimensions(self) -> None:
-        """TemporalLink should allow empty shared_dimensions list."""
-        link = TemporalLink(
-            fragment_a_id="frag-a",
-            fragment_b_id="frag-b",
-            time_delta_hours=1.0,
-            overlap_score=0.2,
-            shared_dimensions=[],
-        )
-        assert link.shared_dimensions == []
-
-
-# ---- TemporalLinker Tests ----
-
-
-class TestTemporalLinker:
-    """Tests for the TemporalLinker temporal proximity linking."""
-
-    def test_empty_input_returns_empty_list(self) -> None:
-        """find_temporal_links with empty list should return empty list."""
-        linker = TemporalLinker()
-        result = linker.find_temporal_links([], window_hours=168)
-        assert result == []
-
-    def test_single_fragment_returns_empty_list(self) -> None:
-        """A single fragment cannot form a pair."""
-        linker = TemporalLinker()
-        fragments = [_make_fragment("A")]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert result == []
-
-    def test_same_source_no_links(self) -> None:
-        """Fragments from the same source should not be linked."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment("A", platform=SourcePlatform.CLAUDE, created=now),
-            _make_fragment("B", platform=SourcePlatform.CLAUDE, created=now),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert result == []
-
-    def test_cross_source_within_window_produces_link(self) -> None:
-        """Fragments from different sources within the window should link."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F1,
-                phase=Phase.RISING,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now + timedelta(hours=12),
-                primary_freq=Frequency.F1,
-                phase=Phase.RISING,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        assert isinstance(result[0], TemporalLink)
-
-    def test_outside_window_no_link(self) -> None:
-        """Fragments outside the time window should not link."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F1,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now + timedelta(hours=200),
-                primary_freq=Frequency.F1,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert result == []
-
-    def test_custom_window_hours(self) -> None:
-        """Custom window_hours parameter should be respected."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F3,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now + timedelta(hours=30),
-                primary_freq=Frequency.F3,
-            ),
-        ]
-        # 24-hour window — fragments are 30 hours apart
-        result = linker.find_temporal_links(fragments, window_hours=24)
-        assert result == []
-
-        # 48-hour window — fragments are 30 hours apart
-        result = linker.find_temporal_links(fragments, window_hours=48)
-        assert len(result) == 1
-
-    def test_time_delta_hours_is_correct(self) -> None:
-        """TemporalLink time_delta_hours should reflect actual gap."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F1,
-                phase=Phase.RISING,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now + timedelta(hours=36),
-                primary_freq=Frequency.F1,
-                phase=Phase.RISING,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        assert result[0].time_delta_hours == 36.0
-
-    def test_score_same_primary_frequency(self) -> None:
-        """Same primary frequency should add +0.3 to overlap_score."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F5,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                primary_freq=Frequency.F5,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        # +0.3 (same primary freq) + 0.2 (different source) = 0.5
-        assert result[0].overlap_score == 0.5
-        assert "primary_frequency" in result[0].shared_dimensions
-
-    def test_score_shared_secondary_frequency(self) -> None:
-        """Shared secondary frequencies should add +0.1 each."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                secondary_freqs=[Frequency.F2, Frequency.F3],
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                secondary_freqs=[Frequency.F2, Frequency.F4],
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        # +0.1 (one shared secondary F2) + 0.2 (different source) = 0.3
-        assert result[0].overlap_score == 0.3
-        assert "secondary_frequency" in result[0].shared_dimensions
-
-    def test_score_same_wavelength_phase(self) -> None:
-        """Same wavelength phase should add +0.2 to overlap_score."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                phase=Phase.PEAKING,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                phase=Phase.PEAKING,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        # +0.2 (same phase) + 0.2 (different source) = 0.4
-        assert result[0].overlap_score == 0.4
-        assert "wavelength_phase" in result[0].shared_dimensions
-
-    def test_score_same_mode(self) -> None:
-        """Same mode should add +0.1 to overlap_score."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                mode=Mode.EXPRESS,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                mode=Mode.EXPRESS,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        # +0.1 (same mode) + 0.2 (different source) = 0.3
-        assert result[0].overlap_score == 0.3
-        assert "mode" in result[0].shared_dimensions
-
-    def test_score_shared_emotional_texture(self) -> None:
-        """Shared emotional_texture tags should add +0.1 each."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                emotional_texture=["joy", "curiosity", "awe"],
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                emotional_texture=["joy", "curiosity", "grief"],
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        # +0.2 (2 shared textures) + 0.2 (different source) = 0.4
-        assert result[0].overlap_score == 0.4
-        assert "emotional_texture" in result[0].shared_dimensions
-
-    def test_score_emotional_texture_bonus_scales_per_shared_tag(self) -> None:
-        """The texture term is exactly +0.1 per shared tag (issue #878).
-
-        Pinned at two distinct overlap sizes against the same 0.2
-        cross-source floor, so the *slope* is asserted and not just one
-        point on it: one shared tag scores 0.3, three score 0.5. A
-        flat-rate implementation ("+0.1 if any overlap") passes the
-        pre-existing two-tag test at 0.4 by coincidence and fails here.
-
-        This term was structurally dead before #878 —
-        ``emotional_texture`` had no producer, so 100% of the operator's
-        35,330-fragment vault carried ``[]`` and this branch never once
-        executed on real data.
-        """
-        now = datetime.now()
-        linker = TemporalLinker()
-
-        def _score(texture_a: list[str], texture_b: list[str]) -> float:
-            """Link one cross-source pair and return its overlap score."""
-            links = linker.find_temporal_links(
-                [
-                    _make_fragment(
-                        "A",
-                        platform=SourcePlatform.CLAUDE,
-                        created=now,
-                        emotional_texture=texture_a,
-                    ),
-                    _make_fragment(
-                        "B",
-                        platform=SourcePlatform.DISCORD,
-                        created=now,
-                        emotional_texture=texture_b,
-                    ),
-                ],
-                window_hours=168,
-            )
-            assert len(links) == 1
-            return links[0].overlap_score
-
-        # +0.1 (one shared texture) + 0.2 (different source)
-        assert _score(["grief"], ["grief", "resolve"]) == 0.3
-        # +0.3 (three shared textures) + 0.2 (different source)
-        three = _score(
-            ["grief", "resolve", "wonder"],
-            ["wonder", "grief", "resolve"],
-        )
-        assert three == 0.5
-
-    def test_score_without_shared_emotional_texture_has_no_delta(self) -> None:
-        """Disjoint textures add nothing and name no shared dimension.
-
-        The negative control for the test above: without it, an
-        implementation that added +0.1 unconditionally (or that compared
-        the lists for truthiness rather than intersection) would still
-        satisfy every positive assertion.
-
-        ``min_score=0`` because the point is the *score*, not the
-        filtering: at the default 0.3 threshold a cross-source-only pair
-        (0.2) is dropped entirely and there would be nothing to assert on.
-        """
-        now = datetime.now()
-        linker = TemporalLinker(min_score=0.0)
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                emotional_texture=["grief"],
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                emotional_texture=["resolve"],
-            ),
-        ]
-
-        result = linker.find_temporal_links(fragments, window_hours=168)
-
-        assert len(result) == 1
-        # Cross-source only: +0.2, with no texture contribution at all.
-        assert result[0].overlap_score == 0.2
-        assert "emotional_texture" not in result[0].shared_dimensions
-
-    def test_score_different_source_bonus(self) -> None:
-        """Different source platforms should add +0.2 to overlap_score."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        # Two fragments with no shared dimensions except cross-source
-        fragments = [
-            _make_fragment("A", platform=SourcePlatform.CLAUDE, created=now),
-            _make_fragment("B", platform=SourcePlatform.DISCORD, created=now),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        # Only +0.2 for different source — below default threshold
-        assert result == []
-
-    def test_combined_scoring(self) -> None:
-        """All scoring dimensions should combine correctly."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F1,
-                secondary_freqs=[Frequency.F2],
-                phase=Phase.RISING,
-                mode=Mode.INHABIT,
-                emotional_texture=["joy"],
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now + timedelta(hours=1),
-                primary_freq=Frequency.F1,
-                secondary_freqs=[Frequency.F2, Frequency.F3],
-                phase=Phase.RISING,
-                mode=Mode.INHABIT,
-                emotional_texture=["joy", "wonder"],
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        link = result[0]
-        # +0.3 (primary freq) + 0.1 (1 shared secondary F2)
-        # +0.2 (same phase) + 0.1 (same mode)
-        # +0.1 (1 shared emotional texture "joy")
-        # +0.2 (different source)
-        expected_score = 0.3 + 0.1 + 0.2 + 0.1 + 0.1 + 0.2
-        assert abs(link.overlap_score - expected_score) < 1e-9
-
-    def test_threshold_filtering(self) -> None:
-        """Links below the combined threshold should be excluded."""
-        now = datetime.now()
-        linker = TemporalLinker(min_score=0.5)
-        # Only different source (+0.2) — below 0.5 threshold
-        fragments = [
-            _make_fragment("A", platform=SourcePlatform.CLAUDE, created=now),
-            _make_fragment("B", platform=SourcePlatform.DISCORD, created=now),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert result == []
-
-    def test_threshold_includes_at_boundary(self) -> None:
-        """Links at exactly the threshold should be included."""
-        now = datetime.now()
-        linker = TemporalLinker(min_score=0.5)
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F1,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                primary_freq=Frequency.F1,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        # +0.3 (primary) + 0.2 (cross-source) = 0.5 — exactly at threshold
-        assert len(result) == 1
-
-    def test_multiple_pairs(self) -> None:
-        """Multiple qualifying pairs within window should all be returned."""
-        now = datetime.now()
-        linker = TemporalLinker(min_score=0.3)
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.F1,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now + timedelta(hours=1),
-                primary_freq=Frequency.F1,
-            ),
-            _make_fragment(
-                "C",
-                platform=SourcePlatform.JOURNAL,
-                created=now + timedelta(hours=2),
-                primary_freq=Frequency.F1,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        # A-B, A-C, B-C all cross-source with same freq
-        assert len(result) == 3
-
-    def test_unclassified_dimensions_do_not_score(self) -> None:
-        """UNCLASSIFIED values should not contribute to scoring."""
-        now = datetime.now()
-        linker = TemporalLinker()
-        fragments = [
-            _make_fragment(
-                "A",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                primary_freq=Frequency.UNCLASSIFIED,
-                phase=Phase.UNCLASSIFIED,
-                mode=Mode.UNCLASSIFIED,
-            ),
-            _make_fragment(
-                "B",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                primary_freq=Frequency.UNCLASSIFIED,
-                phase=Phase.UNCLASSIFIED,
-                mode=Mode.UNCLASSIFIED,
-            ),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        # Only +0.2 for cross-source, below default threshold
-        assert result == []
-
-    def test_returns_list_of_temporal_links(self) -> None:
-        """Return type should be list[TemporalLink]."""
-        now = datetime.now()
-        linker = TemporalLinker(min_score=0.0)
-        fragments = [
-            _make_fragment("A", platform=SourcePlatform.CLAUDE, created=now),
-            _make_fragment("B", platform=SourcePlatform.DISCORD, created=now),
-        ]
-        result = linker.find_temporal_links(fragments, window_hours=168)
-        assert len(result) == 1
-        assert isinstance(result[0], TemporalLink)
-
-    def test_fragment_ids_in_link(self) -> None:
-        """TemporalLink should contain the correct fragment IDs."""
-        now = datetime.now()
-        linker = TemporalLinker(min_score=0.0)
-        frag_a = _make_fragment(
-            "A",
-            platform=SourcePlatform.CLAUDE,
-            created=now,
-        )
-        frag_b = _make_fragment(
-            "B",
-            platform=SourcePlatform.DISCORD,
-            created=now,
-        )
-        result = linker.find_temporal_links([frag_a, frag_b], window_hours=168)
-        assert len(result) == 1
-        ids = {result[0].fragment_a_id, result[0].fragment_b_id}
-        assert ids == {frag_a.id, frag_b.id}
-
-    def test_logs_info_message(self, caplog) -> None:
-        """find_temporal_links should log an info message."""
-        linker = TemporalLinker()
-        fragments = [_make_fragment("A")]
-        with caplog.at_level(logging.INFO, logger="creek.link.temporal"):
-            linker.find_temporal_links(fragments, window_hours=168)
-        assert any("temporal" in r.message.lower() for r in caplog.records)
-
-    def test_a_texture_only_pair_does_not_outrank_a_full_classification_match(
-        self,
-    ) -> None:
-        """A long shared tag list must not buy its way to the head of the list.
-
-        Issue #1216. The texture and secondary-frequency terms were the
-        only two that scaled with the *size* of an overlap while every
-        other dimension contributed a fixed amount, so an author who tags
-        generously could push a pair sharing nothing but vocabulary above
-        a pair that genuinely matches on primary frequency, wavelength
-        phase and mode. ``find_temporal_links`` sorts by score, so that is
-        not a rounding detail — it is which link an operator reads first.
-
-        The two pairs are placed 100 hours apart with a 24-hour window so
-        the only cross-source pairs in scope are the intended ones.
-        """
-        now = datetime.now()
-        later = now + timedelta(hours=100)
-        linker = TemporalLinker()
-        texture = [f"tag-{index:02d}" for index in range(40)]
-        fragments = [
-            _make_fragment(
-                "texture-only-a",
-                platform=SourcePlatform.CLAUDE,
-                created=now,
-                emotional_texture=texture,
-            ),
-            _make_fragment(
-                "texture-only-b",
-                platform=SourcePlatform.DISCORD,
-                created=now,
-                emotional_texture=list(texture),
-            ),
-            _make_fragment(
-                "classified-a",
-                platform=SourcePlatform.CLAUDE,
-                created=later,
-                primary_freq=Frequency.F3,
-                phase=Phase.RISING,
-                mode=Mode.EXPRESS,
-            ),
-            _make_fragment(
-                "classified-b",
-                platform=SourcePlatform.DISCORD,
-                created=later,
-                primary_freq=Frequency.F3,
-                phase=Phase.RISING,
-                mode=Mode.EXPRESS,
-            ),
-        ]
-
-        links = linker.find_temporal_links(fragments, window_hours=24)
-
-        expected_pairs = 2
-        assert len(links) == expected_pairs, (
-            f"expected exactly the two intended cross-source pairs: {links!r}"
-        )
-        top_dimensions = set(links[0].shared_dimensions)
-        assert "primary_frequency" in top_dimensions, (
-            "a pair sharing 40 emotional_texture tags and nothing else "
-            "outranked a pair matching on primary frequency, phase and mode; "
-            "the per-tag term is unbounded (#1216). "
-            f"ranked: {[(lnk.overlap_score, lnk.shared_dimensions) for lnk in links]!r}"
-        )
-        assert "emotional_texture" not in top_dimensions
-
-    def test_the_shared_texture_term_stops_growing_past_the_ceiling(self) -> None:
-        """Beyond the ceiling, extra shared tags add nothing to the score.
-
-        Issue #1216. The ceiling matches ``_MAX_TEXTURES`` in
-        ``creek/classify/llm/parsing.py`` — the number of texture tags the
-        classifier is allowed to emit — so a classified pair can still
-        reach the term's maximum, and only hand-authored lists longer than
-        the classifier could ever produce are bounded.
-        """
-        now = datetime.now()
-        linker = TemporalLinker()
-
-        def _score(shared: int) -> float:
-            """Link one cross-source pair sharing ``shared`` texture tags."""
-            texture = [f"tag-{index:02d}" for index in range(shared)]
-            links = linker.find_temporal_links(
-                [
-                    _make_fragment(
-                        "A",
-                        platform=SourcePlatform.CLAUDE,
-                        created=now,
-                        emotional_texture=texture,
-                    ),
-                    _make_fragment(
-                        "B",
-                        platform=SourcePlatform.DISCORD,
-                        created=now,
-                        emotional_texture=list(texture),
-                    ),
-                ],
-                window_hours=168,
-            )
-            assert len(links) == 1
-            return links[0].overlap_score
-
-        # +0.5 (five shared textures, the ceiling) + 0.2 (different source)
-        at_ceiling = 0.7
-        assert _score(5) == at_ceiling
-        assert _score(10) == at_ceiling, (
-            "ten shared texture tags scored above the five-tag ceiling (#1216)"
-        )
-        assert _score(40) == at_ceiling, (
-            "forty shared texture tags scored above the five-tag ceiling (#1216)"
-        )
-
-    def test_the_shared_secondary_frequency_term_stops_growing_past_the_ceiling(
-        self,
-    ) -> None:
-        """The secondary-frequency term is bounded on the same ceiling.
-
-        Issue #1216. It has the identical unbounded shape as the texture
-        term — ``+0.1`` per shared member, with ten members available — so
-        a pair sharing every secondary frequency and nothing else scored
-        1.0 on that dimension alone, outranking every fixed-weight
-        dimension combined.
-        """
-        now = datetime.now()
-        linker = TemporalLinker()
-        every_frequency = [freq for freq in Frequency if freq != Frequency.UNCLASSIFIED]
-
-        def _score(shared: int) -> float:
-            """Link one cross-source pair sharing ``shared`` secondaries."""
-            secondaries = every_frequency[:shared]
-            links = linker.find_temporal_links(
-                [
-                    _make_fragment(
-                        "A",
-                        platform=SourcePlatform.CLAUDE,
-                        created=now,
-                        secondary_freqs=secondaries,
-                    ),
-                    _make_fragment(
-                        "B",
-                        platform=SourcePlatform.DISCORD,
-                        created=now,
-                        secondary_freqs=list(secondaries),
-                    ),
-                ],
-                window_hours=168,
-            )
-            assert len(links) == 1
-            return links[0].overlap_score
-
-        # +0.5 (five shared secondaries, the ceiling) + 0.2 (different source)
-        at_ceiling = 0.7
-        assert _score(5) == at_ceiling
-        assert _score(len(every_frequency)) == at_ceiling, (
-            "sharing all ten secondary frequencies scored above the ceiling (#1216)"
-        )
-
-
 # ---- ThreadDetector Tests ----
 
 
@@ -899,7 +201,7 @@ class TestThreadDetector:
 
     def test_detect_threads_below_min_fragments_returns_empty_list(self) -> None:
         """Two fragments with default ``min_fragments=3`` yield no threads."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         fragments = [_make_fragment("A"), _make_fragment("B")]
         result = detector.detect_threads(fragments)
         assert result == []
@@ -907,13 +209,13 @@ class TestThreadDetector:
 
     def test_detect_threads_empty_input(self) -> None:
         """detect_threads with empty list should return empty list."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         result = detector.detect_threads([])
         assert result == []
 
     def test_detect_threads_logs_message(self, caplog) -> None:
         """detect_threads should log an info message."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         fragments = [_make_fragment("A")]
         with caplog.at_level(logging.INFO, logger="creek.link.threads"):
             detector.detect_threads(fragments)
@@ -922,7 +224,7 @@ class TestThreadDetector:
     def test_detect_threads_simple_cluster(self) -> None:
         """Three frequency-aligned fragments in window form one thread."""
         now = datetime(2026, 4, 1, 12, 0, 0)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 "Reading Practice",
@@ -950,7 +252,7 @@ class TestThreadDetector:
     def test_detect_threads_respects_min_fragments_argument(self) -> None:
         """min_fragments=2 admits clusters with two members."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 "Hiking Logs",
@@ -970,7 +272,7 @@ class TestThreadDetector:
     def test_detect_threads_excludes_unconnected_fragments(self) -> None:
         """Fragments with non-overlapping frequencies stay separate."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 "Topic A One",
@@ -997,37 +299,10 @@ class TestThreadDetector:
         assert len(result) == 1
         assert result[0].fragment_count == 3
 
-    def test_detect_threads_secondary_frequency_overlap_links(self) -> None:
-        """Fragments with overlapping secondary frequencies connect."""
-        now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
-        fragments = [
-            _make_fragment(
-                "Alpha",
-                created=now - timedelta(days=10),
-                primary_freq=Frequency.F1,
-                secondary_freqs=[Frequency.F5],
-            ),
-            _make_fragment(
-                "Beta",
-                created=now - timedelta(days=5),
-                primary_freq=Frequency.F2,
-                secondary_freqs=[Frequency.F5],
-            ),
-            _make_fragment(
-                "Gamma",
-                created=now - timedelta(days=1),
-                primary_freq=Frequency.F3,
-                secondary_freqs=[Frequency.F5],
-            ),
-        ]
-        result = detector.detect_threads(fragments)
-        assert len(result) == 1
-
     def test_detect_threads_outside_window_does_not_link(self) -> None:
         """Fragments separated by more than window_days are not linked directly."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now, window_days=10)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now, window_days=10)
         fragments = [
             _make_fragment(
                 "A",
@@ -1051,7 +326,7 @@ class TestThreadDetector:
     def test_detect_threads_chains_via_union_find_across_windows(self) -> None:
         """Overlapping windows transitively merge clusters via union-find."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now, window_days=20)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now, window_days=20)
         # Fragments at days -40, -25, -10 — A↔B (15d apart) and B↔C (15d
         # apart) both within the 20-day window, but A↔C (30d) would not
         # connect on its own. Union-find must chain them via B.
@@ -1079,7 +354,7 @@ class TestThreadDetector:
     def test_detect_threads_status_active(self) -> None:
         """Last seen within ACTIVE_DAYS yields ACTIVE status."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 f"Recent {i}",
@@ -1095,7 +370,7 @@ class TestThreadDetector:
     def test_detect_threads_status_dormant(self) -> None:
         """Last seen between 30 and 180 days yields DORMANT status."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now, window_days=60)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now, window_days=60)
         fragments = [
             _make_fragment(
                 f"Older {i}",
@@ -1111,7 +386,7 @@ class TestThreadDetector:
     def test_detect_threads_status_resolved(self) -> None:
         """Last seen more than 180 days ago yields RESOLVED status."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now, window_days=120)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now, window_days=120)
         fragments = [
             _make_fragment(
                 f"Ancient {i}",
@@ -1124,10 +399,10 @@ class TestThreadDetector:
         assert len(result) == 1
         assert result[0].status == ThreadStatus.RESOLVED.value
 
-    def test_detect_threads_title_from_common_keywords(self) -> None:
-        """Titles are built from the most common non-stopword keywords."""
+    def test_detect_threads_title_is_the_structural_placeholder(self) -> None:
+        """No word of a title names the thread: source and span do (#2159)."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 "The Garden Project Begins",
@@ -1147,38 +422,12 @@ class TestThreadDetector:
         ]
         result = detector.detect_threads(fragments)
         assert len(result) == 1
-        assert "Garden" in result[0].title
-
-    def test_detect_threads_title_falls_back_to_first_fragment(self) -> None:
-        """No content words → fallback to truncated first-fragment title."""
-        now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
-        fragments = [
-            _make_fragment(
-                "X",
-                created=now - timedelta(days=10),
-                primary_freq=Frequency.F1,
-            ),
-            _make_fragment(
-                "Y",
-                created=now - timedelta(days=5),
-                primary_freq=Frequency.F1,
-            ),
-            _make_fragment(
-                "Z",
-                created=now - timedelta(days=1),
-                primary_freq=Frequency.F1,
-            ),
-        ]
-        result = detector.detect_threads(fragments)
-        assert len(result) == 1
-        # First fragment by created order is "X" (oldest)
-        assert result[0].title == "X"
+        assert result[0].title == "Claude, Mar 2026"
 
     def test_detect_threads_frequency_affinity_picks_most_common(self) -> None:
         """Frequency affinity reflects the dominant primary frequency(s)."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 "One",
@@ -1273,10 +522,14 @@ class TestThreadDetector:
         result = detector.detect_threads(fragments)
         assert result == []
 
-    def test_detect_threads_unclassified_frequency_does_not_link(self) -> None:
-        """UNCLASSIFIED frequencies provide no signal for clustering."""
+    def test_detect_threads_fragments_without_vectors_join_nothing(self) -> None:
+        """A fragment with no embedding joins no thread (#2159).
+
+        The fake embedder gives an unclassified fragment no vector, so this
+        is the no-vector case; no label agreement stands in for similarity.
+        """
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 f"Unclassified {i}",
@@ -1291,7 +544,7 @@ class TestThreadDetector:
     def test_detect_threads_threads_sorted_by_first_seen(self) -> None:
         """Returned threads are ordered by ``first_seen`` ascending."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now, window_days=10)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now, window_days=10)
         fragments = [
             # Cluster A around -100 days (frequency F1)
             _make_fragment(
@@ -1316,7 +569,7 @@ class TestThreadDetector:
     def test_thread_members_property_exposes_membership(self) -> None:
         """The ``thread_members`` property reports detected memberships."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 f"Member {i}",
@@ -1333,7 +586,7 @@ class TestThreadDetector:
     def test_thread_members_resets_on_new_detection(self) -> None:
         """A fresh detect_threads run replaces any prior membership map."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         first = [
             _make_fragment(
                 f"First {i}",
@@ -1378,7 +631,7 @@ class TestThreadDetector:
             )
             for i, authored in enumerate(authored_dates)
         ]
-        detector = ThreadDetector(now=now, window_days=30)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now, window_days=30)
         result = detector.detect_threads(fragments)
         # Spread across years; window is 30 days → no thread forms.
         assert result == []
@@ -1413,7 +666,8 @@ class TestThreadDetector:
             )
             for i, authored in enumerate(authored_dates)
         ]
-        detector = ThreadDetector(now=now, window_days=30)
+        vectors = {f.id: _topic_vector(Frequency.F4) for f in fragments}
+        detector = ThreadDetector(vectors, now=now, window_days=30)
         result = detector.detect_threads(fragments)
         assert len(result) == 1
         thread = result[0]
@@ -1430,7 +684,7 @@ class TestThreadAssignment:
     def test_assignment_adds_wikilinks(self) -> None:
         """Fragments belonging to a thread receive a wiki-link."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 "Garden Notes A",
@@ -1458,7 +712,7 @@ class TestThreadAssignment:
     def test_assignment_updates_thread_fragment_count(self) -> None:
         """assign_fragments_to_threads refreshes each thread's fragment_count."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 f"Pebbles {i}",
@@ -1476,7 +730,7 @@ class TestThreadAssignment:
     def test_assignment_skips_unassigned_fragments(self) -> None:
         """Fragments not in any thread are returned unchanged."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         cluster = [
             _make_fragment(
                 f"Topic {i}",
@@ -1500,7 +754,7 @@ class TestThreadAssignment:
     def test_assignment_does_not_duplicate_existing_links(self) -> None:
         """Pre-existing wiki-links are not duplicated."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 f"Tea Ceremony {i}",
@@ -1520,7 +774,7 @@ class TestThreadAssignment:
     def test_assignment_returns_new_fragment_instances(self) -> None:
         """Assigned fragments are returned as fresh copies (no mutation)."""
         now = datetime(2026, 4, 1)
-        detector = ThreadDetector(now=now)
+        detector = ThreadDetector(_TOPIC_VECTORS, now=now)
         fragments = [
             _make_fragment(
                 f"Sourdough {i}",
@@ -1541,7 +795,7 @@ class TestThreadMergeSuggestions:
 
     def test_suggest_merges_flags_overlapping_titles(self) -> None:
         """Threads with shared title words and frequencies are flagged."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         thread_a = Thread(
             title="Garden Project",
             frequency_affinity=[Frequency.F2],
@@ -1556,7 +810,7 @@ class TestThreadMergeSuggestions:
 
     def test_suggest_merges_ignores_disjoint_titles(self) -> None:
         """Threads with no shared content words are not suggested."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         thread_a = Thread(
             title="Apple Pie Recipe",
             frequency_affinity=[Frequency.F1],
@@ -1570,7 +824,7 @@ class TestThreadMergeSuggestions:
 
     def test_suggest_merges_requires_frequency_overlap(self) -> None:
         """Identical titles with disjoint frequency affinities don't merge."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         thread_a = Thread(
             title="Cooking Notes",
             frequency_affinity=[Frequency.F1],
@@ -1584,12 +838,12 @@ class TestThreadMergeSuggestions:
 
     def test_suggest_merges_empty_input(self) -> None:
         """Empty thread list returns no suggestions."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         assert detector.suggest_merges([]) == []
 
     def test_suggest_merges_skips_titles_without_content_words(self) -> None:
         """Single-letter titles produce no merges."""
-        detector = ThreadDetector()
+        detector = ThreadDetector(_TOPIC_VECTORS)
         thread_a = Thread(title="X", frequency_affinity=[Frequency.F1])
         thread_b = Thread(title="X", frequency_affinity=[Frequency.F1])
         assert detector.suggest_merges([thread_a, thread_b]) == []
@@ -1782,11 +1036,11 @@ class TestEddyDetector:
         )
         result = detector.detect_eddies(fragments)
         assert len(result) == 2
-        titles = {e.title for e in result}
-        assert titles == {"Contemplation", "Craftsmanship"}
+        members = sorted(sorted(ids) for ids in detector.eddy_members.values())
+        assert members == [sorted(cluster_a), sorted(cluster_b)]
 
-    def test_detect_eddies_title_derived_from_cluster_words(self) -> None:
-        """Titles use the most frequent content words from the cluster."""
+    def test_detect_eddies_title_is_the_structural_placeholder(self) -> None:
+        """No title word names the eddy; its source and span do (#2159)."""
         now = datetime(2026, 4, 1)
         ids = [f"frag-t{i}" for i in range(6)]
         detector = EddyDetector(embeddings=_dense_embeddings(ids))
@@ -1805,7 +1059,7 @@ class TestEddyDetector:
         ]
         result = detector.detect_eddies(fragments)
         assert len(result) == 1
-        assert "Garden" in result[0].title
+        assert result[0].title == "Claude, Aug 2024-Mar 2026"
 
     def test_detect_eddies_formed_date_uses_median_created(self) -> None:
         """Eddy.formed is the median fragment creation date."""
@@ -1932,20 +1186,6 @@ class TestEddyDetector:
         # Second call with empty fragments clears membership map.
         detector.detect_eddies([])
         assert detector.eddy_members == {}
-
-    def test_detect_eddies_untitled_fallback_when_no_content_words(self) -> None:
-        """Pure-punctuation titles fall back to the first fragment's title."""
-        now = datetime(2026, 4, 1)
-        ids = [f"frag-u{i}" for i in range(6)]
-        detector = EddyDetector(embeddings=_dense_embeddings(ids))
-        offsets = [600, 45, 400, 120, 500, 15]
-        fragments = [
-            _eddy_fragment(fid, "!!", created=now - timedelta(days=offsets[i]))
-            for i, fid in enumerate(ids)
-        ]
-        result = detector.detect_eddies(fragments)
-        assert len(result) == 1
-        assert result[0].title == "!!"
 
     def test_detect_eddies_formed_uses_authored_at_not_created(self) -> None:
         """FEAT-031: ``Eddy.formed`` is the median ``authored_at`` date.
@@ -2162,7 +1402,7 @@ class TestIssue880Detectors:
         assert all(eddy.description.strip() for eddy in eddies)
 
         thread_frags, _ = self._embedded_pair_corpus()
-        threads = ThreadDetector(now=now).detect_threads(thread_frags)
+        threads = ThreadDetector(_TOPIC_VECTORS, now=now).detect_threads(thread_frags)
         assert threads
         assert all(thread.description.strip() for thread in threads)
 
@@ -2183,34 +1423,6 @@ class TestIssue880Detectors:
         ).detect_threads(fragments, min_fragments=3)
 
         assert threads == []
-
-    def test_missing_embedding_may_union_when_explicitly_opted_in(self) -> None:
-        """The old permissive behaviour survives as a documented opt-in."""
-        now = datetime(2026, 4, 1)
-        fragments, embeddings = self._embedded_pair_corpus()
-
-        threads = ThreadDetector(
-            embeddings=embeddings,
-            now=now,
-            union_without_embeddings=True,
-        ).detect_threads(fragments, min_fragments=3)
-
-        assert len(threads) == 1
-        assert threads[0].fragment_count == 3
-
-    def test_no_embeddings_at_all_still_uses_frequency_only(self) -> None:
-        """A detector with no embeddings keeps its documented fallback.
-
-        Closing the fail-open must not break the frequency-only mode the
-        class docstring has always promised for an unembedded corpus.
-        """
-        now = datetime(2026, 4, 1)
-        fragments, _ = self._embedded_pair_corpus()
-
-        threads = ThreadDetector(now=now).detect_threads(fragments, min_fragments=3)
-
-        assert len(threads) == 1
-        assert threads[0].fragment_count == 3
 
     def test_colliding_titles_are_disambiguated_within_a_run(self) -> None:
         """Two clusters that would share a title get distinct wiki-link names.

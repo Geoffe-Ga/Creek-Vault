@@ -148,7 +148,6 @@ class TestLinkingConfig:
     def test_defaults(self) -> None:
         """LinkingConfig should have sensible defaults."""
         cfg = LinkingConfig()
-        assert cfg.temporal_window_hours == 168
         assert cfg.thread_min_fragments == 3
         assert cfg.eddy_min_fragments == 5
 
@@ -198,10 +197,11 @@ class TestLinkingConfig:
         assert cfg.stream_episode_max_gap_hours == 24
         assert cfg.stream_episode_max_span_days == 30
 
-    def test_thread_union_without_embeddings_defaults_to_closed(self) -> None:
-        """Issue #880: a partially-embedded vault must not union on frequency."""
+    def test_the_keys_deleted_by_2159_are_gone(self) -> None:
+        """``temporal_window_hours`` and the frequency-only opt-in are gone."""
         cfg = LinkingConfig()
-        assert cfg.thread_union_without_embeddings is False
+        assert not hasattr(cfg, "temporal_window_hours")
+        assert not hasattr(cfg, "thread_union_without_embeddings")
 
     def test_cluster_max_fraction_accepts_the_documented_opt_out(self) -> None:
         """``1.0`` disables the ceiling — a cluster may span the whole corpus."""
@@ -1041,14 +1041,14 @@ class TestLoadConfig:
         config_file = tmp_path / "creek_config.yaml"
         config_data = {
             "ocr": {"enabled": False},
-            "linking": {"temporal_window_hours": 48},
+            "linking": {"thread_window_days": 48},
         }
         config_file.write_text(yaml.dump(config_data))
 
         cfg = load_config(config_file)
         assert cfg.ocr.enabled is False
         assert cfg.ocr.engine == "pytesseract"  # default preserved
-        assert cfg.linking.temporal_window_hours == 48
+        assert cfg.linking.thread_window_days == 48
         assert cfg.linking.thread_min_fragments == 3  # default preserved
 
     def test_loads_cluster_ceiling_override_keeping_sibling_defaults(
@@ -1103,18 +1103,23 @@ class TestLoadConfig:
             "burst_similarity_threshold",
             "session_max_gap_minutes",
             "cross_source_aggregation",
+            "temporal_window_hours",
+            "thread_union_without_embeddings",
         )
         config_data = {
             "linking": {
-                # All four at non-default values, so a loader that silently
+                # All at non-default values, so a loader that silently
                 # kept them would be caught by the hasattr sweep below
                 # rather than by a value that happens to match the default.
                 "exchange_max_gap_minutes": 99,
                 "burst_similarity_threshold": 0.99,
                 "session_max_gap_minutes": 999,
                 "cross_source_aggregation": True,
-                # A surviving key, also non-default.
+                # Deleted by #2159; a vault config written before still loads.
                 "temporal_window_hours": 42,
+                "thread_union_without_embeddings": True,
+                # A surviving key, also non-default.
+                "thread_window_days": 42,
             },
         }
         config_file.write_text(yaml.dump(config_data))
@@ -1126,7 +1131,7 @@ class TestLoadConfig:
                 f"linking.{name} was retired by ADR-0011 (#1342) but "
                 "LinkingConfig still exposes it"
             )
-        assert cfg.linking.temporal_window_hours == 42
+        assert cfg.linking.thread_window_days == 42
         assert cfg.linking.hierarchy_sibling_skip_window == 2
 
     def test_loads_cleaning_section(self, tmp_path: Path) -> None:
