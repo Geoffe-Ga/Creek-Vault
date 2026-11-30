@@ -102,6 +102,21 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Voice profiles on `/v1` (contract `0.45`)
+
+`POST /v1/voice-profiles` (capability `voice-profiles`) takes no body and
+answers `202` with a job handle. The job rebuilds the owner's voice profiles
+under `07-Voice/` and register samples under `07-Voice/Register-Samples/`,
+removing samples whose fragment left the corpus, at your declared ceiling;
+an `intimate` fragment never becomes a sample. Poll `GET /v1/jobs/{job_id}`:
+a succeeded job's `result` is `VoiceProfilesResponse` — `profiles`,
+`samples_written`, `samples_removed`, counts only. A failed job's
+`failure_code` is `busy` when another writer held the vault (resubmit) and
+`null` otherwise. A second pass while your first still runs is `503
+unavailable`. The route takes no provider key today; it will when the
+judgment halves become the model's (#2161). A voice job is not a `jobs` row
+of `GET /v1/pipeline/status`. A caller below `0.45` cannot reach the route.
+
 ## A praxis page's folder is the model's (contract `0.44`)
 
 A `04-Praxis` page is typed and filed from the model's `praxis.type` answer:

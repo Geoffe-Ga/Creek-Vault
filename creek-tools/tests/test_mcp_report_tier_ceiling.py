@@ -1525,6 +1525,10 @@ _OVERRIDE_CALL_NAMES = frozenset(
         # ceiling silently dropped at this call site is a verbatim
         # above-ceiling body written to ``07-Voice/Register-Samples/``.
         "generate_register_samples",
+        # #2153: the one body both halves of the voice report run through,
+        # for ``creek report --type voice`` and the ``/v1`` voice-profiles
+        # job alike. A ceiling dropped here drops it for both halves.
+        "run_voice_pass",
         # #1253: the shared body of ``report --type wavelength`` on both
         # surfaces. It loads the corpus itself, so a ceiling dropped here is a
         # phase-map built from above-ceiling fragments.
@@ -1789,6 +1793,8 @@ _AUDIENCE_WEIGHTING_CALL_NAMES = frozenset(
         # persisted verbatim, so a weighting dropped here is a privacy-visible
         # change, not merely a ranking one.
         "generate_register_samples",
+        # #2153: both voice halves, for the CLI and the ``/v1`` job.
+        "run_voice_pass",
         # #1410. ``build_fingerprint``'s ``audience_weighting`` defaults to
         # ``None``, which means *off* for this function — the flat texting
         # average the #632/#633 epic exists to replace. The function's own

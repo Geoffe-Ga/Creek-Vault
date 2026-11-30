@@ -9,6 +9,22 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A `/v1` voice pass: `POST /v1/voice-profiles` (contract 0.45, #2153).**
+  A managed vault's `07-Voice/` can now be filled without an operator: a
+  fourteenth capability, `voice-profiles`, queues a durable job that runs the
+  two halves of `creek report --type voice` — now one shared body,
+  `creek.generate.voice.run_voice_pass` — and reports
+  `VoiceProfilesResponse` (`profiles`, `samples_written`, `samples_removed`)
+  on `GET /v1/jobs/{job_id}`, counts only.
+  - Runs at the caller's ceiling with the collector's intimate consent gate,
+    the other-authors exclusion and the sample filename guard unchanged;
+    holds the content-mutation lock (`failure_code: "busy"`) and shares the
+    one-active-job admission.
+  - Calls no model, so takes no provider key; exemplar ranking and the
+    metaphor and rhetoric sections are still the heuristics #2161 replaces.
+    `save_exemplars` and `generate_register_samples` gain an `on_persist`
+    callback. `0.44` stays served.
+
 - **The model, not keywords, decides a praxis page's type and folder
   (contract 0.44, #2186).** `praxis_writer.praxis_type_for` and its
   `_HABIT_RE` / `_COMMITMENT_RE` keyword maps are deleted (epic #2155). The

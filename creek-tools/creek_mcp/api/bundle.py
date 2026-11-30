@@ -959,6 +959,25 @@ Its ``totals`` still list every stage, each at zero.
 """
 
 
+_VOICE_PROFILES_SUCCESS: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "tier_ceiling": WireTierCeiling.PERSONAL.value,
+    "profiles": 4,
+    "samples_written": 37,
+    "samples_removed": 2,
+}
+"""A voice pass's job result: four registers profiled, two stale copies pruned."""
+
+_VOICE_PROFILES_EMPTY: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "tier_ceiling": WireTierCeiling.PERSONAL.value,
+    "profiles": 0,
+    "samples_written": 0,
+    "samples_removed": 0,
+}
+"""A voice pass over a corpus with no exemplar yet: all zeroes, and a success."""
+
+
 # --------------------------------------------------------------------------
 # The 11 x 7 matrix
 # --------------------------------------------------------------------------
@@ -1025,6 +1044,10 @@ _SUCCESS_EXAMPLES: Final[dict[str, _Example]] = {
         model="ExportResponse",
         payload=_EXPORT_SUCCESS,
     ),
+    Capability.VOICE_PROFILES.value: _Example(
+        model="VoiceProfilesResponse",
+        payload=_VOICE_PROFILES_SUCCESS,
+    ),
 }
 """The ``success`` column: one canonical happy response per capability.
 
@@ -1088,6 +1111,10 @@ _EMPTY_EXAMPLES: Final[dict[str, _Example]] = {
     Capability.EXPORT.value: _Example(
         model="ExportResponse",
         payload=_EXPORT_EMPTY,
+    ),
+    Capability.VOICE_PROFILES.value: _Example(
+        model="VoiceProfilesResponse",
+        payload=_VOICE_PROFILES_EMPTY,
     ),
 }
 """The ``empty`` column. Every cell is a success envelope, not an error."""

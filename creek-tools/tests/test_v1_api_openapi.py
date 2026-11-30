@@ -118,10 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.44.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.45.0.json"
 )
-"""The published document at contract 0.44.0.
+"""The published document at contract 0.45.0.
 
+0.45.0 (#2153) adds ``POST /v1/voice-profiles`` (``createVoiceProfiles``,
+``202`` only), the ``voice-profiles`` capability and the counts-only
+``VoiceProfilesResponse``, which ``JobStatusResponse.result`` may now carry.
 0.44.0 (#2186) moves ``info.version`` only: the praxis page's type is the
 model's, a behaviour change with no schema in it.
 0.43.0 (#2158) and 0.42.0 (#2156) move descriptions and enums only: 0.43
@@ -508,6 +511,7 @@ def test_every_published_route_is_documented() -> None:
         HEALTH_PATH,
         "/v1/reading-recommendations",
         EXPORT_PATH,
+        "/v1/voice-profiles",
     }
 
 

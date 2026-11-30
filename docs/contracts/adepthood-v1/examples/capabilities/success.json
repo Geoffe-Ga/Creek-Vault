@@ -16,10 +16,11 @@
     "letters",
     "agent-activity",
     "reading-recommendations",
-    "export"
+    "export",
+    "voice-profiles"
   ],
-  "contract_minor": "0.44",
-  "contract_version": "0.44.0",
+  "contract_minor": "0.45",
+  "contract_version": "0.45.0",
   "inference_pool": true,
   "keyless_inference": true,
   "ontology_version": "aptitude-wavelength/2026-05-23",
@@ -29,6 +30,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.45",
     "0.44",
     "0.43",
     "0.42",

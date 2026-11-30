@@ -664,6 +664,13 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     "ExportFragment": EXPORT_FRAGMENT_PAYLOAD,
     "ExportQuery": {"cursor": "d-" + "0" * 64, "limit": 50},
     "ExportResponse": EXPORT_RESPONSE_PAYLOAD,
+    "VoiceProfilesResponse": {
+        "status": "ok",
+        "tier_ceiling": "personal",
+        "profiles": 4,
+        "samples_written": 37,
+        "samples_removed": 2,
+    },
     "PipelineDocumentStatus": _PIPELINE_DOCUMENT_PAYLOAD,
     "PipelineFolderStatus": _PIPELINE_FOLDER_PAYLOAD,
     "PipelineJobSummary": _PIPELINE_JOB_PAYLOAD,
@@ -815,6 +822,7 @@ EXPECTED_UNREACHABLE_CELLS: frozenset[tuple[str, str]] = frozenset(
         ("reading-recommendations", "care-escalation"),
         ("agent-activity", "refusal"),
         ("export", "care-escalation"),
+        ("voice-profiles", "care-escalation"),
     }
 )
 
@@ -1282,7 +1290,7 @@ def test_bundle_root_name_matches_the_declared_dir_name() -> None:
 
 
 def test_capability_and_state_axes_are_pinned() -> None:
-    """The fixture matrix is 13 capabilities x 7 states = 91 cells."""
+    """The fixture matrix is 14 capabilities x 7 states = 98 cells."""
     assert CAPABILITIES == (
         "capabilities",
         "journal-upsert",
@@ -1297,6 +1305,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "agent-activity",
         "reading-recommendations",
         "export",
+        "voice-profiles",
     )
     assert EXAMPLE_STATES == (
         "success",
@@ -1307,7 +1316,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "incompatible-version",
         "unavailable-service",
     )
-    assert len(_matrix()) == 91
+    assert len(_matrix()) == 98
 
 
 @pytest.mark.parametrize(("capability", "state"), _matrix())

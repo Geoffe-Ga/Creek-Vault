@@ -20,8 +20,24 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.44.0"
+CONTRACT_VERSION: Final[str] = "0.45.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.45.0 (#2153): a fourteenth ``/v1`` capability, ``voice-profiles``.
+``POST /v1/voice-profiles`` takes no body and answers ``202`` with a durable
+job handle; the job runs the two halves ``creek report --type voice`` runs —
+the per-register profiles under ``07-Voice/`` and the ranked register samples
+under ``07-Voice/Register-Samples/``, pruning the copies whose fragment left
+the corpus — at the caller's ceiling, with the collector's intimate gate on.
+``GET /v1/jobs/{job_id}`` serves its result as the new counts-only
+``VoiceProfilesResponse`` (``profiles``, ``samples_written``,
+``samples_removed``); it shares the one-active-job admission (``503
+unavailable``) and the content-mutation lock (``failure_code: "busy"``) with
+classification and linking. The pass calls no model yet, so the route
+publishes no request-key headers; exemplar ranking and the metaphor and
+rhetoric sections are still the keyword heuristics #2161 replaces. A voice job
+is not listed in ``GET /v1/pipeline/status``. ``0.44`` stays served, and a
+caller below ``0.45`` is neither told about nor served the route.
 
 0.44.0 (#2186): the model, not keywords, decides a praxis page's type and
 folder. The classification answer's ``praxis`` section gains ``type``

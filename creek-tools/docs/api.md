@@ -41,6 +41,7 @@ does and does not yet do.
 | `GET /v1/wheel` | **Implemented.** The **frequency distribution over the classified corpus** — how many ceiling-admitted fragments sit at each APTITUDE frequency F1–F10, and each frequency's share of the classified total. **This is not a curriculum-progress or fullness measure.** Adepthood's Map validates a ten-member `{aspects: [{stage_number, aspect, fullness}]}` shape from its own 36-week curriculum; that projection is Adepthood's and is owned there (Geoffe-Ga/adepthood#1937). Ten members on both sides is a coincidence of cardinality, not a shared meaning — reading one as the other renders confidently wrong numbers. An empty or missing corpus is `200` with all ten entries at `count: 0`, never `404` and never an error (#1076). |
 | `GET /v1/agent-activity` | **Implemented.** What each connected agent asked your vault for, and when — never what it read. Reads `00-Creek-Meta/audit/mcp.jsonl` and returns `{status, tier_ceiling, skipped, rows: [{consumer, tool, at, outcome}]}`, newest first. `consumer` is the audit stamp, so the app's own `adepthood` calls are listed beside every agent's; nothing is hidden by consumer. `outcome` is `admitted` (the call reached its tool) or `refused` (refused before dispatch: an out-of-profile tool, or a remote ceiling above `personal`). No argument summary, fragment id, path, hash or prose crosses. `?limit=` defaults to 50 and is clamped to 200; `?since=` is an inclusive, offset-bearing lower bound on `at`, and one older than the log returns from the start. A detached composition's `accepted`/`completed` job entries are not separate calls and are not listed. A line the projection cannot read is counted in `skipped` rather than failing the route, and an absent log is `200` with `rows: []`. The chain is read, never rewritten, and not re-verified per request, so the response carries no `chain_verified_at`. Published at contract `0.22.0` (#1968). |
 | `GET /v1/export` | **Implemented.** The owner takes their own vault-held content back — the Creek half of adepthood's "Export my data" for a managed vault, where the vault holds the only copy of every imported document. Returns `{status, documents, fragments, skipped, next_cursor}`: each staged upload or attachment as `{document_id, size_bytes, sha256, content_base64, content_included}` (original bytes), then each fragment file under `01-Fragments`, `09-Reference` and `11-Other-Authors` as `{fragment_id, tier, frequency, phase, source_platform, document_id, markdown, content_included}` (the file verbatim). **Every tier crosses, `intimate` included** — this is the one `/v1` read that is not ceiling-governed — so the route answers only the vault's **sole** configured consumer (what a managed vault mounts); any other configuration is `403 privacy_refused` before the vault is read. `?limit=` defaults to 50 and is clamped to 200; a page also carries at most 10 MiB of raw content, and an item larger than that is listed with `content_included: false` rather than dropped. Order is documents then fragments, each by the SHA-256 of its on-disk key; `?cursor=` is the previous page's `next_cursor` (`d-<digest>` or `f-<digest>`), restart-stable and naming no file; `next_cursor: null` marks the last page. A file that claims to be a fragment but cannot be read is counted in `skipped`; plain notes are not fragments and are passed over; symlinks are never followed out of the vault. An absent vault, or a tree that cannot be listed, is `503 unavailable` — never a short `200`. The route logs nothing, and each page appends one content-free `creek.export` audit entry (`has_cursor`, `limit`). Published at contract `0.27.0` (#2033). |
+| `POST /v1/voice-profiles` | **Implemented.** Rebuild the owner's voice profiles and register samples without anyone running `creek report --type voice`. Takes **no body**; answers `202` with a job handle, and `GET /v1/jobs/{job_id}` serves the result as `{status, tier_ceiling, profiles, samples_written, samples_removed}` — counts only, never a path, register name, fragment id or sample text. The job runs the same two halves the CLI runs, through one shared body (`creek.generate.voice.run_voice_pass`): per-register profiles under `07-Voice/` and ranked exemplar copies under `07-Voice/Register-Samples/`, deleting copies whose fragment left the corpus (`samples_removed`). It runs at the caller's ceiling with the collector's intimate consent gate on, so an `intimate` fragment never becomes a sample; borrowed `11-Other-Authors` content and unsafe filenames stay excluded. It holds the vault content-mutation lock, so a pass meeting another writer fails `failure_code: "busy"` (resubmit), and it shares the one-active-job-per-consumer admission (`503 unavailable`). It calls no model yet, so it takes no request key: exemplar ranking and the profiles' metaphor and rhetoric sections are still keyword heuristics until #2161 makes them the model's. A voice job is not a `GET /v1/pipeline/status` `jobs` row. Published at contract `0.45.0` (#2153). |
 
 **Every published route is now built, and none of them was ever allowed to
 fake it on the way here.** While a route was unbuilt it answered `501
@@ -79,6 +80,7 @@ list of names:
 | `agent-activity` | `0.22` |
 | `reading-recommendations` | `0.25` |
 | `export` | `0.27` |
+| `voice-profiles` | `0.45` |
 <!-- /capability-set -->
 
 **The advertised list is caller-dependent, and the count above is the ceiling,
@@ -379,7 +381,7 @@ surface and MCP.
 Every capability route — `PUT` and `DELETE /v1/journal-entries/{external_id}`,
 `POST /v1/reflections`, `GET /v1/wheel`, `POST /v1/uploads`, the five
 `/v1/connectors/drive` verbs, `POST /v1/classifications`, `POST /v1/links`,
-`GET /v1/jobs/{job_id}`, `GET /v1/pipeline/status`, `GET /v1/agent-activity`, `POST /v1/reading-recommendations` and `GET /v1/export`, plus the three verbs on
+`GET /v1/jobs/{job_id}`, `GET /v1/pipeline/status`, `GET /v1/agent-activity`, `POST /v1/reading-recommendations`, `GET /v1/export` and `POST /v1/voice-profiles`, plus the three verbs on
 `/v1/voice-drafts/{external_id}` and `POST /v1/letters/{external_id}` —
 require `X-Creek-Contract-Version: <major.minor>`, for example `0.11`. The comparison is
 strict membership against the server's `supported_contract_minors`: a missing
@@ -633,6 +635,13 @@ model's `praxis.type` (`habit` → `Daily/`, `commitment` → `Seasonal/`,
 fragment the model gave no type gets no page and counts as one pass error, so
 `complete` is `false` and `praxis_scanned` reads `partial` until a later pass
 types it. No body changes shape; `0.43` stays in the window.
+
+`0.45.0` (#2153) adds the `voice-profiles` capability and `POST
+/v1/voice-profiles`, a durable voice pass whose `GET /v1/jobs/{job_id}` result
+is the new counts-only `VoiceProfilesResponse`; `JobStatusResponse.result` may
+now carry it. Additive: a caller declaring `0.44` is neither told about nor
+served the route, every body it can reach is byte-identical, and `0.44` stays
+in the window.
 
 `0.9.0` (#1527) is the second such bump, and the first to publish a capability
 served by **three** routes: `drive-connector`, over `GET`/`DELETE

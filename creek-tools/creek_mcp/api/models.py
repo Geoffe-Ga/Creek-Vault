@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.44",
     "0.43",
     "0.42",
     "0.41",
@@ -439,6 +440,9 @@ class Capability(StrEnum):
             contract 0.27 (#2033). Served only to the vault's sole configured
             consumer, because uploads are not consumer-scoped on disk and
             nothing else can prove the caller owns them.
+        VOICE_PROFILES: The owner's voice profiles and register samples,
+            built from the corpus by a durable job whose result is counts
+            only. Since contract 0.45 (#2153).
     """
 
     CAPABILITIES = "capabilities"
@@ -454,6 +458,7 @@ class Capability(StrEnum):
     AGENT_ACTIVITY = "agent-activity"
     READING_RECOMMENDATIONS = "reading-recommendations"
     EXPORT = "export"
+    VOICE_PROFILES = "voice-profiles"
 
 
 _FOUNDING_MINOR: Final[str] = "0.2"
@@ -521,6 +526,13 @@ _EXPORT_MINOR: Final[str] = "0.27"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.27.
+"""
+
+_VOICE_PROFILES_MINOR: Final[str] = "0.45"
+"""The minor ``voice-profiles`` was published at (#2153).
+
+Literal so a later contract bump cannot hide the capability from clients that
+correctly vendored 0.45.
 """
 
 REQUEST_KEYS_SINCE_MINOR: Final[str] = "0.18"
@@ -826,6 +838,7 @@ CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {
     Capability.AGENT_ACTIVITY: _AGENT_ACTIVITY_MINOR,
     Capability.READING_RECOMMENDATIONS: "0.25",
     Capability.EXPORT: _EXPORT_MINOR,
+    Capability.VOICE_PROFILES: _VOICE_PROFILES_MINOR,
 }
 """The contract minor each capability was first published at.
 
@@ -2905,6 +2918,33 @@ class LinkResponse(_WireModel):
     oversized_discarded: int = Field(ge=0, description="Fragments dropped to noise.")
 
 
+class VoiceProfilesResponse(_WireModel):
+    """What one voice pass did, in counts alone (#2153).
+
+    The pass writes the per-register profiles under ``07-Voice/`` and copies
+    each register's ranked exemplars, verbatim, under
+    ``07-Voice/Register-Samples/``, deleting the copies whose fragment left
+    the corpus. A copy's filename is a fragment id and its body is the
+    fragment, so this body carries neither: no path, no register name, no
+    sample text.
+
+    Attributes:
+        status: Always ``"ok"``. Failure is a failed job.
+        tier_ceiling: The ceiling the pass ran at, which was also the corpus
+            ceiling of both halves.
+        profiles: Profiles written, one per register with exemplars.
+        samples_written: Exemplar copies written this pass.
+        samples_removed: Stale copies deleted this pass: their fragment was
+            deleted, rose above the ceiling, or no longer ranks.
+    """
+
+    status: Literal["ok"] = Field(description="Always ok; failure is a failed job.")
+    tier_ceiling: WireTierCeiling = Field(description="Ceiling the pass ran at.")
+    profiles: int = Field(ge=0, description="Voice profiles written.")
+    samples_written: int = Field(ge=0, description="Register sample copies written.")
+    samples_removed: int = Field(ge=0, description="Stale sample copies deleted.")
+
+
 class JobState(StrEnum):
     """The closed lifecycle vocabulary for a durable pipeline job."""
 
@@ -3025,9 +3065,14 @@ class JobStatusResponse(_WireModel):
     status: Literal["ok"] = Field(description="The status lookup succeeded.")
     job_id: JobId = Field(description="Opaque server-generated job identifier.")
     state: JobState = Field(description="Current lifecycle state.")
-    result: ClassificationResponse | LinkResponse | None = Field(
-        default=None,
-        description="Counts-only result, present only after successful completion.",
+    result: ClassificationResponse | LinkResponse | VoiceProfilesResponse | None = (
+        Field(
+            default=None,
+            description=(
+                "Counts-only result, present only after successful completion. "
+                "A voice-profiles job (0.45+) carries VoiceProfilesResponse."
+            ),
+        )
     )
     failure_code: JobFailureCode | None = Field(
         default=None,
@@ -4202,6 +4247,7 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "VoiceDraftReadResponse": VoiceDraftReadResponse,
     "VoiceDraftUpsertRequest": VoiceDraftUpsertRequest,
     "VoiceDraftUpsertResponse": VoiceDraftUpsertResponse,
+    "VoiceProfilesResponse": VoiceProfilesResponse,
     "WheelFrequencies": WheelFrequencies,
     "WheelFrequency": WheelFrequency,
     "WheelResponse": WheelResponse,
