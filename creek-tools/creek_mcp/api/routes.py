@@ -37,7 +37,6 @@ from creek_mcp.api.models import (
     CapabilitiesResponse,
     Capability,
     ClassificationRequest,
-    ClassificationResponse,
     DriveAuthorizationExchangeRequest,
     DriveAuthorizationRequest,
     DriveAuthorizationResponse,
@@ -625,13 +624,12 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         operation_id=OP_CLASSIFY,
         capability=Capability.PIPELINE,
         request_model=ClassificationRequest,
-        response_model=ClassificationResponse,
-        success_responses=(
-            (200, ClassificationResponse),
-            (202, JobAcceptedResponse),
-        ),
+        # Every accepted pass is an ``llm`` job since 0.42 (#2156); its
+        # ClassificationResponse arrives inside ``GET /v1/jobs/{job_id}``.
+        response_model=JobAcceptedResponse,
+        success_responses=((202, JobAcceptedResponse),),
         requires_contract_version=True,
-        summary="Classify every fragment in the vault, idempotently.",
+        summary="Queue a model classification of the vault, idempotently.",
         accepts_request_key=True,
     ),
     RouteSpec(

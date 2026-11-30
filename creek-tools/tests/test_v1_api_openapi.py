@@ -118,7 +118,7 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.41.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.42.0.json"
 )
 """The published document at contract 0.41.0.
 

@@ -9,6 +9,27 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Classification is model-only (contract 0.42, #2156, breaking).** "I'd
+  rather fail than pass on keywords and rules" (epic #2155). An `llm` pass
+  sends every eligible fragment to the model: the rule classifier's keyword
+  confidence no longer skips the call, and the model is handed the fragment
+  as loaded rather than a rules verdict to override. A failed call writes no
+  verdict — no `rules` stamp, no keyword frequency — so the fragment keeps
+  what it had and is counted on `llm_call_failed` only; its privacy tier and
+  hashtags may still be written. A pass with no model refuses, after running
+  the escalate-only privacy-tier pass, and the `/v1` job fails
+  `inference_unavailable`; a managed vault no longer runs `rules` in its
+  place.
+  - `POST /v1/classifications` loses `method=rules` and its synchronous `200`;
+    `method` is required. `rules`, or no method, is `422 invalid_request` at
+    every served minor. `0.41` stays served.
+  - `creek.classify`'s result loses `skipped_high_confidence`;
+    `ClassifySummary` loses the field and `ClassifyOutcome` loses
+    `RULES_SUFFICED`. `fallback_to_rules` is gone from `classify_tool`.
+  - `creek classify --method rules`, `creek process` and `RuleClassifier`
+    are unchanged here; #2157 removes them. `classification.confidence_threshold`
+    now governs only those and FEAT-023 re-atomization.
+
 - **A pipeline pass with no model to run it says `inference_unavailable`
   (contract 0.41, #2152).** A `/v1` job whose embedding model cannot load (no
   `embeddings` extra, no live pool), or whose `llm` classifier has no reachable

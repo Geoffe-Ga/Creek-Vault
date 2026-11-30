@@ -23,6 +23,24 @@ Resume contract (OPS-001)
    per line); this file is informational and **not** the source of
    truth — the per-fragment frontmatter is.
 
+Model-only ``llm`` (issue #2156)
+-------------------------------
+
+``--method llm`` is the model's verdict or nothing (epic #2155: "I'd rather
+fail than pass on keywords and rules"). Every eligible fragment is sent to
+the model; the rule classifier's keyword confidence no longer decides that
+the call can be skipped, and the model is handed the fragment as it is on
+disk rather than a rules pass's verdict to override. A call that produces
+nothing writes no verdict at all: the fragment keeps whatever classification
+it had (none, if it had none), is counted on
+:attr:`ClassifySummary.llm_call_failed`, and only the free, non-judgment
+passes still land on it, through the same narrow writers the resume
+short-circuit uses — the privacy tier and the hashtag backfill. A pass whose
+classifier cannot run at all refuses with
+:class:`LLMProviderUnavailableError`, and before it does it runs that same
+escalate-only tier pass over the files it would have visited, so the privacy
+gate never depends on a model being present.
+
 Privacy-tier pass (issue #876)
 ------------------------------
 
@@ -260,7 +278,7 @@ from creek.classify.rules import RuleClassifier
 from creek.classify.tags_pass import TAGS_KEY, apply_tags
 from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
-from creek.models import Fragment, Frequency, PraxisPotential, PrivacyTier
+from creek.models import Fragment, PraxisPotential, PrivacyTier
 from creek.time import now_la
 from creek.vault.mutations import hold_content_mutation
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
@@ -338,9 +356,9 @@ LLM_PROVIDER_UNAVAILABLE_REASON: Final[str] = (
 The exception's own message is written for the CLI operator: it names the
 configured provider and the environment variable or config key to fix. That is
 remediation, not something a remote client may be handed (#2073), so
-``creek.classify`` answers this instead — as its refusal ``reason`` and as a
-rules fallback's ``fallback_reason`` — and keeps the detail on the traceback of
-its operator log record. The CLI still prints the full message. A durable
+``creek.classify`` answers this instead, as its refusal ``reason`` (no rules
+pass stands in for the model since #2156), and keeps the detail on the
+traceback of its operator log record. The CLI still prints the full message. A durable
 ``/v1`` job that ends on it publishes ``failure_code: "inference_unavailable"``
 (#2152), matched by exact equality. It is deliberately unmapped by the
 synchronous :func:`creek_mcp.httpapi.pipeline.pipeline_refusal_code`, which no
@@ -351,31 +369,26 @@ lives beside its own, so no tool module has to import another (#1772).
 
 
 class ClassifyOutcome(Enum):
-    """Which classifier actually produced a fragment's verdict (#1356).
+    """Whether the classifier the run asked for produced a verdict (#1356).
 
-    A three-state value rather than the ``was_skipped`` bool it replaces,
-    because that bool could not tell :attr:`RULES_SUFFICED` from
-    :attr:`LLM_FAILED` — and those two call for opposite operator responses.
-    The write path derives *both* the ``classification_method`` stamp and the
-    run counters from this one value, so the frontmatter and the summary line
-    can never disagree about what happened.
+    Until #2156 there was a third state, ``RULES_SUFFICED``, for an ``llm``
+    run that let the rule classifier's keyword confidence stand in for the
+    model. That stand-in is gone, so an ``llm`` fragment is either the
+    model's verdict or no verdict at all.
 
     Attributes:
         CLASSIFIED: The classifier the run asked for produced the verdict —
             the rule classifier on a ``--method rules`` run, the LLM on a
             ``--method llm`` run that reached the provider.
-        RULES_SUFFICED: ``--method llm`` never invoked the provider because
-            the rule classifier already cleared the confidence floor. A good
-            outcome: the run saved a call and the fragment is fully classified.
         LLM_FAILED: ``--method llm`` invoked the provider and the call
             produced nothing (unavailable, retries exhausted, transport error,
-            malformed response). The rule verdict stands and the fragment
-            stays eligible for a later re-classify, so the corpus is
-            under-classified and the honest next step is to run again.
+            malformed response). No verdict is written: the fragment keeps
+            its previous classification and stays eligible for a later
+            re-classify, so the corpus is under-classified and the honest
+            next step is to run again.
     """
 
     CLASSIFIED = "classified"
-    RULES_SUFFICED = "rules_sufficed"
     LLM_FAILED = "llm_failed"
 
 
@@ -392,10 +405,10 @@ class ClassifySummary:
         total: Number of Creek fragments visited (non-fragment markdown
             files in ``01-Fragments`` are silently skipped and not
             counted here).
-        classified: Fragments whose frontmatter was updated. A
-            ``--method llm`` run that short-circuits to the rule
-            result still counts as classified — the work is real and
-            the file is rewritten.
+        classified: Fragments whose classification this run wrote — the
+            rule verdict on a ``--method rules`` run, the model's on a
+            ``--method llm`` run. A failed model call is never counted
+            here (#2156); it is :attr:`llm_call_failed`.
         preserved_manual: Fragments left unchanged because a human
             previously stamped ``classification_method: manual`` and
             ``--force`` was not passed. This counter reflects genuine
@@ -410,20 +423,16 @@ class ClassifySummary:
             these so the operator does not re-pay for tokens (OPS-001
             resume contract). Distinct from :attr:`preserved_manual`
             because the user never touched these files.
-        skipped_high_confidence: Subset of ``classified`` for which
-            the LLM was **not invoked** because the rule classifier
-            produced a high-confidence answer. The fragment is still
-            stamped ``classification_method: rules`` on disk. A failed
-            provider call is reported on :attr:`llm_call_failed`, never
-            here (issue #1356): both stamp ``rules``, but only this one
-            means the run went well.
-        llm_call_failed: Subset of ``classified`` for which the LLM
-            **was invoked** and produced nothing — provider unreachable,
-            retries exhausted, transport error, unparseable response
-            (#744 / #1330). The rule verdict stands and is stamped
-            ``classification_method: rules``, so the fragment stays
-            eligible for a later re-classify. Non-zero means the corpus
-            is under-classified and the run is worth repeating.
+        llm_call_failed: Fragments for which the LLM **was invoked** and
+            produced nothing — provider unreachable, retries exhausted,
+            transport error, unparseable response (#744 / #1330) — or whose
+            tier's classifier could not serve them. Disjoint from
+            :attr:`classified` since #2156: no verdict is written and no
+            ``classification_method`` is stamped, so the fragment keeps its
+            previous classification and stays eligible for a later
+            re-classify. Only its privacy tier and hashtags may still be
+            written. Non-zero means the corpus is under-classified and the
+            run is worth repeating.
         errors: Human-readable error messages (one per failure).
         privacy_tiers_assigned: Fragments whose privacy tier this run
             owned and (re-)derived — i.e. the frontmatter carried no
@@ -486,11 +495,9 @@ class ClassifySummary:
     classified: int
     preserved_manual: int
     preserved_llm: int
-    skipped_high_confidence: int
     errors: tuple[str, ...]
     # Appended last, with defaults, so the positional
-    # ``ClassifySummary(0, 0, 0, 0, 0, ())`` construction below still
-    # compiles unchanged.
+    # ``ClassifySummary(0, 0, 0, 0, ())`` construction below stays short.
     privacy_tiers_assigned: int = 0
     praxis_marked: int = 0
     tags_extracted: int = 0
@@ -512,7 +519,6 @@ class _RunCounts:
     classified: int = 0
     preserved_manual: int = 0
     preserved_llm: int = 0
-    rules_sufficed: int = 0
     llm_call_failed: int = 0
     privacy_tiers_assigned: int = 0
     praxis_marked: int = 0
@@ -849,7 +855,7 @@ def _run_classify_with_content_lock_held(
     """
     fragments_root = vault_path / "01-Fragments"
     if not fragments_root.exists():
-        return ClassifySummary(0, 0, 0, 0, 0, ())
+        return ClassifySummary(0, 0, 0, 0, ())
 
     rules = RuleClassifier()
     audience = AudienceClassifier()
@@ -861,7 +867,10 @@ def _run_classify_with_content_lock_held(
     tier_classifiers = (
         build_tier_classifiers(config, request_scoped) if method == LLM_METHOD else None
     )
-    _assert_classifiers_available(tier_classifiers)
+    files = _fragment_files(vault_path, fragments_root, fragment_ids)
+    _require_classifiers(
+        tier_classifiers, files, force=force, retier=retier, pacer=pacer
+    )
     counts = _RunCounts()
     progress_path: Path | None = None
     trace_log_path: Path | None = None
@@ -897,7 +906,6 @@ def _run_classify_with_content_lock_held(
     if vault_writer is not None:
         workers = 1
 
-    files = _fragment_files(vault_path, fragments_root, fragment_ids)
     process_one = partial(
         _process_file,
         method=method,
@@ -935,7 +943,6 @@ def _run_classify_with_content_lock_held(
         classified=counts.classified,
         preserved_manual=counts.preserved_manual,
         preserved_llm=counts.preserved_llm,
-        skipped_high_confidence=counts.rules_sufficed,
         # Snapshot-by-tuple so the frozen dataclass is genuinely
         # immutable: the caller can't accidentally append to the
         # underlying list and reach into completed-run state.
@@ -1170,6 +1177,142 @@ def _assert_classifiers_available(tier_classifiers: TierClassifiers | None) -> N
             )
 
 
+def _require_classifiers(
+    tier_classifiers: TierClassifiers | None,
+    files: list[Path],
+    *,
+    force: bool,
+    retier: bool,
+    pacer: CpuPacer | None,
+) -> None:
+    """Refuse a pass no classifier can run, after running the privacy gate (#2156).
+
+    The refusal is :func:`_assert_classifiers_available`'s, unchanged. What
+    this adds is the escalate-only tier pass over *files* before it
+    propagates: the tier is not a model judgment, so it must not wait for a
+    model. Before #2156 a managed vault answered a modelless ``llm`` job with
+    a whole ``rules`` pass, and that pass is what tiered an untiered fragment;
+    without it, recovery prose would sit at ``unclassified`` for as long as
+    the vault has no model. Nothing else is written: no verdict, no stamp.
+
+    Args:
+        tier_classifiers: The run's classifiers, or ``None`` for rules.
+        files: The fragment files the pass would have visited.
+        force: The run's ``--force``, the tier merge's switch.
+        retier: The run's ``--retier``.
+        pacer: The run's CPU pacer, or ``None``.
+
+    Raises:
+        LLMProviderUnavailableError: When a configured provider is unavailable.
+    """
+    try:
+        _assert_classifiers_available(tier_classifiers)
+    except LLMProviderUnavailableError:
+        _tier_files(files, force=force, retier=retier, pacer=pacer)
+        raise
+
+
+def tier_without_classifying(
+    *,
+    vault_path: Path,
+    force: bool,
+    retier: bool = False,
+    pacer: CpuPacer | None = None,
+    fragment_ids: Collection[str] | None = None,
+) -> None:
+    """Run only the escalate-only privacy-tier pass, under the content lock (#2156).
+
+    For a caller that refuses an ``llm`` pass before :func:`run_classify` can
+    — :mod:`creek_mcp.tools.classify`'s model-pin check — so its refusal keeps
+    the privacy gate running exactly as the engine's own refusal does. Writes
+    nothing but tiers, through the resume short-circuit's narrow writer.
+
+    Args:
+        vault_path: Vault root.
+        force: The refused pass's ``force``, the tier merge's switch.
+        retier: The refused pass's ``retier``.
+        pacer: Consulted after every file, or ``None``.
+        fragment_ids: The refused pass's scope, or ``None`` for every fragment.
+
+    Raises:
+        creek.vault.mutations.ContentMutationBusyError: When another content
+            mutation held the shared boundary past its bounded wait.
+    """
+    fragments_root = vault_path / "01-Fragments"
+    with hold_content_mutation(vault_path):
+        if not fragments_root.exists():
+            return
+        files = _fragment_files(vault_path, fragments_root, fragment_ids)
+        _tier_files(files, force=force, retier=retier, pacer=pacer)
+
+
+def _tier_files(
+    files: list[Path], *, force: bool, retier: bool, pacer: CpuPacer | None
+) -> None:
+    """Apply :func:`_tier_only` to every file in *files*, serially and paced.
+
+    Args:
+        files: The fragment files.
+        force: Whether the merge may raise a concrete tier.
+        retier: Whether ``--retier`` re-derives a concrete tier.
+        pacer: Consulted after every file, or ``None``.
+    """
+    counts = _RunCounts()
+    tier_one = partial(
+        _tier_only,
+        force=force,
+        retier=retier,
+        privacy=PrivacyClassifier(),
+        counts=counts,
+    )
+    _dispatch_files(files, _paced(tier_one, pacer), workers=1)
+    if counts.errors:
+        # A count only: each entry names a vault path.
+        logger.warning(
+            "classify refusal's tier pass failed on %d fragment(s)",
+            len(counts.errors),
+        )
+
+
+def _tier_only(
+    md_file: Path,
+    *,
+    force: bool,
+    retier: bool,
+    privacy: PrivacyClassifier,
+    counts: _RunCounts,
+) -> None:
+    """Persist the tier :func:`_prepare_fragment` would assign, and nothing else.
+
+    The same decision, through the same narrow :func:`_persist_tier_only`
+    writer the resume short-circuit uses, so a refused pass and a completed
+    one can never tier a fragment differently. A file whose tier this would
+    not change is not rewritten.
+
+    Args:
+        md_file: The fragment file.
+        force: Whether the merge may raise a concrete tier.
+        retier: Whether ``--retier`` re-derives a concrete tier.
+        privacy: The privacy heuristic.
+        counts: Mutable counters; read failures and write failures land on
+            :attr:`_RunCounts.errors`.
+    """
+    record = _load_classifiable_fragment(md_file=md_file, counts=counts)
+    if record is None:
+        return
+    fragment, body, raw = record
+    baseline = privacy.classify_tier(fragment, content=body)
+    retierable = _should_retier(fragment, raw=raw, retier=retier, baseline=baseline)
+    tiered = apply_tier(
+        fragment, body, raw=raw, force=force or retierable, classifier=privacy
+    )
+    if tiered.privacy_tier == fragment.privacy_tier:
+        return
+    _persist_tier_only(
+        md_file=md_file, fragment=tiered, body=body, raw=raw, counts=counts
+    )
+
+
 def _degrades(tier_classifiers: TierClassifiers, classifier: LLMClassifier) -> bool:
     """Return whether *classifier* being unavailable degrades instead of refusing.
 
@@ -1309,6 +1452,12 @@ class _PreparedFragment:
             one classifier serves every non-INTIMATE tier, so a tier declared
             on the classifier would have had to be the stricter of them
             instead of the true one.
+        owns_tier: Whether this run assigned the fragment's privacy tier,
+            and so has one to persist even when the model call then fails
+            and no classification is written (#2156).
+        healed: Whether the fragment carried an ``llm`` stamp no LLM earned
+            (#1357), so a failed call must still clear that stamp rather than
+            leave the lie on disk.
     """
 
     fragment: Fragment
@@ -1317,6 +1466,8 @@ class _PreparedFragment:
     llm: LLMClassifier | None
     tier_baseline: PrivacyTier
     pool_tier: str | None = None
+    owns_tier: bool = False
+    healed: bool = False
 
 
 def _should_retier(
@@ -1485,6 +1636,7 @@ def _prepare_fragment(
     # #1357: the resume decision also refuses an ``llm`` stamp no LLM earned.
     # Resolved *after* the tier work above so a healed fragment carries the
     # same tier it would have had anyway.
+    healed_before = counts.healed_unearned_llm
     fragment, preserved = _resolve_resume(fragment, raw, counts, force=force)
     if preserved:
         # The preserved writers touch only the tier and tags, so the value
@@ -1513,6 +1665,8 @@ def _prepare_fragment(
         # ``ModelRouter`` chokepoint has already refused or redirected such a
         # fragment; this is the defence-in-depth layer.
         pool_tier=pool_wire_tier(tier_of(fragment)),
+        owns_tier=owns_tier,
+        healed=counts.healed_unearned_llm != healed_before,
     )
 
 
@@ -1553,13 +1707,12 @@ def _process_file(
             ``method == "llm"``); the fragment's tier selects the provider so
             Intimate content is classified locally (#666). ``None`` for rules.
         classification_config: Full FEAT-023-aware classification config.
-            Drives both the LLM-vs-rules threshold and the
-            ``reatomize`` opt-in.
+            Drives the weighted-classification and ``reatomize`` opt-ins.
         counts: Mutable per-run counters; mutated in place.
         progress_path: Optional path to the LLM-progress checkpoint file
             (OPS-001). When set, the fragment ID is appended after a
-            successful LLM classification. Manual / rules-shortcircuit
-            paths are not appended — only paid LLM calls need to be
+            successful LLM classification. Manual, rules and failed-call
+            paths are not appended — only paid LLM verdicts need to be
             recovered on resume.
         trace_log_path: Optional path to the FEAT-017 reasoning trace
             log. When set, ``intimate``-tier fragments route their full
@@ -1611,9 +1764,12 @@ def _process_file(
             method=method,
             rules=rules,
             llm=llm,
-            confidence_threshold=classification_config.confidence_threshold,
             weighted_classification=classification_config.weighted_classification,
         )
+    if outcome is ClassifyOutcome.LLM_FAILED:
+        with lock:
+            _record_failed_call(md_file, prepared, counts)
+        return
 
     # #877: score the praxis axis from the free keyword pass. Unconditional
     # by design — the purity of ``apply_praxis`` absorbs the decision (it
@@ -1676,7 +1832,7 @@ def _process_file(
         # stamps (method, classified_at, reasoning) stay consistent with the
         # non-reatomize code path. (Re-atomization runs serially — see
         # run_classify — so the shared VaultWriter is never touched concurrently.)
-        if vault_writer is not None and outcome is ClassifyOutcome.CLASSIFIED:
+        if vault_writer is not None:
             _maybe_reatomize_and_persist(
                 root_fragment=new_fragment,
                 body=body,
@@ -1700,11 +1856,86 @@ def _process_file(
             # cloud-LLM. Only an actual ``llm`` write keeps it (the writer
             # clears it otherwise).
             provider=llm.config.provider if llm is not None else None,
-            outcome=outcome,
             counts=counts,
             progress_path=progress_path,
             trace_log_path=trace_log_path,
         )
+
+
+def _record_failed_call(
+    md_file: Path, prepared: _PreparedFragment, counts: _RunCounts
+) -> None:
+    """Account for a model call that produced nothing, writing no verdict (#2156).
+
+    Before #2156 a failed call wrote the rule classifier's verdict, stamped
+    ``rules``. Now the fragment keeps its previous classification — or none —
+    and only the free, non-judgment passes land on it, through the narrow
+    writers the resume short-circuit uses: the tier this run assigned and the
+    hashtag backfill. Runs under :func:`_process_file`'s lock.
+
+    Args:
+        md_file: The fragment's file.
+        prepared: The fragment as loaded and tiered.
+        counts: Mutable per-run counters; mutated in place.
+    """
+    counts.llm_call_failed += 1
+    _note_praxis_candidate(md_file, prepared.raw.get("praxis_potential"), counts)
+    metadata = prepared.raw
+    if prepared.healed:
+        metadata = _without_unearned_stamp(md_file, prepared, counts)
+    _backfill_preserved(
+        md_file=md_file,
+        fragment=prepared.fragment,
+        body=prepared.body,
+        raw=metadata,
+        owns_tier=prepared.owns_tier,
+        counts=counts,
+    )
+
+
+_UNEARNED_STAMP_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        CLASSIFICATION_METHOD_KEY,
+        CLASSIFICATION_PROVIDER_KEY,
+        CLASSIFICATION_REASONING_KEY,
+        CLASSIFIED_AT_KEY,
+        "weighted",
+    }
+)
+"""What a pre-#1358 unearned ``llm`` stamp wrote that claims a classification."""
+
+
+def _without_unearned_stamp(
+    md_file: Path, prepared: _PreparedFragment, counts: _RunCounts
+) -> dict[str, object]:
+    """Clear an unearned ``llm`` stamp when the healing call itself failed.
+
+    A healed fragment's call failing is the one case where "write no verdict"
+    is not "leave the frontmatter alone": what is on disk is the false claim
+    "an LLM classified this" plus a fabricated all-zero profile (#1357).
+    Before #2156 the rules verdict overwrote both; now the claim is removed
+    and nothing is written in its place, so the fragment reads as
+    unclassified and stays eligible for the next pass.
+
+    Args:
+        md_file: The fragment's file, rewritten in place.
+        prepared: The fragment as loaded.
+        counts: Mutable counters; a write failure lands on its errors.
+
+    Returns:
+        The frontmatter now on disk (as read, when the write failed).
+    """
+    metadata = {
+        key: value
+        for key, value in prepared.raw.items()
+        if key not in _UNEARNED_STAMP_KEYS
+    }
+    try:
+        _rewrite_frontmatter(md_file=md_file, body=prepared.body, metadata=metadata)
+    except OSError as exc:
+        counts.errors.append(f"failed to clear unearned stamp on {md_file}: {exc}")
+        return prepared.raw
+    return metadata
 
 
 def _reatomize_classifier_for(
@@ -1786,7 +2017,6 @@ def _finalise_fragment_write(
     reasoning: str,
     method: str,
     provider: str | None = None,
-    outcome: ClassifyOutcome,
     counts: _RunCounts,
     progress_path: Path | None,
     trace_log_path: Path | None,
@@ -1796,15 +2026,11 @@ def _finalise_fragment_write(
     Pulled out of :func:`_process_file` so the FEAT-023 wire-up does
     not push that function past the cyclomatic-complexity ceiling.
 
-    Both the provenance stamp and the run counters are derived from
-    *outcome* alone, so they cannot drift apart (#1356).
+    Only a verdict the requested classifier produced reaches here, so the
+    provenance stamp is always *method*: a failed model call is
+    :func:`_record_failed_call`'s, and writes no verdict (#2156).
     """
-    # When ``--method llm`` did not get a verdict out of the provider — the
-    # rules short-circuited it, or the call failed — the provenance stamp must
-    # reflect what actually classified the fragment ("rules"), not the user's
-    # CLI choice ("llm"). Either way the fragment IS persisted: we never skip
-    # the write, only the LLM call.
-    write_method = method if outcome is ClassifyOutcome.CLASSIFIED else RULES_METHOD
+    write_method = method
 
     reasoning_for_frontmatter = _route_reasoning(
         fragment=new_fragment,
@@ -1828,14 +2054,7 @@ def _finalise_fragment_write(
         return
     _note_praxis_candidate(md_file, new_fragment.praxis_potential, counts)
     counts.classified += 1
-    # The two non-CLASSIFIED states are counted apart (#1356): both stamp
-    # ``rules``, but "the rules were confident" means the run went well while
-    # "the provider was down" means the corpus is under-classified.
-    if outcome is ClassifyOutcome.RULES_SUFFICED:
-        counts.rules_sufficed += 1
-    elif outcome is ClassifyOutcome.LLM_FAILED:
-        counts.llm_call_failed += 1
-    elif progress_path is not None and write_method == LLM_METHOD:
+    if progress_path is not None and write_method == LLM_METHOD:
         _record_llm_progress(progress_path, new_fragment.id)
 
 
@@ -2113,19 +2332,24 @@ def _classify_one(
     method: str,
     rules: RuleClassifier,
     llm: LLMClassifier | None,
-    confidence_threshold: float,
     weighted_classification: bool = False,
 ) -> tuple[Fragment, ClassifyOutcome, str]:
     """Run the chosen classifier on a single fragment.
 
+    An ``llm`` fragment always reaches the model, and the model is handed
+    *fragment* as loaded (#2156). The rule classifier is not consulted at all
+    on that path: before #2156 its keyword confidence could skip the call,
+    and its verdict was the base the model's was layered over, so every axis
+    the model was silent about was written with the keyword answer under an
+    ``llm`` stamp.
+
     Args:
         fragment: Fragment to classify.
-        body: Markdown body for keyword scoring.
+        body: Markdown body, shown to the classifier.
         method: ``"rules"`` or ``"llm"``.
-        rules: Shared :class:`RuleClassifier` instance.
+        rules: Shared :class:`RuleClassifier` instance, used only by
+            ``--method rules``.
         llm: :class:`LLMClassifier` instance when ``method == "llm"``.
-        confidence_threshold: Threshold below which the LLM is invoked
-            during ``--method llm`` runs.
         weighted_classification: When ``True``, the LLM path
             dispatches through
             :func:`creek.classify.weighted.classify_weighted`, persists
@@ -2135,48 +2359,33 @@ def _classify_one(
             :meth:`WeightedFragmentClassification.merge_onto` — a
             dimension the profile is silent about keeps its prior
             value rather than being reset. Has no effect on
-            the rules path or on ``--method llm`` runs where the rule
-            classifier already cleared the confidence floor; for those
-            fragments :attr:`Fragment.weighted` stays ``None``.
-            The *merge* itself is no longer particular to this flag:
-            since #1331 the rule pass and the single-pick LLM parse
-            layer their verdicts the same way, through the one shared
-            rule in :mod:`creek.classify.evidence`.
+            the rules path; on a failed call :attr:`Fragment.weighted`
+            stays what it was. The *merge* itself is no longer particular
+            to this flag: since #1331 the rule pass and the single-pick
+            LLM parse layer their verdicts the same way, through the one
+            shared rule in :mod:`creek.classify.evidence`.
 
     Returns:
-        ``(updated_fragment, outcome, reasoning)``. The
-        :class:`ClassifyOutcome` names which classifier produced the
-        verdict, keeping "the rules were confident" distinct from "the
-        provider call failed" (#1356). ``reasoning`` is the LLM's
-        reasoning trace (FEAT-017); empty string for the rules path or
-        when the LLM produced no preamble.
+        ``(updated_fragment, outcome, reasoning)``. On
+        :attr:`ClassifyOutcome.LLM_FAILED` the fragment is *fragment*,
+        unchanged, and the caller writes no verdict. ``reasoning`` is the
+        LLM's reasoning trace (FEAT-017); empty string for the rules path
+        or when the LLM produced no preamble.
     """
-    if method == "rules":
-        # The run asked for rules and got rules: nothing was skipped, so this
-        # is CLASSIFIED rather than RULES_SUFFICED (which names an LLM call
-        # the confidence floor made unnecessary).
+    if method == RULES_METHOD:
         return rules.classify(fragment, content=body), ClassifyOutcome.CLASSIFIED, ""
-
-    rule_result = rules.classify(fragment, content=body)
-    if rule_result.frequency.primary != Frequency.UNCLASSIFIED:
-        confidence = rules.confidence_score(rule_result, content=body)
-        if confidence >= confidence_threshold:
-            return rule_result, ClassifyOutcome.RULES_SUFFICED, ""
 
     if llm is None:  # pragma: no cover  # no issue: defensive guard, unreachable
         msg = "LLM classifier required when method='llm'"
         raise RuntimeError(msg)
     if weighted_classification:
-        return _classify_one_weighted(rule_result, body, llm.config)
-    llm_result = llm.classify_with_reasoning(rule_result, content=body)
+        return _classify_one_weighted(fragment, body, llm.config)
+    llm_result = llm.classify_with_reasoning(fragment, content=body)
     if not llm_result.succeeded:
-        # The LLM call failed (provider unavailable / retries exhausted) and
-        # returned the fragment unchanged. The write path stamps ``rules`` (the
-        # result that actually stands), NOT a lying ``classification_method:
-        # llm`` — and the fragment stays eligible for a later re-classify
-        # rather than being skipped (#744). Reported as LLM_FAILED, not as the
-        # rules-sufficed skip it used to be indistinguishable from (#1356).
-        return llm_result.fragment, ClassifyOutcome.LLM_FAILED, ""
+        # The call failed (provider unavailable / retries exhausted) and
+        # returned the fragment unchanged. No verdict is written (#2156): not
+        # a lying ``llm`` stamp (#744) and not a rules verdict in its place.
+        return fragment, ClassifyOutcome.LLM_FAILED, ""
     return llm_result.fragment, ClassifyOutcome.CLASSIFIED, llm_result.reasoning
 
 
@@ -2207,14 +2416,14 @@ def _classify_one_weighted(
     When the underlying call fails soft to an empty
     profile (whitespace-only body, provider unavailable, transport
     error, malformed YAML) nothing is derived from it: the input
-    fragment is handed back untouched — rule verdict intact,
-    :attr:`Fragment.weighted` still ``None`` — and reported as
+    fragment is handed back untouched and reported as
     :attr:`ClassifyOutcome.LLM_FAILED`, exactly as the single-pick path
-    reports its own failures (#744, #1330, #1356).
+    reports its own failures (#744, #1330, #1356), and the caller writes
+    no verdict (#2156).
 
     Args:
-        fragment: Fragment carrying any rule-classifier output that
-            the LLM call is about to override.
+        fragment: The fragment as loaded, whose existing classification
+            the weighted profile merges over.
         body: Markdown body, supplied because :class:`Fragment` does
             not carry its content text on the model itself.
         llm_config: Provider configuration; honours the same Ollama /
@@ -2227,18 +2436,15 @@ def _classify_one_weighted(
         Fragment, and the reasoning trace mirrors the model's preamble
         for FEAT-017 observability. On failure,
         ``(fragment, LLM_FAILED, "")``: the input fragment unchanged,
-        stamped ``rules`` by the write path and counted as a provider
-        failure rather than a rule short-circuit.
+        counted as a provider failure and not written.
     """
     ingested = IngestedFragment(fragment=fragment, body=body)
     result = classify_weighted(ingested, llm_config)
     if not result.succeeded:
         # The weighted call produced nothing (whitespace-only body, provider
         # unavailable, transport error, malformed YAML) and there is no profile
-        # to derive from. Treat it like the rules-sufficed skip so the write
-        # path stamps ``rules`` (the result that actually stands), NOT a lying
-        # ``classification_method: llm`` — and the fragment stays eligible for
-        # a later re-classify rather than being skipped by
+        # to derive from. No verdict is written (#2156), so the fragment stays
+        # eligible for a later re-classify rather than being skipped by
         # ``_record_if_preserved`` forever (#744, #1330).
         return fragment, ClassifyOutcome.LLM_FAILED, ""
     weighted = result.classification
@@ -2250,7 +2456,6 @@ def _build_reatomize_classifier(
     *,
     rules: RuleClassifier,
     llm: LLMClassifier | None,
-    confidence_threshold: float,
 ) -> Classifier:
     """Build a :class:`Classifier` closure for :func:`classify_reatomize`.
 
@@ -2263,7 +2468,6 @@ def _build_reatomize_classifier(
         rules: Shared :class:`RuleClassifier`.
         llm: Shared :class:`LLMClassifier`; ``None`` short-circuits to
             the rule result + the rule-derived confidence score.
-        confidence_threshold: Floor below which the LLM is invoked.
 
     Returns:
         A callable matching the FEAT-023 :data:`Classifier` protocol.
@@ -2278,7 +2482,6 @@ def _build_reatomize_classifier(
             method=LLM_METHOD if llm is not None else RULES_METHOD,
             rules=rules,
             llm=llm,
-            confidence_threshold=confidence_threshold,
         )
         confidence = rules.confidence_score(classified, content=ingested.body)
         return (
@@ -2324,11 +2527,7 @@ def _maybe_reatomize_and_persist(
     reatomize_config = ReatomizeConfig.from_classification_config(
         classification_config,
     )
-    classifier = _build_reatomize_classifier(
-        rules=rules,
-        llm=llm,
-        confidence_threshold=classification_config.confidence_threshold,
-    )
+    classifier = _build_reatomize_classifier(rules=rules, llm=llm)
     tree = classify_reatomize(
         IngestedFragment(fragment=root_fragment, body=body),
         classifier,

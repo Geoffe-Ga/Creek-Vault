@@ -1,10 +1,11 @@
-"""A failed LLM classification must not be stamped ``llm`` (#744).
+"""A failed LLM classification must not be stamped ``llm`` (#744), or at all (#2156).
 
 When the provider is unavailable or all retries are exhausted, the orchestrator
 returns the fragment unchanged with ``succeeded=False``. The engine must then
-stamp the honest ``rules`` provenance (the result that actually stands) — never
-``classification_method: llm`` with a fresh ``classified_at`` — so the fragment
-stays eligible for a later re-classify instead of being skipped as "already llm".
+write no verdict — never ``classification_method: llm`` with a fresh
+``classified_at``, and since #2156 never the ``rules`` verdict either — so the
+fragment stays eligible for a later re-classify instead of being skipped as
+"already llm".
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ def _seed(vault: Path) -> Path:
 def test_failed_llm_is_not_stamped_llm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed LLM call leaves the honest rules provenance, never ``llm``."""
+    """A failed LLM call stamps nothing: not ``llm``, and not ``rules`` (#2156)."""
     monkeypatch.setattr(
         "creek.classify.classify_engine.LLMClassifier", _FailingClassifier
     )
@@ -99,8 +100,7 @@ def test_failed_llm_is_not_stamped_llm(
     run_classify(vault_path=vault, config=_local_config(), method="llm", force=True)
 
     meta = frontmatter.load(md).metadata
-    assert meta.get("classification_method") != "llm"  # the bug: was llm
-    assert meta.get("classification_method") == "rules"
+    assert "classification_method" not in meta  # was llm (#744), then rules
     assert CLASSIFICATION_PROVIDER_KEY not in meta  # no provider stamp off the llm path
 
 
@@ -121,30 +121,16 @@ def test_successful_llm_is_still_stamped_llm(
     assert meta.get(CLASSIFICATION_PROVIDER_KEY) == "ollama"
 
 
-# ---- #1356: the two reasons the LLM did not classify are counted apart ----
+# ---- #1356 / #2156: a failed call is counted as failed, never as classified ----
 #
-# ``skipped_high_confidence`` is documented as "the rules were confident", but
-# since #744 a failed provider call reaches the same write path. Conflating the
-# two inverts the operator's next move: rule-confident skips mean the run went
-# well, provider failures mean the corpus is under-classified and wants a
-# re-run. Every assertion below is on the run summary the CLI and the MCP tool
-# both read.
+# Every assertion below is on the run summary the CLI and the MCP tool both
+# read. Until #2156 a failed call was also counted on ``classified``, because
+# the rules verdict was written in its place; that stand-in is gone.
 
 _CONFIDENT_BODY: Final[str] = (
     "Power dominance control conquest force aggression bold rage warrior"
 )
-"""A body the rule classifier scores above any floor, so the LLM is never called."""
-
-
-def _confident_config() -> CreekConfig:
-    """A local config whose confidence floor every rule verdict clears.
-
-    Returns:
-        A :class:`CreekConfig` forcing the rule short-circuit in ``_classify_one``.
-    """
-    config = _local_config()
-    config.classification.confidence_threshold = 0.0
-    return config
+"""A body the rule classifier scores confidently, used for the rules control."""
 
 
 def _seed_confident(vault: Path) -> Path:
@@ -171,7 +157,7 @@ def _seed_confident(vault: Path) -> Path:
 def test_failed_llm_call_is_not_counted_as_a_rule_short_circuit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A provider failure lands on ``llm_call_failed``, never on the rule counter."""
+    """A provider failure lands on ``llm_call_failed`` and nowhere else."""
     monkeypatch.setattr(
         "creek.classify.classify_engine.LLMClassifier", _FailingClassifier
     )
@@ -183,35 +169,14 @@ def test_failed_llm_call_is_not_counted_as_a_rule_short_circuit(
     )
 
     assert summary.total == 1, "positive control: the run must visit the fixture"
-    assert summary.classified == 1
+    assert summary.classified == 0
     assert summary.llm_call_failed == 1
-    assert summary.skipped_high_confidence == 0
-
-
-def test_rule_short_circuit_is_not_counted_as_an_llm_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The rules-sufficed skip stays on ``skipped_high_confidence`` alone."""
-    monkeypatch.setattr(
-        "creek.classify.classify_engine.LLMClassifier", _FailingClassifier
-    )
-    vault = tmp_path / "vault"
-    _seed_confident(vault)
-
-    summary = run_classify(
-        vault_path=vault, config=_confident_config(), method="llm", force=True
-    )
-
-    assert summary.total == 1, "positive control: the run must visit the fixture"
-    assert summary.classified == 1
-    assert summary.skipped_high_confidence == 1
-    assert summary.llm_call_failed == 0
 
 
 def test_successful_llm_call_is_counted_on_neither_skip_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The success control: a real LLM verdict is not a skip of either kind."""
+    """The success control: a real LLM verdict is classified, not failed."""
     monkeypatch.setattr(
         "creek.classify.classify_engine.LLMClassifier", _SucceedingClassifier
     )
@@ -223,17 +188,11 @@ def test_successful_llm_call_is_counted_on_neither_skip_reason(
     )
 
     assert summary.classified == 1
-    assert summary.skipped_high_confidence == 0
     assert summary.llm_call_failed == 0
 
 
 def test_rules_method_run_reports_neither_skip_reason(tmp_path: Path) -> None:
-    """``--method rules`` invokes no LLM at all, so neither counter moves.
-
-    Guards the mapping in the other direction: a rules run must not start
-    reporting its whole corpus as a rule short-circuit just because the
-    outcome value now has a name for that state.
-    """
+    """``--method rules`` invokes no LLM at all, so no call is counted failed."""
     vault = tmp_path / "vault"
     _seed_confident(vault)
 
@@ -242,5 +201,4 @@ def test_rules_method_run_reports_neither_skip_reason(tmp_path: Path) -> None:
     )
 
     assert summary.classified == 1
-    assert summary.skipped_high_confidence == 0
     assert summary.llm_call_failed == 0

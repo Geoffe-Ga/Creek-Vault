@@ -12,6 +12,10 @@ What the selector must *not* become is an enumeration primitive. It addresses
 only journal identities inside the caller's own consumer namespace, an id that
 resolves to nothing is skipped without a word, and the response stays counts
 only, so a caller learns nothing it did not already know.
+
+Every pass here is an ``llm`` job, the only classification method since
+contract 0.42 (#2156), run on the deterministic
+:class:`tests.v1_api_support.FakeModel`.
 """
 
 from __future__ import annotations
@@ -33,8 +37,10 @@ from creek_mcp.httpapi import pipeline as pipeline_module
 from tests.v1_api_support import (
     CLASSIFICATIONS_PATH,
     OTHER_TOKEN,
+    classify_over_v1,
     client,
     headers,
+    install_fake_model,
     seed_vault,
 )
 
@@ -52,7 +58,7 @@ _SIGNAL_BODY: Final[str] = (
     "The team took power and dominance and control and conquest of the release, "
     "and the mood is emerging, building, growing week over week.\n"
 )
-"""Prose the rules classifier reads as ``F3`` / ``rising``."""
+"""Ordinary journal prose; what it is classified as is the fake model's call."""
 
 _BELOW_SCOPE_MINOR: Final[str] = "0.39"
 """The last minor that published no scope, spelled as a consumer would send it."""
@@ -62,6 +68,12 @@ _BELOW_SCOPE_MINOR: Final[str] = "0.39"
 def _vault(tmp_path: Path) -> Path:
     """Return a seeded, empty vault."""
     return seed_vault(tmp_path / "vault")
+
+
+@pytest.fixture(autouse=True)
+def _model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every classification in this module on the fake model."""
+    install_fake_model(monkeypatch)
 
 
 @pytest.fixture(name="api")
@@ -124,7 +136,7 @@ def _write_unscoped_fragment(vault: Path, name: str, body: str) -> Path:
     return target
 
 
-def _scoped(ids: list[str], *, method: str = "rules") -> dict[str, Any]:
+def _scoped(ids: list[str], *, method: str = "llm") -> dict[str, Any]:
     """Return a scoped classification body."""
     return {"method": method, "journal_external_ids": ids}
 
@@ -161,14 +173,12 @@ def test_a_scoped_pass_classifies_only_the_named_entry(
     _put_entry(api, "1002")
     _write_unscoped_fragment(vault, "loose", _SIGNAL_BODY)
 
-    response = api.post(CLASSIFICATIONS_PATH, json=_scoped(["1001"]), headers=headers())
+    body = classify_over_v1(api, {"journal_external_ids": ["1001"]})["result"]
 
-    assert response.status_code == HTTP_OK, response.text
-    body = response.json()
     assert body["total"] == 1
     assert body["classified"] == 1
     assert body["complete"] is True
-    assert _stamp_of(vault, "1001") == "rules"
+    assert _stamp_of(vault, "1001") == "llm"
     assert _stamp_of(vault, "1002") is None
     assert _stamp_of(vault, "loose") is None
 
@@ -188,22 +198,20 @@ def test_a_scoped_pass_never_parses_the_rest_of_the_corpus(
         "---\n: : not yaml [\n---\nbody\n", encoding="utf-8"
     )
 
-    whole = api.post(CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers())
-    scoped = api.post(CLASSIFICATIONS_PATH, json=_scoped(["1001"]), headers=headers())
+    whole = classify_over_v1(api)["result"]
+    scoped = classify_over_v1(api, {"journal_external_ids": ["1001"]})["result"]
 
-    assert whole.json()["complete"] is False
-    assert scoped.json()["complete"] is True
-    assert scoped.json()["total"] == 1
+    assert whole["complete"] is False
+    assert scoped["complete"] is True
+    assert scoped["total"] == 1
 
 
 def test_an_unknown_id_is_skipped_without_a_word(api: TestClient) -> None:
     """An id that resolves to nothing answers the same counts-only shape, at zero."""
     _put_entry(api, "1001")
 
-    response = api.post(CLASSIFICATIONS_PATH, json=_scoped(["9999"]), headers=headers())
+    body = classify_over_v1(api, {"journal_external_ids": ["9999"]})["result"]
 
-    assert response.status_code == HTTP_OK
-    body = response.json()
     assert body["total"] == 0
     assert body["classified"] == 0
     assert body["complete"] is True
@@ -213,9 +221,9 @@ def test_another_consumers_entry_is_out_of_reach(api: TestClient, vault: Path) -
     """Equal external-id text in another consumer's namespace is not addressable."""
     _put_entry(api, "1001", token=OTHER_TOKEN)
 
-    response = api.post(CLASSIFICATIONS_PATH, json=_scoped(["1001"]), headers=headers())
+    body = classify_over_v1(api, {"journal_external_ids": ["1001"]})["result"]
 
-    assert response.json()["total"] == 0
+    assert body["total"] == 0
     assert _stamp_of(vault, "1001") is None
 
 
@@ -226,10 +234,10 @@ def test_a_scoped_pass_appends_no_vault_wide_stage_line(
     _put_entry(api, "1001")
     log = stage_log_path(vault)
 
-    api.post(CLASSIFICATIONS_PATH, json=_scoped(["1001"]), headers=headers())
+    classify_over_v1(api, {"journal_external_ids": ["1001"]})
     assert not log.exists() or log.read_text(encoding="utf-8") == ""
 
-    api.post(CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers())
+    classify_over_v1(api)
     assert log.read_text(encoding="utf-8").strip() != ""
 
 
@@ -240,15 +248,11 @@ def test_a_caller_below_the_scope_minor_cannot_send_it(api: TestClient) -> None:
         json=_scoped(["1001"]),
         headers=headers(minor=_BELOW_SCOPE_MINOR),
     )
-    unscoped = api.post(
-        CLASSIFICATIONS_PATH,
-        json={"method": "rules"},
-        headers=headers(minor=_BELOW_SCOPE_MINOR),
-    )
+    unscoped = classify_over_v1(api, request_headers=headers(minor=_BELOW_SCOPE_MINOR))
 
     assert scoped.status_code == HTTP_UNPROCESSABLE
     assert scoped.json()["code"] == "invalid_request"
-    assert unscoped.status_code == HTTP_OK
+    assert unscoped["state"] == "succeeded"
 
 
 @pytest.mark.parametrize(

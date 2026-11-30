@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.41",
     "0.40",
     "0.39",
     "0.38",
@@ -2589,17 +2590,22 @@ class DriveAuthorizationExchangeRequest(_WireModel):
 class ClassificationMethod(StrEnum):
     """The classification methods ``POST /v1/classifications`` serves.
 
-    ``rules`` remains the bounded synchronous path. ``llm`` is accepted only
-    through the durable job surface added at contract 0.14 (#1605), because a
-    pass can take minutes or hours. The detached worker still invokes the
-    existing classify tool, including ModelRouter's intimate-never-cloud gate.
+    One, since contract 0.42 (#2156): ``llm``, accepted only through the
+    durable job surface added at contract 0.14 (#1605), because a pass can
+    take minutes or hours. The detached worker still invokes the existing
+    classify tool, including ModelRouter's intimate-never-cloud gate.
+
+    ``rules`` — keyword classification, the synchronous path from 0.10 to
+    0.41 — is gone at every minor, a breaking change taken deliberately
+    (epic #2155: "I'd rather fail than pass on keywords and rules"). A
+    caller whose vendored schema still names it is refused ``422
+    invalid_request`` for it, a code its vocabulary already holds; no keyword
+    pass is ever run in its place.
 
     Attributes:
-        RULES: Keyword classification. No model, no key, no consent, no egress.
         LLM: Model-backed classification, returned as a durable job handle.
     """
 
-    RULES = "rules"
     LLM = "llm"
 
 
@@ -2675,9 +2681,10 @@ class ClassificationRequest(_WireModel):
     not one.
 
     Attributes:
-        method: Which classifier to run. Defaults to the only served member so
-            the empty body — the request a consumer writes first — is the
-            correct one.
+        method: Which classifier to run. Required since contract 0.42
+            (#2156): its old default was ``rules``, and an empty body now
+            fails the schema rather than being read as a request for the
+            model, so no caller is sent to a model it did not name.
         retier: Whether to also re-derive the privacy tier of fragments that
             already carry a concrete one. Off by default, because re-deriving a
             tier the operator settled by hand is the operator's decision. It is
@@ -2696,8 +2703,7 @@ class ClassificationRequest(_WireModel):
     """
 
     method: ClassificationMethod = Field(
-        default=ClassificationMethod.RULES,
-        description="Classifier to run; llm is accepted as a durable job.",
+        description="Classifier to run: llm, accepted as a durable job.",
     )
     retier: bool = Field(
         default=False,
@@ -2780,10 +2786,11 @@ class ClassificationResponse(_WireModel):
     Attributes:
         status: Always ``"ok"``. Failure is an :class:`ErrorEnvelope`.
         tier_ceiling: The ceiling the call ran at.
-        method: The classifier that ran, echoed so a client that sent an empty
-            body learns which default it got.
+        method: The classifier that ran: ``llm``, the only one since 0.42.
         total: Creek fragments visited.
-        classified: Fragments whose frontmatter this run rewrote.
+        classified: Fragments whose classification the model wrote this run.
+            A fragment whose model call failed is not counted, and no verdict
+            is written for it (#2156); it makes :attr:`complete` false.
         preserved_manual: Fragments left alone because an operator had stamped
             them by hand.
         preserved_llm: Fragments left alone by the resume short-circuit.
@@ -2797,7 +2804,8 @@ class ClassificationResponse(_WireModel):
             replaced by a stricter one. Non-zero only under ``retier``.
         praxis_marked: Fragments raised to a stronger praxis potential.
         tags_extracted: Fragments that gained a hashtag ``tags`` entry.
-        complete: Whether every visited fragment was processed without error.
+        complete: Whether every visited fragment was processed without error
+            and every model call returned a verdict.
             ``False`` means some were skipped, and — because the pass is
             resumable — that the honest next step is to call again rather than
             to treat the corpus as done. The *reasons* stay in the server log:
@@ -2808,8 +2816,7 @@ class ClassificationResponse(_WireModel):
             for a caller declaring an earlier minor. Also omitted — rather
             than guessed — on an answer this vocabulary does not label, which
             today is an operator's own cloud key on a self-hosted vault or an
-            attested enclave (unreadable, and still off-device), and on a pass
-            that called no model at all, such as ``method=rules``. The
+            attested enclave (unreadable, and still off-device). The
             consumer's use for the field is to notice a route it did not
             expect, so a label the server cannot stand behind would be worse
             than none.

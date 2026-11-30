@@ -422,14 +422,14 @@ DRIVE_SYNC_RESPONSE_PAYLOAD: dict[str, Any] = {
 }
 
 CLASSIFICATION_REQUEST_PAYLOAD: dict[str, Any] = {
-    "method": "rules",
+    "method": "llm",
     "retier": False,
 }
 
 CLASSIFICATION_RESPONSE_PAYLOAD: dict[str, Any] = {
     "status": "ok",
     "tier_ceiling": "personal",
-    "method": "rules",
+    "method": "llm",
     "total": 12,
     "classified": 10,
     "preserved_manual": 2,

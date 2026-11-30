@@ -990,7 +990,6 @@ def test_classify_tool_hands_run_classify_the_classified_vaults_config(
             classified=0,
             preserved_manual=0,
             preserved_llm=0,
-            skipped_high_confidence=0,
             errors=(),
         )
 

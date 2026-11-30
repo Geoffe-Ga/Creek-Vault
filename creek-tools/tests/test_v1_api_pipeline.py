@@ -24,11 +24,15 @@ body, or tool error. That is what makes running the *whole* vault under a
 ``personal`` ceiling safe — the pass reads intimate content on the host and
 reports nothing of it.
 
-``rules`` remains the model-free synchronous path. The ``llm`` job path is
-allowed to construct the configured provider, but the tier-before-router
-ordering and ModelRouter chokepoint remain load-bearing: the end-to-end test
-below gives the classification stage a cloud provider, seeds an intimate
-fragment, and observes that only the local provider receives it.
+Classification is model-only since contract 0.42 (#2156): ``llm`` is the one
+method and always a durable job, so the tests below that need the route to
+classify install a deterministic fake model
+(:class:`tests.v1_api_support.FakeModel`) at the engine's classifier seam. The
+``llm`` job path is allowed to construct the configured provider, but the
+tier-before-router ordering and ModelRouter chokepoint remain load-bearing:
+the end-to-end test below gives the classification stage a cloud provider,
+seeds an intimate fragment, and observes that only the local provider
+receives it.
 """
 
 from __future__ import annotations
@@ -77,10 +81,14 @@ from creek_mcp.tier_ceiling import TierCeiling, tier_sensitivity
 from tests.v1_api_support import (
     CLASSIFICATIONS_PATH,
     LINKS_PATH,
+    MODEL_FREQUENCY,
+    MODEL_PHASE,
     OTHER_TOKEN,
     UPLOAD_PATH,
+    classify_over_v1,
     client,
     headers,
+    install_fake_model,
     seed_vault,
 )
 
@@ -278,6 +286,16 @@ def _api(vault: Path) -> Iterator[TestClient]:
         yield opened
 
 
+@pytest.fixture(name="model")
+def _model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the deterministic fake model every classification here runs on.
+
+    Args:
+        monkeypatch: Restores the real classifier at teardown.
+    """
+    install_fake_model(monkeypatch)
+
+
 # --------------------------------------------------------------------------- #
 # The two load-bearing premises, asserted against unmodified code
 # --------------------------------------------------------------------------- #
@@ -350,6 +368,7 @@ def test_the_fixture_keywords_are_live_rules_signals() -> None:
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.usefixtures("model")
 def test_a_network_seeded_vault_is_classified_and_linked_over_v1(
     api: TestClient, vault: Path
 ) -> None:
@@ -369,13 +388,9 @@ def test_a_network_seeded_vault_is_classified_and_linked_over_v1(
     before = frontmatter.load(str(_fragments(vault)[0])).metadata
     assert before["frequency"]["primary"] == Frequency.UNCLASSIFIED.value
 
-    classified = api.post(
-        CLASSIFICATIONS_PATH,
-        json={"method": "rules"},
-        headers=headers(ceiling="personal"),
-    )
-    assert classified.status_code == HTTP_OK
-    assert classified.json()["classified"] == 1
+    classified = classify_over_v1(api, request_headers=headers(ceiling="personal"))
+    assert classified["state"] == "succeeded"
+    assert classified["result"]["classified"] == 1
 
     linked = api.post(
         LINKS_PATH, json={"method": "temporal"}, headers=headers(ceiling="personal")
@@ -384,10 +399,12 @@ def test_a_network_seeded_vault_is_classified_and_linked_over_v1(
     assert linked.json()["fragment_count"] == 1
 
     after = frontmatter.load(str(_fragments(vault)[0])).metadata
-    assert after["frequency"]["primary"] == Frequency.F3.value
-    assert after["wavelength"]["phase"] == Phase.RISING.value
+    assert after["frequency"]["primary"] == MODEL_FREQUENCY.value
+    assert after["wavelength"]["phase"] == MODEL_PHASE.value
+    assert after["classification_method"] == "llm"
 
 
+@pytest.mark.usefixtures("model")
 def test_a_classification_completes_and_says_so(api: TestClient, vault: Path) -> None:
     """The response reports completeness, which is what makes a retry safe.
 
@@ -397,16 +414,13 @@ def test_a_classification_completes_and_says_so(api: TestClient, vault: Path) ->
     """
     _write_fragment(vault, "signal", _signal_body(), tier="personal")
 
-    body = api.post(
-        CLASSIFICATIONS_PATH,
-        json={"method": "rules"},
-        headers=headers(ceiling="personal"),
-    ).json()
+    body = classify_over_v1(api, request_headers=headers(ceiling="personal"))["result"]
 
     assert body["complete"] is True
     assert body["total"] == 1
 
 
+@pytest.mark.usefixtures("model")
 def test_an_unreadable_fragment_makes_the_pass_incomplete_and_says_nothing_else(
     api: TestClient, vault: Path
 ) -> None:
@@ -425,31 +439,14 @@ def test_an_unreadable_fragment_makes_the_pass_incomplete_and_says_nothing_else(
         encoding="utf-8",
     )
 
-    response = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
+    terminal = classify_over_v1(api)
+    rendered = json.dumps(terminal)
 
-    assert response.status_code == HTTP_OK
-    assert response.json()["complete"] is False
-    assert response.json()["classified"] == 1
-    assert "unreadable" not in response.text
-    assert str(vault) not in response.text
-
-
-def test_the_classification_request_defaults_to_the_rules_method(
-    api: TestClient, vault: Path
-) -> None:
-    """An empty body classifies by rules, which is the only method this route serves.
-
-    The default invocation is the one a consumer writes first, and it must be
-    the one that is covered — not merely the explicit-flag path beside it.
-    """
-    _write_fragment(vault, "signal", _signal_body(), tier="personal")
-
-    response = api.post(CLASSIFICATIONS_PATH, json={}, headers=headers())
-
-    assert response.status_code == HTTP_OK
-    assert response.json()["classified"] == 1
+    assert terminal["state"] == "succeeded"
+    assert terminal["result"]["complete"] is False
+    assert terminal["result"]["classified"] == 1
+    assert "unreadable" not in rendered
+    assert str(vault) not in rendered
 
 
 # --------------------------------------------------------------------------- #
@@ -457,6 +454,7 @@ def test_the_classification_request_defaults_to_the_rules_method(
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.usefixtures("model")
 def test_classification_under_the_personal_ceiling_escalates_to_intimate(
     api: TestClient, vault: Path
 ) -> None:
@@ -468,17 +466,16 @@ def test_classification_under_the_personal_ceiling_escalates_to_intimate(
     """
     target = _write_fragment(vault, "untiered", _RECOVERY_BODY, tier=None)
 
-    response = api.post(
-        CLASSIFICATIONS_PATH,
-        json={"method": "rules"},
-        headers=headers(ceiling=TierCeiling.PERSONAL.value),
+    terminal = classify_over_v1(
+        api, request_headers=headers(ceiling=TierCeiling.PERSONAL.value)
     )
 
-    assert response.status_code == HTTP_OK
-    assert response.json()["privacy_tiers_assigned"] == 1
+    assert terminal["state"] == "succeeded"
+    assert terminal["result"]["privacy_tiers_assigned"] == 1
     assert _tier_of(target) == PrivacyTier.INTIMATE.value
 
 
+@pytest.mark.usefixtures("model")
 def test_neither_response_names_a_fragment(api: TestClient, vault: Path) -> None:
     """Counts and a method name; never an id, a path, a title or a body.
 
@@ -488,19 +485,19 @@ def test_neither_response_names_a_fragment(api: TestClient, vault: Path) -> None
     """
     _write_fragment(vault, "intimate-one", _RECOVERY_BODY, tier="intimate")
 
-    classified = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
+    classified = classify_over_v1(api)
     linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
 
-    for response in (classified, linked):
-        rendered = response.text
+    assert classified["state"] == "succeeded"
+    assert linked.status_code == HTTP_OK
+    for rendered in (json.dumps(classified), linked.text):
         assert "intimate-one" not in rendered
         assert "sobriety" not in rendered
         assert "frag-" not in rendered
         assert "01-Fragments" not in rendered
 
 
+@pytest.mark.usefixtures("model")
 def test_retier_corrects_a_tier_the_uploader_declared_wrongly(
     api: TestClient, vault: Path
 ) -> None:
@@ -514,23 +511,18 @@ def test_retier_corrects_a_tier_the_uploader_declared_wrongly(
     """
     target = _write_fragment(vault, "misdeclared", _RECOVERY_BODY, tier="personal")
 
-    default_run = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
-    assert default_run.json()["privacy_tiers_assigned"] == 0
+    default_run = classify_over_v1(api)
+    assert default_run["result"]["privacy_tiers_assigned"] == 0
     assert _tier_of(target) == PrivacyTier.PERSONAL.value
 
-    corrected = api.post(
-        CLASSIFICATIONS_PATH,
-        json={"method": "rules", "retier": True},
-        headers=headers(),
-    )
+    corrected = classify_over_v1(api, {"retier": True})
 
-    assert corrected.status_code == HTTP_OK
-    assert corrected.json()["retiered"] == 1
+    assert corrected["state"] == "succeeded"
+    assert corrected["result"]["retiered"] == 1
     assert _tier_of(target) == PrivacyTier.INTIMATE.value
 
 
+@pytest.mark.usefixtures("model")
 def test_an_intimate_fragment_is_never_lowered_by_either_route(
     api: TestClient, vault: Path
 ) -> None:
@@ -545,48 +537,11 @@ def test_an_intimate_fragment_is_never_lowered_by_either_route(
 
     for retier in (False, True):
         for ceiling in (TierCeiling.OPEN.value, TierCeiling.PERSONAL.value):
-            response = api.post(
-                CLASSIFICATIONS_PATH,
-                json={"method": "rules", "retier": retier},
-                headers=headers(ceiling=ceiling),
+            terminal = classify_over_v1(
+                api, {"retier": retier}, request_headers=headers(ceiling=ceiling)
             )
-            assert response.status_code == HTTP_OK
+            assert terminal["state"] == "succeeded"
             assert _tier_of(target) == PrivacyTier.INTIMATE.value
-
-
-def test_a_classification_never_constructs_an_llm_provider(
-    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With provider construction made to raise, the route still answers ``200``.
-
-    The non-vacuous proof that no byte can leave the host on this path: the
-    wire enum admits ``rules`` alone, so the model layer is never reached at
-    all rather than merely being configured not to be.
-    """
-    from creek.classify import classify_engine
-
-    def _explode(*_args: object, **_kwargs: object) -> object:
-        """Fail loudly if anything on this path reaches for a model.
-
-        Args:
-            *_args: Unread.
-            **_kwargs: Unread.
-
-        Raises:
-            AssertionError: Always.
-        """
-        msg = "a rules classification must never construct an LLM provider"
-        raise AssertionError(msg)
-
-    monkeypatch.setattr(classify_engine, "build_tier_classifiers", _explode)
-    _write_fragment(vault, "signal", _signal_body(), tier="personal")
-
-    response = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
-
-    assert response.status_code == HTTP_OK
-    assert response.json()["classified"] == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -627,25 +582,6 @@ def test_the_long_running_methods_are_accepted_as_durable_jobs(
         "state": "queued",
     }
     UUID(response.json()["job_id"])
-
-
-def test_a_short_pipeline_request_keeps_its_exact_synchronous_bytes(
-    api: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The new job branch does not alter the pre-0.14 ``rules`` response."""
-    monkeypatch.setattr(pipeline_module, "classify_tool", _llm_success)
-
-    response = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
-
-    assert response.status_code == HTTP_OK
-    assert response.content == (
-        b'{"status":"ok","tier_ceiling":"open","method":"rules",'
-        b'"total":3,"classified":2,"preserved_manual":1,"preserved_llm":0,'
-        b'"privacy_tiers_assigned":1,"retiered":0,"praxis_marked":1,'
-        b'"tags_extracted":2,"complete":true}'
-    )
 
 
 def _llm_success(**_kwargs: object) -> dict[str, object]:
@@ -791,24 +727,6 @@ def test_provider_retry_exhaustion_makes_the_durable_job_incomplete(
         "tags_extracted",
         "complete",
     }
-
-
-def test_synchronous_classification_uses_the_same_provider_failure_rule(
-    api: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The synchronous response cannot disagree with the durable job projection."""
-    monkeypatch.setattr(
-        pipeline_module,
-        "classify_tool",
-        partial(_llm_result_with_failures, 1, total=2),
-    )
-
-    response = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
-
-    assert response.status_code == HTTP_OK
-    assert response.json()["complete"] is False
 
 
 def test_a_consumer_cannot_fan_out_inflight_pipeline_jobs(
@@ -1087,11 +1005,8 @@ def test_pipeline_refusal_code_is_total_and_fails_closed(
 
 @pytest.mark.parametrize(
     "route",
-    [
-        (CLASSIFICATIONS_PATH, {"method": "rules"}, "classify_tool"),
-        (LINKS_PATH, {"method": "temporal"}, "link_tool"),
-    ],
-    ids=["classifications-rules", "links-temporal"],
+    [(LINKS_PATH, {"method": "temporal"}, "link_tool")],
+    ids=["links-temporal"],
 )
 def test_the_adapter_refusal_log_never_carries_the_tool_reason(
     api: TestClient,
@@ -1133,15 +1048,10 @@ def test_the_adapter_refusal_log_never_carries_the_tool_reason(
 @pytest.mark.parametrize(
     ("path", "body", "engine"),
     [
-        (
-            CLASSIFICATIONS_PATH,
-            {"method": "rules"},
-            "creek_mcp.tools.classify.run_classify",
-        ),
         (LINKS_PATH, {"method": "temporal"}, "creek_mcp.tools.link.run_link"),
         (LINKS_PATH, {"method": "eddies"}, "creek_mcp.tools.link.run_link"),
     ],
-    ids=["classifications-rules", "links-temporal", "links-eddies"],
+    ids=["links-temporal", "links-eddies"],
 )
 def test_vault_lock_contention_on_a_pipeline_route_is_temporarily_unavailable(
     api: TestClient,
@@ -1192,7 +1102,7 @@ def test_vault_lock_contention_on_a_pipeline_route_is_temporarily_unavailable(
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [(CLASSIFICATIONS_PATH, {"method": "rules"}), (LINKS_PATH, {"method": "temporal"})],
+    [(CLASSIFICATIONS_PATH, {"method": "llm"}), (LINKS_PATH, {"method": "temporal"})],
     ids=["classifications", "links"],
 )
 def test_an_unreadable_vault_is_unavailable_and_is_not_scaffolded(
@@ -1219,23 +1129,22 @@ def test_a_tool_refusal_is_projected_rather_than_narrated(
 ) -> None:
     """A refusal reaches the wire as a code, never as the tool's own words.
 
-    Unreachable through the published enum — that is the point of excluding
-    ``llm`` in the type — so the tool is substituted to produce the refusal a
-    relaxed field or a new caller path would one day produce for real.
+    Unreachable through the published enum, so the tool is substituted to
+    produce the refusal a relaxed field or a new caller path would one day
+    produce for real. On the synchronous link route, the one pipeline route
+    that still renders a tool refusal itself (#2156).
     """
     monkeypatch.setattr(
         pipeline_module,
-        "classify_tool",
+        "link_tool",
         lambda **_kwargs: {
             "status": "refused",
-            "tool": "creek.classify",
-            "reason": "unknown method 'llm'; supported: rules, llm",
+            "tool": "creek.link",
+            "reason": "unknown method 'temporal'; supported: temporal",
         },
     )
 
-    response = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
+    response = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
 
     assert response.status_code == HTTP_UNPROCESSABLE
     assert response.json()["code"] == ErrorCode.INVALID_REQUEST.value
@@ -1272,7 +1181,10 @@ def test_a_success_this_contract_cannot_express_is_a_server_fault(
 def test_a_classification_result_missing_the_failure_count_is_a_server_fault(
     api: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fail closed if the tool omits the counter needed to certify completion."""
+    """Fail closed if the tool omits the counter needed to certify completion.
+
+    The job fails rather than reporting a result it cannot certify.
+    """
     result = _llm_success()
     del result["llm_call_failed"]
     monkeypatch.setattr(
@@ -1281,12 +1193,10 @@ def test_a_classification_result_missing_the_failure_count_is_a_server_fault(
         lambda **_kwargs: result,
     )
 
-    response = api.post(
-        CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers()
-    )
+    terminal = classify_over_v1(api)
 
-    assert response.status_code == HTTP_SERVER_FAULT
-    assert response.json()["code"] == ErrorCode.INTERNAL_ERROR.value
+    assert terminal["state"] == "failed"
+    assert terminal["result"] is None
 
 
 # --------------------------------------------------------------------------- #
@@ -1925,54 +1835,26 @@ synchronous pass and the next ``llm`` request always land while it is active."""
 
 
 def _ordered_tool(order: list[str], started: Event) -> Callable[..., dict[str, object]]:
-    """Return a ``classify_tool`` double that records when each pass runs."""
+    """Return a ``classify_tool`` double that records when its job finishes."""
 
-    def _tool(**kwargs: object) -> dict[str, object]:
-        if kwargs["method"] == "llm":
-            started.set()
-            time.sleep(_JOB_RUN_SECONDS)
-            order.append("llm-finished")
-        else:
-            order.append(f"{kwargs['method']}-started")
+    def _tool(**_kwargs: object) -> dict[str, object]:
+        started.set()
+        time.sleep(_JOB_RUN_SECONDS)
+        order.append("llm-finished")
         return _llm_success()
 
     return _tool
 
 
-def test_a_synchronous_pass_runs_after_the_consumers_own_active_job(
-    api: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``llm`` → ``rules`` → ``llm`` resolves the same way every time (#2132).
+def _ordered_link(order: list[str]) -> Callable[..., dict[str, object]]:
+    """Return a ``link_tool`` stand-in that records when its stage starts.
 
-    Before #2132 the synchronous ``rules`` pass raced the detached job for the
-    content lock, and whether the next ``llm`` request met the documented
-    one-active-job ``503 unavailable`` depended on thread scheduling. The pass
-    now waits for its own consumer's job first, so the job's slot is free —
-    deterministically — by the time the ``rules`` response is sent.
+    Args:
+        order: Where ``"<method>-started"`` is appended.
+
+    Returns:
+        The stand-in, answering an empty successful link pass.
     """
-    order: list[str] = []
-    started = Event()
-    monkeypatch.setattr(pipeline_module, "classify_tool", _ordered_tool(order, started))
-
-    first = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
-    assert started.wait(timeout=2.0)
-    rules = api.post(CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers())
-    second = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
-
-    assert first.status_code == HTTP_ACCEPTED
-    assert rules.status_code == HTTP_OK
-    assert second.status_code == HTTP_ACCEPTED, second.text
-    assert order[:2] == ["llm-finished", "rules-started"]
-    _await_terminal(api, second.json()["job_id"])
-
-
-def test_a_synchronous_link_waits_for_the_consumers_own_job_too(
-    api: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The ordering holds across the two pipeline routes."""
-    order: list[str] = []
-    started = Event()
-    monkeypatch.setattr(pipeline_module, "classify_tool", _ordered_tool(order, started))
 
     def _link(**kwargs: object) -> dict[str, object]:
         order.append(f"{kwargs['method']}-started")
@@ -1987,7 +1869,46 @@ def test_a_synchronous_link_waits_for_the_consumers_own_job_too(
             "oversized_discarded": 0,
         }
 
-    monkeypatch.setattr(pipeline_module, "link_tool", _link)
+    return _link
+
+
+def test_a_synchronous_pass_runs_after_the_consumers_own_active_job(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``llm`` → ``temporal`` → ``llm`` resolves the same way every time (#2132).
+
+    Before #2132 a synchronous pass raced the detached job for the content
+    lock, and whether the next ``llm`` request met the documented
+    one-active-job ``503 unavailable`` depended on thread scheduling. The pass
+    now waits for its own consumer's job first, so the job's slot is free —
+    deterministically — by the time its response is sent. Since #2156 the
+    synchronous pass is a link stage: no classification is synchronous.
+    """
+    order: list[str] = []
+    started = Event()
+    monkeypatch.setattr(pipeline_module, "classify_tool", _ordered_tool(order, started))
+    monkeypatch.setattr(pipeline_module, "link_tool", _ordered_link(order))
+
+    first = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
+    assert started.wait(timeout=2.0)
+    linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    second = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
+
+    assert first.status_code == HTTP_ACCEPTED
+    assert linked.status_code == HTTP_OK
+    assert second.status_code == HTTP_ACCEPTED, second.text
+    assert order[:2] == ["llm-finished", "temporal-started"]
+    _await_terminal(api, second.json()["job_id"])
+
+
+def test_a_synchronous_link_waits_for_the_consumers_own_job_too(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ordering holds across the two pipeline routes."""
+    order: list[str] = []
+    started = Event()
+    monkeypatch.setattr(pipeline_module, "classify_tool", _ordered_tool(order, started))
+    monkeypatch.setattr(pipeline_module, "link_tool", _ordered_link(order))
 
     api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
@@ -2005,26 +1926,24 @@ def test_the_wait_is_bounded_so_a_long_job_never_holds_a_pass_hostage(
     started = Event()
     release = Event()
 
-    def _tool(**kwargs: object) -> dict[str, object]:
-        if kwargs["method"] == "llm":
-            started.set()
-            assert release.wait(timeout=5.0)
-            order.append("llm-finished")
-        else:
-            order.append("rules-started")
+    def _tool(**_kwargs: object) -> dict[str, object]:
+        started.set()
+        assert release.wait(timeout=5.0)
+        order.append("llm-finished")
         return _llm_success()
 
     monkeypatch.setattr(pipeline_module, "classify_tool", _tool)
+    monkeypatch.setattr(pipeline_module, "link_tool", _ordered_link(order))
     monkeypatch.setattr(pipeline_module, "OWN_JOB_WAIT_SECONDS", _SHORT_OWN_JOB_WAIT)
 
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    rules = api.post(CLASSIFICATIONS_PATH, json={"method": "rules"}, headers=headers())
+    linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
     release.set()
     _await_terminal(api, accepted.json()["job_id"])
 
-    assert rules.status_code == HTTP_OK
-    assert order == ["rules-started", "llm-finished"]
+    assert linked.status_code == HTTP_OK
+    assert order == ["temporal-started", "llm-finished"]
 
 
 def test_another_consumers_job_is_not_waited_for(
@@ -2035,29 +1954,25 @@ def test_another_consumers_job_is_not_waited_for(
     started = Event()
     release = Event()
 
-    def _tool(**kwargs: object) -> dict[str, object]:
-        if kwargs["method"] == "llm":
-            started.set()
-            assert release.wait(timeout=5.0)
-            order.append("llm-finished")
-        else:
-            order.append("rules-started")
+    def _tool(**_kwargs: object) -> dict[str, object]:
+        started.set()
+        assert release.wait(timeout=5.0)
+        order.append("llm-finished")
         return _llm_success()
 
     monkeypatch.setattr(pipeline_module, "classify_tool", _tool)
+    monkeypatch.setattr(pipeline_module, "link_tool", _ordered_link(order))
 
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    rules = api.post(
-        CLASSIFICATIONS_PATH,
-        json={"method": "rules"},
-        headers=headers(token=OTHER_TOKEN),
+    linked = api.post(
+        LINKS_PATH, json={"method": "temporal"}, headers=headers(token=OTHER_TOKEN)
     )
     release.set()
     _await_terminal(api, accepted.json()["job_id"])
 
-    assert rules.status_code == HTTP_OK
-    assert order == ["rules-started", "llm-finished"]
+    assert linked.status_code == HTTP_OK
+    assert order == ["temporal-started", "llm-finished"]
 
 
 def test_a_back_to_back_long_request_is_admitted_once_its_own_job_finishes(

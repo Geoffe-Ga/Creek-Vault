@@ -1,9 +1,8 @@
 {
   "$defs": {
     "ClassificationMethod": {
-      "description": "The classification methods ``POST /v1/classifications`` serves.\n\n``rules`` remains the bounded synchronous path. ``llm`` is accepted only\nthrough the durable job surface added at contract 0.14 (#1605), because a\npass can take minutes or hours. The detached worker still invokes the\nexisting classify tool, including ModelRouter's intimate-never-cloud gate.\n\nAttributes:\n    RULES: Keyword classification. No model, no key, no consent, no egress.\n    LLM: Model-backed classification, returned as a durable job handle.",
+      "description": "The classification methods ``POST /v1/classifications`` serves.\n\nOne, since contract 0.42 (#2156): ``llm``, accepted only through the\ndurable job surface added at contract 0.14 (#1605), because a pass can\ntake minutes or hours. The detached worker still invokes the existing\nclassify tool, including ModelRouter's intimate-never-cloud gate.\n\n``rules`` \u2014 keyword classification, the synchronous path from 0.10 to\n0.41 \u2014 is gone at every minor, a breaking change taken deliberately\n(epic #2155: \"I'd rather fail than pass on keywords and rules\"). A\ncaller whose vendored schema still names it is refused ``422\ninvalid_request`` for it, a code its vocabulary already holds; no keyword\npass is ever run in its place.\n\nAttributes:\n    LLM: Model-backed classification, returned as a durable job handle.",
       "enum": [
-        "rules",
         "llm"
       ],
       "title": "ClassificationMethod",
@@ -11,7 +10,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "A classification pass, over the whole vault or the caller's own entries (#1570).\n\nThe default is the whole vault. The pass is idempotent and resumable \u2014\n:func:`creek.classify.classify_engine.run_classify` short-circuits on the\n``classification_method`` stamp it already wrote \u2014 so \"classify everything\"\nconverges on retry.\n\nFrom contract 0.40 (#2182) a caller may instead name its **own** journal\nentries, by the ``external_id`` it wrote them under. That is still not a\nfragment selector: the ids resolve only inside the caller's own journal\nnamespace, through the journal ledger, so a caller can address nothing it\ndid not write, an id that resolves to nothing is skipped silently, and the\nresponse stays counts only. A caller-supplied *fragment* id list would be\nan enumeration primitive on a corpus this consumer cannot read; this is\nnot one.\n\nAttributes:\n    method: Which classifier to run. Defaults to the only served member so\n        the empty body \u2014 the request a consumer writes first \u2014 is the\n        correct one.\n    retier: Whether to also re-derive the privacy tier of fragments that\n        already carry a concrete one. Off by default, because re-deriving a\n        tier the operator settled by hand is the operator's decision. It is\n        the *only* way this surface can correct a consumer that declared\n        ``personal`` on intimate bytes at upload time, and it cannot loosen\n        anything: the engine merges the new verdict with\n        ``escalate``, so a recorded tier is replaced only by a stricter one\n        (#1106).\n    journal_external_ids: The caller's own journal entries to classify,\n        by ``external_id``, or absent for the whole vault. At most\n        :data:`MAX_SCOPED_JOURNAL_IDS`; served from\n        :data:`CLASSIFICATION_SCOPE_SINCE_MINOR`. A scoped pass walks only\n        the fragments those entries became and appends no vault-wide\n        stage-log line, so the pipeline status never reads it as having\n        covered the corpus.",
+  "description": "A classification pass, over the whole vault or the caller's own entries (#1570).\n\nThe default is the whole vault. The pass is idempotent and resumable \u2014\n:func:`creek.classify.classify_engine.run_classify` short-circuits on the\n``classification_method`` stamp it already wrote \u2014 so \"classify everything\"\nconverges on retry.\n\nFrom contract 0.40 (#2182) a caller may instead name its **own** journal\nentries, by the ``external_id`` it wrote them under. That is still not a\nfragment selector: the ids resolve only inside the caller's own journal\nnamespace, through the journal ledger, so a caller can address nothing it\ndid not write, an id that resolves to nothing is skipped silently, and the\nresponse stays counts only. A caller-supplied *fragment* id list would be\nan enumeration primitive on a corpus this consumer cannot read; this is\nnot one.\n\nAttributes:\n    method: Which classifier to run. Required since contract 0.42\n        (#2156): its old default was ``rules``, and an empty body now\n        fails the schema rather than being read as a request for the\n        model, so no caller is sent to a model it did not name.\n    retier: Whether to also re-derive the privacy tier of fragments that\n        already carry a concrete one. Off by default, because re-deriving a\n        tier the operator settled by hand is the operator's decision. It is\n        the *only* way this surface can correct a consumer that declared\n        ``personal`` on intimate bytes at upload time, and it cannot loosen\n        anything: the engine merges the new verdict with\n        ``escalate``, so a recorded tier is replaced only by a stricter one\n        (#1106).\n    journal_external_ids: The caller's own journal entries to classify,\n        by ``external_id``, or absent for the whole vault. At most\n        :data:`MAX_SCOPED_JOURNAL_IDS`; served from\n        :data:`CLASSIFICATION_SCOPE_SINCE_MINOR`. A scoped pass walks only\n        the fragments those entries became and appends no vault-wide\n        stage-log line, so the pipeline status never reads it as having\n        covered the corpus.",
   "properties": {
     "journal_external_ids": {
       "anyOf": [
@@ -33,8 +32,7 @@
     },
     "method": {
       "$ref": "#/$defs/ClassificationMethod",
-      "default": "rules",
-      "description": "Classifier to run; llm is accepted as a durable job."
+      "description": "Classifier to run: llm, accepted as a durable job."
     },
     "retier": {
       "default": false,
@@ -43,6 +41,9 @@
       "type": "boolean"
     }
   },
+  "required": [
+    "method"
+  ],
   "title": "ClassificationRequest",
   "type": "object"
 }

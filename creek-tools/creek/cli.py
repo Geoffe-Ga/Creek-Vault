@@ -3016,9 +3016,8 @@ def classify(
     """Run classification on existing vault fragments.
 
     ``--method rules`` runs the keyword-based classifier locally.
-    ``--method llm`` calls the configured LLM provider for any
-    fragment the rules left unclassified or below
-    ``classification.confidence_threshold``. Fragments with
+    ``--method llm`` sends every eligible fragment to the configured LLM
+    provider; a call that fails writes no verdict (#2156). Fragments with
     ``classification.method: manual`` are preserved unless ``--force``
     is supplied.
 
@@ -3123,12 +3122,8 @@ def classify(
         f"{summary.total} fragment(s) "
         f"({summary.preserved_manual} manual preserved, "
         f"{summary.preserved_llm} previously LLM-classified preserved, "
-        # Issue #1356: one "N skipped" number used to cover both reasons the
-        # LLM did not classify a fragment. They call for opposite next moves —
-        # a rule-confident skip means the run went well, a failed call means
-        # the corpus is under-classified — so each is labelled and reported
-        # even at zero.
-        f"{summary.skipped_high_confidence} skipped (rules confident), "
+        # Issue #1356 / #2156: a failed call writes no verdict, so the
+        # corpus is under-classified; reported even at zero.
         f"{summary.llm_call_failed} skipped (LLM call failed), "
         # Issue #876: tier assignment is orthogonal to the classification
         # method — preserved fragments get one too — so it is reported as

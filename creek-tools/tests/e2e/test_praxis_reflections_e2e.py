@@ -7,7 +7,8 @@ ASGI app and a vault built by the ``creek init`` scaffold:
 
 1. a fragment that writes a practice down, tiered ``personal`` the way
    ``POST /v1/uploads`` tiers one;
-2. ``POST /v1/classifications`` (``rules``) — the praxis pass marks it
+2. ``POST /v1/classifications`` (an ``llm`` job on a fake model, the only
+   method since #2156) — the praxis pass marks it
    ``explicit`` and, in the same locked pass, writes the ``04-Praxis/Daily``
    page;
 3. ``POST /v1/reflections`` on that fragment — and ``related_praxis`` now
@@ -26,10 +27,11 @@ import pytest
 from starlette.testclient import TestClient
 
 from tests.v1_api_support import (
-    CLASSIFICATIONS_PATH,
     REFLECTIONS_PATH,
     build_app,
+    classify_over_v1,
     headers,
+    install_fake_model,
 )
 
 if TYPE_CHECKING:
@@ -104,9 +106,10 @@ def _reflect(api: TestClient) -> dict[str, Any]:
 
 
 def test_v1_classification_fills_praxis_and_reflections_return_it(
-    synthetic_vault: Path,
+    synthetic_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Classify over ``/v1``, then ``related_praxis`` names the written page."""
+    install_fake_model(monkeypatch)
     _seed(synthetic_vault)
     app = build_app(
         vault_path=synthetic_vault,
@@ -116,13 +119,9 @@ def test_v1_classification_fills_praxis_and_reflections_return_it(
         # Control: nothing to publish before the pass runs.
         assert "related_praxis" not in _reflect(api)
 
-        classified = api.post(
-            CLASSIFICATIONS_PATH,
-            json={"method": "rules"},
-            headers=headers(ceiling=_CEILING),
-        )
-        assert classified.status_code == _HTTP_OK, classified.text
-        assert classified.json()["complete"] is True
+        classified = classify_over_v1(api, request_headers=headers(ceiling=_CEILING))
+        assert classified["state"] == "succeeded", classified
+        assert classified["result"]["complete"] is True
 
         pages = sorted((synthetic_vault / "04-Praxis" / "Daily").glob("*.md"))
         assert len(pages) == 1

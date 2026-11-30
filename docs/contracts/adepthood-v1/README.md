@@ -102,6 +102,19 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Classification is model-only (contract `0.42`)
+
+`POST /v1/classifications` runs the model or nothing. Its one method is `llm`,
+`method` is required, and every accepted request answers `202` with a job
+handle; the `ClassificationResponse` in
+[`examples/pipeline/success.json`](examples/pipeline/success.json) is what
+`GET /v1/jobs/{job_id}` carries as `result` once the job succeeds. A body
+naming `rules`, or naming no method, is refused `422 invalid_request` at every
+served minor, `0.41` and earlier included, and nothing is written. A job with
+no model to run fails with `failure_code: "inference_unavailable"`; a model
+call that fails for one fragment writes no verdict for it, and the result's
+`complete` is `false`.
+
 ## Optional agent MCP discovery
 
 Contract `0.24` publishes `agent_mcp` on authenticated capability discovery.

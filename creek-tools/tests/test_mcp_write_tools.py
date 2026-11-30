@@ -1073,11 +1073,11 @@ def test_classify_refuses_when_llm_provider_unavailable(vault: Path) -> None:
     assert result["reason"] == LLM_PROVIDER_UNAVAILABLE_REASON
 
 
-def test_classify_reports_rule_skips_and_llm_failures_as_separate_fields(
+def test_classify_reports_llm_failures_and_no_rule_skips(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #1356: the tool publishes both skip reasons, not one merged count.
+    """Issue #1356 / #2156: the tool publishes failed calls, and no rule skips.
 
     The counters are stubbed because what is under test is this wrapper's
     projection of the summary onto the wire dict; the engine's counting is
@@ -1091,10 +1091,9 @@ def test_classify_reports_rule_skips_and_llm_failures_as_separate_fields(
         "run_classify",
         lambda **_kwargs: ClassifySummary(
             total=10,
-            classified=10,
+            classified=3,
             preserved_manual=0,
             preserved_llm=0,
-            skipped_high_confidence=3,
             errors=(),
             llm_call_failed=7,
         ),
@@ -1108,7 +1107,7 @@ def test_classify_reports_rule_skips_and_llm_failures_as_separate_fields(
     )
 
     assert result["status"] == "ok"
-    assert result["skipped_high_confidence"] == 3
+    assert "skipped_high_confidence" not in result
     assert result["llm_call_failed"] == 7
 
 

@@ -90,6 +90,13 @@ an upload, which does.
   protects — no egress without the writer's key — is unchanged. Reflections
   and letters still refuse. The refusal had left a production managed vault
   with 64 failed jobs and every fragment unclassified.
+  *Amended 2026-11-30 (#2156), reversing the 2026-10-24 amendment:* the
+  keyword `rules` pass no longer stands in for the model. A keyless, modelless
+  `llm` classification job on a managed vault fails with
+  `failure_code: "inference_unavailable"` and classifies nothing; the
+  escalate-only privacy-tier pass still runs. The owner's decision (epic
+  #2155): "I'd rather fail than pass on keywords and rules." The fail-closed
+  property — no egress without the writer's key — is unchanged.
 
 ### The key is held for one request and kept nowhere
 

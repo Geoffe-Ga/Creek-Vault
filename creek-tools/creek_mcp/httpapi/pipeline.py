@@ -25,13 +25,14 @@ excerpt, and not even the engine's own error strings, which interpolate file
 paths and are collapsed into one boolean. The pass reads material above the
 caller's ceiling on the host and reports nothing whatsoever about it.
 
-**Long methods are durable jobs (#1605).** ``llm`` classification and the
+**Long methods are durable jobs (#1605).** ``llm`` classification — the only
+classification method since #2156, so that route is never synchronous — and the
 unbounded O(n²) ``embeddings`` linker persist a consumer-bound record before
 answering ``202``. A detached worker calls the same tools as the synchronous
-path and atomically advances that record through ``queued``, ``running`` and a
-terminal state. ``GET /v1/jobs/{job_id}`` projects it back through the same
-counts-only response models. It never publishes the private execution fields
-(``consumer``, ceiling, worker id) or the tool's error text.
+link path and atomically advances that record through ``queued``, ``running``
+and a terminal state. ``GET /v1/jobs/{job_id}`` projects it back through the
+same counts-only response models. It never publishes the private execution
+fields (``consumer``, ceiling, worker id) or the tool's error text.
 
 Admission is bounded to one active detached pipeline job per authenticated
 consumer. A second long-method request receives the contract's static
@@ -52,7 +53,7 @@ Two things keep that honest rather than broken. It is a **local** model — the
 egress guarantee is untouched, and this route can no more reach a network
 provider than the classification half can. And the parquet is a cache, so the
 work a long call performs is not lost: it lands, and a retry is the fast path.
-Those methods remain synchronous for compatibility; only explicit ``llm`` and
+Those methods remain synchronous for compatibility; only ``llm`` and
 ``embeddings`` requests take the job path. When the local model cannot load at
 all — the shipped image installs no ``embeddings`` extra, or the cache is empty
 and the download is blocked — ``link_tool`` catches
@@ -68,21 +69,21 @@ temporarily_unavailable``, as ``/v1/journal-entries`` does for its own (#2066);
 a durable job that meets it ends ``failed`` with ``failure_code: "busy"``, the
 same resubmit advice in the job's vocabulary (#2075).
 
-**Both passes are idempotent and resumable**, which is what makes a synchronous
-route honest despite that deadline. ``run_classify`` short-circuits on the
-``classification_method`` stamp it already wrote (the OPS-001 resume contract),
-and a linker stage rewrites the same artefacts, so an abandoned call followed by
-a retry converges rather than duplicating. ``complete`` on the classification
-response is the client's signal for which of the two it is looking at. It is
-false for both file-processing errors and LLM calls that exhausted their
-retries, because either condition leaves work for the resumable pass to retry.
+**Both passes are idempotent and resumable**, which is what makes the
+synchronous link route honest despite that deadline. ``run_classify``
+short-circuits on the ``classification_method`` stamp it already wrote (the
+OPS-001 resume contract), and a linker stage rewrites the same artefacts, so an
+abandoned call followed by a retry converges rather than duplicating.
+``complete`` on the classification response is the client's signal for which of
+the two it is looking at. It is false for both file-processing errors and LLM
+calls that exhausted their retries, because either condition leaves work for
+the resumable pass to retry.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, TypeVar
 from uuid import UUID
 
@@ -326,44 +327,6 @@ def _vault_for(request: Request) -> Path | None:
     return vault
 
 
-def _classify(
-    request: Request,
-    parsed: ClassificationRequest,
-    context: RequestContext,
-) -> dict[str, Any] | None:
-    """Resolve the vault and run the classify tool, both off the event loop.
-
-    Every blocking call this route makes is reachable from here and nowhere
-    else: the config read and YAML parse behind
-    :func:`~creek_mcp.httpapi.vault.configured_vault`, a second one inside the
-    tool, a full walk of ``01-Fragments`` rewriting frontmatter as it goes, and
-    an audit append holding an ``fcntl`` lock across an ``fsync``.
-
-    Args:
-        request: The request in flight, which names the vault to resolve.
-        parsed: The validated body.
-        context: The request's context, supplying the *admitted* ceiling and
-            the authenticated consumer — decided once, at the adapter edge, and
-            never re-derived here.
-
-    Returns:
-        The tool's return dict, or ``None`` when there is no readable vault.
-    """
-    vault = _vault_for(request)
-    if vault is None:
-        return None
-    return classify_tool(
-        vault_path=vault,
-        method=parsed.method.value,
-        retier=parsed.retier,
-        privacy_tier_ceiling=context.ceiling,
-        consumer=context.consumer,
-        fragment_ids=_scope_fragment_ids(
-            request, vault, context, parsed.journal_external_ids
-        ),
-    )
-
-
 def _scope_fragment_ids(
     request: Request,
     vault: Path,
@@ -428,14 +391,14 @@ def _rendered(
     context: RequestContext,
     build: Callable[[dict[str, Any]], _Response],
     *,
-    serve_provenance: bool = True,
     serve_inference_unavailable: bool = False,
 ) -> Response:
     """Project one tool's return onto its published response.
 
-    The shared tail of both handlers: the same unreadable-vault answer, the
-    same refusal projection and the same closed-model construction, so the two
-    routes cannot drift into two different ideas of what a refusal is.
+    The synchronous ``POST /v1/links`` stages' tail: the unreadable-vault
+    answer, the refusal projection and the closed-model construction. Since
+    #2156 no classification is synchronous — ``llm`` is the only method and it
+    is always a durable job — so this is no longer shared with that route.
 
     Args:
         result: The tool's return dict, or ``None`` for "no readable vault".
@@ -444,9 +407,6 @@ def _rendered(
             response body is assembled, and both models it can build forbid
             extra fields — which is what makes "no fragment can be in this
             body" a property of the types rather than of this function's care.
-        serve_provenance: Whether the caller's declared minor can describe
-            ``inference_source``. ``LinkResponse`` has no such field, so its
-            caller leaves this at the default.
         serve_inference_unavailable: Whether the caller's declared minor can
             name ``inference_unavailable`` (0.41). Defaults to the downgrade,
             so a route that forgets it serves the older ``unavailable``
@@ -479,12 +439,7 @@ def _rendered(
         # not set, or a `tier_ceiling` the wire enum cannot name. Nothing a
         # caller can act on, so it is a server fault.
         return error_response(ErrorCode.INTERNAL_ERROR, context)
-    return json_response(
-        withheld_provenance_dropped(
-            payload.model_dump(mode="json"), serve=serve_provenance
-        ),
-        HTTP_OK,
-    )
+    return json_response(payload.model_dump(mode="json"), HTTP_OK)
 
 
 def _classification_model(
@@ -506,8 +461,8 @@ def _classification_model(
 
     Args:
         result: The tool's success dict.
-        method: The classifier the caller's body selected, echoed so a client
-            that sent an empty body learns which default it got.
+        method: The classifier that ran — ``llm``, the only published one
+            since #2156.
 
     Returns:
         The published classification model.
@@ -650,12 +605,11 @@ def _classification_outcome(
 ) -> _PipelineOutcome:
     """Run one classification job and project its outcome.
 
-    On a managed vault an ``llm`` pass with no available classifier falls back
-    to ``rules`` rather than failing: that vault ships no local model and
-    refuses cloud consent, so a keyless ``llm`` job could otherwise never
-    classify anything. The response then names ``rules``, the classifier that
-    ran. A self-hosted vault keeps the refusal, since its operator configured
-    the model and needs to hear that it is down.
+    An ``llm`` pass with no available classifier fails, on a managed vault as
+    on a self-hosted one, with ``failure_code: "inference_unavailable"``
+    (#2152). Until #2156 a managed vault ran the keyword ``rules`` pass in its
+    place and reported success; no rules verdict stands in for the model now
+    (epic #2155). The refusal still runs the escalate-only tier pass.
     """
     raw = classify_tool(
         vault_path=vault,
@@ -664,7 +618,6 @@ def _classification_outcome(
         privacy_tier_ceiling=TierCeiling(claimed.ceiling),
         consumer=claimed.consumer,
         request_key=request_key,
-        fallback_to_rules=is_managed_vault(),
         pacer=_job_pacer(),
         fragment_ids=None
         if claimed.fragment_ids is None
@@ -672,16 +625,11 @@ def _classification_outcome(
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
-    if "fallback_from" in raw:
-        logger.warning(
-            "pipeline job %s fell back to rules: %s",
-            claimed.job_id,
-            raw.get("fallback_reason"),
-        )
-        method = ClassificationMethod.RULES
-    else:
-        method = ClassificationMethod(claimed.method)
-    return _classification_model(raw, method=method), None, None
+    return (
+        _classification_model(raw, method=ClassificationMethod(claimed.method)),
+        None,
+        None,
+    )
 
 
 def _link_outcome(vault: Path, claimed: StoredJob) -> _PipelineOutcome:
@@ -902,6 +850,12 @@ async def handle_classification(request: Request) -> Response:
     namespace; a caller declaring an earlier minor that sends the field is
     refused ``invalid_request``.
 
+    Every accepted request is an ``llm`` pass and answers ``202`` with a job
+    handle (#2156). ``rules`` is no longer a published method, and a body that
+    names it — or names no method, which once defaulted to it — fails the
+    request schema and is refused ``invalid_request`` at every minor: no
+    keyword pass is ever run in its place.
+
     Args:
         request: The request in flight.
 
@@ -916,23 +870,14 @@ async def handle_classification(request: Request) -> Response:
         request_key = request_key_of(request)
     except InvalidRequestKeyError:
         return error_response(ErrorCode.INVALID_REQUEST, context)
-    if parsed.method is ClassificationMethod.LLM:
-        return await _accepted_job(
-            request,
-            kind="classification",
-            method=parsed.method.value,
-            retier=parsed.retier,
-            context=context,
-            request_key=request_key,
-            journal_external_ids=parsed.journal_external_ids,
-        )
-    await _after_own_job(request, context)
-    result = await write_off_loop(_classify, request, parsed, context)
-    return _rendered(
-        result,
-        context,
-        partial(_classification_model, method=parsed.method),
-        serve_provenance=declared_minor_at_least(request, PROVENANCE_SINCE_MINOR),
+    return await _accepted_job(
+        request,
+        kind="classification",
+        method=parsed.method.value,
+        retier=parsed.retier,
+        context=context,
+        request_key=request_key,
+        journal_external_ids=parsed.journal_external_ids,
     )
 
 

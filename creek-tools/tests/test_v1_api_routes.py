@@ -44,7 +44,6 @@ from creek_mcp.api.models import (
     CapabilitiesResponse,
     Capability,
     ClassificationRequest,
-    ClassificationResponse,
     DriveAuthorizationExchangeRequest,
     DriveAuthorizationRequest,
     DriveAuthorizationResponse,
@@ -241,7 +240,7 @@ _EXPECTED: Final[
         "createClassification",
         Capability.PIPELINE,
         ClassificationRequest,
-        ClassificationResponse,
+        JobAcceptedResponse,
         True,
     ),
     (
@@ -452,17 +451,22 @@ def test_every_route_declares_its_published_success_responses() -> None:
 def test_only_long_pipeline_writes_declare_the_202_success() -> None:
     """Only classification and linking can return a durable job handle.
 
+    Classification returns nothing else since contract 0.42 (#2156).
+
     And the upload route, since contract 0.31 (#2123), the one ``202`` that is
     not a job: a loose Substack manifest, kept without writing a fragment.
     Every other route still declares exactly one success, so a route adding a
     second has to edit this test on purpose.
     """
     for spec in ROUTES:
-        if spec.operation_id in {"createClassification", "createLink"}:
+        if spec.operation_id == "createLink":
             assert spec.published_success_responses == (
                 (200, spec.response_model),
                 (202, JobAcceptedResponse),
             )
+        elif spec.operation_id == "createClassification":
+            # Model-only since 0.42 (#2156): every accepted pass is a job.
+            assert spec.published_success_responses == ((202, JobAcceptedResponse),)
         elif spec.operation_id == "uploadDocument":
             assert spec.published_success_responses == (
                 (200, UploadResponse),

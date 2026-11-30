@@ -31,6 +31,10 @@ classifier is unavailable. So both ends are patched: the engine's class is
 swapped for :class:`_EngineStub` (available, and loud if the single-pick path
 is ever reached), while the *failure* is injected onto the real class that
 ``classify_weighted`` constructs for itself.
+
+Since #2156 a failed call writes no verdict at all — not ``llm``, and not the
+rules verdict that used to stand in for it — so the fragment keeps exactly
+the classification it had before the run.
 """
 
 from __future__ import annotations
@@ -352,12 +356,12 @@ def _fragment_files(vault: Path) -> list[Path]:
     "failure_mode",
     ["provider_unavailable", "transport_error", "malformed_yaml"],
 )
-def test_failed_weighted_call_keeps_honest_rules_provenance(
+def test_failed_weighted_call_writes_no_verdict(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure_mode: str,
 ) -> None:
-    """A failed weighted call stamps ``rules`` and preserves the rules verdict.
+    """A failed weighted call writes no verdict, no stamp and no profile.
 
     Args:
         tmp_path: Pytest-provided scratch directory.
@@ -377,16 +381,15 @@ def test_failed_weighted_call_keeps_honest_rules_provenance(
         )
 
     meta = frontmatter.load(md).metadata
-    # The provenance tells the truth about what actually classified this.
-    assert meta.get("classification_method") == "rules"
+    # Nothing claims to have classified this: not llm, and not rules (#2156).
+    assert "classification_method" not in meta
     assert CLASSIFICATION_PROVIDER_KEY not in meta
     # No fabricated all-zero profile is persisted.
     assert meta.get("weighted") is None
-    # The rules verdict that actually stands survives the failed call.
-    assert meta["frequency"]["primary"] == "F3"
-    assert meta["frequency"]["primary"] != "unclassified"
-    # We skip the LLM *call*, never the write: the fragment is still persisted.
-    assert summary.classified == 1
+    # No keyword verdict is written in the model's place.
+    assert meta["frequency"]["primary"] == "unclassified"
+    assert summary.classified == 0
+    assert summary.llm_call_failed == 1
 
 
 # ---- T2: the success control ----
@@ -501,9 +504,10 @@ def test_failed_weighted_fragment_is_reclassifiable_without_force(
             force=False,
         )
 
-    assert first.classified == 1
+    assert first.classified == 0
+    assert first.llm_call_failed == 1
     assert second.preserved_llm == 0
-    assert second.classified == 1
+    assert second.llm_call_failed == 1
 
 
 # ---- T5: no re-atomization off a failed run ----
@@ -578,7 +582,7 @@ def test_whitespace_body_is_not_stamped_llm(
         )
 
     meta = frontmatter.load(md).metadata
-    assert meta.get("classification_method") == "rules"
+    assert "classification_method" not in meta
     assert CLASSIFICATION_PROVIDER_KEY not in meta
     assert meta.get("weighted") is None
 
@@ -595,11 +599,11 @@ def test_failed_weighted_call_is_counted_as_an_llm_failure(
     monkeypatch: pytest.MonkeyPatch,
     failure_mode: str,
 ) -> None:
-    """A soft weighted failure lands on ``llm_call_failed``, not the rule counter.
+    """A soft weighted failure lands on ``llm_call_failed`` and nowhere else.
 
     The weighted twin of the #1356 discrimination pinned on the single-pick
     path in :mod:`tests.test_classify_failed_llm_provenance`: reporting a
-    provider outage as a rule short-circuit tells the operator the run went
+    provider outage as anything but a failure tells the operator the run went
     well when the corpus is in fact under-classified.
 
     Args:
@@ -619,6 +623,6 @@ def test_failed_weighted_call_is_counted_as_an_llm_failure(
             force=True,
         )
 
-    assert summary.classified == 1, "positive control: the fragment is still written"
+    assert summary.total == 1, "positive control: the run visits the fixture"
+    assert summary.classified == 0
     assert summary.llm_call_failed == 1
-    assert summary.skipped_high_confidence == 0

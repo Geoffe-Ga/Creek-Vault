@@ -618,7 +618,13 @@ class ClassificationConfig(BaseModel):
     """Classification pipeline configuration."""
 
     confidence_threshold: float = 0.7
-    """Minimum confidence score for automatic classification."""
+    """Minimum rule-classifier confidence ``creek process`` and re-atomization accept.
+
+    It no longer gates ``creek classify --method llm`` or a ``/v1`` pass
+    (#2156): those send every eligible fragment to the model. Its remaining
+    readers, ``creek process``'s rules pass and FEAT-023 re-atomization, are
+    #2157's to remove.
+    """
 
     reclassify_on_edit_threshold: float = Field(default=0.9, ge=0.0, le=1.0)
     """Body-similarity floor below which an edited mutable source unit is

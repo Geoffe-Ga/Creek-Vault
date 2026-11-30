@@ -50,14 +50,15 @@ from creek_mcp.api.routes import ROUTES
 from creek_mcp.httpapi.jobs import create_job
 from creek_mcp.tier_ceiling import TierCeiling
 from tests.v1_api_support import (
-    CLASSIFICATIONS_PATH,
     LINKS_PATH,
     OTHER_TOKEN,
     PIPELINE_STATUS_PATH,
     UPLOAD_PATH,
+    classify_over_v1,
     client,
     envelope,
     headers,
+    install_fake_model,
     seed_vault,
     snapshot,
 )
@@ -261,15 +262,21 @@ def test_a_symlinked_folder_is_not_followed(vault: Path, tmp_path: Path) -> None
 # --------------------------------------------------------------------------- #
 
 
-def test_an_upload_then_classify_and_link_shows_every_stage(vault: Path) -> None:
+def test_an_upload_then_classify_and_link_shows_every_stage(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Upload, classify and link over HTTP; the trail names each stage ok."""
+    install_fake_model(monkeypatch)
     with client(vault_path=vault) as test_client:
         _upload(test_client, "up-1")
-        for path, method in ((CLASSIFICATIONS_PATH, "rules"), (LINKS_PATH, "temporal")):
-            response = test_client.post(
-                path, headers=headers(ceiling="personal"), json={"method": method}
-            )
-            assert response.status_code == _OK, response.text
+        classified = classify_over_v1(
+            test_client, request_headers=headers(ceiling="personal")
+        )
+        assert classified["state"] == "succeeded", classified
+        linked = test_client.post(
+            LINKS_PATH, headers=headers(ceiling="personal"), json={"method": "temporal"}
+        )
+        assert linked.status_code == _OK, linked.text
         body = _status(test_client)
 
     [document] = body["documents"]
@@ -290,14 +297,16 @@ def test_an_upload_then_classify_and_link_shows_every_stage(vault: Path) -> None
     assert landed == 1
 
 
-def test_a_pass_that_ran_before_the_upload_does_not_cover_it(vault: Path) -> None:
+def test_a_pass_that_ran_before_the_upload_does_not_cover_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A stage is claimed only for a pass that started after the document landed."""
+    install_fake_model(monkeypatch)
     with client(vault_path=vault) as test_client:
-        test_client.post(
-            CLASSIFICATIONS_PATH,
-            headers=headers(ceiling="personal"),
-            json={"method": "rules"},
+        earlier = classify_over_v1(
+            test_client, request_headers=headers(ceiling="personal")
         )
+        assert earlier["state"] == "succeeded", earlier
         _upload(test_client, "up-1")
         body = _status(test_client)
 

@@ -1,9 +1,8 @@
 {
   "$defs": {
     "ClassificationMethod": {
-      "description": "The classification methods ``POST /v1/classifications`` serves.\n\n``rules`` remains the bounded synchronous path. ``llm`` is accepted only\nthrough the durable job surface added at contract 0.14 (#1605), because a\npass can take minutes or hours. The detached worker still invokes the\nexisting classify tool, including ModelRouter's intimate-never-cloud gate.\n\nAttributes:\n    RULES: Keyword classification. No model, no key, no consent, no egress.\n    LLM: Model-backed classification, returned as a durable job handle.",
+      "description": "The classification methods ``POST /v1/classifications`` serves.\n\nOne, since contract 0.42 (#2156): ``llm``, accepted only through the\ndurable job surface added at contract 0.14 (#1605), because a pass can\ntake minutes or hours. The detached worker still invokes the existing\nclassify tool, including ModelRouter's intimate-never-cloud gate.\n\n``rules`` \u2014 keyword classification, the synchronous path from 0.10 to\n0.41 \u2014 is gone at every minor, a breaking change taken deliberately\n(epic #2155: \"I'd rather fail than pass on keywords and rules\"). A\ncaller whose vendored schema still names it is refused ``422\ninvalid_request`` for it, a code its vocabulary already holds; no keyword\npass is ever run in its place.\n\nAttributes:\n    LLM: Model-backed classification, returned as a durable job handle.",
       "enum": [
-        "rules",
         "llm"
       ],
       "title": "ClassificationMethod",

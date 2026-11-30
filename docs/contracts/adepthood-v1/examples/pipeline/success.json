@@ -1,7 +1,8 @@
 {
   "classified": 10,
   "complete": true,
-  "method": "rules",
+  "inference_source": "pool:creek",
+  "method": "llm",
   "praxis_marked": 0,
   "preserved_llm": 0,
   "preserved_manual": 2,

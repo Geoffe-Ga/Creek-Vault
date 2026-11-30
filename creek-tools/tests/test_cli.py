@@ -954,28 +954,26 @@ def test_classify_summary_distinguishes_manual_and_prior_llm(tmp_path: Path) -> 
     assert "1 previously LLM-classified preserved" in normalized
 
 
-def test_classify_summary_distinguishes_rule_skips_from_llm_failures(
+def test_classify_summary_reports_llm_failures_and_no_rule_skips(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #1356: "N skipped" splits into the two states it used to conflate.
+    """Issue #1356 / #2156: failed calls are reported; "rules confident" is gone.
 
     The counters are driven from a stubbed summary rather than a live provider
     outage because what is under test is the *reporting* surface: the engine's
-    counting is pinned in
-    :mod:`tests.test_classify_failed_llm_provenance`. A single "N skipped"
-    number cannot tell "the rules were confident" from "the provider was
-    down", and those two readings call for opposite next moves.
+    counting is pinned in :mod:`tests.test_classify_failed_llm_provenance`.
+    Since #2156 the rule classifier never stands in for the model, so there
+    is no "skipped (rules confident)" count left to print.
     """
     from creek.classify import classify_engine
     from creek.classify.classify_engine import ClassifySummary
 
     summary = ClassifySummary(
         total=10,
-        classified=10,
+        classified=3,
         preserved_manual=0,
         preserved_llm=0,
-        skipped_high_confidence=3,
         errors=(),
         llm_call_failed=7,
     )
@@ -991,7 +989,7 @@ def test_classify_summary_distinguishes_rule_skips_from_llm_failures(
 
     assert result.exit_code == 0, result.output
     normalized = " ".join(_strip_ansi(result.output).split())
-    assert "3 skipped (rules confident)" in normalized
+    assert "rules confident" not in normalized
     assert "7 skipped (LLM call failed)" in normalized
 
 
