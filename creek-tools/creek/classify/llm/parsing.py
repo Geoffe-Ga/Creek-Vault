@@ -27,6 +27,7 @@ from creek.models import (
     Frequency,
     FrequencyClassification,
     PraxisPotential,
+    PraxisType,
     VoiceClassification,
     VoiceRegister,
 )
@@ -139,7 +140,8 @@ Mirrors the sections in
 ``confidence_scores`` was added by FEAT-017 to carry per-dimension
 self-reported confidence for the default-unclassified bias on Mode /
 Orientation / Dosage. ``praxis`` was added by issue #877 and, since #2158,
-is the only producer of ``praxis_potential``. ``texture`` was
+is the only producer of ``praxis_potential``; since #2186 its ``type`` is the
+only producer of ``praxis_type``. ``texture`` was
 added by issue #878 to carry ``emotional_texture``, which had no producer
 at all. Update both when adding a new section —
 :func:`validate_response` will otherwise reject the LLM's output as
@@ -515,6 +517,57 @@ def _apply_praxis(
     # ``model_copy`` — which consumes this dict — bypasses that coercion,
     # and YAML's SafeDumper cannot represent a bare StrEnum member.
     updates[PRAXIS_POTENTIAL_KEY] = merged.value
+
+
+_PRAXIS_TYPE_KEY: str = "praxis_type"
+"""The :class:`~creek.models.Fragment` field the ``praxis.type`` answer writes."""
+
+MODEL_PRAXIS_TYPES: frozenset[str] = frozenset(
+    {PraxisType.HABIT.value, PraxisType.COMMITMENT.value, PraxisType.INSIGHT.value}
+)
+"""The praxis types the model may answer (#2186), one per ``04-Praxis`` folder.
+
+``habit`` files under ``Daily``, ``commitment`` under ``Seasonal`` and
+``insight`` under ``Situational``
+(:data:`creek.vault.writer._PRAXIS_SUBFOLDER`). The other two
+:class:`~creek.models.PraxisType` members (``practice``, ``framework``) are
+the owner's to set by hand; an answer naming them is off the model's
+vocabulary and is no verdict.
+"""
+
+
+def _apply_praxis_type(
+    data: dict[str, object],
+    updates: dict[str, object],
+    current: str | None,
+) -> None:
+    """Take the model's praxis type from ``praxis.type`` (#2186).
+
+    The type decides which ``04-Praxis`` folder an explicit fragment's page
+    is written to, and the model is its only producer: the keyword map that
+    read "daily"/"habit"/"morning" or "commit"/"vow" off the body was deleted
+    with it. Parsed as strictly as ``potential``: only the three
+    :data:`MODEL_PRAXIS_TYPES`, case and surrounding space ignored. A missing
+    section, a missing ``type``, ``null`` or anything off the vocabulary
+    writes **no key**, so a recorded type is not erased by a model that said
+    nothing, and an unjudged fragment keeps ``None`` (which
+    :func:`creek.classify.praxis_writer.write_praxis_pages` refuses to file).
+    A verdict replaces the recorded one: the latest judgment stands.
+
+    Args:
+        data: Parsed LLM response.
+        updates: Dict to populate with the ``praxis_type`` update.
+        current: The type already recorded on the fragment, or ``None``.
+    """
+    section = data.get("praxis")
+    if not isinstance(section, dict):
+        return
+    value = section.get("type")
+    if not isinstance(value, str):
+        return
+    kind = value.strip().lower()
+    if kind in MODEL_PRAXIS_TYPES and kind != current:
+        updates[_PRAXIS_TYPE_KEY] = kind
 
 
 _AUDIENCE_KEY: str = "audience"

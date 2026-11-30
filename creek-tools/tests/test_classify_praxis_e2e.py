@@ -70,7 +70,7 @@ _DELIBERATION_VERDICT: Final[str] = (
     "  dosage: medicine\n  color: beige\n  descriptor: Survival\n"
     "confidence_scores:\n  mode: 0.9\n  orientation: 0.9\n  dosage: 0.9\n"
     "voice:\n  voice_register: analytical\n  confidence: exploring\n"
-    "praxis:\n  potential: explicit\n"
+    "praxis:\n  potential: explicit\n  type: insight\n"
 )
 """The model's verdict: ``{F1, F5}``, ``exploring`` and ``explicit``.
 
@@ -241,9 +241,8 @@ _SIT_BODY = (
     "From now on, I'm committing to a 10-minute morning sit.\n"
     "I will keep the cushion by the window."
 )
-"""Practice language; "morning" maps the page to ``habit``, ``04-Praxis/Daily/``.
-
-The page exists because the canned model calls the fragment ``explicit``.
+"""Practice language; the page exists, under ``04-Praxis/Daily/``, because
+the canned model calls the fragment an ``explicit`` ``habit`` (#2186).
 """
 
 
@@ -281,7 +280,9 @@ def test_classify_writes_a_daily_praxis_page_derived_from_the_fragment(
     """
     install_canned_provider(
         monkeypatch,
-        CannedProvider(default_section="praxis:\n  potential: explicit\n"),
+        CannedProvider(
+            default_section="praxis:\n  potential: explicit\n  type: habit\n"
+        ),
     )
     vault = tmp_path / "vault"
     _seed_sit(vault)

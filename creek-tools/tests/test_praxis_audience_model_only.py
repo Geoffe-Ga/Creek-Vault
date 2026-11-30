@@ -53,7 +53,7 @@ _SIGNAL_BODY: Final[str] = (
 _ESSAY_BODY: Final[str] = "# On attention\n\n" + "A long deliberate essay. " * 80
 """A body the deleted audience score read as ``audience-facing``."""
 
-_EXPLICIT: Final[str] = "praxis:\n  potential: explicit\n"
+_EXPLICIT: Final[str] = "praxis:\n  potential: explicit\n  type: habit\n"
 _NONE: Final[str] = "praxis:\n  potential: none\n"
 
 

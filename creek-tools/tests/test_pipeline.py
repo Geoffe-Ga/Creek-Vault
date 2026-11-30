@@ -1949,7 +1949,9 @@ class TestPipelinePraxisPass:
 
         install_canned_provider(
             monkeypatch,
-            CannedProvider({"Week notes": "praxis:\n  potential: explicit\n"}),
+            CannedProvider(
+                {"Week notes": "praxis:\n  potential: explicit\n  type: habit\n"}
+            ),
         )
         pipeline = Pipeline(config=CreekConfig())
         item = self._ingested(

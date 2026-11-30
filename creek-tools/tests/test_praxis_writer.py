@@ -17,10 +17,10 @@ import pytest
 
 from creek.classify.praxis_writer import (
     PRAXIS_TITLE_MAX_CHARS,
+    MissingPraxisTypeError,
     derived_fragment_ids,
     praxis_from_fragment,
     praxis_title,
-    praxis_type_for,
     write_praxis_pages,
 )
 from creek.models import (
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 _SIT_BODY = (
     "From now on, I'm committing to a 10-minute morning sit. I will start tomorrow."
 )
-"""Explicit practice language — two distinct moderate markers."""
+"""Practice language; the page's type comes from the fragment, never from this."""
 
 
 def _fragment(
@@ -52,9 +52,10 @@ def _fragment(
     *,
     title: str = "Morning notes",
     potential: PraxisPotential = PraxisPotential.EXPLICIT,
+    praxis_type: PraxisType | None = PraxisType.HABIT,
     tier: PrivacyTier = PrivacyTier.PERSONAL,
 ) -> Fragment:
-    """Build a fragment carrying a praxis verdict and a tier."""
+    """Build a fragment carrying the model's praxis verdict, its type and a tier."""
     return Fragment(
         id=frag_id,
         title=title,
@@ -63,6 +64,7 @@ def _fragment(
             author=Authorship.SELF,
         ),
         praxis_potential=potential,
+        praxis_type=praxis_type,
         privacy_tier=tier,
     )
 
@@ -77,35 +79,6 @@ def _praxis_pages(vault: Path) -> list[Path]:
     """Return every markdown page under ``04-Praxis``, sorted."""
     root = vault / "04-Praxis"
     return sorted(root.rglob("*.md")) if root.is_dir() else []
-
-
-# --------------------------------------------------------------------------- #
-# praxis_type_for
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        ("I'm committing to a 10-minute morning sit.", PraxisType.HABIT),
-        ("A daily walk after lunch.", PraxisType.HABIT),
-        ("Each evening I will journal.", PraxisType.HABIT),
-        ("This is a habit worth keeping.", PraxisType.HABIT),
-        ("I commit to finishing the manuscript this year.", PraxisType.COMMITMENT),
-        ("A vow to stop drinking.", PraxisType.COMMITMENT),
-        ("I should read more slowly.", PraxisType.INSIGHT),
-    ],
-)
-def test_praxis_type_follows_the_keyword_map(body: str, expected: PraxisType) -> None:
-    """Habit language wins, then commitment language, else insight."""
-    assert praxis_type_for(body) is expected
-
-
-def test_keywords_match_whole_words_only() -> None:
-    """``commitee``-style substrings and ``mornings`` lookalikes do not fire."""
-    assert praxis_type_for("The committee met; dailyness is not a word.") is (
-        PraxisType.INSIGHT
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -155,7 +128,7 @@ def test_an_empty_body_falls_back_to_the_fragment_title() -> None:
 
 
 def test_mapping_carries_provenance_type_title_and_proposed_status() -> None:
-    """The issue's mapping, field by field."""
+    """The issue's mapping, field by field; the type is the fragment's (#2186)."""
     praxis = praxis_from_fragment(_fragment("frag-a"), _SIT_BODY)
 
     assert praxis.derived_from == ["frag-a"]
@@ -163,6 +136,37 @@ def test_mapping_carries_provenance_type_title_and_proposed_status() -> None:
     assert praxis.status == PraxisStatus.PROPOSED.value
     assert praxis.title.startswith("From now on")
     assert praxis.id == "praxis-frag-a"
+
+
+def test_the_type_is_the_fragments_never_the_bodys() -> None:
+    """Habit words in the body do not make a commitment a habit (#2186)."""
+    fragment = _fragment("frag-a", praxis_type=PraxisType.COMMITMENT)
+
+    praxis = praxis_from_fragment(fragment, "Every morning, my daily habit.")
+
+    assert praxis.praxis_type == PraxisType.COMMITMENT.value
+
+
+def test_a_fragment_without_a_type_cannot_become_a_praxis() -> None:
+    """No model type is no page; nothing is guessed from the body (#2186)."""
+    with pytest.raises(MissingPraxisTypeError):
+        praxis_from_fragment(_fragment("frag-a", praxis_type=None), _SIT_BODY)
+
+
+def test_an_untyped_explicit_fragment_is_one_error_and_no_page(
+    tmp_path: Path,
+) -> None:
+    """The pass reports it by id and a fixed reason, and writes the others."""
+    _seed(tmp_path, _fragment("frag-untyped", praxis_type=None))
+    _seed(tmp_path, _fragment("frag-typed"))
+
+    summary = write_praxis_pages(tmp_path)
+
+    assert summary.written == 1
+    assert summary.errors == (
+        "praxis page not written for frag-untyped: no praxis type from the model",
+    )
+    assert derived_fragment_ids(tmp_path) == {"frag-typed"}
 
 
 # --------------------------------------------------------------------------- #

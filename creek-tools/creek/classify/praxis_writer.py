@@ -1,7 +1,7 @@
 """Materialise ``04-Praxis/`` pages from explicit-praxis fragments (#2122).
 
-:mod:`creek.classify.praxis_pass` stamps ``praxis_potential: explicit`` on a
-fragment that writes a practice down, but until #2122 nothing turned that
+The model stamps ``praxis_potential: explicit`` on a fragment that writes a
+practice down (#2158), but until #2122 nothing turned that
 verdict into a :class:`~creek.models.Praxis` entity:
 :meth:`creek.vault.writer.VaultWriter.write_praxis` had no caller, so
 ``04-Praxis/`` stayed empty in every vault and
@@ -15,8 +15,14 @@ that justifies it.
 
 Rules this pass keeps:
 
-* **Only ``explicit``.** ``latent`` is a practice the author has not named
-  (see :mod:`creek.classify.praxis_pass`); proposing one would be guessing.
+* **Only ``explicit``.** ``latent`` is a practice the author has not named;
+  proposing one would be guessing.
+* **Only with the model's type.** The page's ``praxis_type``, and so its
+  folder, is the fragment's ``praxis_type``: the model's ``praxis.type``
+  answer (#2186) — ``habit`` → ``Daily/``, ``commitment`` → ``Seasonal/``,
+  ``insight`` → ``Situational/``. An ``explicit`` fragment with no type gets
+  **no page** and one entry in :attr:`PraxisWriteSummary.errors`; it is never
+  given a type read off its body.
 * **Proposed, never promoted.** Every page is written ``status: proposed``.
   Only the owner moves it on.
 * **Never a second page, never a rewrite.** Dedupe is by ``derived_from``
@@ -33,10 +39,9 @@ Rules this pass keeps:
   fragment is deleted by :class:`creek.purge.engine.PurgeEngine`, because its
   title and body are that fragment's words.
 
-``praxis_type`` comes from a small keyword map (no classifier supplies one):
-habit language → ``habit`` (``Daily/``), commitment language → ``commitment``
-(``Seasonal/``), otherwise ``insight`` (``Situational/``). Habit is checked
-first so "I'm committing to a morning sit" is a daily practice.
+Until #2186 the type came from a keyword map over the body (habit language →
+``habit``, pledge language → ``commitment``, else ``insight``), so "I
+committed a fix this morning" filed as a Daily habit. Epic #2155 removed it.
 """
 
 from __future__ import annotations
@@ -73,19 +78,6 @@ _FRAGMENTS_RELDIR: Final[str] = "01-Fragments"
 _PRAXIS_RELDIR: Final[str] = "04-Praxis"
 """Where praxis pages live, in any subfolder."""
 
-_HABIT_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:daily|habit|habits|routine|morning|mornings|nightly|"
-    r"(?:every|each)\s+(?:day|morning|evening|night))\b",
-    re.IGNORECASE,
-)
-"""Language naming a recurring, day-scale practice → ``habit``."""
-
-_COMMITMENT_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:commit|commits|committed|committing|commitment|vow|vows|vowed)\b",
-    re.IGNORECASE,
-)
-"""Language naming a pledge → ``commitment``."""
-
 _LINE_MARKER_RE: Final[re.Pattern[str]] = re.compile(
     r"^[ \t]*(?:[#>]+[ \t]*|[-*+][ \t]*(?:\[[ xX]\][ \t]*)?)",
     re.MULTILINE,
@@ -95,6 +87,9 @@ _LINE_MARKER_RE: Final[re.Pattern[str]] = re.compile(
 _SENTENCE_END_RE: Final[re.Pattern[str]] = re.compile(r"[.!?](?=\s|$)")
 """A sentence terminator followed by whitespace or the end of the text."""
 
+_NO_TYPE_REASON: Final[str] = "no praxis type from the model"
+"""Fixed error reason for an ``explicit`` fragment the model left untyped."""
+
 
 @dataclass(frozen=True)
 class PraxisWriteSummary:
@@ -103,29 +98,18 @@ class PraxisWriteSummary:
     Attributes:
         written: Pages this pass created.
         errors: One message per page that could not be written. Each names
-            the source fragment id and the exception type only — never a
-            path or message, since both can carry vault content.
+            the source fragment id and a fixed reason or the exception type
+            only — never a path or message, since both can carry vault
+            content. An ``explicit`` fragment the model gave no type is one
+            of them (#2186).
     """
 
     written: int
     errors: tuple[str, ...]
 
 
-def praxis_type_for(body: str) -> PraxisType:
-    """Map a fragment body onto a :class:`~creek.models.PraxisType`.
-
-    Args:
-        body: The fragment's markdown body.
-
-    Returns:
-        ``HABIT`` for habit language, else ``COMMITMENT`` for pledge
-        language, else ``INSIGHT``.
-    """
-    if _HABIT_RE.search(body):
-        return PraxisType.HABIT
-    if _COMMITMENT_RE.search(body):
-        return PraxisType.COMMITMENT
-    return PraxisType.INSIGHT
+class MissingPraxisTypeError(ValueError):
+    """An ``explicit`` fragment the model gave no praxis type (#2186)."""
 
 
 def _bounded(text: str) -> str:
@@ -172,17 +156,23 @@ def praxis_from_fragment(fragment: Fragment, body: str) -> Praxis:
     """Build the proposed :class:`~creek.models.Praxis` for *fragment*.
 
     Args:
-        fragment: An explicit-praxis source fragment.
-        body: Its markdown body.
+        fragment: An explicit-praxis source fragment carrying the model's
+            ``praxis_type``.
+        body: Its markdown body; it names the page and never types it.
 
     Returns:
         A ``proposed`` praxis derived from exactly that fragment, with a
         deterministic id so the writer's own id index also refuses a twin.
+
+    Raises:
+        MissingPraxisTypeError: When the fragment carries no praxis type.
     """
+    if fragment.praxis_type is None:
+        raise MissingPraxisTypeError(fragment.id)
     return Praxis(
         id=f"{PRAXIS_ID_PREFIX}{fragment.id}",
         title=praxis_title(fragment, body),
-        praxis_type=praxis_type_for(body),
+        praxis_type=PraxisType(fragment.praxis_type),
         derived_from=[fragment.id],
     )
 
@@ -271,6 +261,7 @@ def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
 
     Raises:
         OSError: When the page could not be written.
+        MissingPraxisTypeError: When the model gave the fragment no type.
     """
     try:
         record = try_load_fragment(path)
@@ -330,6 +321,9 @@ def write_praxis_pages(
         try:
             if _write_one(writer, path, done) is not None:
                 written += 1
+        except MissingPraxisTypeError:
+            source = read_header_meta(path).get("id", "?")
+            errors.append(f"praxis page not written for {source}: {_NO_TYPE_REASON}")
         except OSError as exc:
             # The id comes from the header; the message and path stay out,
             # since both can carry vault content.

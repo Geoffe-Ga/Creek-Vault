@@ -102,6 +102,15 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## A praxis page's folder is the model's (contract `0.44`)
+
+A `04-Praxis` page is typed and filed from the model's `praxis.type` answer:
+`habit` under `Daily/`, `commitment` under `Seasonal/`, `insight` under
+`Situational/`. No keyword in the source body decides it. An `explicit`
+fragment the model gave no type gets no page; the pass counts it as an error,
+so the job result's `complete` is `false` and `praxis_scanned` reads
+`partial`. No wire shape moves.
+
 ## Praxis is the model's verdict (contract `0.43`)
 
 A fragment is `praxis_potential: explicit`, and gets a `04-Praxis` page, only

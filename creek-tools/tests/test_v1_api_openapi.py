@@ -118,10 +118,12 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.43.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.44.0.json"
 )
-"""The published document at contract 0.43.0.
+"""The published document at contract 0.44.0.
 
+0.44.0 (#2186) moves ``info.version`` only: the praxis page's type is the
+model's, a behaviour change with no schema in it.
 0.43.0 (#2158) and 0.42.0 (#2156) move descriptions and enums only: 0.43
 rewords the ``praxis_scanned`` stage (the model's verdict, not a keyword
 one), 0.42 drops ``rules`` from ``ClassificationMethod``.

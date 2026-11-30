@@ -458,6 +458,7 @@ gates the knowledge/retrieval corpus.
 _AUTHOR_KINDS: frozenset[str] = frozenset(get_args(AuthorKind))
 _REPRESENTATIVENESS: frozenset[str] = frozenset(get_args(Representativeness))
 _AUDIENCES: frozenset[str] = frozenset(get_args(Audience))
+_PRAXIS_TYPES: frozenset[str] = frozenset(member.value for member in PraxisType)
 
 
 def _warn_fail_closed(
@@ -806,6 +807,11 @@ class Fragment(BaseModel):
     threads: list[str] = Field(default_factory=list)
     eddies: list[str] = Field(default_factory=list)
     praxis_potential: PraxisPotential = PraxisPotential.NONE
+    # The model's verdict on what kind of practice the fragment names (#2186):
+    # it picks the ``04-Praxis`` folder an explicit fragment's page lands in.
+    # ``None`` until a model answers; a corrupt value fails closed to ``None``
+    # so it never files a page.
+    praxis_type: PraxisType | None = None
     privacy_tier: PrivacyTier = PrivacyTier.UNCLASSIFIED
     context: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
@@ -853,6 +859,15 @@ class Fragment(BaseModel):
         if value is None or (isinstance(value, str) and value in _AUDIENCES):
             return value
         _warn_fail_closed("Fragment audience", value, "None")
+        return None
+
+    @field_validator("praxis_type", mode="before")
+    @classmethod
+    def _coerce_praxis_type(cls, value: object) -> str | None:
+        """Fail closed to no type (``None``) for an unrecognised ``praxis_type``."""
+        if value is None or (isinstance(value, str) and value in _PRAXIS_TYPES):
+            return value
+        _warn_fail_closed("Fragment praxis_type", value, "None")
         return None
 
     @field_validator("created", "ingested", "authored_at", mode="after")

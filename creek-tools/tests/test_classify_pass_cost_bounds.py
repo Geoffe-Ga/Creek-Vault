@@ -226,6 +226,7 @@ def _seed_fragments(vault: Path, count: int, *, explicit: int = 0) -> None:
         }
         if index < explicit:
             metadata["praxis_potential"] = "explicit"
+            metadata["praxis_type"] = "habit"
         post = frontmatter.Post(content=f"{_PLAIN_BODY} entry {index}", **metadata)
         (notes / f"n{index:04d}.md").write_text(frontmatter.dumps(post), "utf-8")
 

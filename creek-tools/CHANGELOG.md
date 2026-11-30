@@ -9,6 +9,20 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The model, not keywords, decides a praxis page's type and folder
+  (contract 0.44, #2186).** `praxis_writer.praxis_type_for` and its
+  `_HABIT_RE` / `_COMMITMENT_RE` keyword maps are deleted (epic #2155). The
+  classification prompt and parser gain `praxis.type` (`habit` |
+  `commitment` | `insight`), parsed as strictly as `potential`, and recorded
+  on the new `Fragment.praxis_type` (`None` until a model answers; a corrupt
+  value fails closed to `None`). The page is typed and filed from it:
+  `habit` → `Daily/`, `commitment` → `Seasonal/`, `insight` →
+  `Situational/`.
+  - An `explicit` fragment with no type gets no page and one entry in
+    `PraxisWriteSummary.errors` (`MissingPraxisTypeError`), so a `/v1`
+    classification reports `complete: false` and `praxis_scanned` reads
+    `partial`. `0.43` stays served.
+
 - **Praxis potential and audience are the model's verdict only (contract
   0.43, #2158).** The regex praxis signal table (`praxis_pass.detect`,
   `apply_praxis`) and the weighted audience score (`creek/classify/audience.py`,
