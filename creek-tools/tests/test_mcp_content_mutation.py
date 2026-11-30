@@ -98,7 +98,7 @@ def test_link_refuses_when_content_mutation_is_busy(
 
     monkeypatch.setattr(link_mod, "run_link", raise_busy)
 
-    _assert_content_free_refusal(link_tool(vault_path=tmp_path, method="temporal"))
+    _assert_content_free_refusal(link_tool(vault_path=tmp_path, method="eddies"))
 
 
 @_BUSY_SIGNALS
@@ -486,7 +486,7 @@ def _call_tool(tool: str, vault: Path) -> dict[str, Any]:
     if tool == "classify":
         return classify_tool(vault_path=vault, method="rules")
     if tool == "link":
-        return link_tool(vault_path=vault, method="temporal")
+        return link_tool(vault_path=vault, method="eddies")
     return compile_tool(
         vault_path=vault,
         fragment_ids=["frag-content-busy-2087"],

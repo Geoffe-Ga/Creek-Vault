@@ -57,6 +57,7 @@ from creek.ingest.base import (
 from creek.ingest.ledger import LedgerRecord
 from creek.ingest.pipeline import record_source_provenance, run_ingestor
 from creek.ingest.routing import SKIPPED_DIRECTORY_NAMES, Arbitration, arbitrate
+from creek.link.cluster_names import cluster_namer_from_config
 from creek.link.link_engine import LinkSummary, run_link
 from creek.models import Fragment, Frequency
 from creek.redact.scanner import RedactionScanner
@@ -76,15 +77,14 @@ cannot flood the console.
 _PROCESS_LINK_METHODS: Final[tuple[str, ...]] = ("eddies", "threads")
 """Linker stages ``creek process`` runs, in order — and why only these two.
 
-**Why not all four.** ``creek link``'s four methods do not all persist
-anything. ``temporal`` computes proximity links and returns a count with
-no write of any kind; ``embeddings`` persists only the *vector* parquet —
+**Why not all three.** ``creek link``'s ``embeddings`` method persists only
+the *vector* parquet —
 the resonance edges it counts are discarded, there is no ``Resonance``
 writer anywhere in the codebase, and :class:`~creek.models.Fragment` has
-no ``resonances`` field. Running them here would reproduce the very
+no ``resonances`` field. Running it here would reproduce the very
 overclaim #1303 is about, and ``find_resonances`` is additionally the
 O(n^2) hotspot (#857/#858) that issue declares out of scope. The vector
-cache they would have warmed is written by the eddies pass anyway.
+cache it would have warmed is written by the eddies pass anyway.
 
 **Why two calls and not one shared load.** The tuple is ordered and each
 entry is a *separate* :func:`~creek.link.link_engine.run_link` call
@@ -346,8 +346,8 @@ class PipelineResult(BaseModel):
             written under ``02-Threads/{Active,Dormant,Resolved}/``.
             Sourced from ``eddies_written``/``threads_written``, never
             from ``*_detected``, so a cluster the writer failed on is not
-            reported as a success. It deliberately excludes resonance and
-            temporal edges: ``creek process`` does not compute them, and
+            reported as a success. It deliberately excludes resonance
+            edges: ``creek process`` does not compute them, and
             nothing in this codebase can persist them (#1303). Before
             #1303 this field summed four in-memory counts and the whole
             graph was then discarded, so a large number meant nothing.
@@ -1226,6 +1226,7 @@ class Pipeline:
                 config=self.config,
                 method=method,
                 rebuild=False,
+                namer=cluster_namer_from_config(self.config),
             )
             result.local_model_processed += summary.fragments_embedded
             summaries.append(summary)

@@ -117,7 +117,7 @@ _MINIMAL_ARGS: Final[dict[str, dict[str, Any]]] = {
         "tier": _CEILING,
     },
     "creek.classify": {"method": "rules"},
-    "creek.link": {"method": "temporal"},
+    "creek.link": {"method": "eddies"},
     "creek.compile": {
         "fragment_ids": [_INTIMATE_ID],
         "target_kind": "thread",

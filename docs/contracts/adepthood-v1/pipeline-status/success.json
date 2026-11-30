@@ -515,12 +515,6 @@
       {
         "covered": 0,
         "failed": 0,
-        "partial": 0,
-        "stage": "linked:temporal"
-      },
-      {
-        "covered": 0,
-        "failed": 0,
         "partial": 1240,
         "stage": "linked:eddies"
       },

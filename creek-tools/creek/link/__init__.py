@@ -1,14 +1,14 @@
-"""Creek linking pipeline — embedding, temporal, thread, and eddy linkers.
+"""Creek linking pipeline — embedding, thread, and eddy linkers.
 
-This package provides the four linking stages of the Creek pipeline.
+This package provides the three linking stages of the Creek pipeline. The
+fourth, ``temporal``, scored pairs by a hand-weighted label score and wrote
+nothing; it was deleted in #2159 (epic #2155).
 
 Public API:
     - ``EmbeddingLinker`` — generate embeddings and find semantic resonances
     - ``EmbeddingModelUnavailableError`` — typed failure when the
       sentence-transformer model cannot be loaded
     - ``Resonance`` — hierarchy-aware resonance edge (FEAT-024)
-    - ``TemporalLink`` — scored temporal proximity link between two fragments
-    - ``TemporalLinker`` — find temporal proximity links across sources
     - ``ThreadDetector`` — detect narrative threads
     - ``EddyDetector`` — detect topic cluster eddies
 
@@ -25,7 +25,6 @@ from creek.link.embeddings import (
     EmbeddingModelUnavailableError,
     Resonance,
 )
-from creek.link.temporal import TemporalLink, TemporalLinker
 from creek.link.threads import ThreadDetector
 
 __all__ = [
@@ -33,7 +32,5 @@ __all__ = [
     "EmbeddingLinker",
     "EmbeddingModelUnavailableError",
     "Resonance",
-    "TemporalLink",
-    "TemporalLinker",
     "ThreadDetector",
 ]

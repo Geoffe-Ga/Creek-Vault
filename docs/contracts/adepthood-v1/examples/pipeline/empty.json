@@ -4,7 +4,8 @@
   "intimate_skipped": 0,
   "largest_cluster_fragments": 0,
   "link_count": 0,
-  "method": "temporal",
+  "method": "eddies",
+  "names_pending": 0,
   "oversized_discarded": 0,
   "status": "ok",
   "tier_ceiling": "personal"

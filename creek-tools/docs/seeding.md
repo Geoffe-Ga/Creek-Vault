@@ -545,20 +545,19 @@ GET  /v1/jobs/{job_id}
   200 {"status":"ok","state":"succeeded","result":{"method":"llm","total":12,
        "classified":12,"privacy_tiers_assigned":0,"retiered":0,"complete":true}}
 
-POST /v1/links            {"method": "temporal"}
-  200 {"status":"ok","method":"temporal","fragment_count":12,"link_count":9,
-       "oversized_discarded":0}
+POST /v1/links            {"method": "eddies"}
+  200 {"status":"ok","method":"eddies","fragment_count":12,"link_count":2,
+       "oversized_discarded":0,"names_pending":0}
 ```
 
-Run classification first and linking second. Thread detection unions fragments
-that are *topic consistent* — semantic similarity **and frequency agreement** —
-so it reads the APTITUDE labels classification writes, and running it over an
-unclassified corpus agrees on `unclassified` everywhere. `POST /v1/links` takes
-one stage per call, so a full pass is three calls: `temporal`, then `eddies`,
-then `threads`.
+Run classification first and linking second. `POST /v1/links` takes one stage
+per call, so a full pass is two calls: `eddies`, then `threads`. Threads join
+on embedding similarity only (#2159); `temporal` is gone. Each page is named by
+a model; a page none could name is counted in `names_pending` and named on a
+later pass.
 
-**Budget for the first `eddies` or `threads` call.** `temporal` needs no
-vectors and returns promptly. The other two cluster over embeddings, so on a
+**Budget for the first `eddies` or `threads` call.** Both cluster over
+embeddings, so on a
 cold vault they run a *local* sentence-transformer over every fragment that is
 not already in the embeddings cache — minutes of work on a large corpus. These
 are **write** routes, so the 30-second request deadline deliberately does not

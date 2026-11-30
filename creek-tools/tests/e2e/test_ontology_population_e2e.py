@@ -58,7 +58,11 @@ from creek.ingest.images import OcrResult
 from creek.link import embeddings as embeddings_module
 from creek.vault.folder_writers import ONTOLOGY_FOLDERS
 from creek_mcp.api.models import PipelineStage
-from tests.canned_model import CannedProvider, install_canned_provider
+from tests.canned_model import (
+    CannedProvider,
+    install_canned_namer,
+    install_canned_provider,
+)
 from tests.e2e import ontology_corpus as corpus
 from tests.v1_api_support import (
     LINKS_PATH,
@@ -312,12 +316,11 @@ def _classify(run: _Run) -> None:
 
 
 def _link_eddies(run: _Run) -> None:
-    """Run ``temporal``, the ``embeddings`` job, then ``eddies``, over ``/v1``.
+    """Run the ``embeddings`` job, then ``eddies``, over ``/v1``.
 
     ``eddies`` is ordered behind the caller's own ``embeddings`` job (#2132), so
     the job is terminal when it returns; reading it once is the whole wait.
     """
-    run.post(LINKS_PATH, {"method": "temporal"}, _HTTP_OK)
     job_id = run.post(LINKS_PATH, {"method": "embeddings"}, _HTTP_ACCEPTED)["job_id"]
     run.post(LINKS_PATH, {"method": "eddies"}, _HTTP_OK)
     job = run.api.get(f"/v1/jobs/{job_id}", headers=headers(ceiling=_CEILING))
@@ -602,6 +605,9 @@ def test_every_ontology_folder_is_populated_or_writerless(
         embeddings_module, "_load_sentence_transformer", lambda *_a: _TopicEncoder()
     )
     monkeypatch.setattr(images_module, "PytesseractOcrEngine", _FixedOcrEngine)
+    # Eddy and thread pages are named by a model since #2159; without one the
+    # link stages would be ``partial`` with every page a ``needs-name`` stub.
+    namer = install_canned_namer(monkeypatch)
     vault = _scaffold(tmp_path)
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -621,3 +627,4 @@ def test_every_ontology_folder_is_populated_or_writerless(
     if status["documents_withheld"]:
         problems.append(f"documents_withheld is {status['documents_withheld']}")
     assert not problems, "\n  ".join(["ontology population failed:", *problems])
+    assert namer.prompts, "no eddy or thread page was named by the model"

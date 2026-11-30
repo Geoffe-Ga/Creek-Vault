@@ -883,7 +883,7 @@ class Fragment(BaseModel):
         aware timestamp. Repairing it here — the chokepoint every
         ``Fragment`` load crosses via the constructor or
         ``model_validate`` — is what lets the downstream surfaces
-        (synchronicity, temporal linking, wavelength bucketing) treat
+        (synchronicity, thread linking, wavelength bucketing) treat
         "never naive" as an invariant on those paths, instead of
         re-repairing it site by site.
 

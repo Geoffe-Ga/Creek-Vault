@@ -64,10 +64,10 @@ not a taxonomy: five is generous for the axis and bounds what a
 pathological response can write into every fragment's on-disk YAML.
 
 It bounds **LLM-derived** data only, and that is exactly the threat it
-protects the consumer from: :mod:`creek.link.temporal` adds ``+0.1`` per
-*shared* texture tag (``creek/link/temporal.py:106-112``) with no clamp
-anywhere in the module, so an uncapped *response* would let one runaway
-model answer dominate the temporal score of every fragment it touches.
+protected the consumer from: the temporal linker (deleted in #2159) added
+``+0.1`` per *shared* texture tag with no clamp anywhere in the module,
+so an uncapped *response* would let one runaway model answer dominate the
+temporal score of every fragment it touches.
 :func:`_parse_emotional_texture` hard-caps the response at five, and
 :func:`_merge_textures` admits at most
 ``max(0, _MAX_TEXTURES - len(recorded))`` of those, so no classify run
@@ -731,7 +731,8 @@ def _apply_texture(
     ``emotional_texture`` shipped with a ``default_factory=list`` and no
     producer: 2000/2000 sampled fragments of the operator's
     35,330-fragment vault carried ``emotional_texture: []``, which left
-    the ``+0.1``-per-shared-tag term in :mod:`creek.link.temporal` dead
+    the ``+0.1``-per-shared-tag term in the (since-deleted, #2159)
+    temporal linker dead
     and the wavelength report's texture cloud permanently reading "*No
     emotional texture tags recorded.*". This section rides inside the
     **existing** classification response — no new call, no new round

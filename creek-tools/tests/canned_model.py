@@ -112,3 +112,72 @@ def install_canned_provider(
         "creek.classify.llm.orchestrator.build_provider", lambda _cfg: provider
     )
     return provider
+
+
+CANNED_CLUSTER_NAME: Final[str] = "Canned Cluster"
+"""What :func:`install_canned_namer`'s model names every eddy and thread."""
+
+
+class CannedNamer:
+    """Answers every cluster-naming prompt with one fixed name (#2159).
+
+    Attributes:
+        available: Always reachable.
+        model: A fixed model name.
+        prompts: Every naming prompt this provider was sent, in order.
+    """
+
+    available: bool = True
+    model: str = "canned-namer"
+    is_cloud: bool = False
+
+    def __init__(self, name: str = CANNED_CLUSTER_NAME) -> None:
+        """Keep the name to answer with.
+
+        Args:
+            name: The answer to every prompt.
+        """
+        self._name = name
+        self.prompts: list[str] = []
+
+    def complete(self, prompt: str, **_kwargs: object) -> Completion:
+        """Record *prompt* and answer the fixed name.
+
+        Args:
+            prompt: The real naming prompt.
+            **_kwargs: Provider options, unread.
+
+        Returns:
+            The name, as a model following the prompt answers.
+        """
+        self.prompts.append(prompt)
+        return Completion(text=self._name)
+
+
+def install_canned_namer(
+    monkeypatch: pytest.MonkeyPatch, namer: CannedNamer | None = None
+) -> CannedNamer:
+    """Make every configured cluster-naming route talk to *namer*.
+
+    Replaces the conftest's "no ambient naming model": each route the vault's
+    config resolves is built as *namer*, under that config's own provider
+    name, so the privacy gate still decides which members it is shown.
+
+    Args:
+        monkeypatch: Restores the route builder at teardown.
+        namer: The canned namer; a fresh one by default.
+
+    Returns:
+        The namer, so a test can read :attr:`CannedNamer.prompts`.
+    """
+    from creek.link import cluster_names
+
+    canned = namer or CannedNamer()
+    monkeypatch.setattr(
+        cluster_names,
+        "_configured_route",
+        lambda cfg, _admit: cluster_names.NamingRoute(
+            provider=canned, provider_name=cfg.provider
+        ),
+    )
+    return canned

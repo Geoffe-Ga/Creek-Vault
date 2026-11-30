@@ -441,12 +441,12 @@ CLASSIFICATION_RESPONSE_PAYLOAD: dict[str, Any] = {
     "complete": True,
 }
 
-LINK_REQUEST_PAYLOAD: dict[str, Any] = {"method": "temporal"}
+LINK_REQUEST_PAYLOAD: dict[str, Any] = {"method": "eddies"}
 
 LINK_RESPONSE_PAYLOAD: dict[str, Any] = {
     "status": "ok",
     "tier_ceiling": "personal",
-    "method": "temporal",
+    "method": "eddies",
     "fragment_count": 12,
     "link_count": 9,
     "largest_cluster_fragments": 0,

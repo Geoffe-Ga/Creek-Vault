@@ -30,7 +30,9 @@ The algorithm mirrors the Creek pipeline's existing pure-numpy style
    topic — an eddy. High |correlation| indicates a thread-like monotonic
    drift and is filtered out.
 3. Build an :class:`~creek.models.Eddy` per qualifying cluster with a
-   title and description derived by :mod:`creek.link.naming`, a
+   structural placeholder title and description from
+   :mod:`creek.link.naming` (the model names it afterwards, in
+   :mod:`creek.link.cluster_names`, #2159), a
    content-stable id derived from its membership, ``formed`` set to the
    median fragment creation date, and ``threads`` populated from any
    thread wiki-links already present on member fragments (i.e. threads
@@ -69,29 +71,19 @@ _DEFAULT_MIN_SAMPLES = 5
 _DEFAULT_MIN_FRAGMENTS = 5
 _DEFAULT_CORRELATION_THRESHOLD = 0.3
 _DEFAULT_SPLIT_EPS_STEP = 0.05
-_MAX_FALLBACK_TITLE_LEN = 50
 
 _UNVISITED = -1
 _NOISE = -2
 
 
 @dataclass(frozen=True, slots=True)
-class _NamingContext:
+class _RunContext:
     """Corpus-wide facts every cluster in one run is measured against.
 
-    Bundled into one object so the naming and guardrail parameters travel
-    together through the detection call chain instead of as four parallel
-    arguments.
-
     Attributes:
-        document_frequency: How many corpus fragments carry each title
-            content word, from :func:`creek.link.naming.document_frequency`.
-        corpus_size: Number of embedded fragments the run considered.
         ceiling: Largest permitted cluster size for this corpus.
     """
 
-    document_frequency: dict[str, int]
-    corpus_size: int
     ceiling: int
 
 
@@ -403,9 +395,7 @@ class EddyDetector:
             return []
 
         corpus = list(frag_by_id.values())
-        context = _NamingContext(
-            document_frequency=naming.document_frequency(corpus),
-            corpus_size=len(corpus),
+        context = _RunContext(
             ceiling=self.split_policy.ceiling_for(len(corpus)),
         )
         eddies: list[Eddy] = []
@@ -425,7 +415,7 @@ class EddyDetector:
         self,
         domain: list[Fragment],
         min_fragments: int,
-        context: _NamingContext,
+        context: _RunContext,
     ) -> list[Eddy]:
         """Detect the eddies of one clustering domain.
 
@@ -433,7 +423,7 @@ class EddyDetector:
             domain: Fragments of a single domain — one conversation
                 episode, or the shared non-stream domain.
             min_fragments: Minimum cluster size required to emit an eddy.
-            context: Corpus-wide naming and ceiling facts.
+            context: Corpus-wide ceiling facts.
 
         Returns:
             The eddies found within *domain*.
@@ -445,13 +435,13 @@ class EddyDetector:
             context,
             naming.structural_label(domain),
         )
-        return self._materialise_eddies(clusters, frag_by_id, context)
+        return self._materialise_eddies(clusters, frag_by_id)
 
     def _bounded_clusters(
         self,
         ids: list[str],
         min_fragments: int,
-        context: _NamingContext,
+        context: _RunContext,
         domain: str,
     ) -> list[list[str]]:
         """Cluster *ids*, splitting anything above the configured ceiling.
@@ -465,7 +455,7 @@ class EddyDetector:
         Args:
             ids: Fragment IDs of one domain (all have embeddings).
             min_fragments: Minimum cluster size worth keeping.
-            context: Corpus-wide naming and ceiling facts.
+            context: Corpus-wide ceiling facts.
             domain: Human-readable domain name, used in discard warnings.
 
         Returns:
@@ -594,7 +584,6 @@ class EddyDetector:
         self,
         clusters: list[list[str]],
         frag_by_id: dict[str, Fragment],
-        context: _NamingContext,
     ) -> list[Eddy]:
         """Convert bounded clusters into :class:`Eddy` objects.
 
@@ -607,7 +596,6 @@ class EddyDetector:
         Args:
             clusters: Cluster memberships as lists of IDs.
             frag_by_id: Fragment lookup table for this domain.
-            context: Corpus-wide naming facts.
 
         Returns:
             Constructed eddies for every qualifying cluster.
@@ -620,7 +608,7 @@ class EddyDetector:
             )
             if self._has_temporal_direction(cluster_frags):
                 continue
-            eddy = self._build_eddy(cluster_frags, context)
+            eddy = self._build_eddy(cluster_frags)
             eddies.append(eddy)
             self._eddy_members[eddy.id] = [f.id for f in cluster_frags]
         return eddies
@@ -651,13 +639,12 @@ class EddyDetector:
         return abs(correlation) >= self.correlation_threshold
 
     @staticmethod
-    def _build_eddy(frags: list[Fragment], context: _NamingContext) -> Eddy:
+    def _build_eddy(frags: list[Fragment]) -> Eddy:
         """Construct an :class:`Eddy` from its constituent fragments.
 
         Args:
             frags: Fragments belonging to the cluster, chronologically
                 sorted (non-empty).
-            context: Corpus-wide naming facts.
 
         Returns:
             A populated :class:`~creek.models.Eddy`, including a
@@ -666,46 +653,11 @@ class EddyDetector:
         """
         return Eddy(
             id=_stable_eddy_id(frags),
-            title=EddyDetector._generate_title(frags, context),
+            title=naming.structural_label(frags),
             formed=_median_date(frags),
             fragment_count=len(frags),
             threads=EddyDetector._flowing_threads(frags),
-            description=naming.cluster_description(
-                frags,
-                context.document_frequency,
-                context.corpus_size,
-            ),
-        )
-
-    @staticmethod
-    def _generate_title(frags: list[Fragment], context: _NamingContext) -> str:
-        """Generate a title for the cluster.
-
-        Delegates to :func:`creek.link.naming.cluster_title`, which applies
-        the inverse document frequency this method's docstring used to
-        claim and never implemented: a term carried by most of the corpus
-        — ``messages``, on a Discord-heavy vault — can no longer become a
-        topic label, and a cluster left with no surviving term is named
-        from its structure (dominant channel plus date span) instead.
-
-        A cluster whose member titles contain *no content words at all*
-        (pure punctuation, single letters) is a different case: there is
-        nothing for IDF to suppress, so the historical fallback to the
-        earliest member's own title is kept.
-
-        Args:
-            frags: Fragments in the cluster (non-empty).
-            context: Corpus-wide naming facts.
-
-        Returns:
-            A short, non-empty title string.
-        """
-        if not any(naming.content_words(f.title) for f in frags):
-            return frags[0].title[:_MAX_FALLBACK_TITLE_LEN]
-        return naming.cluster_title(
-            frags,
-            context.document_frequency,
-            context.corpus_size,
+            description=naming.cluster_description(frags),
         )
 
     @staticmethod

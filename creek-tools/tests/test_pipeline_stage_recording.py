@@ -87,11 +87,11 @@ def test_an_unknown_classify_method_records_nothing(vault: Path) -> None:
 
 def test_a_link_pass_records_its_method_stage(vault: Path) -> None:
     """Each linker method records ``linked:<method>``."""
-    result = link_tool(vault_path=vault, method="temporal")
+    result = link_tool(vault_path=vault, method="eddies")
 
     assert result["status"] == "ok"
     assert [(r.stage, r.outcome) for r in read_stage_runs(vault)] == [
-        (PassStage.LINKED_TEMPORAL, StageOutcome.OK)
+        (PassStage.LINKED_EDDIES, StageOutcome.OK)
     ]
 
 
@@ -107,7 +107,7 @@ def test_a_link_pass_that_discarded_fragments_records_partial(
 
     monkeypatch.setattr(link_mod, "run_link", _discarding)
 
-    link_tool(vault_path=vault, method="temporal")
+    link_tool(vault_path=vault, method="eddies")
 
     assert [r.outcome for r in read_stage_runs(vault)] == [StageOutcome.PARTIAL]
 
@@ -124,7 +124,7 @@ def test_a_link_pass_that_skipped_a_page_records_partial(
 
     monkeypatch.setattr(link_mod, "run_link", _skipping)
 
-    result = link_tool(vault_path=vault, method="temporal")
+    result = link_tool(vault_path=vault, method="eddies")
 
     assert result["skipped_materialisation"] == 1
     assert [r.outcome for r in read_stage_runs(vault)] == [StageOutcome.PARTIAL]
@@ -210,6 +210,8 @@ def test_a_refused_upload_records_no_receipt(vault: Path) -> None:
         ({"status": "ok", "oversized_discarded": 1}, StageOutcome.PARTIAL),
         ({"status": "ok", "skipped_materialisation": 1}, StageOutcome.PARTIAL),
         ({"status": "ok", "skipped_materialisation": 0}, StageOutcome.OK),
+        ({"status": "ok", "names_pending": 1}, StageOutcome.PARTIAL),
+        ({"status": "ok", "names_pending": 0}, StageOutcome.OK),
         (
             {"status": "refused", "reason": "vault content mutation busy"},
             StageOutcome.FAILED,
@@ -231,7 +233,33 @@ def test_an_unloadable_config_refusal_records_nothing(vault: Path) -> None:
     config = vault / "00-Creek-Meta" / "creek_config.yaml"
     config.write_text("llm: [unclosed\n", encoding="utf-8")
 
-    result = link_tool(vault_path=vault, method="temporal")
+    result = link_tool(vault_path=vault, method="eddies")
 
     assert result["status"] == "refused"
     assert read_stage_runs(vault) == []
+
+
+def test_a_link_pass_with_unnamed_pages_records_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page no model could name is left for a retry, so the pass is partial.
+
+    The name step refuses and says so (#2159): the count rides the result and
+    the stage log reads ``partial`` rather than a clean ``ok``.
+    """
+    from creek.link.link_engine import LinkSummary
+
+    monkeypatch.setattr(
+        link_mod,
+        "run_link",
+        lambda **_kwargs: LinkSummary(
+            method="threads", fragment_count=3, link_count=1, names_pending=1
+        ),
+    )
+
+    result = link_tool(vault_path=vault, method="threads")
+
+    assert result["names_pending"] == 1
+    assert [(r.stage, r.outcome) for r in read_stage_runs(vault)] == [
+        (PassStage.LINKED_THREADS, StageOutcome.PARTIAL)
+    ]

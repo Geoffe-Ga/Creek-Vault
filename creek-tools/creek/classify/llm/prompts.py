@@ -101,12 +101,12 @@ field is free-form by design — §5.1 of the ontology spec
 (``docs/Ontology/creek_ontology_agent_prompt.md:309``) describes it as
 "free-form tags" — but free-form output from a per-fragment call is
 *per-fragment vocabulary*. The one consumer that pays for this axis,
-:func:`creek.link.temporal`, scores exact string set-intersection
-(``creek/link/temporal.py:107-112``: ``+0.1`` for each tag two fragments
-literally share). Let the model invent a fresh poetic phrase for each of
-35,330 fragments and nothing ever co-occurs: the field is populated, the
-bonus never fires, and the axis is exactly as dead as the empty list
-#878 is fixing — only harder to notice.
+the temporal linker (deleted in #2159), scored exact string
+set-intersection (``+0.1`` for each tag two fragments literally share); the
+wavelength report's texture cloud still counts exact spellings. Let the
+model invent a fresh poetic phrase for each of 35,330 fragments and nothing
+ever co-occurs: the field is populated, the bonus never fires, and the axis
+is exactly as dead as the empty list #878 is fixing — only harder to notice.
 
 Seeding a small shared vocabulary is what makes co-occurrence possible.
 It is advertised as a *preference*, never as an enum: the prompt tells

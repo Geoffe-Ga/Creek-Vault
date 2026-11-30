@@ -6,11 +6,12 @@ The threads linker detects narrative threads over the existing
 in bulk instead of one ``creek compile`` per thread. These tests pin the
 end-to-end command path, the fragment-link↔page relationship, and idempotency.
 
-Embeddings are patched to an empty mapping so detection runs through the
-deterministic frequency-overlap path (the shared conftest mock returns *random*
-vectors, which would make the detector's cosine gate non-deterministic). The
-detector's embedding-similarity semantics are covered separately in
-``test_threads.py``; here the unit under test is page materialisation.
+Embeddings are patched to one fixed vector per fragment, so every pair clears
+the similarity gate deterministically (the shared conftest mock returns
+*random* vectors). Threads join on similarity only since #2159, so a pass with
+no vectors is refused, which the last test here pins. The detector's
+similarity semantics are covered in ``test_link.py``; here the unit under test
+is page materialisation.
 """
 
 from __future__ import annotations
@@ -44,27 +45,25 @@ if TYPE_CHECKING:
 runner = CliRunner()
 
 
+def _one_topic(
+    *, fragments: list[Fragment], **_kwargs: object
+) -> link_engine.EmbeddingPass:
+    """Answer every fragment with the same vector: one topic, deterministic."""
+    return link_engine.EmbeddingPass(
+        vectors={fragment.id: [1.0, 0.0, 0.0] for fragment in fragments},
+        computed=0,
+        reused=0,
+        # #1337: no vectors were computed, so none were persisted either.
+        persisted=0,
+    )
+
+
 @pytest.fixture(autouse=True)
-def _frequency_only_detection(
+def _one_topic_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[None]:
-    """Detect threads via frequency overlap alone (deterministic, no embeddings).
-
-    Returns an empty embeddings map so :class:`ThreadDetector` takes its
-    "no embedding -> rely on frequency overlap" branch rather than the cosine
-    gate, which the conftest random-vector mock would make flaky.
-    """
-    monkeypatch.setattr(
-        link_engine,
-        "_load_or_compute_embeddings",
-        lambda **_kwargs: link_engine.EmbeddingPass(
-            vectors={},
-            computed=0,
-            reused=0,
-            # #1337: no vectors were computed, so none were persisted either.
-            persisted=0,
-        ),
-    )
+    """Give every fragment one fixed vector, so the cosine gate is deterministic."""
+    monkeypatch.setattr(link_engine, "_load_or_compute_embeddings", _one_topic)
     yield
 
 
@@ -187,13 +186,28 @@ def test_link_threads_is_idempotent(tmp_path: Path) -> None:
         assert path.read_bytes() == original, f"{path} changed on re-run"
 
 
-def test_link_threads_no_detection_is_a_clean_noop(tmp_path: Path) -> None:
+def test_link_threads_no_detection_is_a_clean_noop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """When no thread forms, the linker writes nothing and reports zeros.
 
-    Three ``UNCLASSIFIED`` fragments share no frequency, so the detector's
-    topic-consistency check never unions them — exercising the ``if not
-    threads`` early-return branch in ``_run_threads``.
+    Three fragments with mutually orthogonal vectors never clear the cosine
+    gate — exercising the ``if not threads`` early-return branch in
+    ``_run_threads``.
     """
+
+    def orthogonal(
+        *, fragments: list[Fragment], **_kwargs: object
+    ) -> link_engine.EmbeddingPass:
+        vectors = {
+            fragment.id: [1.0 if axis == index else 0.0 for axis in range(3)]
+            for index, fragment in enumerate(fragments)
+        }
+        return link_engine.EmbeddingPass(
+            vectors=vectors, computed=0, reused=0, persisted=0
+        )
+
+    monkeypatch.setattr(link_engine, "_load_or_compute_embeddings", orthogonal)
     vault = tmp_path / "vault"
     (vault / "00-Creek-Meta").mkdir(parents=True, exist_ok=True)
     for i in range(3):
@@ -204,7 +218,6 @@ def test_link_threads_no_detection_is_a_clean_noop(tmp_path: Path) -> None:
                 title=f"Loner {i}",
                 source=FragmentSource(platform=SourcePlatform.MARKDOWN),
                 authored_at=now_la() - timedelta(days=i),
-                # No frequency -> UNCLASSIFIED -> no topic overlap -> no thread.
             ),
             body=f"Unrelated note {i}.",
         )
@@ -378,4 +391,33 @@ def test_link_threads_reports_a_page_that_failed_to_write(tmp_path: Path) -> Non
     assert summary.threads_detected == 1
     assert summary.threads_written == 0
     assert summary.skipped_materialisation == 1
+    assert _thread_pages(vault) == []
+
+
+def test_link_threads_with_no_vector_at_all_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Threads join on similarity only: no vector, no pass (#2159).
+
+    The frequency-only fallback that used to run here is deleted, so a pass
+    with nothing to compare is refused as the embedding model being
+    unavailable, and nothing is written.
+    """
+    from creek.link.embeddings import EmbeddingModelUnavailableError
+
+    monkeypatch.setattr(
+        link_engine,
+        "_load_or_compute_embeddings",
+        lambda **_kwargs: link_engine.EmbeddingPass(
+            vectors={}, computed=0, reused=0, persisted=0
+        ),
+    )
+    vault = tmp_path / "vault"
+    _thread_corpus(vault)
+
+    with pytest.raises(EmbeddingModelUnavailableError):
+        run_link(
+            vault_path=vault, config=CreekConfig(), method="threads", rebuild=False
+        )
+
     assert _thread_pages(vault) == []

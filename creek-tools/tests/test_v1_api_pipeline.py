@@ -393,7 +393,7 @@ def test_a_network_seeded_vault_is_classified_and_linked_over_v1(
     assert classified["result"]["classified"] == 1
 
     linked = api.post(
-        LINKS_PATH, json={"method": "temporal"}, headers=headers(ceiling="personal")
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(ceiling="personal")
     )
     assert linked.status_code == HTTP_OK
     assert linked.json()["fragment_count"] == 1
@@ -486,7 +486,7 @@ def test_neither_response_names_a_fragment(api: TestClient, vault: Path) -> None
     _write_fragment(vault, "intimate-one", _RECOVERY_BODY, tier="intimate")
 
     classified = classify_over_v1(api)
-    linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
 
     assert classified["state"] == "succeeded"
     assert linked.status_code == HTTP_OK
@@ -1005,8 +1005,8 @@ def test_pipeline_refusal_code_is_total_and_fails_closed(
 
 @pytest.mark.parametrize(
     "route",
-    [(LINKS_PATH, {"method": "temporal"}, "link_tool")],
-    ids=["links-temporal"],
+    [(LINKS_PATH, {"method": "eddies"}, "link_tool")],
+    ids=["links-eddies"],
 )
 def test_the_adapter_refusal_log_never_carries_the_tool_reason(
     api: TestClient,
@@ -1048,10 +1048,10 @@ def test_the_adapter_refusal_log_never_carries_the_tool_reason(
 @pytest.mark.parametrize(
     ("path", "body", "engine"),
     [
-        (LINKS_PATH, {"method": "temporal"}, "creek_mcp.tools.link.run_link"),
         (LINKS_PATH, {"method": "eddies"}, "creek_mcp.tools.link.run_link"),
+        (LINKS_PATH, {"method": "threads"}, "creek_mcp.tools.link.run_link"),
     ],
-    ids=["links-temporal", "links-eddies"],
+    ids=["links-eddies", "links-threads"],
 )
 def test_vault_lock_contention_on_a_pipeline_route_is_temporarily_unavailable(
     api: TestClient,
@@ -1102,7 +1102,7 @@ def test_vault_lock_contention_on_a_pipeline_route_is_temporarily_unavailable(
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [(CLASSIFICATIONS_PATH, {"method": "llm"}), (LINKS_PATH, {"method": "temporal"})],
+    [(CLASSIFICATIONS_PATH, {"method": "llm"}), (LINKS_PATH, {"method": "eddies"})],
     ids=["classifications", "links"],
 )
 def test_an_unreadable_vault_is_unavailable_and_is_not_scaffolded(
@@ -1140,15 +1140,48 @@ def test_a_tool_refusal_is_projected_rather_than_narrated(
         lambda **_kwargs: {
             "status": "refused",
             "tool": "creek.link",
-            "reason": "unknown method 'temporal'; supported: temporal",
+            "reason": "unknown method 'eddies'; supported: eddies",
         },
     )
 
-    response = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    response = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
 
     assert response.status_code == HTTP_UNPROCESSABLE
     assert response.json()["code"] == ErrorCode.INVALID_REQUEST.value
     assert "unknown method" not in response.text
+
+
+@pytest.mark.parametrize(("minor", "served"), [("0.46", False), ("0.47", True)])
+def test_names_pending_is_served_from_contract_0_47(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, minor: str, *, served: bool
+) -> None:
+    """``names_pending`` (#2159) reaches a ``0.47`` caller and no older one."""
+    monkeypatch.setattr(
+        pipeline_module,
+        "link_tool",
+        lambda **_kwargs: {
+            "status": "ok",
+            "tool": "creek.link",
+            "tier_ceiling": "open",
+            "method": "threads",
+            "fragment_count": 3,
+            "link_count": 1,
+            "largest_cluster_fragments": 3,
+            "clusters_split": 0,
+            "oversized_discarded": 0,
+            "intimate_skipped": 0,
+            "names_pending": 1,
+        },
+    )
+
+    response = api.post(
+        LINKS_PATH, json={"method": "threads"}, headers=headers(minor=minor)
+    )
+
+    assert response.status_code == HTTP_OK
+    assert ("names_pending" in response.json()) is served
+    if served:
+        assert response.json()["names_pending"] == 1
 
 
 def test_a_success_this_contract_cannot_express_is_a_server_fault(
@@ -1167,12 +1200,12 @@ def test_a_success_this_contract_cannot_express_is_a_server_fault(
             "status": "ok",
             "tool": "creek.link",
             "tier_ceiling": "open",
-            "method": "temporal",
+            "method": "eddies",
             "fragment_count": 1,
         },
     )
 
-    response = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    response = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
 
     assert response.status_code == HTTP_SERVER_FAULT
     assert response.json()["code"] == ErrorCode.INTERNAL_ERROR.value
@@ -1259,23 +1292,23 @@ def _record_model_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return loaded
 
 
-def test_the_temporal_stage_loads_no_model_at_all(
-    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_deleted_temporal_stage_is_an_invalid_request_at_every_minor(
+    api: TestClient, vault: Path
 ) -> None:
-    """``temporal`` is the one served stage that needs no vectors.
+    """``temporal`` left ``LinkMethod`` at 0.47 (#2159), for every served minor.
 
-    The contrast that makes the next test mean something: without it, "the
-    cluster stages embed" could be true of every stage and say nothing about
-    which one a caller should reach for first.
+    It wrote nothing, so no minor keeps it: an older caller is refused the
+    same ``422`` a current one is, and the vault is not touched.
     """
-    loaded = _record_model_loads(monkeypatch)
-    for index in range(3):
-        _write_fragment(vault, f"f{index}", _signal_body(), tier="personal")
-
-    response = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
-
-    assert response.status_code == HTTP_OK
-    assert loaded == []
+    _write_fragment(vault, "f0", _signal_body(), tier="personal")
+    before = sorted(p for p in vault.rglob("*") if p.is_file())
+    for minor in ("0.46", "0.47"):
+        response = api.post(
+            LINKS_PATH, json={"method": "temporal"}, headers=headers(minor=minor)
+        )
+        assert response.status_code == HTTP_UNPROCESSABLE, minor
+        assert response.json()["code"] == ErrorCode.INVALID_REQUEST.value
+    assert sorted(p for p in vault.rglob("*") if p.is_file()) == before
 
 
 @pytest.mark.parametrize("method", ["eddies", "threads"], ids=["eddies", "threads"])
@@ -1875,7 +1908,7 @@ def _ordered_link(order: list[str]) -> Callable[..., dict[str, object]]:
 def test_a_synchronous_pass_runs_after_the_consumers_own_active_job(
     api: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``llm`` → ``temporal`` → ``llm`` resolves the same way every time (#2132).
+    """``llm`` → ``eddies`` → ``llm`` resolves the same way every time (#2132).
 
     Before #2132 a synchronous pass raced the detached job for the content
     lock, and whether the next ``llm`` request met the documented
@@ -1891,13 +1924,13 @@ def test_a_synchronous_pass_runs_after_the_consumers_own_active_job(
 
     first = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
     second = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
 
     assert first.status_code == HTTP_ACCEPTED
     assert linked.status_code == HTTP_OK
     assert second.status_code == HTTP_ACCEPTED, second.text
-    assert order[:2] == ["llm-finished", "temporal-started"]
+    assert order[:2] == ["llm-finished", "eddies-started"]
     _await_terminal(api, second.json()["job_id"])
 
 
@@ -1912,10 +1945,10 @@ def test_a_synchronous_link_waits_for_the_consumers_own_job_too(
 
     api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
 
     assert linked.status_code == HTTP_OK
-    assert order == ["llm-finished", "temporal-started"]
+    assert order == ["llm-finished", "eddies-started"]
 
 
 def test_the_wait_is_bounded_so_a_long_job_never_holds_a_pass_hostage(
@@ -1938,12 +1971,12 @@ def test_the_wait_is_bounded_so_a_long_job_never_holds_a_pass_hostage(
 
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    linked = api.post(LINKS_PATH, json={"method": "temporal"}, headers=headers())
+    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
     release.set()
     _await_terminal(api, accepted.json()["job_id"])
 
     assert linked.status_code == HTTP_OK
-    assert order == ["temporal-started", "llm-finished"]
+    assert order == ["eddies-started", "llm-finished"]
 
 
 def test_another_consumers_job_is_not_waited_for(
@@ -1966,13 +1999,13 @@ def test_another_consumers_job_is_not_waited_for(
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
     linked = api.post(
-        LINKS_PATH, json={"method": "temporal"}, headers=headers(token=OTHER_TOKEN)
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(token=OTHER_TOKEN)
     )
     release.set()
     _await_terminal(api, accepted.json()["job_id"])
 
     assert linked.status_code == HTTP_OK
-    assert order == ["temporal-started", "llm-finished"]
+    assert order == ["eddies-started", "llm-finished"]
 
 
 def test_a_back_to_back_long_request_is_admitted_once_its_own_job_finishes(

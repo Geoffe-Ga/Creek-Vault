@@ -464,7 +464,7 @@ VALID_CLASSIFICATION_BODY: Final[dict[str, Any]] = {"method": "llm"}
 """A body that validates against ``ClassificationRequest``: ``llm`` is the only
 method since contract 0.42 (#2156)."""
 
-VALID_LINK_BODY: Final[dict[str, Any]] = {"method": "temporal"}
+VALID_LINK_BODY: Final[dict[str, Any]] = {"method": "eddies"}
 """A body that validates against ``LinkRequest``."""
 
 

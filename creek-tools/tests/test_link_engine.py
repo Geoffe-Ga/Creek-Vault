@@ -52,13 +52,13 @@ def test_run_link_rebuild_clears_cache(tmp_path: Path) -> None:
     assert not cache_path.exists()
 
 
-def test_run_link_rebuild_is_noop_for_temporal(tmp_path: Path) -> None:
+def test_run_link_rebuild_is_noop_for_eddies(tmp_path: Path) -> None:
     """``--rebuild`` must not delete the cache when method != embeddings.
 
     ``--rebuild`` is documented as "invalidate the embeddings cache".
-    Running it under ``--method temporal`` previously also blew away
-    the cache as a side effect; that's the regression being pinned
-    here.
+    Running it under another method (``temporal``, before #2159 deleted it)
+    previously also blew away the cache as a side effect; that's the
+    regression being pinned here.
     """
     vault = tmp_path / "vault"
     cache_path = embeddings_cache_path(vault)
@@ -70,7 +70,7 @@ def test_run_link_rebuild_is_noop_for_temporal(tmp_path: Path) -> None:
     run_link(
         vault_path=vault,
         config=CreekConfig(),
-        method="temporal",
+        method="eddies",
         rebuild=True,
     )
     assert cache_path.exists()
@@ -128,28 +128,25 @@ def test_run_link_embeddings_save_oserror_does_not_crash(
     assert summary.fragment_count == 1
 
 
-def test_run_link_temporal_returns_link_count(tmp_path: Path) -> None:
-    """Temporal linker returns a numeric count for the CLI."""
+def test_run_link_refuses_the_deleted_temporal_method(tmp_path: Path) -> None:
+    """``temporal`` is gone (#2159); it must not run another stage instead."""
     vault = tmp_path / "vault"
-    for i in range(2):
-        _write_fragment(
-            vault=vault,
-            fragment=Fragment(
-                id=f"frag-temporal0{i:03d}",
-                title=f"Note {i}",
-                source=FragmentSource(platform=SourcePlatform.MARKDOWN),
-            ),
-            body="body",
+    _write_fragment(
+        vault=vault,
+        fragment=Fragment(
+            id="frag-temporal0000",
+            title="Note",
+            source=FragmentSource(platform=SourcePlatform.MARKDOWN),
+        ),
+        body="body",
+    )
+
+    with pytest.raises(ValueError, match="unknown link method 'temporal'"):
+        run_link(
+            vault_path=vault, config=CreekConfig(), method="temporal", rebuild=False
         )
 
-    summary = run_link(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="temporal",
-        rebuild=False,
-    )
-    assert summary.fragment_count == 2
-    assert summary.link_count >= 0
+    assert not (vault / "03-Eddies").exists()
 
 
 def test_run_link_eddies_returns_cluster_count(tmp_path: Path) -> None:

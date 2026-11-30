@@ -52,7 +52,6 @@ def _strip_ansi(text: str) -> str:
 
 _EXPECTED_ORDER = [
     "link/embeddings",
-    "link/temporal",
     "link/eddies",
     "link/threads",
     "report/decisions",

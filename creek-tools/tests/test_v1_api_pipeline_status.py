@@ -274,7 +274,7 @@ def test_an_upload_then_classify_and_link_shows_every_stage(
         )
         assert classified["state"] == "succeeded", classified
         linked = test_client.post(
-            LINKS_PATH, headers=headers(ceiling="personal"), json={"method": "temporal"}
+            LINKS_PATH, headers=headers(ceiling="personal"), json={"method": "eddies"}
         )
         assert linked.status_code == _OK, linked.text
         body = _status(test_client)
@@ -289,7 +289,7 @@ def test_an_upload_then_classify_and_link_shows_every_stage(
         ("ingested", "ok"),
         ("classified", "ok"),
         ("praxis_scanned", "ok"),
-        ("linked:temporal", "ok"),
+        ("linked:eddies", "ok"),
     ]
     landed = sum(
         row["count"] for row in body["folders"] if row["path"].startswith("01-")
@@ -621,7 +621,7 @@ def test_totals_count_every_document_whatever_the_limit(vault: Path) -> None:
         _upload(test_client, "up-1")
         _upload(test_client, "up-2")
         _record(vault, PassStage.CLASSIFIED, StageOutcome.PARTIAL)
-        _record(vault, PassStage.LINKED_TEMPORAL, StageOutcome.OK)
+        _record(vault, PassStage.LINKED_EMBEDDINGS, StageOutcome.OK)
         _upload(test_client, "up-3")
         _record(vault, PassStage.LINKED_EDDIES, StageOutcome.FAILED)
         page = _status(test_client, limit=1)
@@ -634,8 +634,7 @@ def test_totals_count_every_document_whatever_the_limit(vault: Path) -> None:
         "ingested": (3, 0, 0),
         "classified": (0, 2, 0),
         "praxis_scanned": (0, 0, 0),
-        "linked:embeddings": (0, 0, 0),
-        "linked:temporal": (2, 0, 0),
+        "linked:embeddings": (2, 0, 0),
         "linked:eddies": (0, 0, 3),
         "linked:threads": (0, 0, 0),
     }

@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.46.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.47.0.json"
 )
-"""The published document at contract 0.46.0.
+"""The published document at contract 0.47.0.
+
+0.47.0 (#2159) drops ``temporal`` from ``LinkMethod`` and ``linked:temporal``
+from ``PipelineStage`` (so the status totals hold six stages), and adds
+``LinkResponse.names_pending``.
 
 0.46.0 (#2154) publishes the request-key headers and ``424`` on
 ``createLink``, ``LinkResponse.intimate_skipped`` and the handshake's

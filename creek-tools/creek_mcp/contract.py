@@ -20,8 +20,28 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.46.0"
+CONTRACT_VERSION: Final[str] = "0.47.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.47.0 (#2159), **breaking**: every link stage either writes a model-backed
+result or refuses (epic #2155). The ``temporal`` stage is deleted: it scored
+pairs in a time window by a hand-weighted label score and returned a count,
+writing nothing. ``LinkMethod`` loses ``temporal``, so a ``POST /v1/links``
+body naming it is refused ``422 invalid_request`` at every served minor, and
+``PipelineStage`` loses ``linked:temporal``: no status row is ever served for
+it, and a stage-log line an older server wrote for it is skipped on read.
+Threads join on embedding similarity only — the frequency-label gate and the
+frequency-only mode a vault with no vectors fell back to are gone — and a
+``threads`` pass with no vector at all is ``503 inference_unavailable``. Eddy
+and thread pages are named by a model from member excerpts, each member's tier
+asked of the chokepoint first, so an INTIMATE member never reaches a provider
+that is not intimate-eligible; the TF-IDF title scoring is deleted. A cluster
+no model could name keeps a structural placeholder (source and date span),
+tagged ``needs-name``, with its membership written, and is counted in the new
+optional ``LinkResponse.names_pending`` (and ``creek.link``'s result); a
+non-zero count records the stage ``partial``. On ``POST /v1/links`` the
+writer's relayed key (0.46) names clusters too. A caller declaring ``0.46`` or
+earlier is served the body without ``names_pending``; ``0.46`` stays served.
 
 0.46.0 (#2154): ``POST /v1/links`` accepts the writer's relayed provider key
 (``X-Creek-Provider`` / ``X-Creek-Provider-Key``), so a managed vault links by

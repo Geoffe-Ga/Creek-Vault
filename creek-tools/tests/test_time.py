@@ -237,7 +237,7 @@ class TestThreadDetectorDefaultNow:
 
     def test_default_now_is_tz_aware(self) -> None:
         """Constructing without an explicit ``now`` yields a tz-aware moment."""
-        detector = ThreadDetector()
+        detector = ThreadDetector({})
         assert detector._now.tzinfo is not None  # pin internal state
 
 

@@ -3252,7 +3252,7 @@ def link(
     vault: Path | None = typer.Option(None, help="Obsidian vault path"),
     method: str = typer.Option(
         "embeddings",
-        help="Linking method (embeddings|temporal|eddies|threads)",
+        help="Linking method (embeddings|eddies|threads)",
     ),
     rebuild: bool = typer.Option(
         False,
@@ -3267,6 +3267,10 @@ def link(
     (and any thread/eddy notes). ``--rebuild`` invalidates the cached
     embeddings file before running ``--method embeddings`` so the
     similarity matrix is recomputed from scratch.
+
+    Eddy and thread pages are named by the vault's ``classification`` model
+    (#2159); with none reachable they keep a structural placeholder tagged
+    ``needs-name`` and the summary says how many.
     """
     if method not in LINK_METHODS:
         console.print(
@@ -3279,6 +3283,7 @@ def link(
     vault_path = _resolve_vault(vault)
 
     from creek.link import EmbeddingModelUnavailableError
+    from creek.link.cluster_names import cluster_namer_from_config
     from creek.link.link_engine import run_link
 
     try:
@@ -3288,6 +3293,7 @@ def link(
                 config=config,
                 method=method,
                 rebuild=rebuild,
+                namer=cluster_namer_from_config(config),
             )
     except EmbeddingModelUnavailableError as exc:
         # The sentence-transformer model could not be loaded (GAP-008).
@@ -3304,7 +3310,7 @@ def _print_link_summaries(result: PipelineResult) -> None:
 
     Replaces the single ``Links found: N`` line, which was the operator-
     facing face of #1303: it summed four in-memory counts — two of which
-    (resonance and temporal edges) nothing in this codebase can persist —
+    (resonance and the since-deleted temporal edges) nothing could persist —
     over a graph the pipeline then discarded. The per-stage phrasing is
     :func:`_format_link_summary`, shared verbatim with ``creek link``, so
     the two entry points describe the same work the same way. The trailing
@@ -3376,13 +3382,6 @@ def _format_link_summary(summary: LinkSummary) -> str:
             f"`eddies:` wiki-links"
             f"{_format_cluster_stats(summary)}."
         )
-    elif summary.method == "temporal":
-        # #1303: same honesty fix. The temporal linker writes nothing at
-        # all — no page, no frontmatter, not even a cache.
-        body = (
-            f"Temporal linker: {fragments} fragment(s), {summary.link_count} "
-            f"link(s) computed in memory, not persisted."
-        )
     elif summary.method == "threads":
         body = (
             f"Threads linker: {fragments} fragment(s) scanned, "
@@ -3442,7 +3441,8 @@ def _format_cluster_stats(summary: LinkSummary) -> str:
     the vault used to be invisible from the CLI. Splits and discards are
     reported only when they happened, so an ordinary run stays terse; a
     discard is data loss (those fragments carry no wiki-link at all) and
-    therefore always named when non-zero.
+    therefore always named when non-zero, as is a page no model could name
+    (#2159): the name step refused, and the operator should hear it.
 
     Args:
         summary: The link summary being rendered.
@@ -3459,6 +3459,11 @@ def _format_cluster_stats(summary: LinkSummary) -> str:
     if summary.oversized_discarded:
         parts.append(
             f"{summary.oversized_discarded} fragment(s) discarded as unsplittable",
+        )
+    if summary.names_pending:
+        parts.append(
+            f"{summary.names_pending} page(s) left unnamed (no model could name "
+            "them; tagged needs-name)",
         )
     return ", " + ", ".join(parts)
 
@@ -3509,7 +3514,7 @@ def _build_fill_steps(
     """Build the ordered ``(label, action)`` plan for ``creek fill``.
 
     Pure orchestration: each action calls an existing step command/function in
-    dependency order — embeddings/temporal/eddies/thread-page links first (links
+    dependency order — embeddings/eddies/thread-page links first (links
     must precede the thread and eddy pages), then the deterministic reports, then
     the index regeneration. ``--with-compost`` appends the deterministic compost
     overview report. No generator logic lives here.
@@ -3523,11 +3528,16 @@ def _build_fill_steps(
         The ordered list of ``(label, zero-arg callable)`` steps.
     """
     from creek.generate.indexes import IndexGenerator
+    from creek.link.cluster_names import cluster_namer_from_config
     from creek.link.link_engine import run_link
 
     def _link(method: str) -> Callable[[], object]:
         return lambda: run_link(
-            vault_path=vault_path, config=config, method=method, rebuild=False
+            vault_path=vault_path,
+            config=config,
+            method=method,
+            rebuild=False,
+            namer=cluster_namer_from_config(config),
         )
 
     # ``creek fill`` has no ``--include-tier`` of its own, and an absent flag
@@ -3536,7 +3546,6 @@ def _build_fill_steps(
     unfiltered = PrivacyTierOverride.ALL
     steps: list[tuple[str, Callable[[], object]]] = [
         ("link/embeddings", _link("embeddings")),
-        ("link/temporal", _link("temporal")),
         ("link/eddies", _link("eddies")),
         ("link/threads", _link("threads")),
         ("report/decisions", lambda: _report_decisions(vault_path, unfiltered)),
@@ -4173,7 +4182,7 @@ def fill(
     """Run the deterministic vault-population sequence in dependency order.
 
     An umbrella over the existing per-generator steps: it runs the link stages
-    (embeddings, temporal, eddies, thread-pages), the deterministic reports
+    (embeddings, eddies, thread-pages), the deterministic reports
     (decisions, unnamed, paradox, synchronicity, mode-profiles, wavelength), and
     the index regeneration — so an already-classified, already-embedded vault
     becomes prod-ready from one command. Classification and embedding are

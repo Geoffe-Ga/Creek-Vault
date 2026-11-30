@@ -275,10 +275,10 @@ def _parse_texture_section(data: dict[str, object]) -> list[str]:
     :data:`~creek.classify.llm.parsing._MAX_TEXTURES` and
     :data:`~creek.classify.llm.parsing._MAX_TEXTURE_CHARS` caps — and the
     lowercase / whitespace-to-hyphen normalisation — drift apart between
-    the paths. They must not: :mod:`creek.link.temporal` scores exact
-    string intersection, so a fragment classified by one path and one
-    classified by the other only ever link if they spell a shared
-    texture identically.
+    the paths. They must not: texture consumers (the wavelength report's
+    cloud; the temporal linker until #2159) count exact string matches,
+    so a fragment classified by one path and one classified by the other
+    only ever agree if they spell a shared texture identically.
 
     Args:
         data: Parsed top-level YAML dict.
@@ -402,7 +402,7 @@ class WeightedFragmentClassification(BaseModel):
     same function the single-pick path uses, so the two paths cannot
     normalise the same tag differently — which they must not, since the
     consumer that pays for the axis
-    (:mod:`creek.link.temporal`) scores exact string intersection
+    (the wavelength report's texture cloud) counts exact spellings
     across fragments classified by either path.
 
     Like every other dimension here this holds *this response's* verdict,

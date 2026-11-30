@@ -1,11 +1,17 @@
-"""Thread detection — sliding time window plus topic consistency.
+"""Thread detection — sliding time window plus embedding similarity.
 
 Provides the :class:`ThreadDetector` which identifies recurring narrative
 threads across fragments. The algorithm sorts fragments chronologically,
-walks a sliding time window, and unions fragments that are *topic
-consistent* (semantic similarity above a threshold AND frequency
-agreement) into clusters. Clusters that meet the configured minimum
-fragment count become :class:`~creek.models.Thread` instances.
+walks a sliding time window, and unions fragments whose embedding cosine
+similarity exceeds a threshold into clusters. Clusters that meet the
+configured minimum fragment count become :class:`~creek.models.Thread`
+instances.
+
+Similarity is the only join (#2159, epic #2155). The frequency-label
+agreement gate and the frequency-only mode a vault with no vectors fell
+back to are gone: a pair either has two vectors that agree, or it is not
+joined. A thread pass with no vectors at all is refused by
+:mod:`creek.link.link_engine` as ``inference_unavailable``.
 
 Time-bucketing routes through :func:`creek.time.effective_authored_at`
 and :func:`creek.time.effective_authored_date` (FEAT-031) so a multi-
@@ -52,25 +58,19 @@ _DEFAULT_MERGE_JACCARD = 0.3
 _ACTIVE_DAYS = 30
 _DORMANT_DAYS = 180
 _DEFAULT_SPLIT_SIMILARITY_STEP = 0.1
-_MAX_FALLBACK_TITLE_LEN = 50
 #: Below this many fragments a domain's pairing loop finishes instantly, so a
 #: progress bar for it is noise. Segmentation makes small domains the norm.
 _PROGRESS_MIN_FRAGMENTS = 500
 
 
 @dataclass(frozen=True, slots=True)
-class _NamingContext:
+class _RunContext:
     """Corpus-wide facts every cluster in one run is measured against.
 
     Attributes:
-        document_frequency: How many corpus fragments carry each title
-            content word, from :func:`creek.link.naming.document_frequency`.
-        corpus_size: Number of fragments the run considered.
         ceiling: Largest permitted cluster size for this corpus.
     """
 
-    document_frequency: dict[str, int]
-    corpus_size: int
     ceiling: int
 
 
@@ -180,27 +180,21 @@ def _stable_thread_id(frags: list[Fragment]) -> str:
 
 
 class ThreadDetector:
-    """Detect narrative threads via sliding time window plus topic consistency.
+    """Detect narrative threads via sliding time window plus cosine similarity.
 
-    Two fragments are considered *topic consistent* when their primary
-    or secondary frequencies overlap **and** (when embeddings are
-    available) their cosine similarity exceeds
-    :attr:`similarity_threshold`. Threads are clusters of at least
-    ``min_fragments`` fragments connected (transitively) under that
-    relation within the configured sliding time window.
+    Two fragments are joined when both have an embedding and their cosine
+    similarity exceeds :attr:`similarity_threshold`. Threads are clusters
+    of at least ``min_fragments`` fragments connected (transitively) under
+    that relation within the configured sliding time window.
 
     Attributes:
-        embeddings: Optional fragment-ID to embedding-vector mapping.
-            When omitted, topic consistency falls back to frequency
-            agreement alone.
+        embeddings: Fragment-ID to embedding-vector mapping. A fragment
+            with no entry joins no thread.
         window_days: Width of the sliding time window in days.
         similarity_threshold: Minimum cosine similarity to count as a
             semantic match.
         merge_jaccard: Title-token Jaccard similarity above which two
             threads are suggested for merging.
-        union_without_embeddings: Whether a pair missing an embedding may
-            union on frequency overlap alone on an otherwise-embedded
-            corpus (issue #880 — closed by default).
         split_policy: Cluster-size guardrail applied to every component.
         split_similarity_step: How much the similarity threshold tightens
             per re-clustering round.
@@ -210,13 +204,12 @@ class ThreadDetector:
 
     def __init__(
         self,
-        embeddings: Mapping[str, list[float]] | None = None,
+        embeddings: Mapping[str, list[float]],
         *,
         window_days: int = _DEFAULT_WINDOW_DAYS,
         similarity_threshold: float = _DEFAULT_SIMILARITY_THRESHOLD,
         merge_jaccard: float = _DEFAULT_MERGE_JACCARD,
         now: datetime | None = None,
-        union_without_embeddings: bool = False,
         split_policy: SplitPolicy | None = None,
         split_similarity_step: float = _DEFAULT_SPLIT_SIMILARITY_STEP,
         segmentation: SegmentationConfig | None = None,
@@ -224,9 +217,9 @@ class ThreadDetector:
         """Initialise the detector.
 
         Args:
-            embeddings: Optional mapping of fragment ID to embedding
-                vector (e.g. produced by
-                :class:`creek.link.embeddings.EmbeddingLinker`).
+            embeddings: Mapping of fragment ID to embedding vector (e.g.
+                produced by :class:`creek.link.embeddings.EmbeddingLinker`).
+                A fragment with no vector joins no thread.
             window_days: Sliding window width in days. Defaults to 30.
             similarity_threshold: Cosine similarity threshold for the
                 semantic component of topic consistency. Defaults to 0.6.
@@ -235,12 +228,6 @@ class ThreadDetector:
             now: Reference "now" for status calculation; defaults to
                 :func:`creek.time.now_la` (America/Los_Angeles tz-aware).
                 Useful for deterministic tests.
-            union_without_embeddings: When ``True``, a pair whose
-                fragments lack embeddings unions on frequency overlap
-                alone even though the corpus is otherwise embedded.
-                Defaults to ``False``. A detector given *no* embeddings at
-                all still runs in frequency-only mode regardless — that is
-                the documented no-embeddings fallback, not the fail-open.
             split_policy: Size ceiling and re-clustering budget. Defaults
                 to :class:`~creek.link.cluster_limits.SplitPolicy`'s own
                 defaults, whose absolute floor keeps it inert on ordinary
@@ -250,11 +237,10 @@ class ThreadDetector:
             segmentation: Message-stream segmentation settings. Defaults
                 to :class:`creek.config.LinkingConfig`'s own defaults.
         """
-        self.embeddings: Mapping[str, list[float]] = embeddings or {}
+        self.embeddings: Mapping[str, list[float]] = embeddings
         self.window_days = window_days
         self.similarity_threshold = similarity_threshold
         self.merge_jaccard = merge_jaccard
-        self.union_without_embeddings = union_without_embeddings
         self.split_policy = split_policy or SplitPolicy()
         self.split_similarity_step = split_similarity_step
         self.segmentation: SegmentationConfig = segmentation or LinkingConfig()
@@ -266,7 +252,7 @@ class ThreadDetector:
     @classmethod
     def from_linking_config(
         cls,
-        embeddings: Mapping[str, list[float]] | None,
+        embeddings: Mapping[str, list[float]],
         config: LinkingConfig,
         *,
         now: datetime | None = None,
@@ -281,7 +267,7 @@ class ThreadDetector:
         future entry point.
 
         Args:
-            embeddings: Optional mapping of fragment ID to embedding vector.
+            embeddings: Mapping of fragment ID to embedding vector.
             config: The vault's ``linking`` configuration section.
             now: Reference "now" for status calculation.
 
@@ -293,7 +279,6 @@ class ThreadDetector:
             window_days=config.thread_window_days,
             similarity_threshold=config.thread_similarity_threshold,
             now=now,
-            union_without_embeddings=config.thread_union_without_embeddings,
             split_policy=SplitPolicy.from_linking_config(config),
             split_similarity_step=config.thread_split_similarity_step,
             segmentation=config,
@@ -372,9 +357,7 @@ class ThreadDetector:
             return []
 
         sorted_frags = sorted(fragments, key=effective_authored_at)
-        context = _NamingContext(
-            document_frequency=naming.document_frequency(sorted_frags),
-            corpus_size=len(sorted_frags),
+        context = _RunContext(
             ceiling=self.split_policy.ceiling_for(len(sorted_frags)),
         )
         threads: list[Thread] = []
@@ -395,7 +378,7 @@ class ThreadDetector:
         self,
         domain: list[Fragment],
         min_fragments: int,
-        context: _NamingContext,
+        context: _RunContext,
     ) -> list[Thread]:
         """Detect the threads of one clustering domain.
 
@@ -403,7 +386,7 @@ class ThreadDetector:
             domain: Fragments of a single domain — one conversation
                 episode, or the shared non-stream domain.
             min_fragments: Minimum cluster size required to emit a thread.
-            context: Corpus-wide naming and ceiling facts.
+            context: Corpus-wide ceiling facts.
 
         Returns:
             The threads found within *domain*.
@@ -417,7 +400,7 @@ class ThreadDetector:
             ceiling=context.ceiling,
             domain=naming.structural_label(ordered),
         )
-        return self._materialise_threads(components, frag_by_id, context)
+        return self._materialise_threads(components, frag_by_id)
 
     def _cluster(
         self,
@@ -542,7 +525,6 @@ class ThreadDetector:
         self,
         components: list[list[str]],
         frag_by_id: dict[str, Fragment],
-        context: _NamingContext,
     ) -> list[Thread]:
         """Convert bounded components into :class:`Thread` objects.
 
@@ -552,7 +534,6 @@ class ThreadDetector:
         Args:
             components: Component memberships as lists of IDs.
             frag_by_id: Fragment lookup table for this domain.
-            context: Corpus-wide naming facts.
 
         Returns:
             The list of threads built from qualifying components. Side
@@ -564,7 +545,7 @@ class ThreadDetector:
                 (frag_by_id[fid] for fid in member_ids),
                 key=effective_authored_at,
             )
-            thread = self._build_thread(cluster, context)
+            thread = self._build_thread(cluster)
             threads.append(thread)
             self._thread_members[thread.id] = [f.id for f in cluster]
         return threads
@@ -577,14 +558,10 @@ class ThreadDetector:
     ) -> bool:
         """Return whether *a* and *b* should be grouped into one thread.
 
-        The missing-embedding case is explicit rather than permissive
-        (issue #880). A detector holding no embeddings at all is in the
-        documented frequency-only mode and still unions. A detector that
-        *does* hold embeddings but is missing one for this pair — a
-        partially-embedded vault — refuses to union unless
-        :attr:`union_without_embeddings` says otherwise, because the old
-        fail-open chained far more aggressively than the similarity gate
-        it was standing in for.
+        Cosine similarity is the whole test (#2159). A pair missing either
+        vector is not joined: no label agreement stands in for the
+        similarity a model would have measured, which is the fail-open
+        #880 closed per pair and #2159 closed for a vault with no vectors.
 
         Args:
             a: First fragment.
@@ -594,46 +571,17 @@ class ThreadDetector:
         Returns:
             ``True`` if the pair belongs in one thread.
         """
-        if not self._frequency_overlap(a, b):
-            return False
         emb_a = self.embeddings.get(a.id)
         emb_b = self.embeddings.get(b.id)
         if emb_a is None or emb_b is None:
-            return not self.embeddings or self.union_without_embeddings
+            return False
         return naming.cosine(emb_a, emb_b) > similarity_threshold
 
-    @staticmethod
-    def _frequency_overlap(a: Fragment, b: Fragment) -> bool:
-        """Return whether *a* and *b* share a primary or secondary frequency.
-
-        ``UNCLASSIFIED`` is treated as no signal.
-
-        Args:
-            a: First fragment.
-            b: Second fragment.
-
-        Returns:
-            ``True`` if any classified frequency appears in both.
-        """
-        unclassified = Frequency.UNCLASSIFIED.value
-        primary_a = str(a.frequency.primary)
-        primary_b = str(b.frequency.primary)
-        if primary_a == primary_b and primary_a != unclassified:
-            return True
-        sec_a: set[str] = {str(f) for f in a.frequency.secondary}
-        sec_a.add(primary_a)
-        sec_a.discard(unclassified)
-        sec_b: set[str] = {str(f) for f in b.frequency.secondary}
-        sec_b.add(primary_b)
-        sec_b.discard(unclassified)
-        return bool(sec_a & sec_b)
-
-    def _build_thread(self, frags: list[Fragment], context: _NamingContext) -> Thread:
+    def _build_thread(self, frags: list[Fragment]) -> Thread:
         """Construct a :class:`Thread` from its constituent fragments.
 
         Args:
             frags: Fragments belonging to the cluster (non-empty).
-            context: Corpus-wide naming facts.
 
         Returns:
             A populated :class:`~creek.models.Thread`, including a
@@ -647,17 +595,13 @@ class ThreadDetector:
         last_seen = max(effective_authored_date(f) for f in frags)
         return Thread(
             id=_stable_thread_id(frags),
-            title=self._generate_title(frags, context),
+            title=naming.structural_label(frags),
             status=self._compute_status(last_seen),
             first_seen=first_seen,
             last_seen=last_seen,
             frequency_affinity=self._frequency_affinity(frags),
             fragment_count=len(frags),
-            description=naming.cluster_description(
-                frags,
-                context.document_frequency,
-                context.corpus_size,
-            ),
+            description=naming.cluster_description(frags),
         )
 
     def _compute_status(self, last_seen: date) -> ThreadStatus:
@@ -676,35 +620,6 @@ class ThreadDetector:
         if days_since <= _DORMANT_DAYS:
             return ThreadStatus.DORMANT
         return ThreadStatus.RESOLVED
-
-    @staticmethod
-    def _generate_title(frags: list[Fragment], context: _NamingContext) -> str:
-        """Generate a human-readable title for the cluster.
-
-        Delegates to :func:`creek.link.naming.cluster_title`, so a term
-        carried by most of the corpus cannot become a topic label and a
-        cluster left with no surviving term is named from its structure
-        (dominant channel plus date span) instead.
-
-        A cluster whose member titles contain *no content words at all*
-        (pure punctuation, single letters) is a different case: there is
-        nothing for IDF to suppress, so the historical fallback to the
-        earliest member's own title is kept.
-
-        Args:
-            frags: Fragments in the cluster (non-empty).
-            context: Corpus-wide naming facts.
-
-        Returns:
-            A short, non-empty title string.
-        """
-        if not any(naming.content_words(f.title) for f in frags):
-            return frags[0].title[:_MAX_FALLBACK_TITLE_LEN]
-        return naming.cluster_title(
-            frags,
-            context.document_frequency,
-            context.corpus_size,
-        )
 
     @staticmethod
     def _frequency_affinity(frags: list[Fragment]) -> list[Frequency]:

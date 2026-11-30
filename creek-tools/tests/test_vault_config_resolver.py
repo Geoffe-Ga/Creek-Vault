@@ -937,7 +937,7 @@ def test_link_tool_hands_run_link_the_linked_vaults_config(
 
     def _record(*, vault_path: Path, config: CreekConfig, **_kw: Any) -> LinkSummary:
         seen.append(config.embeddings.model)
-        return LinkSummary(method="temporal", fragment_count=0, link_count=0)
+        return LinkSummary(method="eddies", fragment_count=0, link_count=0)
 
     monkeypatch.setattr(link_mod, "run_link", _record)
 
@@ -949,7 +949,7 @@ def test_link_tool_hands_run_link_the_linked_vaults_config(
     control = _vault(tmp_path, "control")
 
     for vault in (tuned, control):
-        link_mod.link_tool(vault_path=vault, method="temporal")
+        link_mod.link_tool(vault_path=vault, method="eddies")
 
     assert seen == ["creek-test-embed-v1", CreekConfig().embeddings.model], (
         f"link_tool handed run_link the embeddings models {seen}; the first "

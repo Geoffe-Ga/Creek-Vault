@@ -409,7 +409,7 @@ def test_an_out_of_profile_call_shows_as_refused(
     server = _remote_server(
         vault, monkeypatch, _remote_token("openclaw", Grant.READ.value)
     )
-    asyncio.run(server.call_tool("creek.link", {"stage": "temporal"}))
+    asyncio.run(server.call_tool("creek.link", {"stage": "eddies"}))
     rows = _rows(_get(vault))
     assert [(row["tool"], row["outcome"]) for row in rows] == [
         ("creek.link", "refused")
@@ -439,7 +439,7 @@ def test_jwt_agents_with_one_pinned_subject_have_distinct_activity(
     assert verified is not None
     server = _remote_server(vault, monkeypatch, verified)
     asyncio.run(server.call_tool("creek.wheel", {"privacy_tier_ceiling": "open"}))
-    asyncio.run(server.call_tool("creek.link", {"stage": "temporal"}))
+    asyncio.run(server.call_tool("creek.link", {"stage": "eddies"}))
     cimd_client = "https://claude.ai/oauth/claude-code-client-metadata"
     second = asyncio.run(verifier.verify_token(mint(client_id=cimd_client)))
     assert second is not None

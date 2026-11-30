@@ -68,7 +68,6 @@ class PassStage(StrEnum):
             explicit fragment lacking one (#2122). A page that could not be
             written makes it ``partial``.
         LINKED_EMBEDDINGS: The ``embeddings`` linker stage ran.
-        LINKED_TEMPORAL: The ``temporal`` linker stage ran.
         LINKED_EDDIES: The ``eddies`` linker stage ran.
         LINKED_THREADS: The ``threads`` linker stage ran.
     """
@@ -76,7 +75,6 @@ class PassStage(StrEnum):
     CLASSIFIED = "classified"
     PRAXIS_SCANNED = "praxis_scanned"
     LINKED_EMBEDDINGS = "linked:embeddings"
-    LINKED_TEMPORAL = "linked:temporal"
     LINKED_EDDIES = "linked:eddies"
     LINKED_THREADS = "linked:threads"
 
@@ -200,7 +198,12 @@ def _aware(value: object) -> datetime | None:
 
 
 def _parsed_run(line: str) -> StageRun | None:
-    """Return one line as a run, or ``None`` when it is damaged."""
+    """Return one line as a run, or ``None`` when it is damaged.
+
+    A stage this server no longer names reads as damaged too: a vault's
+    ``linked:temporal`` lines, written before #2159 deleted that stage, are
+    skipped rather than served.
+    """
     try:
         data = json.loads(line)
         stage = PassStage(data["stage"])

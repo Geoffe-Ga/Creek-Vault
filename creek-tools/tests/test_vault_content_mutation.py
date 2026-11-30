@@ -91,7 +91,7 @@ def test_link_waits_at_the_shared_content_mutation_boundary(tmp_path: Path) -> N
         lambda: run_link(
             vault_path=vault,
             config=CreekConfig(),
-            method="temporal",
+            method="eddies",
             rebuild=False,
         ),
     )
@@ -210,7 +210,7 @@ def test_run_link_does_its_work_inside_the_content_lock(
         "creek.link.link_engine._run_link_with_content_lock_held", _recording_pass
     )
 
-    run_link(vault_path=vault, config=CreekConfig(), method="temporal", rebuild=False)
+    run_link(vault_path=vault, config=CreekConfig(), method="eddies", rebuild=False)
 
     assert held == [True]
     assert _content_lock_is_held(vault) is False
@@ -320,7 +320,7 @@ def test_ingest_then_classify_then_link_in_one_thread_releases_every_lock(
         privacy_tier_ceiling=TierCeiling.ALL,
     )
     run_classify(vault_path=vault, config=CreekConfig(), method="rules", force=False)
-    run_link(vault_path=vault, config=CreekConfig(), method="temporal", rebuild=False)
+    run_link(vault_path=vault, config=CreekConfig(), method="eddies", rebuild=False)
 
     assert ingested["status"] == "ok", ingested
     assert ingested["written"] == 1
@@ -350,7 +350,7 @@ def _run_engine(name: str, vault: Path) -> object:
         )
     if name == "link":
         return run_link(
-            vault_path=vault, config=CreekConfig(), method="temporal", rebuild=False
+            vault_path=vault, config=CreekConfig(), method="eddies", rebuild=False
         )
     return compile_to_vault(
         fragment_ids=["frag-content-mutation-1799"],

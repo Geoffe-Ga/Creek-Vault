@@ -1988,9 +1988,6 @@ MODE_CONTRACT: Final[Mapping[str, str]] = {
     **{f"ingest.{name}": _VIA_INGEST for name in INGESTOR_REGISTRY},
     **{f"save.{target.value}": _VIA_SAVE for target in SaveTarget},
     "link.embeddings": "entry CLI_CONTRACT['link'] and MCP_CONTRACT['creek.link']",
-    "link.temporal": (
-        "routed by creek.surface_modes:LINK_METHODS; entry CLI_CONTRACT['link']"
-    ),
     "link.eddies": (
         "routed by creek.surface_modes:LINK_METHODS; entry CLI_CONTRACT['link']"
     ),

@@ -1148,16 +1148,17 @@ def test_link_reaches_the_threads_linker(vault: Path) -> None:
     assert result["method"] == "threads"
 
 
-def test_link_runs_temporal_on_empty_vault(vault: Path) -> None:
+def test_link_runs_eddies_on_empty_vault(vault: Path) -> None:
     """An empty vault returns zero counts and writes one audit entry."""
     result = link_tool(
         vault_path=vault,
-        method="temporal",
+        method="eddies",
         privacy_tier_ceiling=TierCeiling.OPEN,
         consumer="crawdad",
     )
-    assert result["status"] == "ok"
+    assert result["status"] == "ok", result
     assert result["fragment_count"] == 0
+    assert result["names_pending"] == 0
     entries = _read_audit(vault)
     assert entries[-1]["tool"] == "creek.link"
 

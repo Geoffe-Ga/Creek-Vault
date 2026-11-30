@@ -9,7 +9,7 @@ Task-oriented how-to guides for the `creek-tools` pipeline. The top-level [`cree
 | [ingestion.md](ingestion.md) | Picking the right `--type` for each export. Lists the ingestors and their file formats. |
 | [redaction.md](redaction.md) | Scanning for secrets/PII before ingestion, applying redactions in place, and rendering the vault-wide review queue. |
 | [classification.md](classification.md) | Rule-based vs LLM classification, frequency / phase / privacy-tier tagging, and the review queue. |
-| [linking.md](linking.md) | Resonances (embeddings), threads (temporal), eddies (density), and how to read the resulting graph. |
+| [linking.md](linking.md) | Resonances (embeddings), threads (time window + similarity), eddies (density), model-named pages, and how to read the resulting graph. |
 | [generation.md](generation.md) | Voice Skill Tree, idea mining, draft generation, and wavelength reports. |
 | [cleaning-and-purge.md](cleaning-and-purge.md) | Vault hygiene (orphans, duplicates, broken links) and right-to-be-forgotten purges. |
 | [configuration.md](configuration.md) | Full schema reference for `<vault>/00-Creek-Meta/creek_config.yaml`. |

@@ -1,21 +1,19 @@
 # Linking
 
-`creek link` connects fragments along four orthogonal axes:
+`creek link` connects fragments along three axes:
 
 | Linker        | Surfaces       | Backed by                                  |
 |---------------|----------------|--------------------------------------------|
 | `embeddings`  | **Resonances** | `sentence-transformers` cosine similarity. |
-| `temporal`    | Temporal links | Proximity edges between fragments within `temporal_window_hours` of each other. |
-| `threads`     | **Threads**    | Sliding-window union-find over timestamps + topic stability. |
+| `threads`     | **Threads**    | Sliding-window union-find over timestamps + embedding similarity. |
 | `eddies`      | **Eddies**     | Density-based clustering on the resonance graph. |
 
-`temporal` and `threads` are distinct methods with distinct windows: `temporal` only draws proximity edges between fragments, while `threads` is what writes the pages under `02-Threads/`.
+The `temporal` method was deleted in [#2159](https://github.com/Geoffe-Ga/Creek-Vault/issues/2159): it scored pairs by a hand-weighted label score and wrote nothing. Every stage now writes a model-backed result or refuses.
 
-You can run a single linker or all of them. Most users run all four after every classification pass:
+You can run a single linker or all of them. Most users run all three after every classification pass:
 
 ```bash
 creek link --vault ~/Obsidian/Creek-Vault --method embeddings
-creek link --vault ~/Obsidian/Creek-Vault --method temporal
 creek link --vault ~/Obsidian/Creek-Vault --method threads
 creek link --vault ~/Obsidian/Creek-Vault --method eddies
 ```
@@ -50,20 +48,9 @@ Defaults are tuned for the `all-MiniLM-L6-v2` model. If you switch models, recal
 | 0.75 (default)         | Balanced — finds genuine semantic connections.            |
 | 0.65                   | Loose — pulls in distant relatives; expect noise.         |
 
-## Temporal proximity
-
-`creek link --method temporal` draws proximity edges between fragments authored close together. It writes no pages of its own.
-
-```yaml
-linking:
-  temporal_window_hours: 168     # proximity window (default: 1 week)
-```
-
-`temporal_window_hours` feeds **only** this linker. Thread detection has always used its own window — see `thread_window_days` below.
-
 ## Threads
 
-A **thread** is a chain of fragments that span a topic across time. `creek.link.threads.ThreadDetector` slides a window over the timestamped fragments, joins them into a union-find structure when their topics overlap, and writes a thread note under `02-Threads/{Active,Dormant,Resolved}/` for each connected component.
+A **thread** is a chain of fragments that span a topic across time. `creek.link.threads.ThreadDetector` slides a window over the timestamped fragments, joins two fragments when the cosine similarity of their embeddings exceeds `thread_similarity_threshold`, and writes a thread note under `02-Threads/{Active,Dormant,Resolved}/` for each connected component.
 
 Configuration (from `LinkingConfig`):
 
@@ -71,10 +58,11 @@ Configuration (from `LinkingConfig`):
 linking:
   thread_window_days: 30                    # sliding window for pairing
   thread_similarity_threshold: 0.6          # cosine a pair must exceed to union
-  thread_union_without_embeddings: false    # don't union on frequency alone
   thread_min_fragments: 3                   # minimum fragments per thread
   thread_split_similarity_step: 0.1         # tightening step when over the ceiling
 ```
+
+Similarity is the only join. There is no frequency-label gate and no frequency-only fallback: a fragment without a vector joins no thread, and a `threads` pass with no vector at all is refused (`inference_unavailable` on `/v1`).
 
 Threads are **directional** (oldest → newest) and have a **terminus** — the most recent fragment. The `creek mine` strategy `thread-terminus` uses these as essay seeds (a thread that's gone quiet often means there's a synthesis waiting to be written).
 
@@ -174,13 +162,19 @@ creek link --method threads
 
 Three consequences worth knowing:
 
-- **`embeddings` and `temporal` are not run.** Neither persists anything a subsequent stage needs: `temporal` writes nothing at all, and the vector cache `embeddings` would warm is written by the `eddies` pass anyway. Running them would only add the O(n²) `find_resonances` pass for a result nothing can store. Run `creek link --method embeddings` explicitly if you want the resonance count reported.
+- **`embeddings` is not run.** It persists nothing a subsequent stage needs: the vector cache it would warm is written by the `eddies` pass anyway. Running it would only add the O(n²) `find_resonances` pass for a result nothing can store. Run `creek link --method embeddings` explicitly if you want the resonance count reported.
 - **The scope is the whole vault, not the files you just ingested.** `run_link` reloads every fragment under `01-Fragments/`, which is the only way a new note can join an eddy of older notes and the only way membership-derived cluster ids stay coherent. The cost is one DBSCAN pass plus one union-find pass per `creek process`.
 - **The two calls stay two calls deliberately.** Frontmatter is rewritten from the whole in-memory fragment model, so a stage that ran off a shared, once-loaded fragment list would overwrite the other stage's wiki-links with an empty list. Each call re-reads what the previous one wrote.
 
 ### Stale pages on a growing corpus
 
 Eddy and thread ids are derived from their sorted member fragment ids. That is what makes re-running idempotent on an *unchanged* corpus — the same membership re-mints the same id and the same filename. But when membership changes (you ingest one more note into a cluster) the id changes too, so a **new** page is written and the previous one is left behind, orphaned, with no fragment linking to it. On the `creek link` path that is an occasional manual annoyance; with `creek process` on a schedule it accumulates. `creek lint`'s broken-links check is the current detector; there is no reaper yet.
+
+## Naming eddies and threads
+
+A cluster's name is a judgment, so a model makes it ([#2159](https://github.com/Geoffe-Ga/Creek-Vault/issues/2159)). After detection, `creek.link.cluster_names` sends the vault's `classification` route short excerpts of up to eight members and asks for a two-to-six-word name. On `POST /v1/links` the writer's relayed key (contract `0.46`) is tried first. Each member's own privacy tier is checked before the prompt is built: an INTIMATE member is only ever shown to an intimate-eligible (local) route, so a cluster with INTIMATE members is named by the vault's local model when it has one, else from its other members, else not at all.
+
+When no model could name a cluster (none configured or reachable, none allowed to see any member, or a failed answer), the page is still written and its members still linked. The title is a placeholder built from where and when the members came from, plus the cluster id so it is unique across runs (`Aspiring Drag Queens, Mar 2023 (eddy-1a2b3c4d)`), and the page is tagged `needs-name`. `creek link` reports `N page(s) left unnamed`, `creek.link` and `POST /v1/links` report `names_pending`, and the stage is recorded `partial`. The next pass with a model names the page, replaces the placeholder page and moves its members' links. A page that already has a name keeps it, and the model is not asked again.
 
 ## Cost / cadence
 
@@ -192,7 +186,6 @@ Embeddings run **locally** by default (CPU-only) and a 10k-fragment vault rebuil
 # After ingesting a big new export.
 creek classify --vault ~/Obsidian/Creek-Vault --method rules
 creek link     --vault ~/Obsidian/Creek-Vault --method embeddings
-creek link     --vault ~/Obsidian/Creek-Vault --method temporal
 creek link     --vault ~/Obsidian/Creek-Vault --method threads
 creek link     --vault ~/Obsidian/Creek-Vault --method eddies
 creek report   --type synchronicity --vault ~/Obsidian/Creek-Vault
