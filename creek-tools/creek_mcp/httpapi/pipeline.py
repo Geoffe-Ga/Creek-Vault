@@ -104,6 +104,7 @@ from creek_mcp.api.models import (
     CLASSIFICATION_SCOPE_SINCE_MINOR,
     INFERENCE_UNAVAILABLE_SINCE_MINOR,
     JOB_FAILURE_CODE_SINCE_MINOR,
+    LINK_REQUEST_KEY_SINCE_MINOR,
     OK_STATUS,
     PROVENANCE_SINCE_MINOR,
     ClassificationMethod,
@@ -195,6 +196,9 @@ a path or vendor text; that detail is on the tools' own operator records.
 _V1JobKind: TypeAlias = Literal["classification", "link", "voice"]
 """The durable job kinds this module admits (#1605, #2153)."""
 
+_INTIMATE_SKIPPED: Final[str] = "intimate_skipped"
+"""The ``LinkResponse`` key published from contract 0.46 (#2154)."""
+
 _Request = TypeVar("_Request", bound=BaseModel)
 """Which published request one of the two handlers below is parsing."""
 
@@ -234,6 +238,13 @@ def pipeline_refusal_code(reason: str) -> ErrorCode:
     match is exact equality on the imported constant, never a prefix or
     substring test, so provider text that merely quotes it still fails closed.
 
+    The writer's relayed key refused by its vendor on an ``eddies`` or
+    ``threads`` stage (#2154) is the fixed
+    :data:`~creek.classify.llm.providers.REQUEST_KEY_REJECTED_REASON` and maps,
+    by exact equality, to ``424 request_key_rejected``: replace the key. Only
+    a caller declaring contract 0.46 or later has its key honoured on this
+    route, and every such caller can name the code (0.28).
+
     ``link_tool``'s fixed
     :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` maps, by
     the same exact equality, to ``inference_unavailable`` (#2152): no retry
@@ -264,6 +275,8 @@ def pipeline_refusal_code(reason: str) -> ErrorCode:
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     if reason == EMBEDDING_MODEL_UNAVAILABLE_REASON:
         return ErrorCode.INFERENCE_UNAVAILABLE
+    if reason == REQUEST_KEY_REJECTED_REASON:
+        return ErrorCode.REQUEST_KEY_REJECTED
     if is_config_unavailable(reason, _CONFIG_UNAVAILABLE_PREFIXES):
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     return ErrorCode.INTERNAL_ERROR
@@ -368,6 +381,7 @@ def _link(
     request: Request,
     parsed: LinkRequest,
     context: RequestContext,
+    request_key: RequestKey | None = None,
 ) -> dict[str, Any] | None:
     """Resolve the vault and run one linker stage, both off the event loop.
 
@@ -376,6 +390,7 @@ def _link(
         parsed: The validated body.
         context: The request's context, supplying the admitted ceiling and the
             authenticated consumer.
+        request_key: The writer's relayed key (0.46+, #2154), or ``None``.
 
     Returns:
         The tool's return dict, or ``None`` when there is no readable vault.
@@ -388,7 +403,33 @@ def _link(
         method=parsed.method.value,
         privacy_tier_ceiling=context.ceiling,
         consumer=context.consumer,
+        request_key=request_key,
     )
+
+
+def _without_unserved_link_fields(
+    body: dict[str, Any], *, serve: bool
+) -> dict[str, Any]:
+    """Return *body* without an ``intimate_skipped`` its caller cannot read.
+
+    A caller below contract 0.46 vendored a closed ``LinkResponse`` without
+    the key (#2154). Applied at the top level of a synchronous link answer and
+    to the ``result`` nested in ``GET /v1/jobs/{job_id}``; a key that is
+    absent or ``None`` (a record written before 0.46) is dropped too.
+
+    Args:
+        body: A ``model_dump(mode="json")`` mapping, mutated in place.
+        serve: Whether this caller's declared minor publishes the key.
+
+    Returns:
+        *body*, for use as an expression.
+    """
+    for level in (body, body.get("result")):
+        if isinstance(level, dict) and (
+            not serve or level.get(_INTIMATE_SKIPPED) is None
+        ):
+            level.pop(_INTIMATE_SKIPPED, None)
+    return body
 
 
 def _rendered(
@@ -397,6 +438,7 @@ def _rendered(
     build: Callable[[dict[str, Any]], _Response],
     *,
     serve_inference_unavailable: bool = False,
+    serve_link_fields: bool = False,
 ) -> Response:
     """Project one tool's return onto its published response.
 
@@ -416,6 +458,8 @@ def _rendered(
             name ``inference_unavailable`` (0.41). Defaults to the downgrade,
             so a route that forgets it serves the older ``unavailable``
             rather than a code its caller cannot parse.
+        serve_link_fields: Whether the caller's minor publishes
+            ``intimate_skipped`` (0.46). Defaults to withholding it.
 
     Returns:
         The ``200``, or the published refusal.
@@ -444,7 +488,12 @@ def _rendered(
         # not set, or a `tier_ceiling` the wire enum cannot name. Nothing a
         # caller can act on, so it is a server fault.
         return error_response(ErrorCode.INTERNAL_ERROR, context)
-    return json_response(payload.model_dump(mode="json"), HTTP_OK)
+    return json_response(
+        _without_unserved_link_fields(
+            payload.model_dump(mode="json"), serve=serve_link_fields
+        ),
+        HTTP_OK,
+    )
 
 
 def _classification_model(
@@ -510,6 +559,8 @@ def _link_model(result: dict[str, Any]) -> LinkResponse:
         largest_cluster_fragments=int(result["largest_cluster_fragments"]),
         clusters_split=int(result["clusters_split"]),
         oversized_discarded=int(result["oversized_discarded"]),
+        # ``.get``: a job record written before contract 0.46 has no such key.
+        intimate_skipped=result.get(_INTIMATE_SKIPPED),
     )
 
 
@@ -640,15 +691,20 @@ def _classification_outcome(
 
 
 def _link_outcome(
-    vault: Path, claimed: StoredJob, _request_key: RequestKey | None = None
+    vault: Path, claimed: StoredJob, request_key: RequestKey | None = None
 ) -> _PipelineOutcome:
-    """Run one link job and project its outcome."""
+    """Run one link job and project its outcome.
+
+    *request_key* is the writer's relayed key (#2154), in memory only; a
+    vendor's refusal of it ends the job ``request_key_rejected``.
+    """
     raw = link_tool(
         vault_path=vault,
         method=claimed.method,
         privacy_tier_ceiling=TierCeiling(claimed.ceiling),
         consumer=claimed.consumer,
         pacer=_job_pacer(),
+        request_key=request_key,
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
@@ -945,6 +1001,16 @@ async def handle_link(request: Request) -> Response:
     answers the same ``503`` rather than reaching the error boundary as
     ``500 internal_error``.
 
+    From contract 0.46 (#2154) the route honours the writer's relayed key
+    (``X-Creek-Provider`` / ``X-Creek-Provider-Key``) on a managed vault: when
+    no pool answers, the embedding stages embed OPEN and PERSONAL titles on
+    the writer's OpenAI key, never an INTIMATE one, which is skipped and
+    counted in ``intimate_skipped``. The key rides to the worker in memory,
+    never onto the job record. A malformed pair is ``422 invalid_request``; a
+    key its vendor refuses is ``424 request_key_rejected`` on a synchronous
+    stage and ``failure_code: "request_key_rejected"`` on the job. A caller
+    declaring an earlier minor has the headers ignored, as before.
+
     Args:
         request: The request in flight.
 
@@ -955,6 +1021,11 @@ async def handle_link(request: Request) -> Response:
     parsed = await _parsed(request, LinkRequest)
     if parsed is None:
         return error_response(ErrorCode.INVALID_REQUEST, context)
+    keyed = declared_minor_at_least(request, LINK_REQUEST_KEY_SINCE_MINOR)
+    try:
+        request_key = request_key_of(request) if keyed else None
+    except InvalidRequestKeyError:
+        return error_response(ErrorCode.INVALID_REQUEST, context)
     if parsed.method is LinkMethod.EMBEDDINGS:
         return await _accepted_job(
             request,
@@ -962,13 +1033,14 @@ async def handle_link(request: Request) -> Response:
             method=parsed.method.value,
             retier=False,
             context=context,
+            request_key=request_key,
         )
     await _after_own_job(request, context)
     serve_inference = declared_minor_at_least(
         request, INFERENCE_UNAVAILABLE_SINCE_MINOR
     )
     try:
-        result = await write_off_loop(_link, request, parsed, context)
+        result = await write_off_loop(_link, request, parsed, context, request_key)
     except EmbeddingModelUnavailableError as exc:
         # Defence in depth: ``link_tool`` already refuses this with a fixed
         # reason (#2065), so it reaches here only if a future change lets it
@@ -994,7 +1066,11 @@ async def handle_link(request: Request) -> Response:
             context,
         )
     return _rendered(
-        result, context, _link_model, serve_inference_unavailable=serve_inference
+        result,
+        context,
+        _link_model,
+        serve_inference_unavailable=serve_inference,
+        serve_link_fields=keyed,
     )
 
 
@@ -1041,6 +1117,9 @@ async def handle_job_status(request: Request) -> Response:
     if not declared_minor_at_least(request, JOB_FAILURE_CODE_SINCE_MINOR):
         # A caller below 0.26 vendored a closed body without the key (#1877).
         body.pop("failure_code")
+    _without_unserved_link_fields(
+        body, serve=declared_minor_at_least(request, LINK_REQUEST_KEY_SINCE_MINOR)
+    )
     return json_response(
         withheld_provenance_dropped(
             body, serve=declared_minor_at_least(request, PROVENANCE_SINCE_MINOR)

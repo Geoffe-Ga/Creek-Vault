@@ -53,6 +53,7 @@ from creek_mcp.api.models import (
     CAPABILITY_SINCE_MINOR,
     CONTRACT_MINOR,
     KEYLESS_INFERENCE_SINCE_MINOR,
+    LINK_REQUEST_KEY_SINCE_MINOR,
     PROVENANCE_SINCE_MINOR,
     REQUEST_KEYS_SINCE_MINOR,
     SUPPORTED_CONTRACT_MINORS,
@@ -78,6 +79,7 @@ from creek_mcp.httpapi.errors import HTTP_OK, json_response
 from creek_mcp.httpapi.vault import (
     UNREADABLE_CONFIG,
     configured_vault,
+    embedding_request_key_providers,
     request_key_providers,
 )
 from creek_mcp.policy import Transport
@@ -156,6 +158,28 @@ def advertised_request_key_providers(
     ):
         return None
     return [RequestKeyProvider(name) for name in request_key_providers()]
+
+
+def advertised_embedding_request_key_providers(
+    declared_minor: str | None,
+) -> list[RequestKeyProvider] | None:
+    """Return the link-embedding key vendors to tell this caller, or ``None``.
+
+    The twin of :func:`advertised_request_key_providers`, gated on
+    :data:`~creek_mcp.api.models.LINK_REQUEST_KEY_SINCE_MINOR` (#2154).
+
+    Args:
+        declared_minor: The caller's ``X-Creek-Contract-Version``, or ``None``.
+
+    Returns:
+        ``None`` to omit the field; otherwise the vendors ``POST /v1/links``
+        will embed with on a writer's key, empty on a self-connected vault.
+    """
+    if declared_minor is not None and not minor_at_least(
+        declared_minor, LINK_REQUEST_KEY_SINCE_MINOR
+    ):
+        return None
+    return [RequestKeyProvider(name) for name in embedding_request_key_providers()]
 
 
 def advertised_inference_pool(declared_minor: str | None) -> bool | None:
@@ -397,6 +421,7 @@ def _render(
     *,
     available: bool,
     request_keys: list[RequestKeyProvider] | None = None,
+    embedding_keys: list[RequestKeyProvider] | None = None,
     inference_pool: bool | None = None,
     keyless_inference: bool | None = None,
     agent_mcp: AgentMcpDiscovery | None = None,
@@ -414,6 +439,8 @@ def _render(
         available: Whether a usable vault stands behind this server.
         request_keys: The request-key providers to report, or ``None`` to omit
             the field for a caller whose minor predates it.
+        embedding_keys: The link-embedding key vendors to report, or ``None``
+            to omit the field for a caller whose minor predates it.
         inference_pool: Whether the shared pool answers here, or ``None`` to
             omit the field for a caller whose minor predates it.
         keyless_inference: Whether a keyless model call may run here, or
@@ -435,12 +462,15 @@ def _render(
         tier_model=_tier_model(),
         capabilities=(advertised if status is CapabilitiesStatus.OK else []),
         request_key_providers=request_keys,
+        embedding_request_key_providers=embedding_keys,
         inference_pool=inference_pool,
         keyless_inference=keyless_inference,
         agent_mcp=agent_mcp,
     ).model_dump(mode="json")
     if request_keys is None:
         body.pop("request_key_providers")
+    if embedding_keys is None:
+        body.pop("embedding_request_key_providers")
     if inference_pool is None:
         body.pop("inference_pool")
     if keyless_inference is None:
@@ -541,6 +571,7 @@ async def handle_capabilities(request: Request) -> Response:
         advertised,
         available=available,
         request_keys=advertised_request_key_providers(declared),
+        embedding_keys=advertised_embedding_request_key_providers(declared),
         inference_pool=advertised_inference_pool(declared),
         keyless_inference=advertised_keyless_inference(declared),
         agent_mcp=(

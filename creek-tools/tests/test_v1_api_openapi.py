@@ -118,10 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.45.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.46.0.json"
 )
-"""The published document at contract 0.45.0.
+"""The published document at contract 0.46.0.
 
+0.46.0 (#2154) publishes the request-key headers and ``424`` on
+``createLink``, ``LinkResponse.intimate_skipped`` and the handshake's
+``embedding_request_key_providers``.
 0.45.0 (#2153) adds ``POST /v1/voice-profiles`` (``createVoiceProfiles``,
 ``202`` only), the ``voice-profiles`` capability and the counts-only
 ``VoiceProfilesResponse``, which ``JobStatusResponse.result`` may now carry.

@@ -145,7 +145,7 @@
     },
     "LinkResponse": {
       "additionalProperties": false,
-      "description": "What one linker stage did, in counts alone (#1570).\n\nCounts only, for the same reason :class:`ClassificationResponse` carries\nnone: the stage runs over every fragment in the vault, including material\nfar above the caller's ceiling, and a thread title or an eddy name is the\ncorpus talking.\n\nThere is no ``complete`` twin of the classification field. The linker has\nno per-fragment error accumulator to collapse \u2014 a stage either finishes or\nraises, and a raise is an :class:`ErrorEnvelope` \u2014 so a boolean here would\nbe a constant ``True`` wearing the shape of a fact.\n:attr:`oversized_discarded` is the honest partial-loss signal instead.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`.\n    tier_ceiling: The ceiling the call ran at.\n    method: The stage that ran, echoed for correlation.\n    fragment_count: Fragments loaded from the vault.\n    link_count: The stage's own count \u2014 temporal links, eddies detected,\n        or threads detected.\n    largest_cluster_fragments: Members of the biggest cluster emitted; the\n        proof that no single cluster swallowed the corpus (#880).\n    clusters_split: Clusters re-clustered at a tighter parameter for\n        exceeding the configured ceiling.\n    oversized_discarded: Fragments dropped to noise because their cluster\n        stayed oversized after the split budget was spent. **This is data\n        loss** \u2014 those fragments carry no link at all \u2014 and it is published\n        rather than folded away because a caller who cannot see it reads a\n        lossy pass as a clean one (#1372).",
+      "description": "What one linker stage did, in counts alone (#1570).\n\nCounts only, for the same reason :class:`ClassificationResponse` carries\nnone: the stage runs over every fragment in the vault, including material\nfar above the caller's ceiling, and a thread title or an eddy name is the\ncorpus talking.\n\nThere is no ``complete`` twin of the classification field. The linker has\nno per-fragment error accumulator to collapse \u2014 a stage either finishes or\nraises, and a raise is an :class:`ErrorEnvelope` \u2014 so a boolean here would\nbe a constant ``True`` wearing the shape of a fact.\n:attr:`oversized_discarded` is the honest partial-loss signal instead.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`.\n    tier_ceiling: The ceiling the call ran at.\n    method: The stage that ran, echoed for correlation.\n    fragment_count: Fragments loaded from the vault.\n    link_count: The stage's own count \u2014 temporal links, eddies detected,\n        or threads detected.\n    largest_cluster_fragments: Members of the biggest cluster emitted; the\n        proof that no single cluster swallowed the corpus (#880).\n    clusters_split: Clusters re-clustered at a tighter parameter for\n        exceeding the configured ceiling.\n    oversized_discarded: Fragments dropped to noise because their cluster\n        stayed oversized after the split budget was spent. **This is data\n        loss** \u2014 those fragments carry no link at all \u2014 and it is published\n        rather than folded away because a caller who cannot see it reads a\n        lossy pass as a clean one (#1372).\n    intimate_skipped: Fragments an off-device embedding route (the pool,\n        or the writer's relayed key) refused by tier and never sent:\n        INTIMATE, or with no recognisable tier. Skipped, not failed; they\n        carry no embedding link. ``0`` on the local route and for\n        ``temporal``. Since contract 0.46, and omitted for a caller\n        declaring an earlier minor (#2154).",
       "properties": {
         "clusters_split": {
           "description": "Clusters re-clustered tighter.",
@@ -158,6 +158,20 @@
           "minimum": 0,
           "title": "Fragment Count",
           "type": "integer"
+        },
+        "intimate_skipped": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fragments withheld from an off-device route by tier (0.46+).",
+          "title": "Intimate Skipped"
         },
         "largest_cluster_fragments": {
           "description": "Biggest cluster's size.",

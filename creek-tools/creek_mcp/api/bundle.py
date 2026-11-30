@@ -235,6 +235,7 @@ _CAPABILITIES_SUCCESS: Final[dict[str, Any]] = {
     "tier_model": _TIER_MODEL_PAYLOAD,
     "capabilities": list(CAPABILITIES),
     "request_key_providers": [provider.value for provider in RequestKeyProvider],
+    "embedding_request_key_providers": [RequestKeyProvider.OPENAI.value],
     "inference_pool": True,
     "keyless_inference": True,
     "agent_mcp": {
@@ -560,6 +561,7 @@ _LINK_EMPTY: Final[dict[str, Any]] = {
     "largest_cluster_fragments": 0,
     "clusters_split": 0,
     "oversized_discarded": 0,
+    "intimate_skipped": 0,
 }
 """A linker stage over a vault with nothing in it: all zeroes, and a success.
 

@@ -645,6 +645,9 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         success_responses=((200, LinkResponse), (202, JobAcceptedResponse)),
         requires_contract_version=True,
         summary="Run one linker stage over the whole vault.",
+        # From 0.46 the embedding stages embed on the writer's key when no
+        # pool answers (#2154); a caller below it has the headers ignored.
+        accepts_request_key=True,
     ),
     RouteSpec(
         path="/v1/jobs/{job_id}",

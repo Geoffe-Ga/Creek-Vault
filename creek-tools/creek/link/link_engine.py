@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import importlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar
@@ -153,6 +153,11 @@ class LinkSummary:
             Both paths log and carry on, so before #2125 this number lived only
             in the log and a caller read the pass as clean. ``0`` for the
             methods that materialise nothing.
+        intimate_skipped: Fragments an off-device route's chokepoint refused
+            by tier — INTIMATE, or no recognisable tier — so they were never
+            sent and carry no vector (#2154). Skipped, not failed: ``0`` on
+            the local route, which embeds every fragment on the device, and
+            for ``temporal``, which embeds nothing.
     """
 
     method: str
@@ -170,6 +175,7 @@ class LinkSummary:
     fragments_embedded: int = 0
     vectors_persisted: int = 0
     skipped_materialisation: int = 0
+    intimate_skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -286,6 +292,46 @@ def _run_link_with_content_lock_held(
     if not fragments:
         return LinkSummary(method=method, fragment_count=0, link_count=0)
 
+    summary = _dispatch(
+        method=method,
+        fragments=fragments,
+        config=config,
+        cache_path=cache_path,
+        vault_path=vault_path,
+        embedder=embedder,
+        pacer=pacer,
+    )
+    if embedder is None or method == "temporal":
+        return summary
+    withheld = sum(embedder.refuses(fragment.privacy_tier) for fragment in fragments)
+    return replace(summary, intimate_skipped=withheld)
+
+
+def _dispatch(
+    *,
+    method: str,
+    fragments: list[Fragment],
+    config: CreekConfig,
+    cache_path: Path,
+    vault_path: Path,
+    embedder: TextEmbedder | None,
+    pacer: CpuPacer | None,
+) -> LinkSummary:
+    """Run the one stage *method* names over the loaded *fragments*.
+
+    Args:
+        method: ``"embeddings"``, ``"temporal"``, ``"eddies"``, or
+            ``"threads"``.
+        fragments: The loaded corpus, never empty.
+        config: Loaded Creek configuration.
+        cache_path: The embeddings parquet.
+        vault_path: Vault root.
+        embedder: The non-local embedding route, or ``None`` for local.
+        pacer: See :func:`run_link`.
+
+    Returns:
+        The stage's :class:`LinkSummary`.
+    """
     if method == "embeddings":
         link_count, embedding_pass = _run_embeddings(
             fragments=fragments,

@@ -1018,13 +1018,18 @@ def test_the_classify_tool_never_audits_the_key(
 
 
 def test_only_the_model_calling_routes_publish_the_key_headers() -> None:
-    """Reflections, letters and classifications; nothing that calls no model."""
+    """Reflections, letters, classifications and links; nothing that calls no model.
+
+    Links joined at contract 0.46 (#2154): its embedding stages embed on the
+    writer's key when no pool answers.
+    """
     keyed = {(spec.method, spec.path) for spec in ROUTES if spec.accepts_request_key}
 
     assert keyed == {
         ("POST", "/v1/reflections"),
         ("POST", "/v1/letters/{external_id}"),
         ("POST", "/v1/classifications"),
+        ("POST", "/v1/links"),
     }
     document = build_openapi()["paths"]
     for spec in ROUTES:

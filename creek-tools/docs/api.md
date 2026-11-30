@@ -313,8 +313,9 @@ that ignores `no-store` is outside this process and nothing here can stop it.
 ## Request-scoped provider keys (managed vaults)
 
 Since contract `0.18.0` (#1873, [ADR-0015](architecture/ADR/0015-request-scoped-byok-on-managed-vaults.md)),
-`POST /v1/reflections`, `POST /v1/letters/{external_id}` and
-`POST /v1/classifications` accept two optional headers:
+`POST /v1/reflections`, `POST /v1/letters/{external_id}`,
+`POST /v1/classifications` and, from contract `0.46.0` (#2154),
+`POST /v1/links` accept two optional headers:
 
 | Header | Value |
 |---|---|
@@ -336,6 +337,17 @@ neither header echoed. A self-connected vault ignores well-formed headers.
 `GET /v1/capabilities` reports `request_key_providers` (the two vendors on a
 managed vault, `[]` otherwise) to a caller declaring `0.18` or later, so check
 it before forwarding a key.
+
+On `POST /v1/links` the key is spent on embeddings only when no shared pool
+answers, and only with a vendor that publishes an embeddings API: OpenAI
+(`text-embedding-3-small`). An Anthropic key embeds nothing, so with no pool
+the stage still fails `inference_unavailable`. OPEN and PERSONAL fragment
+titles are sent; INTIMATE ones never are, and are counted in the result's
+`intimate_skipped`. A refused key is `424 request_key_rejected` on `eddies` and
+`threads` and `failure_code: "request_key_rejected"` on an `embeddings` job.
+`GET /v1/capabilities` reports `embedding_request_key_providers` (`["openai"]`
+on a managed vault, `[]` otherwise) to a caller declaring `0.46` or later. A
+caller declaring an earlier minor has the headers ignored on this route.
 
 The key is never written to the vault, the audit log, a log line, an error
 body or the persisted job record, and a vendor error raised under it is reduced
@@ -642,6 +654,13 @@ is the new counts-only `VoiceProfilesResponse`; `JobStatusResponse.result` may
 now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
+
+`0.46.0` (#2154) lets `POST /v1/links` embed on the writer's relayed key when
+no pool answers (see [Request-scoped provider keys](#request-scoped-provider-keys-managed-vaults)),
+adds `LinkResponse.intimate_skipped`, the handshake's
+`embedding_request_key_providers` and `424` on the link route. A caller
+declaring `0.45` has the headers ignored and is served neither field; `0.45`
+stays in the window.
 
 `0.9.0` (#1527) is the second such bump, and the first to publish a capability
 served by **three** routes: `drive-connector`, over `GET`/`DELETE
