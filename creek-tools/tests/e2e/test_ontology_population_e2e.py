@@ -58,6 +58,7 @@ from creek.ingest.images import OcrResult
 from creek.link import embeddings as embeddings_module
 from creek.vault.folder_writers import ONTOLOGY_FOLDERS
 from creek_mcp.api.models import PipelineStage
+from tests.canned_model import CannedProvider, install_canned_provider
 from tests.e2e import ontology_corpus as corpus
 from tests.v1_api_support import (
     LINKS_PATH,
@@ -66,7 +67,6 @@ from tests.v1_api_support import (
     build_app,
     classify_over_v1,
     headers,
-    install_fake_model,
 )
 
 if TYPE_CHECKING:
@@ -270,13 +270,31 @@ def _ingest(run: _Run) -> None:
     run.cli("ingest", "--type", "markdown", "--input", str(journal), "--yes")
 
 
+_MODEL_VOICE: Final[str] = (
+    "voice:\n  voice_register: analytical\n  confidence: settled\n"
+)
+"""The canned model's voice for every fragment: not an INTIMATE signal."""
+
+_MODEL_PRAXIS_TITLES: Final[tuple[str, ...]] = ("Morning sit", "Manuscript", "Reading")
+"""The corpus's three practices, which the canned model calls ``explicit``."""
+
+
 def _classify(run: _Run) -> None:
     """Classify over ``/v1``; the praxis post-pass files pages.
 
     An ``llm`` job, the only classification method since contract 0.42
-    (#2156), on the deterministic fake model.
+    (#2156), on a canned model (:mod:`tests.canned_model`): the real prompt
+    and parser run. Praxis is model-only since #2158, so the three practices
+    are ``explicit`` because the model says so, not because of their wording.
     """
-    install_fake_model(run.monkeypatch)
+    explicit = _MODEL_VOICE + "praxis:\n  potential: explicit\n"
+    install_canned_provider(
+        run.monkeypatch,
+        CannedProvider(
+            dict.fromkeys(_MODEL_PRAXIS_TITLES, explicit),
+            default_section=_MODEL_VOICE,
+        ),
+    )
     terminal = classify_over_v1(run.api, request_headers=headers(ceiling=_CEILING))
     assert terminal["state"] == "succeeded", terminal
     assert terminal["result"]["complete"] is True, terminal

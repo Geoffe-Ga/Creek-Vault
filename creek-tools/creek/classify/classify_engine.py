@@ -102,41 +102,22 @@ call it:
   :func:`~creek.classify.privacy_pass.escalate`, it is raise-only like
   everything else here.
 
-Praxis pass (issue #877)
-------------------------
+Praxis (issues #877, #2158)
+---------------------------
 
-Every fragment this run actually (re-)classifies also leaves the engine
-carrying a scored :class:`~creek.models.PraxisPotential`. Before #877 the
-field had a default and **no producer at all**, so the three consumers
-gated on ``explicit`` (:mod:`creek.generate.decisions`,
-:mod:`creek.generate.mining`, :mod:`creek.generate.compost`) were
-structurally unreachable. The policy lives in
-:mod:`creek.classify.praxis_pass`; the engine only decides *when*:
+:class:`~creek.models.PraxisPotential` is a judgment, so since #2158 only the
+model writes it: the ``praxis`` section of the classification answer, merged
+escalate-only by :func:`creek.classify.llm.parsing._apply_praxis`. The keyword
+signal table that used to run after every classifier — rules and ``llm``
+alike — is gone (epic #2155), so a ``rules`` pass leaves the axis as it was
+and a body full of commitment language is not praxis unless the model says
+so. :attr:`ClassifySummary.praxis_marked` compares the fragment as loaded with
+the fragment as written, so it counts exactly the model's raises.
 
-* **After the classifier, before the privacy reassess.** Running after
-  :func:`_classify_one` means the escalate-only merge already sees any
-  LLM verdict, and running before :func:`~creek.classify.privacy_pass.reassess`
-  keeps the #876 privacy reassess as the last mutation before the write.
-  It must NOT be hoisted into :func:`_prepare_fragment`: that would put
-  it between the tier assignment and
-  :meth:`TierClassifiers.for_tier`, where the #876 ordering above is
-  load-bearing security.
-* **NOT on the preserved short-circuit** — a deliberate departure from
-  the tier precedent one section up. :func:`_write_tier_only` makes a
-  narrow, auditable promise ("changing ONLY the privacy-tier fields")
-  that is itself load-bearing when reviewing the #876 path, and the
-  justification for the tier exception does not transfer: an untiered
-  fragment is a live cloud-egress hole, whereas a missing praxis verdict
-  is a missing feature. So an ``llm``/``manual``-stamped vault backfills
-  this axis only under an explicit ``creek classify --method llm
-  --force``. ``creek fill`` surfaces the outstanding count and names that
-  command's token cost (:func:`creek.cli._hint_praxis_backfill`).
-* **Escalate-only.** A rules re-run can raise ``none`` to ``explicit``
-  but can never demote a verdict the LLM or the operator put on record.
-
-:attr:`ClassifySummary.praxis_marked` reports how many fragments the run
-actually raised — the observability that was missing when this field had
-an invisible (in fact absent) producer.
+The axis is **not** backfilled on the preserved short-circuit:
+:func:`_write_tier_only` makes a narrow, auditable promise ("changing ONLY the
+privacy-tier fields"), so an ``llm``/``manual``-stamped fragment gains a
+praxis verdict only under an explicit ``creek classify --method llm --force``.
 
 A verdict is not yet an entity. After the per-fragment dispatch, still
 inside the content-mutation lock, the engine runs
@@ -157,14 +138,12 @@ and there are exactly **two** call sites for it in the whole toolchain:
 
 * :func:`creek.ingest.base.assemble_ingested_fragment`, the universal
   ingest chokepoint, which tags everything arriving from now on; and
-* this engine, beside the praxis pass, which is the *backfill* half —
+* this engine, after the classifier, which is the *backfill* half —
   and the half that matters today, because the operator's vault was
   ingested long before ``tags`` had any producer at all.
 
 There is deliberately **no third call** in
-:func:`creek.pipeline.run_pipeline` (``creek/pipeline.py:655``), where
-the praxis pass does need one. Praxis is a classification verdict, so it
-has to run after the LLM dispatch; tags come from the body, which no
+:func:`creek.pipeline.run_pipeline`: tags come from the body, which no
 stage between ingest and write mutates. The ingest chokepoint is
 therefore strictly earlier and strictly sufficient for the ``creek
 process`` path, and a second call there would be pure duplication.
@@ -181,7 +160,7 @@ process`` path, and a second call there would be pure duplication.
   of them stamped ``classification_method: llm``) able to gain tags only
   through a paid ``creek classify --method llm --force``, to recover data
   already sitting in the fragment bodies on local disk. Two properties
-  make the free pass safe here where the praxis pass is not: hashtag
+  make the free pass safe here where a praxis verdict is not: hashtag
   extraction is a lossless mechanical restatement of literal
   author-written syntax rather than a judgment, so re-deriving it cannot
   disagree with operator curation; and the merge is a union, so it cannot
@@ -240,7 +219,6 @@ from typing import TYPE_CHECKING, Final
 
 import frontmatter
 
-from creek.classify.audience import AudienceClassifier
 from creek.classify.constants import (
     CLASSIFICATION_METHOD_KEY,
     CLASSIFICATION_PROVIDER_KEY,
@@ -255,7 +233,6 @@ from creek.classify.constants import (
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.pool_boundary import declared_pool_request, pool_wire_tier
 from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
-from creek.classify.praxis_pass import apply_praxis
 from creek.classify.praxis_writer import write_praxis_pages
 from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
@@ -445,15 +422,16 @@ class ClassifySummary:
             subsequent write fails is counted here *and* reported on
             :attr:`errors`.
         praxis_marked: Fragments this run raised to a stronger
-            :class:`~creek.models.PraxisPotential` (issue #877) — almost
-            always ``none`` → ``explicit`` from the keyword pass. The
-            pass is escalate-only and idempotent, so a second run over an
-            unchanged vault reports ``0``. Fragments the resume
-            short-circuit preserved are **not** counted: they are not
-            given a praxis verdict at all without ``--force`` (see the
-            module docstring). Like :attr:`privacy_tiers_assigned` this
-            counts the decision, not the bytes — a fragment whose write
-            then fails is counted here *and* reported on :attr:`errors`.
+            :class:`~creek.models.PraxisPotential` (issue #877). Since
+            #2158 only the model's verdict can raise it, so a ``rules``
+            pass always reports ``0``. The merge is escalate-only, so a
+            model agreeing with the verdict on record raises nothing.
+            Fragments the resume short-circuit preserved are **not**
+            counted: they are not given a praxis verdict at all without
+            ``--force`` (see the module docstring). Like
+            :attr:`privacy_tiers_assigned` this counts the decision, not the
+            bytes — a fragment whose write then fails is counted here *and*
+            reported on :attr:`errors`.
         tags_extracted: Fragments this run added at least one
             :attr:`~creek.models.Fragment.tags` entry to (issue #878).
             Counts *fragments changed*, not tags written, and only
@@ -858,7 +836,6 @@ def _run_classify_with_content_lock_held(
         return ClassifySummary(0, 0, 0, 0, ())
 
     rules = RuleClassifier()
-    audience = AudienceClassifier()
     # Per-stage + per-tier routing (#646/#666): non-Intimate fragments use the
     # configured ``classification`` provider; Intimate fragments are redirected
     # to a local provider by the ModelRouter chokepoint (Intimate-never-cloud,
@@ -912,7 +889,6 @@ def _run_classify_with_content_lock_held(
         force=force,
         retier=retier,
         rules=rules,
-        audience=audience,
         # Issue #876: stateless and read-only for the duration of the
         # run, so one instance is safe to share across worker threads.
         privacy=PrivacyClassifier(),
@@ -1109,14 +1085,14 @@ def _record_praxis(
 
     Kept as its own function so the ``if`` lives here rather than in
     :func:`_process_file`, whose cyclomatic complexity is already at its
-    working ceiling. Comparing before/after is safe precisely because
-    :func:`~creek.classify.praxis_pass.apply_praxis` is escalate-only:
+    working ceiling. Comparing before/after is safe precisely because the
+    model's verdict merges through :func:`~creek.classify.praxis_pass.escalate`:
     the values can only ever differ upwards, so this counts real work and
     never churn.
 
     Args:
-        before: The verdict the fragment carried before the praxis pass.
-        fragment: The fragment after the pass.
+        before: The verdict the fragment carried as loaded, before the model.
+        fragment: The fragment after classification.
         counts: Mutable per-run counters; mutated in place.
     """
     if fragment.praxis_potential != before:
@@ -1677,7 +1653,6 @@ def _process_file(
     force: bool,
     retier: bool,
     rules: RuleClassifier,
-    audience: AudienceClassifier,
     privacy: PrivacyClassifier,
     tier_classifiers: TierClassifiers | None,
     classification_config: ClassificationConfig,
@@ -1697,9 +1672,6 @@ def _process_file(
         retier: Whether to re-derive an already-concrete privacy tier and
             persist it when the new verdict is stricter (issue #1106).
         rules: Shared :class:`RuleClassifier` instance.
-        audience: Shared :class:`AudienceClassifier`; stamps the #634
-            audience axis on every (re)classified fragment, deterministically,
-            regardless of method.
         privacy: Shared :class:`PrivacyClassifier`; assigns the #876
             privacy tier before the router reads it and re-checks it once
             classification has hardened the fragment's voice signals.
@@ -1771,20 +1743,11 @@ def _process_file(
             _record_failed_call(md_file, prepared, counts)
         return
 
-    # #877: score the praxis axis from the free keyword pass. Unconditional
-    # by design — the purity of ``apply_praxis`` absorbs the decision (it
-    # returns the same object when nothing escalates), so this adds no
-    # branch to this function. It runs AFTER ``_classify_one`` so the
-    # escalate-only merge already sees any LLM verdict, and BEFORE the
-    # reassess below.
-    praxis_before = new_fragment.praxis_potential
-    new_fragment = apply_praxis(new_fragment, body)
-
     # #878: extract the body's hashtags into ``tags``. Unconditional for the
-    # same reason as the praxis pass above — ``apply_tags`` is pure and
-    # returns the same object when the union adds nothing, so this adds no
-    # branch here. Placed beside praxis rather than in ``_prepare_fragment``
-    # so the #876 tier-then-router ordering stays untouched; the merge is a
+    # ``apply_tags`` is pure and returns the same object when the union adds
+    # nothing, so this adds no branch here. Placed after the classifier
+    # rather than in ``_prepare_fragment`` so the #876 tier-then-router
+    # ordering stays untouched; the merge is a
     # union, so it is order-independent with respect to everything around it.
     tags_before = new_fragment.tags.copy()
     new_fragment = apply_tags(new_fragment, body)
@@ -1808,21 +1771,10 @@ def _process_file(
         classifier=privacy,
     )
 
-    # Stamp the #634 audience axis on every (re)classified fragment. It is a
-    # deterministic heuristic independent of the frequency/phase method above,
-    # so it runs on both the rules and LLM paths and stays idempotent.
-    #
-    # #1689: it runs AFTER ``reassess``, not before. The score reads
-    # ``privacy_tier`` (INTIMATE weighs -3 against PERSONAL's -1), and
-    # ``reassess`` can escalate exactly that tier — so scoring first stamped an
-    # audience the same run then superseded, and the next pass read the
-    # escalated tier off disk and answered differently. Still BEFORE the
-    # ``with lock`` below, so ``_maybe_reatomize_and_persist`` children derived
-    # by ``parent.model_copy`` inherit the corrected value.
-    new_fragment = audience.classify_and_enforce(new_fragment, body)
-
     with lock:
-        _record_praxis(praxis_before, new_fragment, counts)
+        _record_praxis(
+            PraxisPotential(prepared.fragment.praxis_potential), new_fragment, counts
+        )
         _record_tags(tags_before, new_fragment, counts)
 
         # FEAT-023 wire-up (issue #318): when ``classification.reatomize`` is

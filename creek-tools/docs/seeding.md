@@ -230,10 +230,10 @@ each one puts a fragment somewhere you did not ask for:
   `.docx` and `.rtf`, but no PDF was run here — see
   [what was not verified](#what-was-not-verified-here).
 
-- **`email` has no producer at all.** Outside the test suite, exactly two
-  places reference `SourcePlatform.EMAIL` — the audience scorer
-  (`creek/classify/audience.py`) and the vault writer
-  (`creek/vault/writer.py`, which files it under `Messages/`) — and
+- **`email` has no producer at all.** Outside the test suite, exactly one
+  place references `SourcePlatform.EMAIL` — the vault writer
+  (`creek/vault/writer.py`, which files it under `Messages/`; the audience
+  scorer that also named it was deleted in #2158) — and
   nothing in `creek/ingest/` emits it. The **redactor does not know the
   platform at all**: `grep -rn SourcePlatform creek/redact/` returns zero
   hits. (`creek/redact/patterns.py` does have an `email` *pattern*, but

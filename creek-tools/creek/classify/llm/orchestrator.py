@@ -19,6 +19,7 @@ import yaml
 from creek.classify.llm.batch import run_batch
 from creek.classify.llm.calibration import _apply_wavelength
 from creek.classify.llm.parsing import (
+    _apply_audience,
     _apply_frequency,
     _apply_praxis,
     _apply_texture,
@@ -316,10 +317,14 @@ class LLMClassifier:
         # ``voice_register`` must not null a persisted ``confidence``, which
         # is half the INTIMATE privacy trigger.
         _apply_voice(data, updates, fragment.voice)
+        # Issue #2158: the audience axis rides in the ``voice`` section and has
+        # no other producer; a silent or off-vocabulary answer writes nothing.
+        _apply_audience(data, updates)
         # Issue #877: ``praxis_potential`` is monotone, so the merge needs
         # the verdict the fragment already carries — a model answering
         # ``latent`` for an ``explicit`` fragment must lose. ``_apply_praxis``
-        # routes that through ``praxis_pass.escalate``. The
+        # routes that through ``praxis_pass.escalate``; since #2158 it is the
+        # axis's only producer. The
         # ``PraxisPotential(...)`` coercion is required because
         # ``Fragment.model_config`` sets ``use_enum_values=True``, so the
         # attribute is a plain ``str`` at runtime.

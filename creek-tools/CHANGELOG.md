@@ -9,6 +9,27 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Praxis potential and audience are the model's verdict only (contract
+  0.43, #2158).** The regex praxis signal table (`praxis_pass.detect`,
+  `apply_praxis`) and the weighted audience score (`creek/classify/audience.py`,
+  `AudienceClassifier`, `AudienceLLMAssist`) are deleted (epic #2155). Neither
+  runs on `creek classify` (any method) or `creek process` any more, so a
+  `rules` pass, `--no-llm`, or a fragment the model does not reach leaves both
+  axes as they were.
+  - The classification prompt and parser gain an audience axis:
+    `voice.audience` (`audience-facing` | `private` | `mixed`). A silent or
+    off-vocabulary answer writes nothing.
+  - `Fragment.audience` defaults to `None` (unknown) instead of `mixed`, and a
+    corrupt value fails closed to `None`. The voice fingerprint weighs an
+    unset audience `1.0`, never as `private`.
+  - `praxis_marked` is measured from the fragment as loaded, so it counts the
+    model's raises; before, it counted only the keyword table's.
+  - `creek fill`'s praxis-backfill hint is gone: it counted "the keyword table
+    says explicit, the disk says none", which no longer means anything.
+  - `/v1` and `creek.classify` shapes are unchanged; `0.42` stays served.
+    Pages and frontmatter the deleted code wrote are left on disk for the
+    owner-triggered reset (#2163).
+
 - **Classification is model-only (contract 0.42, #2156, breaking).** "I'd
   rather fail than pass on keywords and rules" (epic #2155). An `llm` pass
   sends every eligible fragment to the model: the rule classifier's keyword

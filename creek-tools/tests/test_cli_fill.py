@@ -477,21 +477,16 @@ def test_fill_summary_reports_folder_counts(
     assert "08-Decisions 1" in result.output
 
 
-# ---- Issue #877: the praxis-backfill hint ---------------------------------
+# ---- Issue #877 / #2158: no keyword praxis-backfill hint -------------------
 #
-# The gap detector cannot be "the ``praxis_potential`` key is absent"
-# (``Fragment.model_dump`` always writes it) and cannot be "the value is
-# ``none``" (most fragments genuinely ARE none, so that nag would be
-# permanent and instantly ignored). It is the one shape that proves work is
-# outstanding: **the free keyword heuristic says ``explicit`` but the disk
-# says ``none``.** Self-limiting, costs zero tokens to compute, and goes
-# quiet the moment the operator acts on it.
+# Until #2158 ``creek fill`` counted fragments "the free keyword heuristic
+# proves explicit while the disk says none" and nagged the operator to pay for
+# a backfill. That count was the regex table #2158 deleted: only the model
+# decides praxis now, so there is no free proof of a missing verdict, and the
+# hint (with its four tests of the keyword count) is gone.
 
 _PRAXIS_SIGNAL_BODY = "notes from the week ahead\n- [ ] book the boiler service"
-"""A body carrying one strong praxis marker (a task checkbox)."""
-
-_PRAXIS_QUIET_BODY = "a plain note about the walk to the shops and the weather"
-"""A body carrying no praxis marker at all."""
+"""A body the deleted praxis regex table scored ``explicit`` (a task checkbox)."""
 
 
 def _seed_praxis_fragment(
@@ -511,7 +506,7 @@ def _seed_praxis_fragment(
     Args:
         vault: Vault root.
         frag_id: Fragment id (also the file stem).
-        body: Markdown body the praxis heuristic scores.
+        body: Markdown body.
         praxis: The ``praxis_potential`` value already on disk.
     """
     folder = vault / "01-Fragments" / "Notes"
@@ -524,108 +519,17 @@ def _seed_praxis_fragment(
     )
 
 
-def test_count_praxis_backfillable_counts_only_provable_gaps(
-    tmp_path: Path,
-) -> None:
-    """Only "signals present but disk says none" counts as backfillable.
-
-    Four fragments spanning four distinct states so the count cannot be
-    right by accident:
-
-    * signals + ``none`` — the real gap, the only one counted;
-    * signals + ``explicit`` — already backfilled, nothing owed;
-    * signals + ``latent`` — a verdict is on record, so not a gap;
-    * no signals + ``none`` — genuinely has no praxis potential.
-
-    Counting the last two would make the hint permanent, which is the
-    failure mode this detector was designed around.
-    """
-    from creek.cli import _count_praxis_backfillable_fragments
-
-    vault = tmp_path / "vault"
-    _seed_praxis_fragment(vault, "frag-gap", body=_PRAXIS_SIGNAL_BODY, praxis="none")
-    _seed_praxis_fragment(
-        vault, "frag-done", body=_PRAXIS_SIGNAL_BODY, praxis="explicit"
-    )
-    _seed_praxis_fragment(
-        vault, "frag-latent", body=_PRAXIS_SIGNAL_BODY, praxis="latent"
-    )
-    _seed_praxis_fragment(vault, "frag-quiet", body=_PRAXIS_QUIET_BODY, praxis="none")
-
-    assert _count_praxis_backfillable_fragments(vault) == 1
-
-
-def test_count_praxis_backfillable_is_zero_without_a_fragments_dir(
-    tmp_path: Path,
-) -> None:
-    """A vault with no ``01-Fragments`` counts zero rather than exploding."""
-    from creek.cli import _count_praxis_backfillable_fragments
-
-    assert _count_praxis_backfillable_fragments(tmp_path / "empty-vault") == 0
-
-
-def test_fill_hints_when_praxis_can_be_backfilled(
+def test_fill_prints_no_keyword_praxis_hint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The hint reports the count, and names the command and its cost.
-
-    Printed ahead of the ``offer is None`` early return, like the #876
-    untiered hint it sits beside, so it still fires on the vault that most
-    needs it (fully classified, no LLM upgrade to offer).
-
-    It reports a **count only**. Naming a fragment id or quoting a body
-    excerpt would turn an advisory line into an unaudited disclosure of
-    vault content through stdout, which the config-oracle rule (#846 /
-    #848) forbids — so both are asserted absent.
-    """
+    """Commitment language recorded ``none`` is not reported as owed praxis."""
     from creek.cli import _maybe_upgrade_classification
 
     monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
     vault = tmp_path / "vault"
     _seed_praxis_fragment(vault, "frag-gap", body=_PRAXIS_SIGNAL_BODY, praxis="none")
-    _seed_praxis_fragment(vault, "frag-quiet", body=_PRAXIS_QUIET_BODY, praxis="none")
-
-    _maybe_upgrade_classification(
-        vault,
-        cli_mod._load_config_for_vault(vault),
-        upgrade=False,
-    )
-
-    out = capsys.readouterr().out
-    assert "praxis" in out.lower()
-    assert "1" in out
-    # The remedy is named, and so is its price: --force re-sends those
-    # fragments to the configured provider and bills for the tokens.
-    assert "--force" in out
-    assert "token" in out.lower()
-    # …and nothing about the fragment itself leaks.
-    assert "frag-gap" not in out
-    assert "boiler" not in out
-
-
-def test_praxis_hint_is_silent_when_every_signal_is_already_explicit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A backfilled vault gets no hint — the nag must not be permanent.
-
-    The vault here is the steady state after one ``creek classify`` run:
-    every fragment the heuristic can prove is already ``explicit``, and
-    the rest genuinely are ``none``. Any implementation that keys off
-    "value == none" would print here forever and train the operator to
-    ignore the line.
-    """
-    from creek.cli import _maybe_upgrade_classification
-
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
-    vault = tmp_path / "vault"
-    _seed_praxis_fragment(
-        vault, "frag-done", body=_PRAXIS_SIGNAL_BODY, praxis="explicit"
-    )
-    _seed_praxis_fragment(vault, "frag-quiet", body=_PRAXIS_QUIET_BODY, praxis="none")
 
     _maybe_upgrade_classification(
         vault,
@@ -636,43 +540,9 @@ def test_praxis_hint_is_silent_when_every_signal_is_already_explicit(
     assert "praxis" not in capsys.readouterr().out.lower()
 
 
-def test_praxis_hint_failure_never_crashes_fill(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A broken praxis count is swallowed by its own best-effort guard.
-
-    The hint is advisory; an unreadable fragment must not abort ``creek
-    fill`` before any step runs, exactly as the classify-upgrade probe
-    (#736) and the untiered hint (#876) already behave.
-
-    Contract note for the implementation: the hint must call the
-    module-level ``_count_praxis_backfillable_fragments`` (this test
-    patches it there) and log its own WARNING naming ``praxis``, rather
-    than sharing the untiered hint's guard — otherwise one failing scan
-    silently suppresses the other hint too.
-    """
-    from creek.cli import _maybe_upgrade_classification
-
-    def _boom(*_a: object) -> int:
-        raise OSError("unreadable fragment")
-
-    monkeypatch.setattr(cli_mod, "_count_praxis_backfillable_fragments", _boom)
-    monkeypatch.setattr(cli_mod, "_detect_classify_upgrade", lambda *_a: None)
-
-    with caplog.at_level(logging.WARNING):
-        # Must not raise.
-        _maybe_upgrade_classification(
-            tmp_path, cli_mod._load_config_for_vault(tmp_path), upgrade=False
-        )
-
-    assert any("praxis" in record.getMessage().lower() for record in caplog.records)
-
-
 # ---- Issue #878: the tags-backfill hint ------------------------------------
 #
-# Same detector shape as the #877 praxis hint above, and for the same reason:
+# Same detector shape as the #876 untiered hint above, for the same reason:
 # it cannot be "the ``tags`` key is absent" (``Fragment.model_dump`` always
 # writes it) and it must not be "the list is empty" (plenty of fragments
 # genuinely have no hashtags, so that nag would be permanent and instantly
@@ -762,7 +632,7 @@ def test_fill_hints_when_tags_can_be_backfilled(
     """The hint reports a COUNT and leaks nothing about the fragments.
 
     Printed ahead of the ``offer is None`` early return, like the #876
-    untiered and #877 praxis hints it sits beside, so it still fires on
+    untiered hint it sits beside, so it still fires on
     the vault that most needs it (fully classified, no LLM upgrade to
     offer).
 

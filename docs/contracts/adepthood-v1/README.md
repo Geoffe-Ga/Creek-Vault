@@ -102,6 +102,15 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Praxis is the model's verdict (contract `0.43`)
+
+A fragment is `praxis_potential: explicit`, and gets a `04-Praxis` page, only
+when the model's classification says so. No keyword table runs after the
+model, so `praxis_marked` on a `ClassificationResponse` counts the model's
+raises and nothing else, and the `praxis_scanned` stage of `GET
+/v1/pipeline/status` names that verdict plus the page post-pass. No wire
+shape moves.
+
 ## Classification is model-only (contract `0.42`)
 
 `POST /v1/classifications` runs the model or nothing. Its one method is `llm`,

@@ -38,9 +38,7 @@ from creek.audit.yield_summary import (
     format_yield_line,
     write_yield_summary,
 )
-from creek.classify.audience import AudienceClassifier
 from creek.classify.classify_engine import build_tier_classifiers
-from creek.classify.praxis_pass import apply_praxis
 from creek.classify.praxis_writer import write_praxis_pages
 from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
@@ -425,9 +423,6 @@ class Pipeline:
         rule_classifier: Keyword-based classifier.
         privacy_classifier: Assigns each fragment's privacy tier before the
             per-tier router reads it (#876).
-        audience_classifier: Stamps the #634 audience axis on every fragment
-            this pipeline classifies (#937), because the classify engine is
-            not the only writer of that axis.
         tier_classifiers: Per-tier LLM classifiers (#666/#706) — the fragment's
             privacy tier selects the provider so Intimate stays local.
         review_generator: Review queue generator for uncertain fragments.
@@ -464,12 +459,6 @@ class Pipeline:
         # so without this the per-tier router below saw "not INTIMATE" for
         # every fragment and shipped journal entries to the cloud.
         self.privacy_classifier = PrivacyClassifier()
-        # Issue #937: the classify engine is not the only writer of the #634
-        # audience axis, and ``creek process`` never calls it — so this entry
-        # point needs its own instance or every fragment it ingests keeps the
-        # model default. Built bare, exactly as the engine builds it: the rules
-        # path needs no provider, which keeps ``process --no-llm`` egress-free.
-        self.audience_classifier = AudienceClassifier()
         # Per-tier routing (#666/#706): each fragment is classified by the
         # provider its privacy tier resolves to — Intimate stays local even when
         # ``classification`` is cloud. Building here is safe with any config:
@@ -961,22 +950,11 @@ class Pipeline:
         router reads that tier to keep Intimate content off cloud
         providers and a freshly-ingested fragment carries none.
 
-        Every fragment is also stamped with the #634 audience axis once the
-        tier is known (#937). ``creek process`` never calls the classify
-        engine, so without this every one-shot-processed fragment keeps
-        ``audience: mixed`` — which the voice fingerprint reads as neutral
-        (``_audience_factor``), so the user's audience-facing writing never
-        earns its weight and their private writing is never discounted. The
-        pass runs after the tier because the score reads it, and it is
-        deterministic and idempotent, so re-processing never churns the axis.
-
-        Every fragment is likewise scored for praxis potential once the
-        classifiers are done (#877). ``creek process`` never calls the
-        classify engine, so without this the one-shot command would leave
-        every fragment it ingests at ``praxis_potential: none`` and keep
-        ``04-Praxis`` / ``08-Decisions`` unreachable for anyone who uses
-        it. The pass is escalate-only, so running it after the optional
-        LLM dispatch cannot undo a ``latent`` verdict the model produced.
+        The praxis-potential and audience axes are judgments, so only the
+        model writes them (#2158): a fragment Pass 3 does not reach (the
+        rules sufficed, or ``no_llm``) keeps both unset. The keyword praxis
+        table and the weighted audience score that used to stamp every
+        fragment here are gone (epic #2155).
 
         Every fragment then gets one more privacy look, and that look is
         the last mutation before the write (#974). The pre-pass above has
@@ -1066,10 +1044,6 @@ class Pipeline:
                     frag = classifier.classify(frag, content=item.body)
             else:
                 result.deterministic_classified += 1
-            # Issue #877: score the praxis axis after the optional LLM dispatch
-            # above, so the escalate-only merge sees whatever the model
-            # produced (mirrors the engine's ordering).
-            frag = apply_praxis(frag, item.body)
             # Issue #974: the tier pass above had to run before the LLM, so it
             # never saw the voice axes Pass 3 just filled in. Look once more,
             # last and escalate-only, exactly where the engine looks. Issue
@@ -1082,17 +1056,6 @@ class Pipeline:
                 baseline=baseline,
                 classifier=self.privacy_classifier,
             )
-            # Issue #937: stamp the #634 audience axis after ``apply_tier`` —
-            # the score reads ``privacy_tier``, and a fragment still
-            # ``unclassified`` contributes nothing. Issue #1689: it must run
-            # after ``reassess`` too, not before it. ``reassess`` can escalate
-            # the tier this score is computed FROM (INTIMATE weighs -3 against
-            # PERSONAL's -1), so scoring first wrote an audience the same run
-            # then superseded — and the next ``creek classify`` read the
-            # escalated tier off disk and answered differently, breaking
-            # idempotence. This placement mirrors the engine's, so the two
-            # entry points agree fragment for fragment.
-            frag = self.audience_classifier.classify_and_enforce(frag, item.body)
             # ``extra_frontmatter`` is carried through, not rebuilt: this bundle
             # is a re-wrap of ``item`` around a classified ``Fragment``, and the
             # passthrough keys are provenance the ingestor already resolved

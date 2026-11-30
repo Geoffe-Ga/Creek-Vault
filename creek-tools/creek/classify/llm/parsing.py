@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import TypeVar
+from typing import TypeVar, get_args
 
 import yaml
 
 from creek.classify.evidence import layer_determined_over
 from creek.classify.praxis_pass import PRAXIS_POTENTIAL_KEY, escalate
 from creek.models import (
+    Audience,
     Confidence,
     Dosage,
     Frequency,
@@ -137,8 +138,8 @@ Mirrors the sections in
 :data:`creek.classify.llm.prompts.CLASSIFICATION_PROMPT`.
 ``confidence_scores`` was added by FEAT-017 to carry per-dimension
 self-reported confidence for the default-unclassified bias on Mode /
-Orientation / Dosage. ``praxis`` was added by issue #877 to carry the
-``latent`` verdict no keyword heuristic can produce. ``texture`` was
+Orientation / Dosage. ``praxis`` was added by issue #877 and, since #2158,
+is the only producer of ``praxis_potential``. ``texture`` was
 added by issue #878 to carry ``emotional_texture``, which had no producer
 at all. Update both when adding a new section —
 :func:`validate_response` will otherwise reject the LLM's output as
@@ -477,16 +478,15 @@ def _apply_praxis(
     higher of the two on ``none < latent < explicit``. Refusing to write
     only when the parsed value is ``none`` would not be enough: ``latent``
     is also weaker than ``explicit``, and a model answering ``latent`` for
-    a fragment already at ``explicit`` would demote it. Nothing downstream
-    can repair that — the keyword heuristic
-    (:func:`creek.classify.praxis_pass.detect`) re-derives from the body
-    and only ever proposes ``explicit`` or ``none``, so a verdict that
-    came from judgment rather than keywords keeps the demotion to disk.
+    a fragment already at ``explicit`` would demote it, and nothing
+    downstream could repair that.
 
-    The escalating direction still stands: ``latent`` over ``none`` and
-    ``explicit`` over ``latent`` are both written. ``latent`` is the
-    verdict this branch exists for — no regular expression can see "there
-    is a practice hiding in here that the author has not named".
+    Since #2158 this is the axis's only producer: the keyword signal table
+    that used to stamp ``explicit`` on commitment language is gone, so with
+    no model the axis stays at its ``none`` default. A section that is
+    missing, or names no recognised value, is no verdict and writes
+    nothing. The escalating direction still stands: ``latent`` over
+    ``none`` and ``explicit`` over ``latent`` are both written.
 
     An unchanged verdict must write **no key at all**, because
     :meth:`~creek.classify.llm.orchestrator.LLMClassifier._apply_classification`
@@ -505,11 +505,9 @@ def _apply_praxis(
     section = data.get("praxis")
     if not isinstance(section, dict):
         return
-    potential = _parse_enum(
-        section.get("potential"),
-        PraxisPotential,
-        PraxisPotential.NONE,
-    )
+    potential = _parse_optional_enum(section.get("potential"), PraxisPotential)
+    if potential is None:
+        return
     merged = escalate(current, potential)
     if merged is current:
         return
@@ -517,6 +515,45 @@ def _apply_praxis(
     # ``model_copy`` — which consumes this dict — bypasses that coercion,
     # and YAML's SafeDumper cannot represent a bare StrEnum member.
     updates[PRAXIS_POTENTIAL_KEY] = merged.value
+
+
+_AUDIENCE_KEY: str = "audience"
+"""Key inside the ``voice`` section carrying the audience axis (#2158).
+
+Nested under ``voice`` rather than given a top-level section because the
+axis scopes voice only, and because a top-level key named after the
+:class:`~creek.models.Fragment` field would widen the SEC-004 allow-list
+(:data:`_ALLOWED_TOP_LEVEL_KEYS`) to a field name, which it never is.
+"""
+
+_AUDIENCES: frozenset[str] = frozenset(get_args(Audience))
+"""The values the model may answer for the audience axis."""
+
+
+def _apply_audience(data: dict[str, object], updates: dict[str, object]) -> None:
+    """Take the model's audience verdict from ``voice.audience`` (#2158).
+
+    The model is the axis's only producer: the weighted
+    platform/tier/structure score that used to stamp it on every fragment
+    was deleted with epic #2155. Only one of the three
+    :data:`~creek.models.Audience` values is a verdict. A missing ``voice``
+    section, a silent one, or a value outside the vocabulary writes **no
+    key**, so a fragment the model has not judged keeps ``None`` (unknown)
+    and a recorded verdict is not erased by a model that said nothing.
+
+    A verdict replaces the recorded one: unlike praxis this axis has no
+    "stronger" direction, so the latest judgment of the same text stands.
+
+    Args:
+        data: Parsed LLM response.
+        updates: Dict to populate with the ``audience`` update.
+    """
+    voice_data = data.get("voice")
+    if not isinstance(voice_data, dict):
+        return
+    value = voice_data.get(_AUDIENCE_KEY)
+    if isinstance(value, str) and value.strip().lower() in _AUDIENCES:
+        updates[_AUDIENCE_KEY] = value.strip().lower()
 
 
 def _parse_texture_tag(item: object) -> str | None:

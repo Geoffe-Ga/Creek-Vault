@@ -502,9 +502,9 @@ voice_audience_weighting:
     chatgpt: 0.3
     claude: 0.3
   audience_authority:
-    audience-facing: 2.0   # the #634 classifier's primary signal
+    audience-facing: 2.0   # the model's #634 audience verdict (#2158)
     private: 0.1
-    mixed: 1.0              # the unclassified default; falls back to platform_authority
+    mixed: 1.0              # neutral; a fragment no model has judged also weighs 1.0
 ```
 
 `platform_authority` and `audience_authority` are seeded into every vault by `creek init` alongside the two maps above, but **not every report reads all four** — this is the part of the section that trips people up:

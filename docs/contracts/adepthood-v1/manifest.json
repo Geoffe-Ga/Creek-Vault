@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.42.0",
+  "contract_version": "0.43.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "48c147ff00266a828a0c60c75f82f91b37e2288682baab1664896f9526d680cd",
+      "sha256": "ab6e88d65305583061f64ebf175b1a8c00af035e9f1c3772743360f2e9362b2a",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "efc20451c38d2a18542b5ccc40a3ae174e23a0e8db89eebb634ca9c77cc98af0",
+      "sha256": "2c92e9821ebf66413bc769073f41a713ba5a558d249d5b93f08cfccb9ce2f8fb",
       "state": null
     },
     {
@@ -76,7 +76,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "c21d55e476a8f703a06f1dd6bcea388e8ecccdd3dc48db8ee1ac9afcb3e9bc90",
+      "sha256": "3d022b9cc1c1a30d71e1c94b45f91069f76680b8d45e3ed6412acbe0a9d7e33f",
       "state": "empty"
     },
     {
@@ -104,7 +104,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "48c147ff00266a828a0c60c75f82f91b37e2288682baab1664896f9526d680cd",
+      "sha256": "ab6e88d65305583061f64ebf175b1a8c00af035e9f1c3772743360f2e9362b2a",
       "state": "success"
     },
     {
@@ -902,7 +902,7 @@
       "capability": null,
       "model": "PipelineDocumentStatus",
       "path": "schemas/PipelineDocumentStatus.schema.json",
-      "sha256": "bab6252384ae29e0d19f2110dd697c105f78755fd5c417b9b435f7be3b4b61f0",
+      "sha256": "ed2bfc64776c00a8de09f5df5af138bd5be572c539882102075d2d64634b3bd6",
       "state": null
     },
     {
@@ -923,14 +923,14 @@
       "capability": null,
       "model": "PipelineStageRecord",
       "path": "schemas/PipelineStageRecord.schema.json",
-      "sha256": "d3edf535425ef030fdd9b444c20b0a3727bab864218434a81546eccbfa6d83e0",
+      "sha256": "5812c5fc788b7d9d4bd119eb69a8d624620a56c98d974d0bcd41d1ac91314a2c",
       "state": null
     },
     {
       "capability": null,
       "model": "PipelineStageTotal",
       "path": "schemas/PipelineStageTotal.schema.json",
-      "sha256": "05aff399b483db59d297924f16a3d29cfe859bd631f5ac9ddf6790be6dbc877c",
+      "sha256": "fea7883058384e09cabfcd0421aaed93f000ec9c914a9d6b821c8ada0b9ab53c",
       "state": null
     },
     {
@@ -944,14 +944,14 @@
       "capability": null,
       "model": "PipelineStatusResponse",
       "path": "schemas/PipelineStatusResponse.schema.json",
-      "sha256": "9c4a45b910d9e36766d5a69aeee2f49f04a8ee85fe6b8f2cec7a305a0304bb9a",
+      "sha256": "3e04876587206e21ad8df1ca22a458ae760ff5ca4a9bc4d3e49a5c63d2633cb3",
       "state": null
     },
     {
       "capability": null,
       "model": "PipelineTotals",
       "path": "schemas/PipelineTotals.schema.json",
-      "sha256": "bc21b936b070326f53e20143e6582ed10d2b085ea26cac91d133917b284aa07b",
+      "sha256": "07cc6b6a421946ac06850b65de661719d640c5c385a1d0ab45debcc9d91ad87e",
       "state": null
     },
     {

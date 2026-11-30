@@ -2196,12 +2196,12 @@ def _default_platform_authority() -> dict[str, float]:
 def _default_audience_authority() -> dict[str, float]:
     """Default per-``audience``-axis voice-authority multipliers (#634).
 
-    The primary audience signal once the FEAT/#634 audience classifier has
-    run: a fragment explicitly classified ``audience-facing`` dominates the
-    voice fingerprint, ``private`` material is strongly down-weighted, and
-    ``mixed`` (the unclassified default and the ambiguous verdict) is neutral
-    at ``1.0`` so legacy vaults keep relying on the platform heuristic until
-    they are re-classified. Missing values fall back to ``1.0``.
+    The primary audience signal once the model has judged the #634 axis
+    (#2158): a fragment classified ``audience-facing`` dominates the voice
+    fingerprint, ``private`` material is strongly down-weighted, and
+    ``mixed`` is neutral at ``1.0``. A fragment no model has judged carries
+    no audience and also weighs ``1.0`` (unknown), so such a vault keeps
+    relying on the platform heuristic. Missing values fall back to ``1.0``.
     """
     return {"audience-facing": 2.0, "private": 0.1, "mixed": 1.0}
 
