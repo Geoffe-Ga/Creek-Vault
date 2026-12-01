@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "description": "``POST /v1/stand-ins/reset``: preview or apply the reset (#2163).\n\n``dry_run`` is required and has no default: removing what the stand-ins\nwrote cannot be undone, so the caller must say which it means.\n\nAttributes:\n    dry_run: Count only and change nothing when ``true``.",
+  "properties": {
+    "dry_run": {
+      "description": "Count only; change nothing when true.",
+      "title": "Dry Run",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "dry_run"
+  ],
+  "title": "StandInResetRequest",
+  "type": "object"
+}

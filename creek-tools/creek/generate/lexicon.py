@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 
 from creek.classify.privacy_filter import PrivacyTierOverride
+from creek.derivation import DERIVED_BY_KEY, DERIVED_BY_MODEL
 from creek.generate.voice_judge import VoiceJudgmentRefusedError
 
 if TYPE_CHECKING:
@@ -444,6 +445,7 @@ class LexiconGenerator:
             generated_date=datetime.now(tz=UTC).isoformat(),
             tags=["voice", "lexicon"],
         )
+        post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
         target.write_text(frontmatter.dumps(post), encoding="utf-8")
         return target
 
@@ -481,6 +483,7 @@ class LexiconGenerator:
                 usage_count=len(inv.usages),
                 tags=["voice", "lexicon", "metaphor", inv.domain],
             )
+            post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
             target.write_text(frontmatter.dumps(post), encoding="utf-8")
             written.append(target)
         return written

@@ -52,6 +52,7 @@ from creek.vault.mutations import (
     ContentMutationBusyError,
     hold_content_mutation,
 )
+from creek.vault.stand_in_reset import StandInReport, reset_stand_ins
 
 logger = logging.getLogger(__name__)
 
@@ -7668,6 +7669,55 @@ def _build_engine(
         )
         raise typer.Exit(code=1) from exc
     return _Engine(vault_path, dry_run=dry_run)
+
+
+def _render_stand_in_report(report: StandInReport) -> None:
+    """Print a reset report's counts per category; never a path or title.
+
+    Args:
+        report: What the reset did or, on a dry run, would do.
+    """
+    verb = "would clear" if report.dry_run else "cleared"
+    console.print(f"[bold]Stand-in reset ({verb}, left unverified):[/bold]")
+    for category, count in report.counts.items():
+        console.print(
+            f"  {category.value}: {verb} {count.cleared}, "
+            f"left unverified {count.unverified}"
+        )
+
+
+@app.command(name="reset-stand-ins")
+def reset_stand_ins_command(
+    vault: Path | None = typer.Option(None, help="Obsidian vault path"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Count what would be cleared; change nothing"
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip the confirmation after the preview"
+    ),
+) -> None:
+    """Clear what the removed rules and keyword stand-ins wrote (#2163).
+
+    Resets ``classification_method: rules`` fragments to unclassified and
+    removes the keyword-derived praxis pages, decisions, paradoxes and voice
+    notes, so the next model pass redoes them. Model output and your own
+    notes are kept; anything whose origin cannot be shown is only counted.
+    Without ``--dry-run`` it previews first and asks before applying.
+    """
+    vault_path = _resolve_vault(vault)
+    try:
+        with _exit_1_when_content_busy():
+            preview = reset_stand_ins(vault_path, dry_run=True)
+            _render_stand_in_report(preview)
+            if dry_run:
+                return
+            if not _confirm("Apply this reset? It cannot be undone.", assume_yes=yes):
+                console.print("[yellow]Aborted.[/yellow]")
+                return
+            _render_stand_in_report(reset_stand_ins(vault_path, dry_run=False))
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
 
 
 @purge_app.command(name="fragment")

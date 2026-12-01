@@ -1031,6 +1031,51 @@ _PRAXIS_EMPTY: Final[dict[str, Any]] = {
 }
 """No admitted practice yet: an empty list, and a success."""
 
+_STAND_IN_CATEGORIES: Final[tuple[str, ...]] = (
+    "classifications",
+    "praxis-pages",
+    "decisions",
+    "paradoxes",
+    "voice-lexicon",
+    "rhetorical-patterns",
+    "register-samples",
+    "cluster-names",
+)
+"""The reset's categories, in its fixed order (#2163)."""
+
+_STAND_IN_PREVIEW: Final[dict[str, tuple[int, int]]] = {
+    "classifications": (412, 0),
+    "praxis-pages": (9, 1),
+    "decisions": (6, 2),
+    "paradoxes": (3, 0),
+    "cluster-names": (0, 14),
+}
+"""A dry run over a vault the keyword classifier once touched."""
+
+_STAND_IN_RESET_SUCCESS: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "dry_run": True,
+    "categories": [
+        {
+            "category": category,
+            "cleared": _STAND_IN_PREVIEW.get(category, (0, 0))[0],
+            "unverified": _STAND_IN_PREVIEW.get(category, (0, 0))[1],
+        }
+        for category in _STAND_IN_CATEGORIES
+    ],
+}
+"""A dry run: what would be cleared, and what is only listed."""
+
+_STAND_IN_RESET_EMPTY: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "dry_run": False,
+    "categories": [
+        {"category": category, "cleared": 0, "unverified": 0}
+        for category in _STAND_IN_CATEGORIES
+    ],
+}
+"""A vault no stand-in ever wrote to: all zeroes, and a success."""
+
 
 # --------------------------------------------------------------------------
 # The 11 x 7 matrix
@@ -1106,6 +1151,10 @@ _SUCCESS_EXAMPLES: Final[dict[str, _Example]] = {
         model="PraxisListResponse",
         payload=_PRAXIS_SUCCESS,
     ),
+    Capability.STAND_IN_RESET.value: _Example(
+        model="StandInResetResponse",
+        payload=_STAND_IN_RESET_SUCCESS,
+    ),
 }
 """The ``success`` column: one canonical happy response per capability.
 
@@ -1177,6 +1226,10 @@ _EMPTY_EXAMPLES: Final[dict[str, _Example]] = {
     Capability.PRAXIS.value: _Example(
         model="PraxisListResponse",
         payload=_PRAXIS_EMPTY,
+    ),
+    Capability.STAND_IN_RESET.value: _Example(
+        model="StandInResetResponse",
+        payload=_STAND_IN_RESET_EMPTY,
     ),
 }
 """The ``empty`` column. Every cell is a success envelope, not an error."""

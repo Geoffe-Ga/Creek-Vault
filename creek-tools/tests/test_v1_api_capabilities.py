@@ -216,6 +216,7 @@ def test_a_present_vault_advertises_only_the_built_capabilities(
         "export",
         "voice-profiles",
         "praxis",
+        "stand-in-reset",
     ]
 
 

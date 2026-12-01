@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.50",
     "0.49",
     "0.48",
     "0.47",
@@ -451,6 +452,9 @@ class Capability(StrEnum):
         PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each
             with its sources and how it was derived: a listing and a read by
             page id. Since contract 0.49 (#2184).
+        STAND_IN_RESET: The owner's reset of what the removed keyword and
+            rules stand-ins wrote, dry run first, counts only. Since contract
+            0.51 (#2163). Served only to the vault's sole configured consumer.
     """
 
     CAPABILITIES = "capabilities"
@@ -468,6 +472,7 @@ class Capability(StrEnum):
     EXPORT = "export"
     VOICE_PROFILES = "voice-profiles"
     PRAXIS = "praxis"
+    STAND_IN_RESET = "stand-in-reset"
 
 
 _FOUNDING_MINOR: Final[str] = "0.2"
@@ -549,6 +554,13 @@ _PRAXIS_MINOR: Final[str] = "0.49"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.49.
+"""
+
+_STAND_IN_RESET_MINOR: Final[str] = "0.51"
+"""The minor ``stand-in-reset`` was published at (#2163).
+
+Literal so a later contract bump cannot hide the capability from clients that
+correctly vendored 0.51.
 """
 
 PRAXIS_MAX_LISTED: Final[int] = 100
@@ -893,6 +905,7 @@ CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {
     Capability.EXPORT: _EXPORT_MINOR,
     Capability.VOICE_PROFILES: _VOICE_PROFILES_MINOR,
     Capability.PRAXIS: _PRAXIS_MINOR,
+    Capability.STAND_IN_RESET: _STAND_IN_RESET_MINOR,
 }
 """The contract minor each capability was first published at.
 
@@ -3159,6 +3172,69 @@ class PraxisPageResponse(_WireModel):
     markdown: str = Field(description="The page body without frontmatter.")
 
 
+class StandInResetRequest(_WireModel):
+    """``POST /v1/stand-ins/reset``: preview or apply the reset (#2163).
+
+    ``dry_run`` is required and has no default: removing what the stand-ins
+    wrote cannot be undone, so the caller must say which it means.
+
+    Attributes:
+        dry_run: Count only and change nothing when ``true``.
+    """
+
+    dry_run: bool = Field(
+        strict=True, description="Count only; change nothing when true."
+    )
+
+
+class StandInCategoryName(StrEnum):
+    """The categories a stand-in reset reports on, in its fixed order (#2163)."""
+
+    CLASSIFICATIONS = "classifications"
+    PRAXIS_PAGES = "praxis-pages"
+    DECISIONS = "decisions"
+    PARADOXES = "paradoxes"
+    VOICE_LEXICON = "voice-lexicon"
+    RHETORICAL_PATTERNS = "rhetorical-patterns"
+    REGISTER_SAMPLES = "register-samples"
+    CLUSTER_NAMES = "cluster-names"
+
+
+class StandInCategoryCount(_WireModel):
+    """One category of the reset, in counts alone.
+
+    Attributes:
+        category: Which stand-in output this counts.
+        cleared: Items reset or removed (or, on a dry run, that would be).
+        unverified: Items whose origin cannot be shown: listed, never touched.
+    """
+
+    category: StandInCategoryName = Field(description="The category counted.")
+    cleared: int = Field(ge=0, description="Items cleared, or that would be.")
+    unverified: int = Field(
+        ge=0, description="Items of unknown origin, left untouched."
+    )
+
+
+class StandInResetResponse(_WireModel):
+    """What one stand-in reset did or would do (#2163). Counts only.
+
+    No path, id, title or prose crosses: every count is over the owner's own
+    vault, at every tier.
+
+    Attributes:
+        status: Always ``"ok"``.
+        dry_run: Whether the vault was left untouched.
+        categories: One count per category, in a fixed order.
+    """
+
+    status: Literal["ok"] = Field(description="The reset ran.")
+    dry_run: bool = Field(description="Whether the vault was left untouched.")
+    categories: list[StandInCategoryCount] = Field(
+        description="One count per category, in a fixed order."
+    )
+
+
 class JobState(StrEnum):
     """The closed lifecycle vocabulary for a durable pipeline job."""
 
@@ -4454,6 +4530,9 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "RelatedEddy": RelatedEddy,
     "RelatedPraxis": RelatedPraxis,
     "RelatedThread": RelatedThread,
+    "StandInCategoryCount": StandInCategoryCount,
+    "StandInResetRequest": StandInResetRequest,
+    "StandInResetResponse": StandInResetResponse,
     "TierModel": TierModel,
     "UploadManifestResponse": UploadManifestResponse,
     "UploadRequest": UploadRequest,

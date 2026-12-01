@@ -904,6 +904,7 @@ class TestSaveExemplars:
         assert post["voice_register"] == "playful"
         assert post["exemplar_count"] == 1
         assert post["type"] == "voice-register-summary"
+        assert post["derived_by"] == "model"
 
     def test_summary_includes_per_confidence_breakdown(
         self,
@@ -1939,3 +1940,43 @@ class TestUntieredFragmentsAreRefused:
         )
 
         assert _eligible_register(fragment, allow_intimate=False) == "confessional"
+
+
+class TestSummaryProvenance:
+    """The summary says whether a model chose its copies (#2163)."""
+
+    def _saved(self, vault: Path, collector: VoiceExemplarCollector) -> Path:
+        """Save the vault's exemplars with *collector*; return the summary."""
+        collector.save_exemplars(collector.collect_exemplars(vault), vault)
+        return vault / "07-Voice" / "Register-Samples" / "raw" / "_Summary.md"
+
+    def _fragment(self, vault: Path) -> None:
+        """Write one eligible ``raw`` fragment."""
+        frag = _build_fragment(
+            frag_id="frag-prov",
+            title="Provenance",
+            register=VoiceRegister.RAW,
+            confidence=Confidence.SETTLED,
+        )
+        _write_fragment(vault, frag, body_words=400)
+
+    def test_a_refused_pass_keeps_the_earlier_models_stamp(self, vault: Path) -> None:
+        """Copies a model chose stay the model's when a later pass is refused."""
+        self._fragment(vault)
+        self._saved(vault, VoiceExemplarCollector(judge=_judge()))
+        summary = self._saved(vault, VoiceExemplarCollector())
+        post = frontmatter.load(str(summary))
+        assert post["exemplar_count"] == 1
+        assert post["derived_by"] == "model"
+
+    def test_a_refused_pass_never_stamps_unjudged_copies(self, vault: Path) -> None:
+        """Copies the hand-weighted ranking chose are never relabelled."""
+        self._fragment(vault)
+        self._saved(vault, VoiceExemplarCollector(judge=_judge()))
+        summary = vault / "07-Voice" / "Register-Samples" / "raw" / "_Summary.md"
+        post = frontmatter.load(str(summary))
+        del post.metadata["derived_by"]
+        summary.write_text(frontmatter.dumps(post), encoding="utf-8")
+        post = frontmatter.load(str(self._saved(vault, VoiceExemplarCollector())))
+        assert post["exemplar_count"] == 1
+        assert "derived_by" not in post.metadata

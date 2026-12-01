@@ -1487,6 +1487,21 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
         argv=("discord", "--vault", "{vault}", "--yes"),
         effect=Effect(removes=(f"01-Fragments/Notes/{_SHIPPING_ID}.md",)),
     ),
+    "reset-stand-ins": Surface(
+        shape=Shape.REPORTS,
+        why=(
+            "#2163: a reset wired to nothing clears nothing and still prints "
+            "its preview"
+        ),
+        derived_from=("creek.vault.stand_in_reset:reset_stand_ins",),
+        argv=("--vault", "{vault}", "--yes"),
+        effect=Effect(prints=("Stand-in reset (cleared",)),
+        contrast=Contrast(
+            why="--dry-run must preview only, never report an apply",
+            argv=("--vault", "{vault}", "--dry-run"),
+            seeded=True,
+        ),
+    ),
     "purge classifications": Surface(
         shape=Shape.REPORTS,
         why=(

@@ -625,6 +625,11 @@ _PIPELINE_TOTALS_PAYLOAD: dict[str, Any] = {
     ],
 }
 
+_STAND_IN_COUNT_PAYLOAD: Final[dict[str, Any]] = {
+    "category": "praxis-pages",
+    "cleared": 9,
+    "unverified": 1,
+}
 _PRAXIS_SOURCE_PAYLOAD: Final[dict[str, Any]] = {
     "fragment_id": "frag-abc",
     "title": "Morning sit",
@@ -703,6 +708,13 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     "PraxisSourceRef": _PRAXIS_SOURCE_PAYLOAD,
     "PraxisSummary": _PRAXIS_SUMMARY_PAYLOAD,
     "PraxisWireDerivation": {"potential": "model", "cadence": "keyword"},
+    "StandInCategoryCount": _STAND_IN_COUNT_PAYLOAD,
+    "StandInResetRequest": {"dry_run": True},
+    "StandInResetResponse": {
+        "status": "ok",
+        "dry_run": True,
+        "categories": [_STAND_IN_COUNT_PAYLOAD],
+    },
     "PipelineDocumentStatus": _PIPELINE_DOCUMENT_PAYLOAD,
     "PipelineFolderStatus": _PIPELINE_FOLDER_PAYLOAD,
     "PipelineJobSummary": _PIPELINE_JOB_PAYLOAD,
@@ -856,6 +868,7 @@ EXPECTED_UNREACHABLE_CELLS: frozenset[tuple[str, str]] = frozenset(
         ("export", "care-escalation"),
         ("voice-profiles", "care-escalation"),
         ("praxis", "care-escalation"),
+        ("stand-in-reset", "care-escalation"),
     }
 )
 
@@ -1323,7 +1336,7 @@ def test_bundle_root_name_matches_the_declared_dir_name() -> None:
 
 
 def test_capability_and_state_axes_are_pinned() -> None:
-    """The fixture matrix is 15 capabilities x 7 states = 105 cells."""
+    """The fixture matrix is 16 capabilities x 7 states = 112 cells."""
     assert CAPABILITIES == (
         "capabilities",
         "journal-upsert",
@@ -1340,6 +1353,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "export",
         "voice-profiles",
         "praxis",
+        "stand-in-reset",
     )
     assert EXAMPLE_STATES == (
         "success",
@@ -1350,7 +1364,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "incompatible-version",
         "unavailable-service",
     )
-    assert len(_matrix()) == 105
+    assert len(_matrix()) == 112
 
 
 @pytest.mark.parametrize(("capability", "state"), _matrix())

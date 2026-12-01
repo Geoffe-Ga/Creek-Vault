@@ -102,6 +102,19 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Resetting stand-in output (contract `0.51`)
+
+`POST /v1/stand-ins/reset` (capability `stand-in-reset`) clears what the
+removed keyword and rules stand-ins wrote, so the next model pass redoes it.
+Always send `{"dry_run": true}` first and show the owner the counts; apply
+with `{"dry_run": false}` only on their explicit say-so — it cannot be undone.
+Each category reports `cleared` (removed or reset, or would be) and
+`unverified` (possibly a stand-in's, but Creek cannot prove it, so it is left
+alone). The route answers only a vault's sole configured consumer (`403
+privacy_refused` otherwise) and is `503 temporarily_unavailable` while another
+writer holds the vault (retry). Counts only: no path, id or title crosses. A
+caller below `0.51` is neither told about nor served the route.
+
 ## Praxis pages on `/v1` (contract `0.49`)
 
 `GET /v1/praxis` (capability `praxis`) lists the practices the owner's writing
