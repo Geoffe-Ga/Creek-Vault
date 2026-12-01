@@ -38,6 +38,7 @@ import frontmatter
 import pytest
 
 from creek.config import CreekConfig, EmbeddingsConfig
+from creek.generate.paradox import PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
 from creek.link import embeddings as embeddings_module
 from creek.link.embeddings import (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
@@ -331,20 +332,27 @@ def test_report_tool_refuses_unnamed_when_the_embedding_model_cannot_load(
     )
 
 
-@pytest.mark.parametrize("report_type", ["paradox", "synchronicity"])
-def test_cache_only_reports_never_load_the_embedding_model(
-    setup: _Setup, report_type: str
-) -> None:
+def test_cache_only_reports_never_load_the_embedding_model(setup: _Setup) -> None:
     """``paradox`` and ``synchronicity`` read the parquet cache and nothing else.
 
-    With a loader that would fail, both still succeed and the loader is never
-    asked for a model, which is why neither needs the refusal ``unnamed`` does.
+    With a loader that would fail, the loader is never asked for a model.
+    ``synchronicity`` succeeds on an empty cache; since #2160 ``paradox``
+    refuses it by its own fixed reason, because with no cached vector there is
+    no candidate pair for a model to judge — not because a model failed to
+    load.
     """
-    result = report_tool(
+    synchronicity = report_tool(
         vault_path=setup.vault,
-        report_type=report_type,
+        report_type="synchronicity",
+        privacy_tier_ceiling=TierCeiling.ALL,
+    )
+    paradox = report_tool(
+        vault_path=setup.vault,
+        report_type="paradox",
         privacy_tier_ceiling=TierCeiling.ALL,
     )
 
-    assert result["status"] == "ok"
+    assert synchronicity["status"] == "ok"
+    assert paradox["status"] == "refused"
+    assert paradox["reason"] == PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
     assert setup.loads == []

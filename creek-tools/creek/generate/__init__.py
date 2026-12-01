@@ -36,12 +36,9 @@ from creek.generate.compost_verifier import (
     SupportsVerifyCompost,
 )
 from creek.generate.decisions import (
-    DECISION_KEYWORDS,
-    PRACTICE_MAP,
-    DecisionContext,
-    DecisionContextGatherer,
     DecisionDetector,
     decision_from_note,
+    soften_directives,
 )
 from creek.generate.drafts import (
     DRAFTS_SUBDIR,
@@ -71,7 +68,6 @@ from creek.generate.mining import (
     MiningStrategy,
 )
 from creek.generate.paradox import (
-    CONTRADICTION_KEYWORDS,
     REFLECTION_PROMPT,
     Paradox,
     ParadoxDetector,
@@ -136,8 +132,6 @@ from creek.generate.wavelength import (
 
 __all__ = [
     "COMPOST_CALIBRATION_FIXTURE_PATH",
-    "CONTRADICTION_KEYWORDS",
-    "DECISION_KEYWORDS",
     "DEFAULT_MAX_EXEMPLARS",
     "DEFAULT_MAX_PER_REGISTER",
     "DEFAULT_MIN_CHAIN_LENGTH",
@@ -165,7 +159,6 @@ __all__ = [
     "PACKAGED_EXEMPLARS_PATH",
     "PHASE_KEYS",
     "PHASE_VOICE_RHYTHMS",
-    "PRACTICE_MAP",
     "REFLECTION_PROMPT",
     "REGISTER_ANTI_PATTERNS",
     "REGISTER_KEYS",
@@ -183,8 +176,6 @@ __all__ = [
     "CompostTracker",
     "CompostVerdict",
     "CompostVerifierResult",
-    "DecisionContext",
-    "DecisionContextGatherer",
     "DecisionDetector",
     "DistinctivePhraseEntry",
     "DosageTrend",
@@ -232,5 +223,6 @@ __all__ = [
     "load_exemplars",
     "make_similarity_fn",
     "score_compost",
+    "soften_directives",
     "write_compost_json_sidecar",
 ]

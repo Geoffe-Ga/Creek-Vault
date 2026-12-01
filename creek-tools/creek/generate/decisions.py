@@ -1,19 +1,25 @@
-"""Decision detection and context gathering for Creek decisions.
+"""Decision detection for Creek decisions: a model's judgment, or nothing.
 
-Detects decision-relevant content in Creek fragments using keyword matching
-and frequency/confidence pattern analysis, generates draft Decision notes
-in the vault, manages decision phase transitions between Active and
-Archive folders, and gathers cross-vault context (related threads, past
-decisions, current wavelength, praxis, interventions) for active Decision
-notes while enforcing the anti-manipulation guardrails from Section 12.4
-of the Creek Ontology.
+A model reads each admitted fragment and says whether its writer is in the
+middle of a decision of their own, and why (#2160, epic #2155: "I'd rather
+fail than pass on keywords and rules"). The title keywords, the
+frequency/confidence pattern, the fixed 0.6/0.7/0.9 confidences and the
+unused Jaccard decision-context gatherer are deleted. What stays is
+deterministic: the privacy screens, the note writer, the phase moves, and
+the Section 12.4 directive-wording guard (:func:`soften_directives`), which
+now softens the model's own reason before it is written.
+
+With no model, the report refuses (:class:`~creek.generate.liminal_judge.
+LiminalJudgmentRefusedError`) and writes nothing.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING
 
@@ -24,13 +30,17 @@ from creek.classify.privacy_filter import (
     raw_privacy_tier,
     within_ceiling,
 )
+from creek.generate.liminal_judge import (
+    LiminalJudgmentRefusedError,
+    Passage,
+    Verdict,
+)
 from creek.models import (
     Decision,
     DecisionCandidate,
     DecisionStatus,
     Frequency,
     Phase,
-    PraxisPotential,
     PrivacyTier,
     _generate_decision_id,
 )
@@ -41,41 +51,21 @@ from creek.vault.reader import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
+    from creek.generate.liminal_judge import LiminalJudge
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
 
-DECISION_KEYWORDS: tuple[str, ...] = (
-    "should i",
-    "trying to decide",
-    "weighing options",
-    "not sure whether",
-    "torn between",
-    "considering",
-    "the question is",
-)
-"""Case-insensitive keywords that signal decision-relevant content."""
-
-# All three sets below are built from ``.value`` rather than from the enum
-# members themselves (issue #991). ``StrEnum`` members compare equal to their
-# values, so a set of members satisfies every membership test a set of strings
-# would -- which is exactly why the ``frozenset[str]`` annotations went
+# Both sets below are built from ``.value`` rather than from the enum members
+# themselves (issue #991). ``StrEnum`` members compare equal to their values,
+# so a set of members satisfies every membership test a set of strings would
+# -- which is exactly why the ``frozenset[str]`` annotations went
 # unchallenged, and why the discrepancy only surfaced once a member survived
 # ``_VALID_PHASES``' guard and reached ``frontmatter.dumps``, where PyYAML has
-# no representer for it and raises. Holding the values makes the annotations
-# true and keeps a member from being smuggled through a set that claims to
-# contain only plain strings.
-
-# Frequency pairs that indicate active deliberation when combined
-# with explicit praxis potential and exploring confidence.
-_DECISION_FREQUENCY_PAIRS: frozenset[tuple[str, str]] = frozenset(
-    {
-        (Frequency.F1.value, Frequency.F4.value),
-        (Frequency.F1.value, Frequency.F5.value),
-    },
-)
+# no representer for it and raises.
 
 # Statuses that map to the Active/ folder; all others go to Archive/.
 _ACTIVE_STATUSES: frozenset[str] = frozenset(
@@ -101,6 +91,19 @@ _SOURCE_FRAGMENTS_HEADING: str = "## source fragments"
 
 Compared against ``line.strip().lower()``, so a note that capitalises the
 heading differently still identifies itself.
+"""
+
+_JUDGED_LEDGER: tuple[str, str, str] = (
+    "00-Creek-Meta",
+    "State",
+    "decision-judgments.json",
+)
+"""Where the fragments a model judged *not* a decision are recorded (#2160).
+
+One entry per fragment id: the SHA-256 of the body the model read. A fragment
+whose body is unchanged is not sent again; an edited one is. Only the noes are
+kept: a yes becomes a note, and the note is the record. The ledger names
+fragment ids and digests, never prose.
 """
 
 _MAX_FILENAME_ORDINALS: int = 10_000
@@ -267,62 +270,31 @@ class DecisionDetector:
 
     def detect_decisions(
         self,
-        fragments: list[Fragment],
+        passages: Sequence[Passage],
+        judge: LiminalJudge,
     ) -> list[DecisionCandidate]:
-        """Scan fragments for decision-relevant signals.
+        """Ask the model which passages record a decision being made (#2160).
 
-        Uses two detection strategies:
-
-        1. **Keyword detection** — case-insensitive matching of known
-           decision phrases in the fragment title.
-        2. **Pattern detection** — high frequency overlap between F1
-           (Agency) and F4 (Structure) or F5 (Achievement), combined
-           with ``praxis_potential = "explicit"`` and
-           ``confidence = "exploring"``.
-
-        A fragment matching both strategies produces a single candidate.
+        There is no keyword or pattern path: a candidate exists only where the
+        model said so, carrying the model's own one-line reason, softened by
+        :func:`soften_directives`.
 
         Args:
-            fragments: List of Fragment models to scan.
+            passages: Admitted fragments with their bodies.
+            judge: The model.
 
         Returns:
-            List of DecisionCandidate models for flagged fragments.
+            One candidate per passage the model judged a decision.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no model may see a passage, or
+                its call failed or came back unusable.
         """
-        candidates: list[DecisionCandidate] = []
-        for fragment in fragments:
-            keyword_hits = self._detect_keywords(fragment)
-            pattern_hit = self._detect_pattern(fragment)
-
-            if not keyword_hits and not pattern_hit:
-                continue
-
-            methods: list[str] = []
-            if keyword_hits:
-                methods.append("keyword")
-            if pattern_hit:
-                methods.append("pattern")
-
-            # Score: keywords=0.7 base, pattern=0.6 base, both=0.9
-            score = 0.0
-            if keyword_hits and pattern_hit:
-                score = 0.9
-            elif keyword_hits:
-                score = 0.7
-            else:
-                score = 0.6
-
-            candidate = DecisionCandidate(
-                fragment_id=fragment.id,
-                fragment_title=fragment.title,
-                matched_keywords=keyword_hits,
-                detection_method="+".join(methods),
-                confidence_score=score,
-                wavelength_phase_at_detection=str(fragment.wavelength.phase),
-                frequency_context=_build_frequency_context(fragment),
-            )
-            candidates.append(candidate)
-
-        return candidates
+        by_id = {passage.fragment.id: passage.fragment for passage in passages}
+        return [
+            _candidate(by_id[verdict.fragment_ids[0]], verdict)
+            for verdict in judge.decisions(passages)
+        ]
 
     def create_decision_note(
         self,
@@ -392,6 +364,8 @@ class DecisionDetector:
         today = date.today()
 
         body = f"## Source Fragments\n\n- {candidate.fragment_id}\n\n"
+        if candidate.reason:
+            body += f"## What Is Being Decided\n\n{candidate.reason}\n\n"
         body += "## Options\n\n- _Option 1_\n- _Option 2_\n\n"
         body += "## Criteria\n\n- _Add evaluation criteria here_\n"
 
@@ -405,7 +379,7 @@ class DecisionDetector:
             wavelength_phase_at_opening=candidate.wavelength_phase_at_detection,
             frequency_context=candidate.frequency_context.copy(),
             detection_method=candidate.detection_method,
-            confidence_score=candidate.confidence_score,
+            judged_by=candidate.judged_by,
         )
 
         target_dir = vault_path / "08-Decisions" / "Active"
@@ -509,49 +483,6 @@ class DecisionDetector:
         return dest_path
 
     @staticmethod
-    def _detect_keywords(fragment: Fragment) -> list[str]:
-        """Check fragment title for decision keywords (case-insensitive).
-
-        Args:
-            fragment: The fragment to check.
-
-        Returns:
-            List of matched keyword strings, empty if none matched.
-        """
-        title_lower = fragment.title.lower()
-        return [kw for kw in DECISION_KEYWORDS if kw in title_lower]
-
-    @staticmethod
-    def _detect_pattern(fragment: Fragment) -> bool:
-        """Check fragment for frequency/confidence pattern signals.
-
-        A fragment matches the pattern if it has ``praxis_potential = "explicit"``
-        AND ``confidence = "exploring"`` AND its primary+secondary frequencies
-        contain a known decision-indicating pair (F1+F4 or F1+F5).
-
-        Args:
-            fragment: The fragment to check.
-
-        Returns:
-            True if the fragment matches the deliberation pattern.
-        """
-        if str(fragment.praxis_potential) != PraxisPotential.EXPLICIT:
-            return False
-
-        voice_confidence = (
-            str(fragment.voice.confidence) if fragment.voice.confidence else ""
-        )
-        if voice_confidence != "exploring":
-            return False
-
-        all_freqs: set[str] = {str(fragment.frequency.primary)}
-        all_freqs.update(str(sec) for sec in fragment.frequency.secondary)
-
-        return any(
-            f1 in all_freqs and f2 in all_freqs for f1, f2 in _DECISION_FREQUENCY_PAIRS
-        )
-
-    @staticmethod
     def _find_decision_by_id(
         decision_id: str,
         decisions_dir: Path,
@@ -591,44 +522,7 @@ class DecisionDetector:
         return None
 
 
-# ---- Decision Context Gathering (Section 12.3 - 12.5) ----
-
-
-_FREQUENCY_COLOR: dict[str, str] = {
-    Frequency.F1: "beige",
-    Frequency.F2: "purple",
-    Frequency.F3: "red",
-    Frequency.F4: "blue",
-    Frequency.F5: "orange",
-    Frequency.F6: "green",
-    Frequency.F7: "yellow",
-    Frequency.F8: "teal",
-    Frequency.F9: "ultraviolet",
-    Frequency.F10: "clear_light",
-}
-"""Canonical mapping from APTITUDE frequency codes to ontology color names."""
-
-
-PRACTICE_MAP: dict[tuple[str, str], tuple[str, ...]] = {
-    ("beige", "rising"): ("Cold Shower",),
-    ("purple", "bottoming_out"): ("Listening to Music",),
-    ("red", "bottoming_out"): ("Pranayama (Lion's Breath)",),
-    ("blue", "rising"): ("Metta Meditation",),
-    ("orange", "rising"): ("Pranayama (Wim Hof)",),
-    ("green", "rising"): ("Yoga", "Creative Writing"),
-    ("yellow", "peaking"): ("Samatha Vipassana",),
-    ("teal", "peaking"): ("Magick",),
-    ("ultraviolet", "peaking"): ("Meditation Retreats",),
-    ("green", "diminishing"): ("Journaling",),
-    ("teal", "bottoming_out"): ("Baby Waterfall Conventions",),
-}
-"""Phase x Frequency intervention map (Ontology Section 12.5).
-
-Keys are ``(frequency_color, phase_value)`` pairs; values are tuples of
-practice names mapped by the Archetypal Wavelength framework as useful in
-that territory. Loaded at module import time; see
-:func:`DecisionContextGatherer.interventions_lookup`.
-"""
+# ---- The Section 12.4 directive-wording guard ----
 
 
 _DIRECTIVE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -659,68 +553,50 @@ _DIRECTIVE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 Section 12.4 of the Ontology prohibits the decision layer from recommending
 options, weighting rationality over felt sense, or using urgency/scarcity
 framing. The patterns above are scrubbed by
-:meth:`DecisionContextGatherer.apply_guardrails`.
+:func:`soften_directives`, which every model reason passes through before it
+is written (#2160).
 """
 
 
-_MIN_HISTORY_FOR_ADVISORY = 2
-"""Minimum past-decision count required to surface a wavelength advisory."""
+def soften_directives(text: str) -> str:
+    """Scrub directive, urgency, and permanence framing from *text*.
 
-
-@dataclass
-class DecisionContext:
-    """Aggregated cross-vault context for a single Decision note.
-
-    Attributes:
-        decision_id: The ID of the decision this context is for.
-        decision_title: The title of the decision this context is for.
-        related_threads: IDs of threads semantically related to the decision.
-        related_decisions: IDs of past decisions with similar themes.
-        current_wavelength: Current wavelength phase of the human.
-        relevant_praxis: IDs of praxis notes applicable to this decision.
-        frequency_affinity: Frequency codes most active in this decision.
-        interventions: Suggested practices from the Phase x Frequency map.
-    """
-
-    decision_id: str
-    decision_title: str
-    related_threads: list[str] = field(default_factory=list)
-    related_decisions: list[str] = field(default_factory=list)
-    current_wavelength: str = ""
-    relevant_praxis: list[str] = field(default_factory=list)
-    frequency_affinity: list[str] = field(default_factory=list)
-    interventions: list[str] = field(default_factory=list)
-
-
-def _tokenize(text: str) -> set[str]:
-    """Tokenise text into a lowercase word set, dropping short stopwords.
+    Replaces patterns like "you should", "the best option", "act now", and
+    "this is permanent" with descriptive, option-surfacing language. A safety
+    gate, not a judgment: since #2160 it is applied to every reason a model
+    gives before a Decision note records it.
 
     Args:
-        text: Raw text to tokenise.
+        text: Input text.
 
     Returns:
-        Set of tokens with length >= 3, lowercased.
+        Text with directive language replaced by descriptive phrasing.
     """
-    return {tok for tok in re.findall(r"[a-zA-Z]+", text.lower()) if len(tok) >= 3}
+    result = text
+    for pattern, replacement in _DIRECTIVE_REPLACEMENTS:
+        result = pattern.sub(replacement, result)
+    return result
 
 
-def _jaccard(a: set[str], b: set[str]) -> float:
-    """Compute Jaccard similarity between two sets.
+def _candidate(fragment: Fragment, verdict: Verdict) -> DecisionCandidate:
+    """Build the candidate a model's yes makes.
 
     Args:
-        a: First set.
-        b: Second set.
+        fragment: The fragment judged.
+        verdict: The model's yes and reason.
 
     Returns:
-        Ratio of intersection size to union size, or ``0.0`` if both
-        sets are empty.
+        The candidate, its reason softened.
     """
-    if not a and not b:
-        return 0.0
-    union = a | b
-    if not union:
-        return 0.0
-    return len(a & b) / len(union)
+    return DecisionCandidate(
+        fragment_id=fragment.id,
+        fragment_title=fragment.title,
+        detection_method="model",
+        judged_by=verdict.model,
+        reason=soften_directives(verdict.reason),
+        wavelength_phase_at_detection=str(fragment.wavelength.phase),
+        frequency_context=_build_frequency_context(fragment),
+    )
 
 
 def _load_post(path: Path) -> frontmatter.Post | None:
@@ -773,447 +649,6 @@ def _listify(value: object) -> list[str]:
     if isinstance(value, str):
         return [value]
     return []
-
-
-class DecisionContextGatherer:
-    """Gather cross-vault context for Decision notes.
-
-    Walks the vault to find related threads, past decisions, relevant
-    praxis, and the current wavelength phase, then renders a Markdown
-    ``## Context`` section. All generated text is passed through
-    :meth:`apply_guardrails` to enforce the Section 12.4 anti-manipulation
-    rules (no recommendations, no urgency/scarcity framing, no prescriptive
-    language).
-
-    Attributes:
-        similarity_threshold: Minimum Jaccard similarity (0-1) for a
-            thread or decision to count as related.
-    """
-
-    def __init__(self, similarity_threshold: float = 0.1) -> None:
-        """Initialise the gatherer.
-
-        Args:
-            similarity_threshold: Minimum Jaccard similarity for
-                related-thread and related-decision matching.
-        """
-        self.similarity_threshold = similarity_threshold
-
-    # ---- Public API ----
-
-    def gather_context(
-        self,
-        decision: Decision,
-        vault_path: Path,
-    ) -> DecisionContext:
-        """Gather cross-vault context for a Decision.
-
-        Args:
-            decision: The Decision to gather context for.
-            vault_path: Path to the root of the Obsidian vault.
-
-        Returns:
-            A DecisionContext with related threads, decisions, praxis,
-            current wavelength, frequency affinity, and interventions.
-        """
-        tokens = _tokenize(decision.title)
-        freqs = [str(f) for f in decision.frequency_context]
-
-        related_threads = self._find_related_threads(vault_path, tokens, freqs)
-        related_decisions = self._find_related_decisions(
-            vault_path,
-            decision.id,
-            tokens,
-            freqs,
-        )
-        relevant_praxis = self._find_relevant_praxis(vault_path, freqs)
-        current_wavelength = self._current_wavelength(
-            vault_path,
-            fallback=decision.wavelength_phase_at_opening,
-        )
-        affinity = self._frequency_affinity(decision, relevant_praxis, vault_path)
-        interventions = self._gather_interventions(affinity, current_wavelength)
-
-        return DecisionContext(
-            decision_id=decision.id,
-            decision_title=decision.title,
-            related_threads=related_threads,
-            related_decisions=related_decisions,
-            current_wavelength=current_wavelength,
-            relevant_praxis=relevant_praxis,
-            frequency_affinity=affinity,
-            interventions=interventions,
-        )
-
-    def generate_context_section(self, context: DecisionContext) -> str:
-        """Render a Markdown ``## Context`` section for the decision.
-
-        The generated text is passed through :meth:`apply_guardrails`
-        before return to enforce the Section 12.4 anti-manipulation rules.
-
-        Args:
-            context: Context to render.
-
-        Returns:
-            A Markdown section body (no trailing newline).
-        """
-        lines: list[str] = ["## Context", ""]
-        lines.extend(self._render_threads(context.related_threads))
-        lines.extend(self._render_decisions(context.related_decisions))
-        lines.extend(self._render_praxis(context.relevant_praxis))
-        lines.extend(self._render_frequency_affinity(context.frequency_affinity))
-        lines.extend(
-            self._render_wavelength(
-                context.current_wavelength,
-                len(context.related_decisions),
-            ),
-        )
-        lines.extend(self._render_interventions(context.interventions))
-        return self.apply_guardrails("\n".join(lines).rstrip() + "\n")
-
-    def apply_guardrails(self, context_text: str) -> str:
-        """Scrub directive, urgency, and permanence framing from text.
-
-        Replaces patterns like "you should", "the best option", "act now",
-        and "this is permanent" with descriptive, option-surfacing language.
-
-        Args:
-            context_text: Input Markdown text.
-
-        Returns:
-            Text with directive language replaced by descriptive phrasing.
-        """
-        result = context_text
-        for pattern, replacement in _DIRECTIVE_REPLACEMENTS:
-            result = pattern.sub(replacement, result)
-        return result
-
-    def interventions_lookup(
-        self,
-        frequency: str,
-        phase: str,
-    ) -> list[str]:
-        """Look up practices mapped to a (frequency, phase) pair.
-
-        The frequency argument may be either a Frequency code (``"F6"``) or
-        a color name (``"green"``). Phase accepts any
-        :class:`~creek.models.Phase` value.
-
-        Args:
-            frequency: APTITUDE frequency code or color name.
-            phase: Archetypal wavelength phase.
-
-        Returns:
-            List of practice names from the Phase x Frequency map
-            (Section 12.5). Empty list if no practices are mapped.
-        """
-        color = _FREQUENCY_COLOR.get(frequency, frequency).lower()
-        phase_key = phase.lower()
-        return list(PRACTICE_MAP.get((color, phase_key), ()))
-
-    def append_context_section(
-        self,
-        decision_path: Path,
-        context_section: str,
-    ) -> Path:
-        """Append a generated context section to a Decision note.
-
-        If the note already contains a ``## Context`` section, the
-        existing section is replaced; otherwise the new section is
-        appended after the body.
-
-        Args:
-            decision_path: Path to the decision note.
-            context_section: The generated Markdown context section.
-
-        Returns:
-            The path that was updated.
-        """
-        post = load_post_or_raise(decision_path)
-        body = post.content
-        existing = re.search(r"\n## Context\b.*", body, flags=re.DOTALL)
-        new_section = context_section.rstrip() + "\n"
-        if existing:
-            post.content = body[: existing.start()].rstrip() + "\n\n" + new_section
-        else:
-            post.content = body.rstrip() + "\n\n" + new_section
-        decision_path.write_text(frontmatter.dumps(post), encoding="utf-8")
-        return decision_path
-
-    # ---- Related-thread / decision / praxis lookup ----
-
-    def _find_related_threads(
-        self,
-        vault_path: Path,
-        title_tokens: set[str],
-        freqs: list[str],
-    ) -> list[str]:
-        """Find IDs of threads related by token overlap or frequency."""
-        results: list[tuple[float, str]] = []
-        for md_file in self._iter_markdown(vault_path / "02-Threads"):
-            scored = self._score_thread(md_file, title_tokens, freqs)
-            if scored is not None:
-                results.append(scored)
-        return [tid for _, tid in sorted(results, key=lambda r: -r[0])]
-
-    def _score_thread(
-        self,
-        md_file: Path,
-        title_tokens: set[str],
-        freqs: list[str],
-    ) -> tuple[float, str] | None:
-        """Score a single thread file and return ``(score, id)`` if related."""
-        post = _load_post(md_file)
-        if post is None:
-            return None
-        thread_id = str(post.get("id") or "")
-        if not thread_id:
-            return None
-        thread_tokens = _tokenize(
-            str(post.get("title") or "") + " " + str(post.get("description") or ""),
-        )
-        score = _jaccard(title_tokens, thread_tokens)
-        thread_freqs = _listify(post.get("frequency_affinity"))
-        if any(f in thread_freqs for f in freqs):
-            score = max(score, self.similarity_threshold)
-        if score < self.similarity_threshold:
-            return None
-        return (score, thread_id)
-
-    def _find_related_decisions(
-        self,
-        vault_path: Path,
-        exclude_id: str,
-        title_tokens: set[str],
-        freqs: list[str],
-    ) -> list[str]:
-        """Find IDs of past decisions with similar themes or stakes."""
-        decisions_dir = vault_path / "08-Decisions"
-        results: list[tuple[float, str]] = []
-        for subfolder in ("Active", "Archive"):
-            for md_file in self._iter_markdown(decisions_dir / subfolder):
-                scored = self._score_decision(
-                    md_file,
-                    exclude_id,
-                    title_tokens,
-                    freqs,
-                )
-                if scored is not None:
-                    results.append(scored)
-        return [did for _, did in sorted(results, key=lambda r: -r[0])]
-
-    def _score_decision(
-        self,
-        md_file: Path,
-        exclude_id: str,
-        title_tokens: set[str],
-        freqs: list[str],
-    ) -> tuple[float, str] | None:
-        """Score a single decision file and return ``(score, id)`` if related."""
-        post = _load_post(md_file)
-        if post is None:
-            return None
-        did = str(post.get("id") or "")
-        if not did or did == exclude_id:
-            return None
-        their_tokens = _tokenize(str(post.get("title") or ""))
-        score = _jaccard(title_tokens, their_tokens)
-        their_freqs = _listify(post.get("frequency_context"))
-        if any(f in their_freqs for f in freqs):
-            score = max(score, self.similarity_threshold)
-        if score < self.similarity_threshold:
-            return None
-        return (score, did)
-
-    def _find_relevant_praxis(
-        self,
-        vault_path: Path,
-        freqs: list[str],
-    ) -> list[str]:
-        """Find IDs of praxis notes whose frequencies overlap the decision."""
-        praxis_dir = vault_path / "04-Praxis"
-        results: list[str] = []
-        for md_file in self._iter_markdown(praxis_dir):
-            post = _load_post(md_file)
-            if post is None:
-                continue
-            pid = str(post.get("id") or "")
-            if not pid:
-                continue
-            praxis_freqs = _listify(post.get("frequency"))
-            if not freqs or any(f in praxis_freqs for f in freqs):
-                results.append(pid)
-        return results
-
-    # ---- Wavelength + frequency affinity ----
-
-    def _current_wavelength(self, vault_path: Path, fallback: str) -> str:
-        """Determine current wavelength phase.
-
-        Reads the most recent WavelengthObservation note from
-        ``05-Wavelength/Observations/`` (by ``date`` field). Falls back
-        to the value carried on the decision if no observation is found.
-
-        Args:
-            vault_path: Vault root.
-            fallback: Phase string to use when no observation is available.
-
-        Returns:
-            A phase value (e.g. ``"rising"``), or the fallback.
-        """
-        obs_dir = vault_path / "05-Wavelength" / "Observations"
-        most_recent: tuple[str, str] | None = None
-        for md_file in self._iter_markdown(obs_dir):
-            post = _load_post(md_file)
-            if post is None:
-                continue
-            date_str = str(post.get("date") or "")
-            phase_val = str(post.get("phase") or "")
-            if not date_str or not phase_val:
-                continue
-            if most_recent is None or date_str > most_recent[0]:
-                most_recent = (date_str, phase_val)
-        return most_recent[1] if most_recent else fallback
-
-    def _frequency_affinity(
-        self,
-        decision: Decision,
-        relevant_praxis_ids: list[str],
-        vault_path: Path,
-    ) -> list[str]:
-        """Rank frequencies by prevalence across decision and praxis.
-
-        Args:
-            decision: The source decision.
-            relevant_praxis_ids: IDs of related praxis notes.
-            vault_path: Vault root (used to inspect praxis frequencies).
-
-        Returns:
-            Ordered list of frequency codes, most-active first.
-        """
-        counts: dict[str, int] = {}
-        for decision_freq in decision.frequency_context:
-            key = str(decision_freq)
-            counts[key] = counts.get(key, 0) + 2
-        for md_file in self._iter_markdown(vault_path / "04-Praxis"):
-            post = _load_post(md_file)
-            if post is None:
-                continue
-            if str(post.get("id") or "") not in relevant_praxis_ids:
-                continue
-            for praxis_freq in _listify(post.get("frequency")):
-                counts[praxis_freq] = counts.get(praxis_freq, 0) + 1
-        return [f for f, _ in sorted(counts.items(), key=lambda item: -item[1])]
-
-    def _gather_interventions(
-        self,
-        affinity: list[str],
-        phase: str,
-    ) -> list[str]:
-        """Collect unique interventions for the active frequencies+phase."""
-        if not phase:
-            return []
-        seen: list[str] = []
-        for freq in affinity:
-            for practice in self.interventions_lookup(freq, phase):
-                if practice not in seen:
-                    seen.append(practice)
-        return seen
-
-    # ---- Markdown rendering helpers ----
-
-    @staticmethod
-    def _render_threads(threads: list[str]) -> list[str]:
-        """Render the ``### Related Threads`` section."""
-        if not threads:
-            return ["### Related Threads", "", "_No related threads surfaced._", ""]
-        lines = ["### Related Threads", ""]
-        lines.extend(f"- [[{tid}]]" for tid in threads)
-        lines.append("")
-        return lines
-
-    @staticmethod
-    def _render_decisions(decisions: list[str]) -> list[str]:
-        """Render the ``### Related Past Decisions`` section."""
-        if not decisions:
-            return [
-                "### Related Past Decisions",
-                "",
-                "_No comparable past decisions surfaced._",
-                "",
-            ]
-        lines = ["### Related Past Decisions", ""]
-        lines.extend(f"- [[{did}]]" for did in decisions)
-        lines.append("")
-        return lines
-
-    @staticmethod
-    def _render_praxis(praxis: list[str]) -> list[str]:
-        """Render the ``### Relevant Praxis`` section."""
-        if not praxis:
-            return ["### Relevant Praxis", "", "_No praxis notes surfaced._", ""]
-        lines = ["### Relevant Praxis", ""]
-        lines.extend(f"- [[{pid}]]" for pid in praxis)
-        lines.append("")
-        return lines
-
-    @staticmethod
-    def _render_frequency_affinity(affinity: list[str]) -> list[str]:
-        """Render the ``### Frequency Affinity`` section."""
-        lines = ["### Frequency Affinity", ""]
-        if affinity:
-            lines.append(
-                "Most active frequencies in this decision: "
-                + ", ".join(affinity)
-                + ".",
-            )
-        else:
-            lines.append("_Frequency affinity is not yet established._")
-        lines.append("")
-        return lines
-
-    @staticmethod
-    def _render_wavelength(phase: str, past_decision_count: int) -> list[str]:
-        """Render the ``### Current Wavelength`` section and advisory."""
-        lines = ["### Current Wavelength", ""]
-        if not phase:
-            lines.extend(("_Current wavelength phase is unknown._", ""))
-            return lines
-        lines.append(f"You are currently in the **{phase}** phase.")
-        if past_decision_count >= _MIN_HISTORY_FOR_ADVISORY:
-            lines.extend(
-                (
-                    "",
-                    f"Historically, decisions made during {phase} have had "
-                    "a pattern worth noticing; review the related past "
-                    "decisions above.",
-                )
-            )
-        lines.append("")
-        return lines
-
-    @staticmethod
-    def _render_interventions(interventions: list[str]) -> list[str]:
-        """Render the ``### Interventions Surfaced`` section."""
-        if not interventions:
-            return []
-        lines = ["### Interventions Surfaced", ""]
-        lines.extend(
-            (
-                "Practices that have been mapped as useful in this territory:",
-                "",
-            )
-        )
-        lines.extend(f"- {practice}" for practice in interventions)
-        lines.append("")
-        return lines
-
-    @staticmethod
-    def _iter_markdown(directory: Path) -> list[Path]:
-        """List markdown files in a directory, safely handling absence."""
-        if not directory.exists():
-            return []
-        return sorted(directory.glob("*.md"))
 
 
 def _coerce_phase(raw: object) -> str:
@@ -1296,8 +731,8 @@ def _existing_decision_fragment_ids(vault_path: Path) -> set[str]:
 def _admitted_decision_fragments(
     vault_path: Path,
     override: PrivacyTierOverride,
-) -> tuple[list[Fragment], int]:
-    """Return the fragments decisions may name, and how many were withheld (#1431).
+) -> tuple[list[Passage], int]:
+    """Return the passages decisions may name, and how many were withheld (#1431).
 
     Two independent conditions, in this order:
 
@@ -1340,9 +775,10 @@ def _admitted_decision_fragments(
     ``CompostTracker.__init__`` takes ``skip_intimate: bool = True``, a
     constructor *default* a caller can switch off, forced on only inside
     ``run_compost_scan`` — and forced there because that scan feeds fragment
-    bodies to a potentially cloud-hosted verifier. Decisions makes no LLM call
-    at all; its harm is local filesystem visibility, which no caller has a
-    legitimate reason to opt into.
+    bodies to a potentially cloud-hosted verifier. Decisions' first harm is
+    local filesystem visibility, which no caller has a legitimate reason to opt
+    into; since #2160 it also sends each admitted body to a model, and the
+    screen keeps every intimate one off every route, cloud or local.
 
     Withheld fragments are counted rather than named. The count exists so the
     screen cannot disable a report in silence — see :func:`generate_decisions`
@@ -1354,13 +790,13 @@ def _admitted_decision_fragments(
         override: The #968 tier ceiling to apply.
 
     Returns:
-        ``(admitted fragments, number withheld by the intimate screen)``. The
+        ``(admitted passages, number withheld by the intimate screen)``. The
         count covers only condition 2; fragments refused by the ceiling are not
         counted, since that refusal is what the operator asked for.
     """
-    admitted: list[Fragment] = []
+    admitted: list[Passage] = []
     withheld = 0
-    for _path, fragment, _body, raw in iter_vault_fragments(
+    for _path, fragment, body, raw in iter_vault_fragments(
         vault_path / "01-Fragments",
     ):
         # Kept as a literal ``within_ceiling(...)`` call resolved from module
@@ -1374,8 +810,47 @@ def _admitted_decision_fragments(
         if raw_privacy_tier(raw) is PrivacyTier.INTIMATE:
             withheld += 1
             continue
-        admitted.append(fragment)
+        admitted.append(Passage(fragment=fragment, body=body))
     return admitted, withheld
+
+
+def _digest(body: str) -> str:
+    """Return the ledger fingerprint of a passage body."""
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _read_ledger(vault_path: Path) -> dict[str, str]:
+    """Return the fragments a model already judged not a decision, by id.
+
+    A missing or unreadable ledger is empty: the cost is asking again, never
+    skipping a fragment nobody judged.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+
+    Returns:
+        Fragment id to the digest of the body the model read.
+    """
+    path = vault_path.joinpath(*_JUDGED_LEDGER)
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {str(k): str(v) for k, v in loaded.items()}
+
+
+def _write_ledger(vault_path: Path, ledger: dict[str, str]) -> None:
+    """Persist the not-a-decision ledger.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+        ledger: Fragment id to body digest.
+    """
+    path = vault_path.joinpath(*_JUDGED_LEDGER)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ledger, indent=2, sort_keys=True), encoding="utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1462,27 +937,25 @@ def generate_decisions(
     vault_path: Path,
     *,
     override: PrivacyTierOverride = PrivacyTierOverride.ALL,
+    judge: LiminalJudge | None = None,
 ) -> DecisionsReport:
-    """Detect decision candidates across the vault and write new notes (#581).
+    """Ask a model which fragments record a decision, and write new notes (#581).
 
     Loads fragments via :func:`creek.vault.reader.iter_vault_fragments` (the
-    shared reader the other vault-iterating reports use), runs
-    :meth:`DecisionDetector.detect_decisions`, and writes one Decision note per
-    candidate whose source fragment is not already captured by an existing note
-    — so re-running is idempotent and never duplicates notes for one fragment.
+    shared reader the other vault-iterating reports use), screens them
+    (:func:`_admitted_decision_fragments`), and sends every one not already
+    captured by a note — and not already judged *not* a decision with the same
+    body (the ledger at :data:`_JUDGED_LEDGER`) — to *judge* (#2160). One
+    Decision note is written per fragment the model calls a decision, with the
+    model's reason, so re-running is idempotent and never duplicates notes for
+    one fragment. There is no keyword or pattern path and no fixed confidence:
+    with no model, the run refuses and writes nothing.
 
     Since #1334 that guarantee holds in both directions: the index gate stops
     one fragment getting two notes, and :func:`_resolve_decision_note_path`
-    stops two distinct candidates sharing one *file*. Before the fix, two
-    candidates whose titles sanitised to the same stem landed on the same
-    path; the second write destroyed the first, the index only ever saw the
-    survivor, and every later run re-detected and re-wrote the loser —
-    oscillating forever and churning the surviving note's ``id:`` each time.
-
-    A vault already damaged that way heals on the next run: the survivor is
-    left byte-for-byte alone and the fragment it displaced is written to the
-    next free ordinal. Content the pre-fix clobber already destroyed is gone
-    and cannot be recovered.
+    stops two distinct candidates sharing one *file*. A vault already damaged
+    the pre-#1334 way heals on the next run: the survivor is left byte-for-byte
+    alone and the fragment it displaced is written to the next free ordinal.
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -1526,6 +999,13 @@ def generate_decisions(
             does *not* readmit it, and a hand edit of ``privacy_tier:`` is
             again the remedy.
 
+        judge: The model, or ``None`` for none.
+
+    Raises:
+        LiminalJudgmentRefusedError: When fragments await judgment and there
+            is no model, no route may see them, or a call failed. Nothing is
+            written.
+
     Returns:
         A :class:`DecisionsReport` carrying the newly written note paths and
         the number of fragments the intimate screen withheld. ``notes`` is
@@ -1534,16 +1014,56 @@ def generate_decisions(
         why ``withheld`` travels back to the caller instead of dying in the
         log (#1487).
     """
-    fragments, withheld = _admitted_decision_fragments(vault_path, override)
+    passages, withheld = _admitted_decision_fragments(vault_path, override)
     notice = withheld_notice(withheld)
     if notice is not None:
         logger.warning("%s", notice)
-    detector = DecisionDetector()
     already = _existing_decision_fragment_ids(vault_path)
-    written: list[Path] = []
-    for candidate in detector.detect_decisions(fragments):
-        if candidate.fragment_id in already:
-            continue
-        written.append(detector.create_decision_note(candidate, vault_path))
-        already.add(candidate.fragment_id)
-    return DecisionsReport(notes=tuple(written), withheld=withheld)
+    ledger = _read_ledger(vault_path)
+    pending = [
+        passage
+        for passage in passages
+        if passage.fragment.id not in already
+        and ledger.get(passage.fragment.id) != _digest(passage.body)
+    ]
+    if not pending:
+        return DecisionsReport(notes=(), withheld=withheld)
+    if judge is None:
+        raise LiminalJudgmentRefusedError(unavailable=True)
+    written = _write_judged(vault_path, pending, judge, ledger)
+    return DecisionsReport(notes=written, withheld=withheld)
+
+
+def _write_judged(
+    vault_path: Path,
+    pending: list[Passage],
+    judge: LiminalJudge,
+    ledger: dict[str, str],
+) -> tuple[Path, ...]:
+    """Ask *judge* about *pending*, write a note per yes, record the noes.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+        pending: Passages no note captures and the ledger has not cleared.
+        judge: The model.
+        ledger: The not-a-decision ledger, updated and persisted here.
+
+    Returns:
+        The notes written, in write order.
+
+    Raises:
+        LiminalJudgmentRefusedError: When the model refused.
+    """
+    detector = DecisionDetector()
+    candidates = detector.detect_decisions(pending, judge)
+    written = tuple(
+        detector.create_decision_note(candidate, vault_path) for candidate in candidates
+    )
+    decided = {candidate.fragment_id for candidate in candidates}
+    ledger.update(
+        (p.fragment.id, _digest(p.body))
+        for p in pending
+        if p.fragment.id not in decided
+    )
+    _write_ledger(vault_path, ledger)
+    return written

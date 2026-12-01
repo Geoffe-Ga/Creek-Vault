@@ -1,9 +1,16 @@
 """Tests for creek.generate.decisions — decision detection for Creek fragments.
 
 Tests cover the DecisionDetector class and its three methods:
-detect_decisions (keyword + pattern detection), create_decision_note
+detect_decisions (a model's judgment since #2160), create_decision_note
 (vault note generation), and update_decision_phase (phase transitions
 with folder moves).
+
+The model is a deterministic fake (:func:`_judge`) that calls a note a
+decision when its title asks "should I". The keyword and frequency/confidence
+pattern detectors, their fixed confidences and their tests — DECISION_KEYWORDS,
+the keyword and pattern detection cases, matched_keywords, confidence_score,
+_DECISION_FREQUENCY_PAIRS, _detect_pattern's confidence arm — were deleted with
+them (epic #2155), as were the Jaccard tests of the unused context gatherer.
 """
 
 from __future__ import annotations
@@ -18,14 +25,17 @@ from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.generate import decisions as decisions_mod
 from creek.generate.decisions import (
     _ACTIVE_STATUSES,
-    _DECISION_FREQUENCY_PAIRS,
     _VALID_PHASES,
-    DECISION_KEYWORDS,
     DecisionDetector,
     DecisionsReport,
     _sanitize_title,
     generate_decisions,
     withheld_notice,
+)
+from creek.generate.liminal_judge import (
+    LiminalJudge,
+    LiminalJudgmentRefusedError,
+    Passage,
 )
 from creek.models import (
     Confidence,
@@ -42,8 +52,24 @@ from creek.models import (
     VoiceClassification,
     WavelengthClassification,
 )
+from tests.generate.voice_model import FakeVoiceModel, liminal_judge
 
 # ---- Fixtures ----
+
+
+def _asks_should_i(note: str) -> str | None:
+    """The fake model's verdict: a title asking "should I" is a decision."""
+    return "Whether to change course." if "title: should i" in note.lower() else None
+
+
+def _judge(model: FakeVoiceModel | None = None) -> LiminalJudge:
+    """A judge over *model*, or a fresh fake that decides on "should I"."""
+    return liminal_judge(model or FakeVoiceModel(decide=_asks_should_i))
+
+
+def _passages(*fragments: Fragment) -> list[Passage]:
+    """Each fragment with a placeholder body."""
+    return [Passage(fragment=fragment, body="body") for fragment in fragments]
 
 
 @pytest.fixture()
@@ -87,7 +113,7 @@ def test_generate_decisions_writes_note(
 
     _seed_fragment(vault_path, keyword_fragment)
 
-    written = generate_decisions(vault_path).notes
+    written = generate_decisions(vault_path, judge=_judge()).notes
 
     assert len(written) == 1
     assert written[0].parent == vault_path / "08-Decisions" / "Active"
@@ -105,8 +131,8 @@ def test_generate_decisions_is_idempotent(
 
     _seed_fragment(vault_path, keyword_fragment)
 
-    first = generate_decisions(vault_path).notes
-    second = generate_decisions(vault_path).notes
+    first = generate_decisions(vault_path, judge=_judge()).notes
+    second = generate_decisions(vault_path, judge=_judge()).notes
 
     assert len(first) == 1
     assert second == ()
@@ -121,7 +147,7 @@ def test_generate_decisions_no_candidates(
 
     _seed_fragment(vault_path, neutral_fragment)
 
-    assert generate_decisions(vault_path).notes == ()
+    assert generate_decisions(vault_path, judge=_judge()).notes == ()
     assert not any((vault_path / "08-Decisions" / "Active").glob("*.md"))
 
 
@@ -179,37 +205,6 @@ def neutral_fragment() -> Fragment:
     )
 
 
-# ---- DECISION_KEYWORDS Tests ----
-
-
-class TestDecisionKeywords:
-    """Tests for the DECISION_KEYWORDS constant."""
-
-    def test_keywords_is_nonempty_tuple(self) -> None:
-        """DECISION_KEYWORDS should be a non-empty tuple of strings."""
-        assert isinstance(DECISION_KEYWORDS, tuple)
-        assert len(DECISION_KEYWORDS) > 0
-
-    def test_keywords_are_lowercase(self) -> None:
-        """All keywords should be lowercase for case-insensitive matching."""
-        for kw in DECISION_KEYWORDS:
-            assert kw == kw.lower(), f"Keyword not lowercase: {kw}"
-
-    def test_known_keywords_present(self) -> None:
-        """Required keywords from the issue spec should be present."""
-        required = [
-            "should i",
-            "trying to decide",
-            "weighing options",
-            "not sure whether",
-            "torn between",
-            "considering",
-            "the question is",
-        ]
-        for kw in required:
-            assert kw in DECISION_KEYWORDS, f"Missing keyword: {kw}"
-
-
 # ---- DecisionDetector Init Tests ----
 
 
@@ -226,174 +221,59 @@ class TestDecisionDetectorInit:
 
 
 class TestDetectDecisions:
-    """Tests for DecisionDetector.detect_decisions."""
+    """detect_decisions: a candidate exists only where the model says so."""
 
-    def test_returns_list(self, detector: DecisionDetector) -> None:
-        """Should return a list."""
-        result = detector.detect_decisions([])
-        assert isinstance(result, list)
-
-    def test_empty_input_returns_empty(self, detector: DecisionDetector) -> None:
-        """Empty fragment list should return no candidates."""
-        result = detector.detect_decisions([])
-        assert result == []
-
-    def test_detects_keyword_in_title(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Fragment with keyword in title should be detected."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert len(result) == 1
-        assert isinstance(result[0], DecisionCandidate)
-
-    def test_keyword_match_records_matched_keywords(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Detected candidate should record which keywords matched."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert len(result[0].matched_keywords) > 0
-        assert "should i" in result[0].matched_keywords
-
-    def test_keyword_detection_case_insensitive(
+    def test_empty_input_returns_empty_and_asks_nothing(
         self, detector: DecisionDetector
     ) -> None:
-        """Keywords should match regardless of case."""
-        frag = Fragment(
-            id="frag-upper01",
-            title="SHOULD I Move To Another City",
-            source=FragmentSource(platform=SourcePlatform.CLAUDE),
-            created=datetime(2025, 3, 10, 14, 0, 0),
-        )
-        result = detector.detect_decisions([frag])
-        assert len(result) == 1
+        """Nothing to judge, no call."""
+        model = FakeVoiceModel()
+        assert detector.detect_decisions([], _judge(model)) == []
+        assert model.prompts == []
 
-    def test_pattern_detection_f1_f4(
+    def test_the_models_yes_is_a_candidate_with_its_reason(
         self,
         detector: DecisionDetector,
-        pattern_fragment: Fragment,
-    ) -> None:
-        """Fragment with F1+F4, explicit praxis, exploring confidence -> detected."""
-        result = detector.detect_decisions([pattern_fragment])
-        assert len(result) >= 1
-
-    def test_pattern_detection_f1_f5(self, detector: DecisionDetector) -> None:
-        """Fragment with F1+F5, explicit praxis, exploring confidence -> detected."""
-        frag = Fragment(
-            id="frag-f1f5pat",
-            title="Achievement planning",
-            source=FragmentSource(platform=SourcePlatform.JOURNAL),
-            created=datetime(2025, 3, 12, 9, 0, 0),
-            frequency=FrequencyClassification(
-                primary=Frequency.F1,
-                secondary=[Frequency.F5],
-            ),
-            voice=VoiceClassification(confidence=Confidence.EXPLORING),
-            praxis_potential=PraxisPotential.EXPLICIT,
-        )
-        result = detector.detect_decisions([frag])
-        assert len(result) >= 1
-
-    def test_neutral_fragment_not_detected(
-        self,
-        detector: DecisionDetector,
+        keyword_fragment: Fragment,
         neutral_fragment: Fragment,
     ) -> None:
-        """Fragment with no decision signals should not be detected."""
-        result = detector.detect_decisions([neutral_fragment])
-        assert result == []
-
-    def test_candidate_has_fragment_id(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Candidate should reference the source fragment ID."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert result[0].fragment_id == "frag-decide01"
-
-    def test_candidate_has_fragment_title(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Candidate should record the source fragment title."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert result[0].fragment_title == "Should I change careers"
-
-    def test_candidate_has_detection_method(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Candidate should specify the detection method used."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert result[0].detection_method != ""
-
-    def test_candidate_has_confidence_score(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Candidate should have a confidence score between 0 and 1."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert 0.0 < result[0].confidence_score <= 1.0
-
-    def test_candidate_records_wavelength_phase(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Candidate should record the wavelength phase at detection."""
-        result = detector.detect_decisions([keyword_fragment])
-        assert result[0].wavelength_phase_at_detection == "rising"
-
-    def test_candidate_records_frequency_context(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-    ) -> None:
-        """Candidate should record frequency context from the fragment."""
-        result = detector.detect_decisions([keyword_fragment])
-        freqs = result[0].frequency_context
-        assert "F1" in freqs
-
-    def test_no_duplicate_candidates(self, detector: DecisionDetector) -> None:
-        """A fragment matching both keyword and pattern should produce one candidate."""
-        frag = Fragment(
-            id="frag-both01",
-            title="Should I restructure my approach",
-            source=FragmentSource(platform=SourcePlatform.CLAUDE),
-            created=datetime(2025, 3, 10, 14, 0, 0),
-            frequency=FrequencyClassification(
-                primary=Frequency.F1,
-                secondary=[Frequency.F4],
-            ),
-            voice=VoiceClassification(confidence=Confidence.EXPLORING),
-            praxis_potential=PraxisPotential.EXPLICIT,
+        """Only the model's yes; its own reason; the model's name."""
+        (candidate,) = detector.detect_decisions(
+            _passages(keyword_fragment, neutral_fragment), _judge()
         )
-        result = detector.detect_decisions([frag])
-        assert len(result) == 1
 
-    def test_multiple_fragments_multiple_candidates(
-        self,
-        detector: DecisionDetector,
-        keyword_fragment: Fragment,
-        pattern_fragment: Fragment,
-        neutral_fragment: Fragment,
+        assert candidate.fragment_id == keyword_fragment.id
+        assert candidate.fragment_title == keyword_fragment.title
+        assert candidate.detection_method == "model"
+        assert candidate.judged_by == "fake-voice"
+        assert candidate.reason == "Whether to change course."
+        assert candidate.wavelength_phase_at_detection == "rising"
+        assert candidate.frequency_context == ["F1", "F5"]
+
+    def test_the_models_reason_is_softened_before_it_is_kept(
+        self, detector: DecisionDetector, neutral_fragment: Fragment
     ) -> None:
-        """Multiple fragments: only decision-relevant ones produce candidates."""
-        result = detector.detect_decisions(
-            [keyword_fragment, pattern_fragment, neutral_fragment],
+        """The Section 12.4 guard rewrites directive wording in the reason."""
+        model = FakeVoiceModel(decide=lambda _note: "You should act now.")
+
+        (candidate,) = detector.detect_decisions(
+            _passages(neutral_fragment), _judge(model)
         )
-        assert len(result) == 2
-        ids = {c.fragment_id for c in result}
-        assert "frag-decide01" in ids
-        assert "frag-pattern1" in ids
-        assert "frag-neutral1" not in ids
+
+        assert candidate.reason == "one option is to act when it feels right."
+
+    def test_a_title_the_model_does_not_judge_a_decision_is_not_one(
+        self, detector: DecisionDetector, pattern_fragment: Fragment
+    ) -> None:
+        """No keyword or label pattern stands in for the model."""
+        assert detector.detect_decisions(_passages(pattern_fragment), _judge()) == []
+
+    def test_no_route_refuses(
+        self, detector: DecisionDetector, keyword_fragment: Fragment
+    ) -> None:
+        """A judge with no route guesses nothing."""
+        with pytest.raises(LiminalJudgmentRefusedError):
+            detector.detect_decisions(_passages(keyword_fragment), LiminalJudge.of())
 
 
 # ---- create_decision_note Tests ----
@@ -409,9 +289,9 @@ class TestCreateDecisionNote:
             id="candidate-test01",
             fragment_id="frag-decide01",
             fragment_title="Should I change careers",
-            matched_keywords=["should i"],
-            detection_method="keyword",
-            confidence_score=0.8,
+            detection_method="model",
+            judged_by="fake-voice",
+            reason="Whether to change careers.",
             wavelength_phase_at_detection="rising",
             frequency_context=["F1", "F5"],
         )
@@ -774,25 +654,6 @@ class TestUpdateDecisionPhase:
                     f"{type(member)!r}: {member!r}"
                 )
 
-    def test_the_decision_frequency_pairs_hold_the_strings_they_promise(self) -> None:
-        """``frozenset[tuple[str, str]]`` must likewise mean strings.
-
-        Issue #991. This one has no crash path -- it is only ever compared
-        against a set of ``str(...)``-converted frequencies, never
-        serialised -- so this is an annotation-honesty lock, not a bug fix.
-        It is pinned anyway because the next reader has no way to tell the
-        harmless case from the crashing one by inspection.
-        """
-        pairs = _DECISION_FREQUENCY_PAIRS
-        assert pairs, "_DECISION_FREQUENCY_PAIRS is empty"
-        for pair in pairs:
-            for member in pair:
-                assert type(member) is str, (
-                    "_DECISION_FREQUENCY_PAIRS is annotated "
-                    f"frozenset[tuple[str, str]] but holds {type(member)!r}: "
-                    f"{member!r}"
-                )
-
 
 # ---- Issue #1334: colliding filenames destroy notes and oscillate forever ----
 #
@@ -958,9 +819,8 @@ def _candidate(frag_id: str, title: str) -> DecisionCandidate:
     return DecisionCandidate(
         fragment_id=frag_id,
         fragment_title=title,
-        matched_keywords=["should i"],
-        detection_method="keyword",
-        confidence_score=0.8,
+        detection_method="model",
+        reason="Whether to change course.",
         wavelength_phase_at_detection="rising",
         frequency_context=["F1", "F5"],
     )
@@ -1096,11 +956,11 @@ class TestDecisionNoteIdentityCollision:
         _seed_fragment(vault_path, _decision_fragment("frag-b", _PORTLAND_TITLE))
         before = date.today()
 
-        first = generate_decisions(vault_path).notes
+        first = generate_decisions(vault_path, judge=_judge()).notes
         snapshot_1 = _note_names(vault_path)
-        second = generate_decisions(vault_path).notes
+        second = generate_decisions(vault_path, judge=_judge()).notes
         snapshot_2 = _note_names(vault_path)
-        third = generate_decisions(vault_path).notes
+        third = generate_decisions(vault_path, judge=_judge()).notes
         snapshot_3 = _note_names(vault_path)
         after = date.today()
 
@@ -1138,7 +998,7 @@ class TestDecisionNoteIdentityCollision:
         _seed_fragment(vault_path, _decision_fragment("frag-a", _PORTLAND_TITLE))
         _seed_fragment(vault_path, _decision_fragment("frag-b", _PORTLAND_TITLE))
 
-        generate_decisions(vault_path)
+        generate_decisions(vault_path, judge=_judge())
         ids_first = {
             path.name: frontmatter.load(str(path))["id"]
             for path in _active_notes(vault_path)
@@ -1146,11 +1006,11 @@ class TestDecisionNoteIdentityCollision:
         bytes_first = {
             path.name: path.read_bytes() for path in _active_notes(vault_path)
         }
-        generate_decisions(vault_path)
+        generate_decisions(vault_path, judge=_judge())
         bytes_second = {
             path.name: path.read_bytes() for path in _active_notes(vault_path)
         }
-        generate_decisions(vault_path)
+        generate_decisions(vault_path, judge=_judge())
         bytes_third = {
             path.name: path.read_bytes() for path in _active_notes(vault_path)
         }
@@ -1314,8 +1174,8 @@ class TestDecisionDamagedVaultSelfHeal:
         survivor.write_text(_SEEDED_DECISION_NOTE, encoding="utf-8")
         original_bytes = survivor.read_bytes()
 
-        first = generate_decisions(vault_path).notes
-        second = generate_decisions(vault_path).notes
+        first = generate_decisions(vault_path, judge=_judge()).notes
+        second = generate_decisions(vault_path, judge=_judge()).notes
 
         assert len(first) == 1
         assert second == ()
@@ -1507,7 +1367,9 @@ def test_generate_decisions_screens_an_intimate_fragment_at_the_all_ceiling(
         ),
     )
 
-    written = generate_decisions(vault_path, override=PrivacyTierOverride.ALL).notes
+    written = generate_decisions(
+        vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+    ).notes
 
     assert written == ()
     assert not list((vault_path / "08-Decisions" / "Active").glob("*.md"))
@@ -1527,7 +1389,9 @@ def test_generate_decisions_still_writes_an_open_fragments_note(
         _tiered_fragment("frag-open", "Should I buy a bicycle", PrivacyTier.OPEN),
     )
 
-    written = generate_decisions(vault_path, override=PrivacyTierOverride.ALL).notes
+    written = generate_decisions(
+        vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+    ).notes
 
     assert len(written) == 1
     assert "Should-I-buy-a-bicycle" in written[0].name
@@ -1555,7 +1419,9 @@ def test_generate_decisions_admits_an_explicitly_unclassified_fragment(
         ),
     )
 
-    written = generate_decisions(vault_path, override=PrivacyTierOverride.ALL).notes
+    written = generate_decisions(
+        vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+    ).notes
 
     assert len(written) == 1
     assert "Should-I-take-the-job" in written[0].name
@@ -1630,9 +1496,13 @@ def test_generate_decisions_stays_idempotent_with_the_screen(
         ),
     )
 
-    first = generate_decisions(vault_path, override=PrivacyTierOverride.ALL).notes
+    first = generate_decisions(
+        vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+    ).notes
     before = {p: p.read_bytes() for p in (vault_path / "08-Decisions").rglob("*.md")}
-    second = generate_decisions(vault_path, override=PrivacyTierOverride.ALL).notes
+    second = generate_decisions(
+        vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+    ).notes
     after = {p: p.read_bytes() for p in (vault_path / "08-Decisions").rglob("*.md")}
 
     assert len(first) == 1
@@ -1677,12 +1547,16 @@ def test_generate_decisions_counts_only_screened_not_ceiling_refused_fragments(
     )
 
     with caplog.at_level("WARNING", logger="creek.generate.decisions"):
-        at_open = generate_decisions(vault_path, override=PrivacyTierOverride.OPEN)
+        at_open = generate_decisions(
+            vault_path, override=PrivacyTierOverride.OPEN, judge=_judge()
+        )
     ceiling_refused = [r for r in caplog.records if "withheld" in r.getMessage()]
     caplog.clear()
 
     with caplog.at_level("WARNING", logger="creek.generate.decisions"):
-        at_all = generate_decisions(vault_path, override=PrivacyTierOverride.ALL)
+        at_all = generate_decisions(
+            vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+        )
     screen_refused = [
         r.getMessage() for r in caplog.records if "withheld" in r.getMessage()
     ]
@@ -1752,7 +1626,7 @@ def test_generate_decisions_withheld_count_across_every_ceiling(
         ),
     )
 
-    report = generate_decisions(vault_path, override=override)
+    report = generate_decisions(vault_path, override=override, judge=_judge())
 
     assert report.withheld == expected, (
         f"at ceiling={override.value} the intimate screen should have counted "
@@ -1907,7 +1781,9 @@ def test_generate_decisions_logs_exactly_the_shared_notice(
     )
 
     with caplog.at_level("WARNING", logger="creek.generate.decisions"):
-        report = generate_decisions(vault_path, override=PrivacyTierOverride.ALL)
+        report = generate_decisions(
+            vault_path, override=PrivacyTierOverride.ALL, judge=_judge()
+        )
 
     assert report.withheld == 1
     logged = [
@@ -1922,73 +1798,6 @@ def test_generate_decisions_logs_exactly_the_shared_notice(
 # ---------------------------------------------------------------------------
 # Issue #1448: the module-level coercers and lookups
 # ---------------------------------------------------------------------------
-
-
-class TestDetectPatternRequiresExploringConfidence:
-    """``_detect_pattern`` demands *all three* signals, not just the frequencies.
-
-    The confidence arm is the one nothing had driven: every existing
-    pattern fixture already carries ``exploring``, so a mutant deleting
-    the check would have gone unnoticed. A fragment that is explicit and
-    carries the F1+F5 pair but has *settled* confidence is the exact
-    shape that must not be flagged — the decision has already been made,
-    so surfacing it is noise.
-    """
-
-    @staticmethod
-    def _fragment(confidence: Confidence) -> Fragment:
-        """Return an F1+F5, explicit fragment at the given *confidence*."""
-        return Fragment(
-            id="frag-conf0001",
-            title="Structure and meaning",
-            source=FragmentSource(platform=SourcePlatform.JOURNAL),
-            created=datetime(2025, 3, 12, 9, 0, 0),
-            frequency=FrequencyClassification(
-                primary=Frequency.F1,
-                secondary=[Frequency.F5],
-            ),
-            wavelength=WavelengthClassification(phase=Phase.PEAKING),
-            voice=VoiceClassification(confidence=confidence),
-            praxis_potential=PraxisPotential.EXPLICIT,
-        )
-
-    def test_exploring_confidence_matches(self) -> None:
-        """The positive control: exploring + explicit + F1/F5 does match."""
-        assert DecisionDetector._detect_pattern(self._fragment(Confidence.EXPLORING))
-
-    def test_settled_confidence_does_not_match(self) -> None:
-        """Everything else identical, settled confidence is rejected."""
-        assert not DecisionDetector._detect_pattern(self._fragment(Confidence.SETTLED))
-
-
-class TestJaccard:
-    """``_jaccard`` scores set overlap and never divides by zero.
-
-    Recorded as a finding rather than covered: the second guard,
-    ``if not union: return 0.0`` (``decisions.py:660-661``), is
-    **unreachable**. ``a | b`` is empty if and only if both ``a`` and
-    ``b`` are empty, which the preceding ``if not a and not b`` has
-    already returned for. No input can reach it, so no honest test can
-    execute it, and the PR proposes deleting it rather than fabricating a
-    path to it.
-    """
-
-    def test_both_empty_scores_zero(self) -> None:
-        """Two empty sets score 0.0 rather than raising ZeroDivisionError."""
-        assert decisions_mod._jaccard(set(), set()) == 0.0
-
-    def test_one_empty_scores_zero(self) -> None:
-        """No overlap with an empty set, but the union is non-empty."""
-        assert decisions_mod._jaccard(set(), {"a"}) == 0.0
-        assert decisions_mod._jaccard({"a"}, set()) == 0.0
-
-    def test_partial_overlap_is_the_exact_ratio(self) -> None:
-        """The score is intersection over union, asserted exactly."""
-        assert decisions_mod._jaccard({"a", "b"}, {"b", "c"}) == pytest.approx(1 / 3)
-
-    def test_identical_sets_score_one(self) -> None:
-        """Full overlap scores 1.0."""
-        assert decisions_mod._jaccard({"a", "b"}, {"a", "b"}) == 1.0
 
 
 class TestListify:
@@ -2367,3 +2176,83 @@ class TestDecisionPhaseMoveNeverOverwrites:
             "#1430: the status rewrite ran before the destination was resolved"
         )
         assert len(_archive_notes(vault_path)) == 1
+
+
+# ---- #2160: the model decides, the ledger remembers its noes ----
+
+
+def test_a_fragment_judged_no_is_not_asked_again_until_its_body_changes(
+    vault_path: Path,
+    neutral_fragment: Fragment,
+) -> None:
+    """The ledger spares an unchanged body a second call; an edit is re-asked."""
+    _seed_fragment(vault_path, neutral_fragment, body="first")
+    first = FakeVoiceModel(decide=_asks_should_i)
+    generate_decisions(vault_path, judge=_judge(first))
+    assert len(first.decision_prompts) == 1
+
+    again = FakeVoiceModel(decide=_asks_should_i)
+    generate_decisions(vault_path, judge=_judge(again))
+    assert again.prompts == []
+
+    _seed_fragment(vault_path, neutral_fragment, body="edited")
+    edited = FakeVoiceModel(decide=_asks_should_i)
+    generate_decisions(vault_path, judge=_judge(edited))
+    assert len(edited.decision_prompts) == 1
+
+    ledger = (
+        vault_path / "00-Creek-Meta" / "State" / "decision-judgments.json"
+    ).read_text(encoding="utf-8")
+    assert neutral_fragment.id in ledger
+    assert "edited" not in ledger
+
+
+def test_with_fragments_to_judge_and_no_model_the_report_refuses(
+    vault_path: Path,
+    keyword_fragment: Fragment,
+) -> None:
+    """No keyword path stands in: nothing is written."""
+    _seed_fragment(vault_path, keyword_fragment)
+
+    with pytest.raises(LiminalJudgmentRefusedError) as caught:
+        generate_decisions(vault_path)
+
+    assert caught.value.unavailable
+    assert not any((vault_path / "08-Decisions" / "Active").glob("*.md"))
+
+
+def test_with_nothing_to_judge_no_model_is_needed(vault_path: Path) -> None:
+    """An empty vault is an empty report, not a refusal."""
+    assert generate_decisions(vault_path).notes == ()
+
+
+def test_an_unreadable_ledger_only_costs_a_second_call(
+    vault_path: Path,
+    neutral_fragment: Fragment,
+) -> None:
+    """A corrupt ledger is read as empty: the fragment is asked again."""
+    _seed_fragment(vault_path, neutral_fragment)
+    ledger = vault_path / "00-Creek-Meta" / "State" / "decision-judgments.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text("[not a mapping", encoding="utf-8")
+    model = FakeVoiceModel(decide=_asks_should_i)
+
+    generate_decisions(vault_path, judge=_judge(model))
+
+    assert len(model.decision_prompts) == 1
+
+
+def test_the_note_records_the_models_reason(
+    vault_path: Path,
+    keyword_fragment: Fragment,
+) -> None:
+    """The note says what is being decided, in the model's softened words."""
+    _seed_fragment(vault_path, keyword_fragment)
+
+    (note,) = generate_decisions(vault_path, judge=_judge()).notes
+
+    post = frontmatter.load(str(note))
+    assert post["detection_method"] == "model"
+    assert post["judged_by"] == "fake-voice"
+    assert "confidence_score" not in post.metadata
+    assert "## What Is Being Decided\n\nWhether to change course." in post.content

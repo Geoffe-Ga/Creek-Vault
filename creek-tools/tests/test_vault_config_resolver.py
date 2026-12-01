@@ -399,7 +399,9 @@ def test_report_hands_the_generator_the_named_vaults_embeddings_config(
     _isolate(monkeypatch, tmp_path)
     seen: list[str] = []
 
-    def _record(vault_path: Path, embeddings_config: Any) -> list[Path]:
+    def _record(
+        vault_path: Path, embeddings_config: Any, **_judging: object
+    ) -> list[Path]:
         seen.append(embeddings_config.model)
         return []
 

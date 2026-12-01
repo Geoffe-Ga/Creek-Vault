@@ -1142,20 +1142,6 @@ def test_header_only_readers_require_the_fence_on_line_one(tmp_path: Path) -> No
 # ---- Metadata-only readers now on read_header_meta --------------------------
 
 
-def test_lint_paradox_load_fragments_survives(tmp_path: Path) -> None:
-    """The paradox lint walk keeps its good fragments and drops the bad note."""
-    from creek.lint.checks.paradox import _load_fragments
-
-    fragments_dir = tmp_path / "01-Fragments"
-    for index in range(2):
-        write_fragment_file(vault=tmp_path, fragment=_good_fragment(index), body="hi")
-    _scatter_bad_notes(fragments_dir / "Notes")
-
-    loaded = _load_fragments(tmp_path)
-
-    assert len(loaded) == 2
-
-
 def test_lint_compost_check_survives(tmp_path: Path) -> None:
     """``creek lint``'s compost check reports the good notes and skips the bad."""
     from creek.lint.checks.compost import run

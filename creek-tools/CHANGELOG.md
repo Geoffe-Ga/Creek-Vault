@@ -9,6 +9,32 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Decisions and paradoxes are found by a model; synchronicities lose the
+  regex filter (#2160, epic #2155).** New `creek/generate/liminal_judge.py`
+  asks the vault's `classification` model route, each passage's own tier
+  asked of the router before a prompt is built.
+  - Decisions: every admitted, uncaptured fragment is judged (ten to a
+    prompt, title and excerpt); a note is written only for the model's yes,
+    with its reason (softened by the §12.4 guard, now `soften_directives`),
+    `judged_by` and `detection_method: model`. `DECISION_KEYWORDS`, the
+    frequency/confidence pattern, the fixed 0.6/0.7/0.9 confidences,
+    `matched_keywords`/`confidence_score` and the unused Jaccard
+    `DecisionContextGatherer` (with `PRACTICE_MAP`) are deleted. Noes are
+    remembered by body digest in `00-Creek-Meta/State/decision-judgments.json`.
+  - Paradox: candidates are cached-embedding pairs at cosine 0.7 or more; the
+    model judges contradiction and names the tension. The four label rules and
+    `CONTRADICTION_KEYWORDS` are deleted. Notes carry the pair's more
+    sensitive `privacy_tier` (#1506) and `judged_by`. `creek lint`'s paradox
+    check lists recorded pairs instead of detecting; `lint.paradox_cross_level`
+    now steers the report's candidates.
+  - Synchronicity: the status-phrase and proper-noun filter is deleted; the
+    cosine > 0.9, different-platform and > 30-day criteria stand.
+  - No model (or a failed call) refuses with nothing written: `creek report`
+    exits 1, MCP `creek.report` answers `no model available to judge the
+    report` / `the report's judgment failed`; paradox with no cached vectors
+    answers `no embeddings cached`. MCP `decisions` now reads the vault config.
+    No `/v1` change.
+
 - **The voice is judged by a model (contract 0.50, #2161, epic #2155).**
   Which passages a register keeps as samples, and the metaphor families,
   rhetorical moves, coinages and borrowed terms of the voice reports, are now

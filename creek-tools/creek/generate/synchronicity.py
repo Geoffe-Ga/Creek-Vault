@@ -4,10 +4,12 @@ Section 10.3 of the Creek Ontology describes *synchronicities* as
 meaningful coincidences: fragments from very different sources and times
 that arrive at near-identical meaning.  The linking pass already surfaces
 resonance pairs via cosine similarity; this module filters those
-resonances against four criteria and, when a pair qualifies, writes a
+resonances against three criteria and, when a pair qualifies, writes a
 reflection note to ``10-Liminal/Synchronicities/``.
 
-The criteria are deliberately strict:
+The criteria are deliberately strict, and none is a stand-in for judgment:
+the similarity is the embedding model's, and the other two are facts about
+the source and the dates.
 
 1. Semantic similarity strictly greater than 0.9.
 2. The two fragments come from *different* source platforms.
@@ -15,8 +17,11 @@ The criteria are deliberately strict:
    (FEAT-031: routed through :func:`creek.time.effective_authored_at`
    so a multi-year corpus ingested in one batch still surfaces
    cross-year pairs).
-4. The pair is not obviously about the same project/task (status-update
-   phrases and shared proper-noun project names are filtered out).
+
+The regex status-phrase and proper-noun "same project" filter that used to
+be a fourth criterion is deleted (#2160, epic #2155): it guessed at meaning
+with keywords. Strict cosine above 0.9 across platforms and a month apart is
+what qualifies a pair now.
 """
 
 from __future__ import annotations
@@ -46,48 +51,10 @@ DEFAULT_SIMILARITY_THRESHOLD: float = 0.9
 DEFAULT_MIN_TIME_GAP_DAYS: int = 30
 """Fragments must be separated by more than this many days."""
 
-_STATUS_UPDATE_PHRASES: tuple[str, ...] = (
-    "still working on",
-    "progress on",
-    "update on",
-)
-"""Phrases that mark a fragment as a status update rather than a synchronicity."""
-
-_PROPER_NOUN_PATTERN = re.compile(r"(?<!^)\b([A-Z][a-zA-Z0-9]{2,})\b")
-"""Match proper-noun-like tokens that are not at the start of the string."""
-
 _REFLECTION_PROMPT = (
     "These fragments emerged independently but echo each other. "
     "What pattern is trying to surface?"
 )
-
-
-def _extract_proper_nouns(title: str) -> set[str]:
-    """Return proper-noun-like tokens from *title*.
-
-    A proper noun is approximated as a capitalised word of three or more
-    characters that does not sit at the start of the string.  The
-    sentence-initial guard prevents ordinary titles (``"Forgiveness keeps
-    arriving"``) from being treated as shared project names.
-
-    Args:
-        title: The fragment title to scan.
-
-    Returns:
-        A set of candidate proper-noun tokens in their original casing.
-    """
-    return {match.group(1) for match in _PROPER_NOUN_PATTERN.finditer(title)}
-
-
-def _has_status_update_phrase(title: str) -> bool:
-    """Return ``True`` if *title* contains a status-update phrase."""
-    lowered = title.lower()
-    return any(phrase in lowered for phrase in _STATUS_UPDATE_PHRASES)
-
-
-def _share_project(title_a: str, title_b: str) -> bool:
-    """Return ``True`` if the two titles share a proper-noun project name."""
-    return bool(_extract_proper_nouns(title_a) & _extract_proper_nouns(title_b))
 
 
 _SYNCHRONICITY_SUBPATH: tuple[str, str] = ("10-Liminal", "Synchronicities")
@@ -263,13 +230,6 @@ class SynchronicityDetector:
         # single wall-clock moment and reduce the gap to zero).
         gap_days = (effective_authored_at(later) - effective_authored_at(earlier)).days
         if gap_days <= self.min_time_gap_days:
-            return None
-
-        if _has_status_update_phrase(earlier.title) or _has_status_update_phrase(
-            later.title,
-        ):
-            return None
-        if _share_project(earlier.title, later.title):
             return None
 
         return Synchronicity(

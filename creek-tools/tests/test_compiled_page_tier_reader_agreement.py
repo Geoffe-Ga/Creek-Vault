@@ -85,7 +85,7 @@ from creek.classify.privacy_filter import (
     within_ceiling,
 )
 from creek.compile.engine import _TARGET_DIRS, TARGET_KINDS, compile_to_vault
-from creek.generate import compost, compost_scan, decisions, mining, skills, state
+from creek.generate import compost, compost_scan, mining, skills, state
 from creek.generate.tags import _SCAN_DIRS, TagGardenGenerator
 from creek.models import (
     Eddy,
@@ -122,12 +122,11 @@ _TARGET_IDS: dict[str, str] = {
 """Per-kind compiled-page ``target_id``, which is also the filename stem."""
 
 _INJECTED_ID: str = "injected-id-canary"
-"""The ``id`` value the ``decisions`` mutations add to the page.
+"""The ``id`` value the compost mutations add to the page.
 
-Distinct from every ``_TARGET_IDS`` entry on purpose. ``_score_thread`` reads
-``post.get("id")`` (``decisions.py:969``) while ``_extract_tags`` falls back to
-``md_file.stem`` (``tags.py:461``); a shared token could not tell those two
-sources apart.
+Distinct from every ``_TARGET_IDS`` entry on purpose, so it cannot be mistaken
+for a stem-derived id. (The two ``decisions`` context-gatherer rows that used
+it were deleted with the gatherer in #2160.)
 """
 
 _FILLER_TAG: str = "tag-garden-reachability"
@@ -277,21 +276,6 @@ def _copy_into(path: Path, dest_dir: Path) -> Path:
     dest = dest_dir / path.name
     dest.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
     return dest
-
-
-def _title_tokens() -> set[str]:
-    """Return the token set of :data:`_PAGE_TITLE`.
-
-    Used as the query tokens for the ``decisions`` rows so the Jaccard
-    similarity against the page's own title is 1.0 — far above
-    ``DecisionContextGatherer.similarity_threshold`` (0.1,
-    ``decisions.py:793``). A refusal measured with maximally overlapping
-    tokens cannot be a similarity miss.
-
-    Returns:
-        The tokenised title.
-    """
-    return decisions._tokenize(_PAGE_TITLE)
 
 
 # ---- Parametrize-source identity -------------------------------------------
@@ -625,29 +609,6 @@ _READER_ROWS: tuple[_ReaderRow, ...] = (
         ),
     ),
     _ReaderRow(
-        name="decisions._score_thread",
-        target_kind="thread",
-        guard="decisions.py:969-971 — `if not thread_id: return None`; no `id` key",
-        read=lambda _v, p: _none_to_zero(
-            decisions.DecisionContextGatherer()._score_thread(p, _title_tokens(), [])
-        ),
-        admit=lambda _v, p: _restamp(p, id=_INJECTED_ID),
-    ),
-    _ReaderRow(
-        name="decisions._find_related_threads",
-        target_kind="thread",
-        guard=(
-            "decisions.py:1212-1216 — `_iter_markdown` is a non-recursive "
-            "glob('*.md') on 02-Threads; the page is in 02-Threads/Active"
-        ),
-        read=lambda v, _p: len(
-            decisions.DecisionContextGatherer()._find_related_threads(
-                v, _title_tokens(), []
-            )
-        ),
-        admit=lambda v, p: _copy_into(_restamp(p, id=_INJECTED_ID), v / "02-Threads"),
-    ),
-    _ReaderRow(
         name="compost.CompostTracker._load_active_threads",
         target_kind="thread",
         guard=(
@@ -739,30 +700,6 @@ def test_the_eddy_page_type_guard_alone_withholds_a_well_formed_compiled_page(
     admitted = compiled_pages._eddy_page(written)
     assert admitted is not None
     assert admitted.title == _PAGE_TITLE
-
-
-def test_the_decision_thread_scan_scope_alone_withholds_an_identified_page(
-    tmp_path: Path,
-) -> None:
-    """Giving the page an ``id`` does not reach ``_find_related_threads``.
-
-    Isolates the non-recursive ``glob`` at ``decisions.py:1212-1216`` from the
-    ``id`` gate at ``:969-971``. The scope guard fires first and alone; the
-    page must also be relocated to ``02-Threads`` before the ``id`` matters.
-    """
-    written = _compile_page(tmp_path, "thread")
-    _assert_reachable(tmp_path, written, "thread")
-    gatherer = decisions.DecisionContextGatherer()
-    tokens = _title_tokens()
-
-    _restamp(written, id=_INJECTED_ID)
-    assert gatherer._find_related_threads(tmp_path, tokens, []) == []
-    # The scope, not the score: the same file scores 1.0 when handed over
-    # directly, so only its directory is keeping it out.
-    assert gatherer._score_thread(written, tokens, []) == (1.0, _INJECTED_ID)
-
-    _copy_into(written, tmp_path / "02-Threads")
-    assert gatherer._find_related_threads(tmp_path, tokens, []) == [_INJECTED_ID]
 
 
 def test_the_compost_active_scan_needs_both_relocation_and_a_status_key(

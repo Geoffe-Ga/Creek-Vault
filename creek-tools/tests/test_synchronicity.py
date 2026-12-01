@@ -273,71 +273,48 @@ class TestDetectSynchronicities:
         result = detector.detect_synchronicities(resonances, close_time_pair)
         assert result == []
 
-    def test_filters_status_update_phrases(
+    @pytest.mark.parametrize(
+        ("title_a", "title_b"),
+        [
+            (
+                "still working on the migration plan",
+                "still working on the migration plan",
+            ),
+            ("progress on the onboarding doc", "progress on the onboarding doc"),
+            ("ideas for Mycelium launch", "more thoughts on Mycelium scope"),
+        ],
+    )
+    def test_titles_no_longer_filter_a_pair(
         self,
         detector: SynchronicityDetector,
+        title_a: str,
+        title_b: str,
     ) -> None:
-        """Fragments containing status-update phrases are filtered out."""
-        fragments = {
-            "frag-a": _make_fragment(
-                frag_id="frag-a",
-                title="still working on the migration plan",
-                platform=SourcePlatform.DISCORD,
-                created=datetime(2025, 1, 1, 10, 0, 0),
-            ),
-            "frag-b": _make_fragment(
-                frag_id="frag-b",
-                title="still working on the migration plan",
-                platform=SourcePlatform.JOURNAL,
-                created=datetime(2025, 4, 1, 10, 0, 0),
-            ),
-        }
-        resonances = [("frag-a", "frag-b", 0.95)]
-        assert detector.detect_synchronicities(resonances, fragments) == []
+        """The regex status-phrase and proper-noun filter is deleted (#2160).
 
-    def test_filters_progress_update_phrase(
-        self,
-        detector: SynchronicityDetector,
-    ) -> None:
-        """The ``progress on`` phrase also counts as status noise."""
+        It guessed "same project" from keywords in the titles. These three
+        pairs were its fixtures; they clear the three real criteria, so they
+        qualify now.
+        """
         fragments = {
             "frag-a": _make_fragment(
                 frag_id="frag-a",
-                title="progress on the onboarding doc",
+                title=title_a,
                 platform=SourcePlatform.DISCORD,
                 created=datetime(2025, 1, 1, 10, 0, 0),
             ),
             "frag-b": _make_fragment(
                 frag_id="frag-b",
-                title="progress on the onboarding doc",
+                title=title_b,
                 platform=SourcePlatform.JOURNAL,
                 created=datetime(2025, 4, 1, 10, 0, 0),
             ),
         }
         resonances = [("frag-a", "frag-b", 0.95)]
-        assert detector.detect_synchronicities(resonances, fragments) == []
-
-    def test_filters_shared_project_proper_noun(
-        self,
-        detector: SynchronicityDetector,
-    ) -> None:
-        """Shared proper-noun project names filter out the pair."""
-        fragments = {
-            "frag-a": _make_fragment(
-                frag_id="frag-a",
-                title="ideas for Mycelium launch",
-                platform=SourcePlatform.DISCORD,
-                created=datetime(2025, 1, 1, 10, 0, 0),
-            ),
-            "frag-b": _make_fragment(
-                frag_id="frag-b",
-                title="more thoughts on Mycelium scope",
-                platform=SourcePlatform.JOURNAL,
-                created=datetime(2025, 4, 1, 10, 0, 0),
-            ),
-        }
-        resonances = [("frag-a", "frag-b", 0.95)]
-        assert detector.detect_synchronicities(resonances, fragments) == []
+        found = detector.detect_synchronicities(resonances, fragments)
+        assert [(s.fragment_a_id, s.fragment_b_id) for s in found] == [
+            ("frag-a", "frag-b")
+        ]
 
     def test_allows_shared_common_words(
         self,

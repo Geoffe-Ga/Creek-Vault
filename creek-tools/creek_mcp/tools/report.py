@@ -73,7 +73,16 @@ from creek.config import CONFIG_LOAD_FAILURES, CreekConfig, load_vault_config
 from creek.generate.ai_style.fingerprint import build_fingerprint, save_fingerprint
 from creek.generate.decisions import generate_decisions
 from creek.generate.lexicon import generate_lexicon
-from creek.generate.paradox import generate_paradoxes
+from creek.generate.liminal_judge import (
+    LiminalJudge,
+    LiminalJudgmentRefusedError,
+    liminal_judge_from_config,
+)
+from creek.generate.paradox import (
+    PARADOX_EMBEDDINGS_UNAVAILABLE_REASON,
+    ParadoxEmbeddingsUnavailableError,
+    generate_paradoxes,
+)
 from creek.generate.synchronicity import generate_synchronicities
 from creek.generate.tags import TagGardenGenerator
 from creek.generate.unnamed import UnnamedDigestGenerator
@@ -94,6 +103,7 @@ from creek.surface_modes import REPORT_TYPES
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response, to_privacy_override
+from creek_mcp.tools.link import admitted_by_pin
 from creek_mcp.tools.voice_profiles import voice_judge_for
 
 if TYPE_CHECKING:
@@ -195,6 +205,20 @@ def _vault_config(request: _ReportRequest) -> CreekConfig:
         raise _ConfigUnavailableError(exc) from exc
 
 
+def _liminal_judge(request: _ReportRequest) -> LiminalJudge:
+    """Return the model that judges decisions and paradoxes on this surface.
+
+    The vault's own ``classification`` routes under the model pin (#2160).
+
+    Args:
+        request: The resolved report request.
+
+    Returns:
+        The judge; its routes, possibly none, are resolved on first use.
+    """
+    return liminal_judge_from_config(_vault_config(request), admit=admitted_by_pin)
+
+
 def _generate_tags(request: _ReportRequest) -> list[Path]:
     """Render the Tag Garden.
 
@@ -294,7 +318,11 @@ def _generate_decisions(request: _ReportRequest) -> list[Path]:
         One path per written Decision note.
     """
     return list(
-        generate_decisions(request.vault_path, override=request.override).notes,
+        generate_decisions(
+            request.vault_path,
+            override=request.override,
+            judge=_liminal_judge(request),
+        ).notes,
     )
 
 
@@ -415,7 +443,13 @@ def _generate_paradox(request: _ReportRequest) -> list[Path]:
     Returns:
         One path per written note; empty when no contradictory pair is found.
     """
-    return generate_paradoxes(request.vault_path, _vault_config(request).embeddings)
+    config = _vault_config(request)
+    return generate_paradoxes(
+        request.vault_path,
+        config.embeddings,
+        judge=liminal_judge_from_config(config, admit=admitted_by_pin),
+        cross_level=config.lint.paradox_cross_level,
+    )
 
 
 def _generate_synchronicity(request: _ReportRequest) -> list[Path]:
@@ -514,13 +548,20 @@ def report_tool(
     writes no audit entry. ``paradox`` and ``synchronicity`` read only the
     parquet cache and never load the model, so they cannot reach it.
 
-    A fifth sits in the same place: the seven types that read the vault config
-    (``voice``, ``lexicon``, ``rhetorical-patterns``, ``unnamed``,
-    ``fingerprint``, ``paradox``, ``synchronicity``) refuse a config that
-    cannot load as ``report unavailable: <TypeName>`` (#2096), again before any
-    write and with no audit entry. The other four read no config and are
-    unaffected. ``lexicon`` joined them in #2161: its model routes are the
-    vault's.
+    A fifth sits in the same place: the eight types that read the vault config
+    (``voice``, ``lexicon``, ``rhetorical-patterns``, ``decisions``,
+    ``unnamed``, ``fingerprint``, ``paradox``, ``synchronicity``) refuse a
+    config that cannot load as ``report unavailable: <TypeName>`` (#2096),
+    again before any write and with no audit entry. The other three read no
+    config and are unaffected. ``lexicon`` joined them in #2161 and
+    ``decisions`` in #2160: their model routes are the vault's.
+
+    A seventh is the decisions and paradox judgment (#2160): both are judged by
+    a model (the same routes), ``decisions`` now reads the vault config, and a
+    run with candidates and no model refuses with the judge's fixed reason;
+    ``paradox`` with no cached embeddings refuses with
+    :data:`~creek.generate.paradox.PARADOX_EMBEDDINGS_UNAVAILABLE_REASON`.
+    Neither writes anything first.
 
     A sixth is the voice judgment (#2161): ``voice``, ``lexicon`` and
     ``rhetorical-patterns`` are judged by a model (the vault's
@@ -583,13 +624,19 @@ def report_tool(
             ceiling=privacy_tier_ceiling,
             reason=EMBEDDING_MODEL_UNAVAILABLE_REASON,
         )
-    except VoiceJudgmentRefusedError as exc:
+    except (VoiceJudgmentRefusedError, LiminalJudgmentRefusedError) as exc:
         # Fixed text only (#2161). ``voice`` wrote its measurements first and
         # is not audited, like every other refusal of this tool.
         return refusal_response(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
             reason=exc.reason,
+        )
+    except ParadoxEmbeddingsUnavailableError:
+        return refusal_response(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            reason=PARADOX_EMBEDDINGS_UNAVAILABLE_REASON,
         )
     except _ConfigUnavailableError as exc:
         # Every config-reading generator reads before it writes, so a refusal

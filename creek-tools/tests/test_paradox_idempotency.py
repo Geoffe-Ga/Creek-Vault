@@ -20,6 +20,10 @@ does **nothing** here: ``default_factory=date.today`` captured the bound
 consulted. Verified: with that attribute patched to a 1999 fake,
 ``Paradox().detected_date`` still returned the real today.
 
+Since #2160 a model judges each candidate pair (a fake here that calls every
+close pair a contradiction), over cached vectors this module writes: fragments
+with one title share one vector, so each fixture pair is one candidate.
+
 So "yesterday's run" is staged the only honest way available — by writing its
 note through the same public path (``create_paradox_note``) with an explicit
 past ``detected_date``. Those are byte-for-byte the bytes a run on that date
@@ -41,6 +45,7 @@ import frontmatter
 import pytest
 
 from creek.config import EmbeddingsConfig
+from creek.generate.liminal_judge import LiminalJudge, Passage
 from creek.generate.paradox import (
     REFLECTION_PROMPT,
     ParadoxDetector,
@@ -55,9 +60,12 @@ from creek.models import (
     VoiceClassification,
 )
 from creek.vault.reader import iter_vault_fragments
+from tests.generate.voice_model import FakeVoiceModel, liminal_judge
 from tests.helpers import write_fragment_file
+from tests.synchronicity_support import seed_vector_cache
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _PRIOR_RUN_DATE = date(2020, 1, 1)
@@ -67,7 +75,7 @@ Fixed rather than relative so no assertion here can straddle midnight.
 """
 
 _PAIR = (("frag-parax-1", Confidence.MUSING), ("frag-parax-2", Confidence.SETTLED))
-"""Two fragments on one thread with opposite confidence — fires Rule 2."""
+"""Two fragments with one title, so one cached vector: one candidate pair."""
 
 
 # ---- Fixtures / helpers ----------------------------------------------------
@@ -98,21 +106,54 @@ def _notes(vault: Path) -> list[str]:
     return sorted(p.name for p in (vault / "10-Liminal" / "Paradoxes").glob("*.md"))
 
 
+def _judge() -> LiminalJudge:
+    """A model that calls every close pair a contradiction."""
+    return liminal_judge(
+        FakeVoiceModel(contradict=lambda _a, _b: "Settled two ways at once.")
+    )
+
+
+def _passages(vault: Path) -> list[Passage]:
+    """Every fragment in *vault* with its body."""
+    return [
+        Passage(fragment=fragment, body=body)
+        for _path, fragment, body, _raw in iter_vault_fragments(vault / "01-Fragments")
+    ]
+
+
+def _vectors(vault: Path) -> dict[str, list[float]]:
+    """Cache one vector per title — same title, same vector — and return them."""
+    passages = _passages(vault)
+    titles = sorted({p.fragment.title for p in passages})
+    vectors = {
+        p.fragment.id: [1.0 if title == p.fragment.title else 0.0 for title in titles]
+        for p in passages
+    }
+    seed_vector_cache(vault, vectors)
+    return vectors
+
+
+def _run(vault: Path, on_warning: Callable[[str], None] | None = None) -> list[Path]:
+    """Cache the vault's vectors and run the report with the fake model."""
+    _vectors(vault)
+    return generate_paradoxes(
+        vault, EmbeddingsConfig(), judge=_judge(), on_warning=on_warning
+    )
+
+
 def _seed_prior_run(vault: Path, *, on: date) -> list[Path]:
     """Write the notes a ``generate_paradoxes`` run on *on* would have left.
 
     Uses the production detector and the production write path, so the result
     is byte-identical to that run's output — only ``detected_date`` is pinned.
     """
-    fragments = [
-        fragment
-        for _path, fragment, _body, _raw in iter_vault_fragments(
-            vault / "01-Fragments",
-        )
-    ]
     detector = ParadoxDetector()
     written: list[Path] = []
-    for paradox in detector.detect_paradoxes(fragments):
+    for paradox in detector.detect_paradoxes(
+        _passages(vault),
+        embeddings=_vectors(vault),
+        judge=_judge(),
+    ):
         paradox.detected_date = on
         written.append(detector.create_paradox_note(paradox, vault))
     return written
@@ -136,7 +177,7 @@ class TestNewCalendarDay:
         assert len(prior) == 1, "fixture must produce exactly one paradox"
         assert _notes(vault) == ["2020-01-01-frag-parax-1-frag-parax-2.md"]
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+        written = _run(vault)
 
         assert written == []
         assert _notes(vault) == ["2020-01-01-frag-parax-1-frag-parax-2.md"]
@@ -162,7 +203,7 @@ class TestNewCalendarDay:
         )
         before = prior_note.read_bytes()
 
-        generate_paradoxes(vault, EmbeddingsConfig())
+        _run(vault)
 
         assert prior_note.read_bytes() == before
         assert reflection in prior_note.read_text(encoding="utf-8")
@@ -175,7 +216,7 @@ class TestNewCalendarDay:
         post["fragments"] = ["frag-parax-2", "frag-parax-1"]
         prior_note.write_text(frontmatter.dumps(post), encoding="utf-8")
 
-        assert generate_paradoxes(vault, EmbeddingsConfig()) == []
+        assert _run(vault) == []
         assert len(_notes(vault)) == 1
 
     def test_a_genuinely_new_pair_is_still_written(self, vault: Path) -> None:
@@ -197,7 +238,7 @@ class TestNewCalendarDay:
                 body="another thread, settled differently",
             )
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+        written = _run(vault)
 
         assert len(written) == 1
         assert "frag-parax-3-frag-parax-4" in written[0].name
@@ -209,8 +250,8 @@ class TestSecondRunSameDay:
 
     def test_second_run_writes_nothing(self, vault: Path) -> None:
         """Run 2 returns ``[]`` rather than re-reporting a recorded paradox."""
-        first = generate_paradoxes(vault, EmbeddingsConfig())
-        second = generate_paradoxes(vault, EmbeddingsConfig())
+        first = _run(vault)
+        second = _run(vault)
 
         assert len(first) == 1
         assert second == []
@@ -238,7 +279,7 @@ class TestReadBackScanRobustness:
             encoding="utf-8",
         )
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+        written = _run(vault)
 
         assert len(written) == 1
 
@@ -246,7 +287,7 @@ class TestReadBackScanRobustness:
         """A directory matching ``*.md`` raises ``OSError`` and is skipped."""
         (vault / "10-Liminal" / "Paradoxes" / "not-a-file.md").mkdir()
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+        written = _run(vault)
 
         assert len(written) == 1
 
@@ -275,7 +316,7 @@ class TestReadBackScanRobustness:
         )
         saved.write_text(frontmatter.dumps(post), encoding="utf-8")
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+        written = _run(vault)
 
         assert len(written) == 1
 
@@ -289,7 +330,7 @@ class TestReadBackScanRobustness:
         )
         partial.write_text(frontmatter.dumps(post), encoding="utf-8")
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+        written = _run(vault)
 
         assert len(written) == 1
 
@@ -298,7 +339,7 @@ class TestReadBackScanRobustness:
         bare = _vault(tmp_path)
         (bare / "10-Liminal" / "Paradoxes").rmdir()
 
-        written = generate_paradoxes(bare, EmbeddingsConfig())
+        written = _run(bare)
 
         assert len(written) == 1
 
@@ -324,11 +365,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
         assert len(seeded) == 3
         advisories: list[str] = []
 
-        written = generate_paradoxes(
-            vault,
-            EmbeddingsConfig(),
-            on_warning=advisories.append,
-        )
+        written = _run(vault, on_warning=advisories.append)
 
         assert written == []
         assert len(_notes(vault)) == 3
@@ -347,7 +384,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
         self._seed_duplicates(vault, days=(1, 2))
         advisories: list[str] = []
 
-        generate_paradoxes(vault, EmbeddingsConfig(), on_warning=advisories.append)
+        _run(vault, on_warning=advisories.append)
 
         assert "2020-01-01-frag-parax-1-frag-parax-2.md" in advisories[0]
         assert "2020-01-02-frag-parax-1-frag-parax-2.md" in advisories[0]
@@ -357,7 +394,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
         self._seed_duplicates(vault, days=(1, 2))
         advisories: list[str] = []
 
-        generate_paradoxes(vault, EmbeddingsConfig(), on_warning=advisories.append)
+        _run(vault, on_warning=advisories.append)
 
         assert "Nothing is deleted automatically" in advisories[0]
         for verb in ("deleting", "removed", "pruned"):
@@ -368,7 +405,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
         _seed_prior_run(vault, on=_PRIOR_RUN_DATE)
         advisories: list[str] = []
 
-        generate_paradoxes(vault, EmbeddingsConfig(), on_warning=advisories.append)
+        _run(vault, on_warning=advisories.append)
 
         assert advisories == []
 
@@ -379,7 +416,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
             stray.unlink()
         advisories: list[str] = []
 
-        generate_paradoxes(vault, EmbeddingsConfig(), on_warning=advisories.append)
+        _run(vault, on_warning=advisories.append)
 
         assert advisories == []
 
@@ -388,7 +425,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
         self._seed_duplicates(vault, days=tuple(range(1, 11)))
         advisories: list[str] = []
 
-        generate_paradoxes(vault, EmbeddingsConfig(), on_warning=advisories.append)
+        _run(vault, on_warning=advisories.append)
 
         named = re.findall(r"2020-01-\d\d-frag-parax-1-frag-parax-2\.md", advisories[0])
         assert len(named) < 10
@@ -402,7 +439,7 @@ class TestExistingDuplicatesAreReportedNotDeleted:
         """Callers that predate the channel (MCP) still run unchanged."""
         self._seed_duplicates(vault, days=(1, 2))
 
-        assert generate_paradoxes(vault, EmbeddingsConfig()) == []
+        assert _run(vault) == []
         assert len(_notes(vault)) == 2
 
 

@@ -1874,6 +1874,14 @@ def test_report_synchronicity_is_wired(tmp_path: Path) -> None:
     assert "no synchronicity notes generated" in result.output.lower()
 
 
+def _cache_identical_vectors(vault: Path, ids: tuple[str, ...]) -> None:
+    """Cache one shared vector for *ids*, so they are a paradox candidate (#2160)."""
+    from tests.synchronicity_support import seed_vector_cache
+
+    seed_vector_cache(vault, {fid: [1.0, 0.0] for fid in ids})
+
+
+@pytest.mark.usefixtures("voice_model")
 def test_report_paradox_writes_notes(tmp_path: Path) -> None:
     """`report --type paradox` writes notes + reports success when found (#711)."""
     from creek.models import (
@@ -1901,6 +1909,7 @@ def test_report_paradox_writes_notes(tmp_path: Path) -> None:
             ),
             body="a contradiction worth holding",
         )
+    _cache_identical_vectors(vault, ("frag-cli-parax-aa", "frag-cli-parax-bb"))
     result = runner.invoke(app, ["report", "--type", "paradox", "--vault", str(vault)])
     assert result.exit_code == 0, result.output
     assert "paradox notes generated" in result.output.lower()  # success branch
@@ -1933,8 +1942,10 @@ def _seed_paradox_pair(vault: Path) -> None:
             ),
             body="a contradiction worth holding",
         )
+    _cache_identical_vectors(vault, ("frag-cli-dupe-aa", "frag-cli-dupe-bb"))
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_paradox_rerun_writes_no_second_copy(tmp_path: Path) -> None:
     """A second `report --type paradox` run records nothing new (#1320).
 
@@ -1952,6 +1963,7 @@ def test_report_paradox_rerun_writes_no_second_copy(tmp_path: Path) -> None:
     assert len(list((vault / "10-Liminal" / "Paradoxes").glob("*.md"))) == 1
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_paradox_reports_pre_existing_duplicates(tmp_path: Path) -> None:
     """Pre-#1320 duplicate copies are named on the console and left on disk."""
     import frontmatter
@@ -1974,6 +1986,7 @@ def test_report_paradox_reports_pre_existing_duplicates(tmp_path: Path) -> None:
     assert original.exists()
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_paradox_is_quiet_when_no_duplicates(tmp_path: Path) -> None:
     """An operator must not be accused of duplicates on every clean run."""
     vault = _report_vault(tmp_path)
@@ -1984,6 +1997,58 @@ def test_report_paradox_is_quiet_when_no_duplicates(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "#1320" not in result.output
+
+
+def test_report_paradox_with_no_cached_vectors_exits_1(tmp_path: Path) -> None:
+    """No vectors, no candidates: said, not reported as "none found" (#2160)."""
+    vault = _report_vault(tmp_path)
+    _seed_paradox_pair(vault)
+    from creek.link.embeddings import embeddings_cache_path
+
+    embeddings_cache_path(vault).unlink()
+
+    result = runner.invoke(app, ["report", "--type", "paradox", "--vault", str(vault)])
+
+    assert result.exit_code == 1
+    assert "no embeddings cached" in result.output
+
+
+def test_report_paradox_with_no_model_exits_1(tmp_path: Path) -> None:
+    """Candidates and no model: nothing is guessed (#2160)."""
+    vault = _report_vault(tmp_path)
+    _seed_paradox_pair(vault)
+
+    result = runner.invoke(app, ["report", "--type", "paradox", "--vault", str(vault)])
+
+    assert result.exit_code == 1
+    assert "no model available to judge the report" in result.output
+    assert not list((vault / "10-Liminal" / "Paradoxes").glob("*.md"))
+
+
+def test_report_decisions_with_no_model_exits_1(tmp_path: Path) -> None:
+    """A fragment to judge and no model: refused, nothing written (#2160)."""
+    from creek.models import Fragment, FragmentSource, SourcePlatform
+    from tests.helpers import write_fragment_file
+
+    vault = _report_vault(tmp_path)
+    write_fragment_file(
+        vault=vault,
+        fragment=Fragment(
+            id="frag-cli-decide",
+            title="Should I move",
+            source=FragmentSource(platform=SourcePlatform.CLAUDE),
+            privacy_tier="open",
+        ),
+        body="weighing it",
+    )
+
+    result = runner.invoke(
+        app, ["report", "--type", "decisions", "--vault", str(vault)]
+    )
+
+    assert result.exit_code == 1
+    assert "no model available to judge the report" in result.output
+    assert "configure a reachable model" in result.output
 
 
 def test_report_synchronicity_writes_notes(tmp_path: Path) -> None:
@@ -2081,6 +2146,7 @@ def test_report_decisions_no_candidates_is_friendly(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_decisions_generates_note(tmp_path: Path) -> None:
     """``report --type decisions`` writes a Decision note for a signalling fragment."""
     vault = tmp_path / "vault"
@@ -2282,6 +2348,7 @@ def _squashed(text: str) -> str:
     return "".join(_strip_ansi(text).split())
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_decisions_never_echoes_an_intimate_title_to_stdout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2331,6 +2398,7 @@ def test_report_decisions_never_echoes_an_intimate_title_to_stdout(
     assert not leaked, f"intimate title in an 08-Decisions filename: {leaked}"
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_fill_report_decisions_step_never_echoes_an_intimate_title(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2492,6 +2560,7 @@ def test_report_decisions_announces_the_withheld_count_on_stdout(
     assert not list((vault / "08-Decisions").rglob("*.md"))
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_decisions_announces_the_withheld_count_alongside_written_notes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2592,6 +2661,7 @@ def test_report_decisions_withheld_notice_states_the_real_count(
     assert not list((vault / "08-Decisions").rglob("*.md"))
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_fill_report_decisions_step_announces_the_withheld_count(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

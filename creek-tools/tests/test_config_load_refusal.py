@@ -99,6 +99,7 @@ _INBOUND_FILE: Final[str] = "00-Creek-Meta/Inbound/staged.md"
 _CONFIG_READING_REPORTS: Final[tuple[str, ...]] = (
     "voice",
     "lexicon",
+    "decisions",
     "rhetorical-patterns",
     "unnamed",
     "fingerprint",
@@ -109,7 +110,6 @@ _CONFIG_READING_REPORTS: Final[tuple[str, ...]] = (
 
 _CONFIG_FREE_REPORTS: Final[tuple[tuple[str, dict[str, Any]], ...]] = (
     ("tags", {}),
-    ("decisions", {}),
     ("mode-profiles", {}),
     ("wavelength", {"period": "weekly"}),
 )

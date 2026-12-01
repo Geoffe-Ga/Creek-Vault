@@ -3,7 +3,8 @@
 Both detectors were implemented but never invoked in production, so
 ``10-Liminal/Paradoxes`` and ``10-Liminal/Synchronicities`` stayed empty. These
 tests prove the new ``generate_paradoxes`` / ``generate_synchronicities`` wiring
-writes notes, is idempotent, and degrades to an empty result without crashing.
+writes notes and is idempotent. Since #2160 a paradox is a model's finding over
+cached vectors, and the report refuses with neither rather than return empty.
 """
 
 from __future__ import annotations
@@ -13,21 +14,25 @@ from typing import TYPE_CHECKING
 import pytest
 
 from creek.config import EmbeddingsConfig
-from creek.generate.paradox import generate_paradoxes
+from creek.generate.liminal_judge import LiminalJudge, LiminalJudgmentRefusedError
+from creek.generate.paradox import (
+    ParadoxEmbeddingsUnavailableError,
+    generate_paradoxes,
+)
 from creek.generate.synchronicity import generate_synchronicities
 from creek.models import (
-    Confidence,
     Fragment,
     FragmentSource,
     SourcePlatform,
-    VoiceClassification,
 )
+from tests.generate.voice_model import FakeVoiceModel, liminal_judge
 from tests.helpers import write_fragment_file
 from tests.synchronicity_support import (
     HOSTILE_CASES,
     plant_hostile_entry,
     scaffold_vault,
     seed_synchronicity_vault,
+    seed_vector_cache,
     sync_notes,
 )
 
@@ -39,67 +44,91 @@ def _paradox_notes(vault: Path) -> list[Path]:
     return sorted((vault / "10-Liminal" / "Paradoxes").glob("*.md"))
 
 
-class TestGenerateParadoxes:
-    """`generate_paradoxes` wires ParadoxDetector to a runnable result."""
+def _seed_pair(vault: Path, *, cache: bool = True) -> None:
+    """Two fragments that affirm and deny, with identical cached vectors."""
+    for fid, body in (
+        ("frag-parax-aaaa", "YES alone"),
+        ("frag-parax-bbbb", "NO alone"),
+    ):
+        write_fragment_file(
+            vault=vault,
+            fragment=Fragment(
+                id=fid,
+                title="career ambitions",
+                source=FragmentSource(platform=SourcePlatform.JOURNAL),
+            ),
+            body=body,
+        )
+    if cache:
+        seed_vector_cache(
+            vault, {"frag-parax-aaaa": [1.0, 0.0], "frag-parax-bbbb": [1.0, 0.0]}
+        )
 
-    def test_writes_note_for_confidence_contradiction(self, tmp_path: Path) -> None:
-        """Two fragments on a shared thread with opposite confidence → a note."""
-        vault = scaffold_vault(tmp_path)
-        for fid, conf in (
-            ("frag-parax-aaaa", Confidence.MUSING),
-            ("frag-parax-bbbb", Confidence.SETTLED),
-        ):
-            write_fragment_file(
-                vault=vault,
-                fragment=Fragment(
-                    id=fid,
-                    title="career ambitions",
-                    source=FragmentSource(platform=SourcePlatform.JOURNAL),
-                    voice=VoiceClassification(confidence=conf),
-                    threads=["thread-career"],
-                ),
-                body="a reflection on the same thread, settled differently",
+
+def _judge() -> LiminalJudge:
+    """A model that calls an affirm/deny pair a contradiction."""
+    return liminal_judge(
+        FakeVoiceModel(
+            contradict=lambda a, b: (
+                "Affirms and denies." if "YES" in a and "NO" in b else None
             )
+        )
+    )
 
-        written = generate_paradoxes(vault, EmbeddingsConfig())
+
+class TestGenerateParadoxes:
+    """`generate_paradoxes` wires candidate pairs to a model and writes notes."""
+
+    def test_writes_a_note_for_the_models_contradiction(self, tmp_path: Path) -> None:
+        """A close pair the model calls contradictory → one note."""
+        vault = scaffold_vault(tmp_path)
+        _seed_pair(vault)
+
+        written = generate_paradoxes(vault, EmbeddingsConfig(), judge=_judge())
 
         assert len(written) == 1
-        assert len(_paradox_notes(vault)) == 1
+        assert "Affirms and denies." in written[0].read_text(encoding="utf-8")
 
     def test_idempotent(self, tmp_path: Path) -> None:
-        """Re-running records nothing new (#1320).
-
-        This assertion used to read "writes the same note in place", which was
-        only ever true within a single calendar day — the note path embeds
-        ``detected_date``. The cross-day case, and the read-back scan that now
-        supplies the identity, live in ``tests/test_paradox_idempotency.py``.
-        """
+        """Re-running records nothing new and asks nothing (#1320)."""
         vault = scaffold_vault(tmp_path)
-        for fid, conf in (
-            ("frag-parax-cccc", Confidence.MUSING),
-            ("frag-parax-dddd", Confidence.SETTLED),
-        ):
-            write_fragment_file(
-                vault=vault,
-                fragment=Fragment(
-                    id=fid,
-                    title="career ambitions",
-                    source=FragmentSource(platform=SourcePlatform.JOURNAL),
-                    voice=VoiceClassification(confidence=conf),
-                    threads=["thread-career"],
-                ),
-                body="body",
-            )
-        first = generate_paradoxes(vault, EmbeddingsConfig())
-        second = generate_paradoxes(vault, EmbeddingsConfig())
+        _seed_pair(vault)
+        first = generate_paradoxes(vault, EmbeddingsConfig(), judge=_judge())
+        model = FakeVoiceModel()
+
+        second = generate_paradoxes(
+            vault, EmbeddingsConfig(), judge=liminal_judge(model)
+        )
+
         assert len(first) == 1
-        assert second == []  # the pair is already recorded → skipped, not rewritten
+        assert second == []
+        assert model.prompts == []
         assert len(_paradox_notes(vault)) == 1
 
     def test_empty_vault_no_notes(self, tmp_path: Path) -> None:
         """A vault with fewer than two fragments yields no paradoxes."""
         vault = scaffold_vault(tmp_path)
         assert generate_paradoxes(vault, EmbeddingsConfig()) == []
+
+    def test_no_cached_vectors_refuses(self, tmp_path: Path) -> None:
+        """With nothing embedded there is no candidate; that is not "none found"."""
+        vault = scaffold_vault(tmp_path)
+        _seed_pair(vault, cache=False)
+
+        with pytest.raises(ParadoxEmbeddingsUnavailableError):
+            generate_paradoxes(vault, EmbeddingsConfig(), judge=_judge())
+        assert _paradox_notes(vault) == []
+
+    def test_no_model_refuses(self, tmp_path: Path) -> None:
+        """Candidates and no model: nothing is guessed, nothing written."""
+        vault = scaffold_vault(tmp_path)
+        _seed_pair(vault)
+
+        with pytest.raises(LiminalJudgmentRefusedError) as caught:
+            generate_paradoxes(vault, EmbeddingsConfig())
+
+        assert caught.value.unavailable
+        assert _paradox_notes(vault) == []
 
 
 class TestGenerateSynchronicities:

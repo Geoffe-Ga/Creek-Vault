@@ -1001,11 +1001,12 @@ class Fragment(BaseModel):
 
 
 class DecisionCandidate(BaseModel):
-    """A candidate fragment flagged as decision-relevant before full Decision creation.
+    """A fragment a model judged decision-relevant, before a Decision note exists.
 
-    Decision candidates are detected by keyword and pattern analysis of fragments.
-    They hold the source fragment reference, matched keywords, the detection method,
-    and a confidence score indicating the strength of the signal.
+    Since #2160 a candidate exists only where a model said so: it carries the
+    source fragment reference, the model's own one-line reason and which model
+    gave it. The keyword list and the fixed confidence it used to carry are
+    gone with the keyword detector.
     """
 
     model_config = ConfigDict(use_enum_values=True)
@@ -1013,9 +1014,9 @@ class DecisionCandidate(BaseModel):
     id: str = Field(default_factory=_generate_candidate_id)
     fragment_id: str
     fragment_title: str
-    matched_keywords: list[str] = Field(default_factory=list)
-    detection_method: str = ""
-    confidence_score: float = 0.0
+    detection_method: str = "model"
+    judged_by: str = ""
+    reason: str = ""
     wavelength_phase_at_detection: str = ""
     frequency_context: list[Frequency] = Field(default_factory=list)
 

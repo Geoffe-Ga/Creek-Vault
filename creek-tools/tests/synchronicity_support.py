@@ -186,3 +186,32 @@ def seed_synchronicity_vault(tmp_path: Path) -> tuple[Path, EmbeddingsConfig]:
     }
     EmbeddingLinker(config).save_cache(entries, embeddings_cache_path(vault))
     return vault, config
+
+
+def seed_vector_cache(vault: Path, vectors: dict[str, list[float]]) -> EmbeddingsConfig:
+    """Write *vectors* as the vault's embeddings cache and return its config.
+
+    For the paradox report's candidate pairs (#2160), which come from cached
+    vectors only.
+
+    Args:
+        vault: Vault root.
+        vectors: Fragment id to vector.
+
+    Returns:
+        The default embeddings config the cache was written under.
+    """
+    config = EmbeddingsConfig()
+    now = datetime.now(tz=UTC)
+    entries = {
+        fid: CachedEmbedding(
+            fragment_id=fid,
+            content_hash="h",
+            model_name=config.model,
+            vector=vector,
+            computed_at=now,
+        )
+        for fid, vector in vectors.items()
+    }
+    EmbeddingLinker(config).save_cache(entries, embeddings_cache_path(vault))
+    return config
