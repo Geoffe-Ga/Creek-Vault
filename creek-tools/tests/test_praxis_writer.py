@@ -16,6 +16,7 @@ import frontmatter
 import pytest
 
 from creek.classify.praxis_writer import (
+    PRAXIS_DERIVED_BY_MODEL,
     PRAXIS_TITLE_MAX_CHARS,
     MissingPraxisTypeError,
     derived_fragment_ids,
@@ -34,7 +35,7 @@ from creek.models import (
     PrivacyTier,
     SourcePlatform,
 )
-from creek.vault.writer import VaultWriter
+from creek.vault.writer import PRAXIS_DERIVED_BY_KEY, VaultWriter
 from tests.helpers import write_fragment_file
 
 if TYPE_CHECKING:
@@ -189,6 +190,45 @@ def test_an_explicit_fragment_becomes_a_daily_praxis_page(tmp_path: Path) -> Non
     assert meta["praxis_type"] == "habit"
     assert meta["derived_from"] == ["frag-a"]
     assert meta["status"] == "proposed"
+
+
+@pytest.mark.parametrize(
+    ("praxis_type", "folder"),
+    [
+        (PraxisType.HABIT, "Daily"),
+        (PraxisType.COMMITMENT, "Seasonal"),
+        (PraxisType.INSIGHT, "Situational"),
+    ],
+)
+def test_every_written_page_is_stamped_model_derived(
+    tmp_path: Path, praxis_type: PraxisType, folder: str
+) -> None:
+    """``derived_by: model`` (#2183): verdict and type both came from the model.
+
+    Since #2158 and #2186 the model is the only producer of
+    ``praxis_potential`` and ``praxis_type``, so every page this pass writes
+    is model-derived, and says so. ``creek.praxis.read`` reads a page without
+    this exact stamp as keyword-derived.
+    """
+    _seed(tmp_path, _fragment("frag-a", praxis_type=praxis_type))
+
+    write_praxis_pages(tmp_path)
+
+    (page,) = _praxis_pages(tmp_path)
+    assert page.parent.name == folder
+    meta = frontmatter.load(str(page)).metadata
+    assert meta[PRAXIS_DERIVED_BY_KEY] == PRAXIS_DERIVED_BY_MODEL == "model"
+
+
+def test_write_praxis_without_a_derivation_stamps_none(tmp_path: Path) -> None:
+    """A direct ``write_praxis`` call that names no derivation stamps none."""
+    (tmp_path / "00-Creek-Meta").mkdir()
+    (tmp_path / "01-Fragments").mkdir()
+    page = VaultWriter(vault_path=tmp_path).write_praxis(
+        Praxis(id="praxis-x", title="X", derived_from=["frag-x"])
+    )
+
+    assert PRAXIS_DERIVED_BY_KEY not in frontmatter.load(str(page)).metadata
 
 
 @pytest.mark.parametrize("potential", [PraxisPotential.NONE, PraxisPotential.LATENT])

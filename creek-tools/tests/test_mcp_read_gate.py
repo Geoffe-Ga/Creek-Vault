@@ -250,6 +250,7 @@ from creek_mcp.tools.drafts_read import drafts_read_tool
 from creek_mcp.tools.journal import journal_ingest_tool
 from creek_mcp.tools.mine import mine_tool
 from creek_mcp.tools.mission import mission_tool
+from creek_mcp.tools.praxis_read import praxis_read_tool
 from creek_mcp.tools.redact import _OUT_OF_SCOPE_REASON, redact_scan_tool
 from creek_mcp.tools.reflect import reflect_tool
 from creek_mcp.tools.report import report_tool
@@ -275,7 +276,7 @@ if TYPE_CHECKING:
 # METADATA_ONLY (or upgrades a tracked gap to a gate it never grew) fails.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_TOOL_COUNT = 29
+_EXPECTED_TOOL_COUNT = 30
 
 _EXPECTED_PRIMITIVES = frozenset({"refuse_above_ceiling", "iter_admitted_fragments"})
 
@@ -316,6 +317,9 @@ _PINNED_GATE_ROWS = [
     # ``creek.drafts.read`` refuses on a saved document's own stamp for the
     # same reason: one caller-addressed document, nothing to partially admit.
     ("creek.drafts.read", "creek_mcp.tools.drafts_read", "refuse_above_ceiling"),
+    # ``creek.praxis.read`` (#2183) admits through the module it shares with
+    # ``GET /v1/praxis``: a page's own stamp and its whole provenance.
+    ("creek.praxis.read", "creek_mcp.praxis_pages", "admit_praxis_page"),
     # #874's ``creek.classify.entry`` is born gated, and it is the third
     # adopter of ``refuse_above_ceiling`` on ``creek.state.read``'s exact
     # argument rather than a fourth shape: an ``entry_ref`` is caller-ADDRESSED
@@ -2332,6 +2336,44 @@ def _probe_drafts_read(vault: Path) -> dict[str, Any]:
     )
 
 
+_PRAXIS_READ_OPEN_PATH = "04-Praxis/Daily/open-practice.md"
+_PRAXIS_READ_INTIMATE_PATH = "04-Praxis/Daily/intimate-practice.md"
+
+
+def _seed_praxis_pages(vault: Path) -> None:
+    """Write one praxis page per canary fragment, each derived from it.
+
+    Both pages are stamped ``open``: the intimate one's stamp understates its
+    source, so only provenance admission can withhold it, and its body carries
+    the intimate canary the sweep looks for.
+    """
+    folder = vault / "04-Praxis" / "Daily"
+    folder.mkdir(parents=True, exist_ok=True)
+    for rel, source, canary in (
+        (_PRAXIS_READ_OPEN_PATH, _RUNTIME_OPEN_ID, _RUNTIME_OPEN_CANARY),
+        (_PRAXIS_READ_INTIMATE_PATH, _RUNTIME_INTIMATE_ID, _RUNTIME_INTIMATE_CANARY),
+    ):
+        (vault / rel).write_text(
+            f"---\ntype: praxis\nid: praxis-{source}\ntitle: Practice {canary}\n"
+            f"praxis_type: habit\nstatus: proposed\nderived_from: [{source}]\n"
+            f"privacy_tier: open\nderived_by: model\n---\n{canary}\n",
+            encoding="utf-8",
+        )
+
+
+def _probe_praxis_read(vault: Path) -> dict[str, Any]:
+    """List the praxis pages at the open ceiling.
+
+    Args:
+        vault: The seeded canary vault.
+
+    Returns:
+        The tool's response envelope.
+    """
+    _seed_praxis_pages(vault)
+    return praxis_read_tool(vault_path=vault, privacy_tier_ceiling=TierCeiling.OPEN)
+
+
 def _seed_journal_canary(vault: Path) -> None:
     """Ingest one ``intimate`` journal entry the later overwrite attempt targets.
 
@@ -2848,6 +2890,7 @@ _RUNTIME_PROBES: dict[str, Callable[[Path], dict[str, Any]]] = {
     "creek.state.render": _probe_state_render,
     "creek.state.read": _probe_state_read,
     "creek.drafts.read": _probe_drafts_read,
+    "creek.praxis.read": _probe_praxis_read,
     "creek.journal": _probe_journal,
     "creek.upload": _probe_upload,
     "creek.redact.scan": _probe_redact_scan,
@@ -2876,6 +2919,9 @@ _RUNTIME_PROBE_CONTROLS: dict[str, str] = {
     ),
     "creek.drafts.read": (
         "test_drafts_read_probe_refuses_and_still_reads_the_admitted_draft"
+    ),
+    "creek.praxis.read": (
+        "test_praxis_read_probe_withholds_and_still_lists_the_admitted_page"
     ),
     "creek.journal": (
         "test_journal_probe_refuses_and_leaves_the_fragment_bytes_untouched"
@@ -3987,6 +4033,35 @@ def test_drafts_read_probe_refuses_and_still_reads_the_admitted_draft(
         vault_path=canary_vault, privacy_tier_ceiling=TierCeiling.OPEN
     )
     assert [doc["path"] for doc in listed["documents"]] == [_DRAFTS_READ_OPEN_PATH]
+
+
+def test_praxis_read_probe_withholds_and_still_lists_the_admitted_page(
+    canary_vault: Path,
+) -> None:
+    """``creek.praxis.read`` withholds the intimate-sourced page; not vacuous.
+
+    The page is stamped ``open``, so only provenance admission withholds it:
+    it is absent from the listing and refused on read with the generic
+    reason. The control lists and reads the open-sourced page beside it.
+    """
+    response = _probe_praxis_read(canary_vault)
+    assert [page["path"] for page in response["pages"]] == [_PRAXIS_READ_OPEN_PATH]
+    refused = praxis_read_tool(
+        vault_path=canary_vault,
+        path=_PRAXIS_READ_INTIMATE_PATH,
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+    assert refused == refusal_response(
+        tool="creek.praxis.read",
+        ceiling=TierCeiling.OPEN,
+        reason=GENERIC_ABOVE_CEILING_REASON,
+    )
+    admitted = praxis_read_tool(
+        vault_path=canary_vault,
+        path=_PRAXIS_READ_OPEN_PATH,
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+    assert _RUNTIME_OPEN_CANARY in admitted["page"]["markdown"]
 
 
 def test_journal_probe_refuses_and_leaves_the_fragment_bytes_untouched(
@@ -6256,6 +6331,28 @@ def _artifact_call_drafts_read(vault: Path) -> dict[str, Any]:
     )
 
 
+def _seed_praxis_pages_vault(vault: Path) -> None:
+    """Seed the canary corpus and the two praxis pages derived from it."""
+    _seed_canary_fragments(vault)
+    _seed_praxis_pages(vault)
+
+
+def _artifact_call_praxis_read(vault: Path) -> dict[str, Any]:
+    """List the praxis pages at the open ceiling.
+
+    Args:
+        vault: The seeded vault.
+
+    Returns:
+        The tool's response envelope.
+    """
+    return praxis_read_tool(
+        vault_path=vault,
+        privacy_tier_ceiling=TierCeiling.OPEN,
+        consumer=_ARTIFACT_CONSUMER,
+    )
+
+
 def _artifact_call_state_render(vault: Path) -> dict[str, Any]:
     """Render the state report at the open ceiling.
 
@@ -6342,6 +6439,9 @@ _ARTIFACT_OBSERVATIONS: dict[str, _ArtifactObservation] = {
     "creek.drafts.read": _ArtifactObservation(
         seed=_seed_saved_drafts_vault, call=_artifact_call_drafts_read
     ),
+    "creek.praxis.read": _ArtifactObservation(
+        seed=_seed_praxis_pages_vault, call=_artifact_call_praxis_read
+    ),
     "creek.state.render": _ArtifactObservation(
         seed=_seed_state_vault, call=_artifact_call_state_render
     ),
@@ -6380,6 +6480,7 @@ _ARTIFACT_OBSERVATION_STATUS: dict[str, frozenset[str]] = {
     "creek.skills.refresh": frozenset({"ok"}),
     "creek.state.read": frozenset({"ok"}),
     "creek.drafts.read": frozenset({"ok"}),
+    "creek.praxis.read": frozenset({"ok"}),
     "creek.state.render": frozenset({"ok"}),
     "creek.upload": frozenset({"ok"}),
     "creek.wheel": frozenset({"ok"}),

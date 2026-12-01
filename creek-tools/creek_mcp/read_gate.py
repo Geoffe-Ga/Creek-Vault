@@ -524,6 +524,24 @@ TOOL_POSTURES: dict[str, ToolPosture] = {
         gate_module="creek_mcp.tools.drafts_read",
         gate_symbol="refuse_above_ceiling",
     ),
+    "creek.praxis.read": ToolPosture(
+        posture=ReadPosture.GATED,
+        grant=Grant.READ,
+        rationale=(
+            "Reads only .md files directly under 04-Praxis/Daily, "
+            "04-Praxis/Seasonal and 04-Praxis/Situational, confined by path "
+            "shape and by refusing symlinks. admit_praxis_page, the one "
+            "praxis admission, admits a page only when its own privacy_tier "
+            "stamp (missing or unknown ranks intimate) and every derived_from "
+            "fragment resolve and are within the ceiling; provenance "
+            "authorizes, as for related_praxis. The listing omits what is "
+            "not admitted; a missing, symlinked, opaque or above-ceiling page "
+            "gets the same generic refusal. Returns the page body and its "
+            "sources' ids and titles, never a source body or a tier."
+        ),
+        gate_module="creek_mcp.praxis_pages",
+        gate_symbol="admit_praxis_page",
+    ),
     "creek.author": ToolPosture(
         posture=ReadPosture.GATED,
         grant=Grant.DESK,

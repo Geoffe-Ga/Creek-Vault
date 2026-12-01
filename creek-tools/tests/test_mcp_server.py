@@ -51,6 +51,7 @@ EXPECTED_TOOLS = {
     "creek.mission",
     "creek.save",
     "creek.drafts.read",
+    "creek.praxis.read",
     "creek.jobs.read",
     "creek.ingest",
     "creek.redact.scan",
@@ -378,6 +379,43 @@ def test_call_tool_drafts_read_through_mcp(vault: Path) -> None:
     assert read["status"] == "ok"
     assert read["markdown"] == "# Saved essay\n\nBody text."
     assert "HIDDEN" not in str(read)
+
+
+def test_call_tool_praxis_read_through_mcp(vault: Path) -> None:
+    """End-to-end: ``call_tool("creek.praxis.read")`` lists and reads a page."""
+    fragments = vault / "01-Fragments" / "Notes"
+    fragments.mkdir(parents=True, exist_ok=True)
+    (fragments / "frag-sit.md").write_text(
+        "---\ntype: fragment\nid: frag-sit\ntitle: Morning sit\nsource:\n"
+        "  platform: journal\nprivacy_tier: open\n---\nSOURCE BODY\n",
+        encoding="utf-8",
+    )
+    daily = vault / "04-Praxis" / "Daily"
+    daily.mkdir(parents=True, exist_ok=True)
+    (daily / "sit.md").write_text(
+        "---\ntype: praxis\nid: praxis-frag-sit\ntitle: Sit each morning\n"
+        "praxis_type: habit\nstatus: proposed\nderived_from: [frag-sit]\n"
+        "privacy_tier: open\nderived_by: model\n---\nPage body.\n",
+        encoding="utf-8",
+    )
+    server = build_server(
+        transport=Transport.STDIO,
+        vault_path=vault,
+        draft_llm_factory=lambda tier: lambda prompt: "ignored",
+    )
+
+    listed = _structured(asyncio.run(server.call_tool("creek.praxis.read", {})))
+    read = _structured(
+        asyncio.run(
+            server.call_tool("creek.praxis.read", {"path": "04-Praxis/Daily/sit.md"})
+        ),
+    )
+
+    assert [page["path"] for page in listed["pages"]] == ["04-Praxis/Daily/sit.md"]
+    assert listed["pages"][0]["sources"] == [{"id": "frag-sit", "title": "Morning sit"}]
+    assert listed["keyword_derived"] == 0
+    assert read["page"]["markdown"] == "Page body."
+    assert "SOURCE BODY" not in str(read)
 
 
 def test_call_tool_save_through_mcp_refuses_without_tier(vault: Path) -> None:

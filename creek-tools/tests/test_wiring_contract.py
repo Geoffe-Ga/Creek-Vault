@@ -1960,6 +1960,14 @@ EXEMPTIONS: Final[Mapping[str, Exemption]] = {
         ),
         delegate="tests/test_mcp_server.py:creek.handshake",
     ),
+    "creek.praxis.read": Exemption(
+        reason=(
+            "#2183: a reader whose effect is the bytes it hands back, not a "
+            "vault write; the read-gate suite probes it on every channel and "
+            "test_mcp_server drives the registered tool end to end."
+        ),
+        delegate="tests/test_mcp_server.py:creek.praxis.read",
+    ),
     "creek.drafts.read": Exemption(
         reason=(
             "#1024: a reader whose effect is the bytes it hands back, not a "

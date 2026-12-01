@@ -95,6 +95,7 @@ NON_ADEPTHOOD_TOOLS: Final[frozenset[str]] = frozenset(
         "creek.mission",
         "creek.save",
         "creek.drafts.read",
+        "creek.praxis.read",
         "creek.jobs.read",
         "creek.redact.scan",
         "creek.link",

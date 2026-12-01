@@ -289,6 +289,7 @@ confinement boundary.
 | `creek.revoice` | `text`, `register?`, `phase?` | Rewrite supplied text in the owner's voice, preserving meaning and claims without saving. Requires `vault:desk`. |
 | `creek.mission` | `limit?` (default 12, at most 40) | Draft the owner's mission and values as a Reconcile personal document, save it to `07-Voice/Mission/`, and return its `title` and `markdown`. Answers synchronously, with no job handle. Requires `vault:desk`. |
 | `creek.drafts.read` | `path?` | With no `path`, list the saved drafts and mission notes the ceiling admits (`{path, kind, title}`, newest first). With a `path` from that list, return `{path, kind, title, markdown}`: the body only, never the frontmatter. Requires `vault:desk`. |
+| `creek.praxis.read` | `path?` | With no `path`, list the `04-Praxis` pages the ceiling admits (`{path, cadence, praxis_type, status, title, excerpt, sources, derivation}`, by cadence then title, at most 100) plus `keyword_derived`. With a `path` from that list, return `page: {<those fields>, markdown}`. Requires `vault:read`. See [Read the vault's practices](#read-the-vaults-practices). |
 | `creek.jobs.read` | `job_id`                                                            | Resolve a `creek.draft` / `creek.author` / `creek.revoice` job handle to `{status, job_id, state, result?}`. |
 
 ### Mission and values
@@ -337,6 +338,46 @@ lives in `07-Voice/Mission/`.
   `document too large to return`. A well-formed path naming no file gets the
   generic above-ceiling refusal, so guessing a file name (they are slugs of
   titles) cannot confirm that an above-ceiling draft exists.
+- **Audit.** Each call is logged with whether a path was given, never which.
+
+### Read the vault's practices
+
+`creek.praxis.read(path?, privacy_tier_ceiling?)` lists the practices the
+vault has surfaced in `04-Praxis/` and where each came from, or reads one
+([#2183](https://github.com/Geoffe-Ga/Creek-Vault/issues/2183)). Its
+admission lives in `creek_mcp/praxis_pages.py`, for any other surface that
+serves praxis to adapt rather than re-implement.
+
+- **Scope.** Only `.md` files directly under `04-Praxis/Daily/`,
+  `04-Praxis/Seasonal/` and `04-Praxis/Situational/`. Any other path, `..`, a
+  nested folder, a backslash, a leading-dot name or a path over 512
+  characters is refused with one fixed reason before the filesystem is
+  touched. A symlinked file or folder, a page over 200,000 bytes and one whose
+  front matter does not parse are treated as absent.
+- **Gate.** A page is admitted only when its own `privacy_tier` stamp
+  (missing or unknown counts as intimate) **and** every fragment in its
+  `derived_from` resolve and sit within the ceiling: provenance authorizes,
+  as for `related_praxis`. A page with no `id`, no or a malformed
+  `derived_from`, or a `praxis_type`/`status` off the vocabulary is opaque
+  and withheld. The listing leaves out whatever is not admitted; a read of a
+  missing, symlinked, opaque or above-ceiling page gets the same generic
+  refusal, so a guessed path confirms nothing.
+- **Entry.** `{path, cadence, praxis_type, status, title, excerpt, sources:
+  [{id, title}], derivation: {potential, cadence}}`. `cadence` is the folder;
+  `status` is the page's lifecycle status (`proposed`, `active`,
+  `integrated`, `released`). A read nests the entry under `page`, with the
+  body (`markdown`, no front matter) beside it, because the envelope has its
+  own `status`. No source body, no tier, no provenance beyond the admitted
+  source ids and titles comes back.
+- **Derivation.** `potential` is `model` only on the writer's exact
+  `derived_by: model` stamp, which every page written since #2183 carries:
+  since #2158 and #2186 the model is the only producer of a page's verdict
+  and type. An unstamped page (written before the stamp, or by hand) and any
+  other value report `keyword`; such pages are never rewritten, and the
+  #2163 reset clears them. `cadence` is `model` on top of that stamp only
+  while the page still sits in the folder the model's type files it under; a
+  page the owner moved reports `keyword`. The listing's `keyword_derived`
+  counts the listed pages with either judgment not the model's.
 - **Audit.** Each call is logged with whether a path was given, never which.
 
 ### Revoice supplied text
@@ -1166,7 +1207,7 @@ challenge asks for:
 
 - **It can** read and search your Open and Personal writing (`creek.handshake`,
   `creek.state.read`, `creek.wheel`, `creek.mine`, `creek.classify.entry`,
-  `creek.lint`), and draft, author, reflect, save and check on a draft in
+  `creek.lint`, `creek.praxis.read`), and draft, author, reflect, save and check on a draft in
   progress (`creek.draft`, `creek.author`, `creek.reflect`, `creek.save`,
   `creek.jobs.read`). A draft from `creek.draft` lands in `07-Voice/Drafts/`,
   and `creek.drafts.read` hands a saved draft or mission note back.
@@ -1685,7 +1726,7 @@ routable by design and requires TLS.
 
   | Grant            | Tools |
   |------------------|-------|
-  | `vault:read`     | `creek.handshake`, `creek.state.read`, `creek.wheel`, `creek.mine`, `creek.classify.entry`, `creek.lint` |
+  | `vault:read`     | `creek.handshake`, `creek.state.read`, `creek.wheel`, `creek.mine`, `creek.classify.entry`, `creek.lint`, `creek.praxis.read` |
   | `vault:desk`     | `creek.draft`, `creek.author`, `creek.reflect`, `creek.save`, `creek.jobs.read`, `creek.drafts.read` |
   | `vault:journal`  | `creek.journal`, `creek.upload` |
   | `vault:pipeline` | `creek.classify`, `creek.link`, `creek.compile`, `creek.report`, `creek.skills.refresh`, `creek.ingest`, `creek.redact.scan`, `creek.state.render` |

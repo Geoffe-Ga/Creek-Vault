@@ -241,6 +241,9 @@ TOOL_GRANTS: Final[Mapping[str, Grant]] = MappingProxyType(
         "creek.mine": Grant.READ,
         "creek.classify.entry": Grant.READ,
         "creek.lint": Grant.READ,
+        # #2183: reads 04-Praxis pages; the ceiling gates content, so READ
+        # like creek.state.read.
+        "creek.praxis.read": Grant.READ,
         "creek.draft": Grant.DESK,
         "creek.author": Grant.DESK,
         "creek.revoice": Grant.DESK,
