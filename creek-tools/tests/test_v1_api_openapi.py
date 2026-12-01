@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.48.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.49.0.json"
 )
-"""The published document at contract 0.48.0.
+"""The published document at contract 0.49.0.
+
+0.49.0 (#2184) adds ``GET /v1/praxis`` (``listPraxis``) and ``GET
+/v1/praxis/{praxis_id}`` (``getPraxis``), the ``praxis`` capability, the
+``praxis_id`` path parameter and the five ``Praxis*`` wire models.
 
 0.48.0 (#2157) moves nothing on ``/v1``: only the version and the served
 minors change (the MCP ``creek.classify`` method narrows to ``llm``).
@@ -522,6 +526,8 @@ def test_every_published_route_is_documented() -> None:
         "/v1/reading-recommendations",
         EXPORT_PATH,
         "/v1/voice-profiles",
+        "/v1/praxis",
+        "/v1/praxis/{praxis_id}",
     }
 
 

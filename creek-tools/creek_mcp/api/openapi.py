@@ -264,6 +264,14 @@ here for the same reason :data:`EXTERNAL_ID_PARAM` is.
 JOB_ID_PARAM: Final[str] = "job_id"
 """The opaque UUID identifying one durable pipeline job (#1605)."""
 
+PRAXIS_ID_PARAM: Final[str] = "praxis_id"
+"""A ``04-Praxis`` page's frontmatter ``id`` (#2184).
+
+Admitted by the same rule as ``{external_id}``
+(:func:`creek_mcp.api.models.addressable_journal_id`), so it publishes the same
+schema.
+"""
+
 EXTERNAL_ID_PATTERN: Final[str] = "^[^\u0000-\u001f\u007f/]+$"
 """What a published ``{external_id}`` may be made of (#1132).
 
@@ -337,6 +345,12 @@ _PATH_PARAMETER_SCHEMAS: Final[dict[str, dict[str, Any]]] = {
         "maxLength": 36,
         "pattern": _JOB_ID_PATTERN,
     },
+    PRAXIS_ID_PARAM: {
+        "type": "string",
+        "minLength": _MIN_EXTERNAL_ID_CHARS,
+        "maxLength": MAX_EXTERNAL_ID_CHARS,
+        "pattern": EXTERNAL_ID_PATTERN,
+    },
 }
 """The published schema for each path parameter, keyed by parameter name.
 
@@ -354,6 +368,7 @@ _PATH_PARAMETER_DESCRIPTIONS: Final[dict[str, str]] = {
     EXTERNAL_ID_PARAM: "Consumer-side identifier for this entry.",
     STATE_PARAM: "The single-use value the authorization was issued under.",
     JOB_ID_PARAM: "Opaque server-generated pipeline job identifier.",
+    PRAXIS_ID_PARAM: "A praxis page's id, as GET /v1/praxis lists it.",
 }
 """What each path parameter *means*, keyed by parameter name.
 

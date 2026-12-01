@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "description": "One admitted source fragment of a praxis page.\n\nAttributes:\n    fragment_id: The fragment's vault id.\n    title: The fragment's title.\n    external_id: The caller's own journal-entry id when the fragment is a\n        journal entry this caller upserted; ``null`` otherwise.",
+  "properties": {
+    "external_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The caller's own journal-entry external id when the source is an entry this caller upserted; null otherwise.",
+      "title": "External Id"
+    },
+    "fragment_id": {
+      "description": "The source fragment's vault id.",
+      "title": "Fragment Id",
+      "type": "string"
+    },
+    "title": {
+      "description": "The source fragment's title.",
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "fragment_id",
+    "title"
+  ],
+  "title": "PraxisSourceRef",
+  "type": "object"
+}

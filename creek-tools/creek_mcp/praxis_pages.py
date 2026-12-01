@@ -1,9 +1,9 @@
 """The vault's ``04-Praxis`` pages, listed and read through a tier ceiling (#2183).
 
 One admission rule for every surface that hands a praxis page to a caller:
-``creek.praxis.read`` (:mod:`creek_mcp.tools.praxis_read`) adapts this
-module, and the ``/v1`` praxis routes (#2184) are to adapt it rather than
-re-implement it.
+``creek.praxis.read`` (:mod:`creek_mcp.tools.praxis_read`) and ``GET
+/v1/praxis`` (:mod:`creek_mcp.httpapi.praxis`, #2184) both adapt this module
+and neither re-implements it.
 
 **What a page must be to be served.** A ``.md`` file directly inside
 ``04-Praxis/Daily``, ``04-Praxis/Seasonal`` or ``04-Praxis/Situational``, not a
@@ -48,6 +48,7 @@ from creek.classify.praxis_writer import PRAXIS_DERIVED_BY_MODEL
 from creek.generate.state_tiers import stamped_content_tier
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek.vault.writer import PRAXIS_DERIVED_BY_KEY, praxis_subfolder
+from creek_mcp.api.models import PRAXIS_MAX_LISTED, PraxisDerivationSource
 from creek_mcp.compiled_pages import (
     page_excerpt,
     praxis_page_from_meta,
@@ -68,8 +69,8 @@ PRAXIS_ROOT: Final[str] = "04-Praxis"
 CADENCES: Final[tuple[str, ...]] = ("Daily", "Seasonal", "Situational")
 """The served subfolders, in listing order."""
 
-MAX_LISTED: Final[int] = 100
-"""Most pages one listing returns."""
+MAX_LISTED: Final[int] = PRAXIS_MAX_LISTED
+"""Most pages one listing returns: the published wire bound."""
 
 MAX_PAGE_BYTES: Final[int] = 200_000
 """Largest page file read at all; a bigger one is opaque."""
@@ -77,10 +78,10 @@ MAX_PAGE_BYTES: Final[int] = 200_000
 MAX_PATH_CHARS: Final[int] = 512
 """Longest vault-relative path accepted."""
 
-DERIVED_MODEL: Final[str] = "model"
+DERIVED_MODEL: Final[str] = PraxisDerivationSource.MODEL.value
 """Derivation value: the model made this judgment."""
 
-DERIVED_KEYWORD: Final[str] = "keyword"
+DERIVED_KEYWORD: Final[str] = PraxisDerivationSource.KEYWORD.value
 """Derivation value: anything not provably the model's."""
 
 
@@ -91,10 +92,14 @@ class PraxisSource:
     Attributes:
         id: The fragment id.
         title: The fragment's title.
+        origin_key: The fragment's recorded ``source.origin_key``, or
+            ``None``. Never served: ``/v1`` reads it to tell whether the
+            source is the caller's own journal entry (#2184).
     """
 
     id: str
     title: str
+    origin_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +239,32 @@ def read_admitted_path(
     return admit_praxis_page(file, read_corpus(vault_path), ceiling)
 
 
+def read_admitted_id(
+    vault_path: Path, praxis_id: str, ceiling: TierCeiling
+) -> AdmittedPraxis | None:
+    """Return the admitted page whose frontmatter ``id`` is *praxis_id*, or ``None``.
+
+    Args:
+        vault_path: Vault root.
+        praxis_id: A page id, e.g. ``praxis-<fragment id>``.
+        ceiling: The caller's ceiling.
+
+    Returns:
+        The page, or ``None`` when no confined page carries the id, when two
+        do (an ambiguous id authorizes neither), or when the one that does is
+        opaque or above the ceiling.
+    """
+    matches = [
+        file
+        for cadence in CADENCES
+        for file in _cadence_files(vault_path, cadence)
+        if _page_id(file.text) == praxis_id
+    ]
+    if len(matches) != 1:
+        return None
+    return admit_praxis_page(matches[0], read_corpus(vault_path), ceiling)
+
+
 def admit_praxis_page(
     file: PageFile, corpus: CompiledCorpus, ceiling: TierCeiling
 ) -> AdmittedPraxis | None:
@@ -270,7 +301,11 @@ def admit_praxis_page(
         title=page.title,
         excerpt=page.excerpt,
         sources=tuple(
-            PraxisSource(id=source, title=corpus.title_by_id.get(source, ""))
+            PraxisSource(
+                id=source,
+                title=corpus.title_by_id.get(source, ""),
+                origin_key=corpus.origin_by_id.get(source),
+            )
             for source in page.derived_from
         ),
         derivation=_derivation(meta, file.cadence, page.praxis_type),
@@ -303,6 +338,15 @@ def _derivation(
         potential=DERIVED_MODEL if stamped else DERIVED_KEYWORD,
         cadence=DERIVED_MODEL if model_cadence else DERIVED_KEYWORD,
     )
+
+
+def _page_id(text: str) -> str | None:
+    """Return a page's stripped frontmatter ``id``, or ``None``."""
+    try:
+        value = frontmatter.loads(text).metadata.get("id")
+    except FRONTMATTER_LOAD_ERRORS:
+        return None
+    return value.strip() if isinstance(value, str) else None
 
 
 def _folder(vault_path: Path, cadence: str) -> Path:

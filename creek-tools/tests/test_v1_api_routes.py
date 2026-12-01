@@ -63,6 +63,8 @@ from creek_mcp.api.models import (
     LinkResponse,
     PipelineStatusQuery,
     PipelineStatusResponse,
+    PraxisListResponse,
+    PraxisPageResponse,
     ReadingRecommendationRequest,
     ReadingRecommendationResponse,
     ReflectionRequest,
@@ -307,6 +309,24 @@ _EXPECTED: Final[
         True,
     ),
     (
+        "/v1/praxis",
+        "GET",
+        "listPraxis",
+        Capability.PRAXIS,
+        None,
+        PraxisListResponse,
+        True,
+    ),
+    (
+        "/v1/praxis/{praxis_id}",
+        "GET",
+        "getPraxis",
+        Capability.PRAXIS,
+        None,
+        PraxisPageResponse,
+        True,
+    ),
+    (
         "/v1/health",
         "GET",
         "getHealth",
@@ -341,10 +361,12 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "reading-recommendations",
     "export",
     "voice-profiles",
+    "praxis-list",
+    "praxis-read",
     "health",
 )
 
-_EXPECTED_ROUTE_COUNT: Final[int] = 24
+_EXPECTED_ROUTE_COUNT: Final[int] = 26
 
 
 def _by_operation(operation_id: str) -> RouteSpec:
@@ -712,6 +734,7 @@ def test_implemented_capabilities_is_exactly_the_published_eleven() -> None:
                 Capability.READING_RECOMMENDATIONS,
                 Capability.EXPORT,
                 Capability.VOICE_PROFILES,
+                Capability.PRAXIS,
             }
         )
         == IMPLEMENTED_CAPABILITIES

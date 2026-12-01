@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.48.0",
+  "contract_version": "0.49.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "78df88deb254d43a6cf44379f377ef1dce486e6431f9c497a2e24eef172f936e",
+      "sha256": "e804da0868784446576c229df595d0009d3a56d18bd4a918d42823fcca7795ec",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "ae535b0aaf9b694b52f9191082d5c0af5be025d6393cbda8884c31706c8a1d9a",
+      "sha256": "475528403f9c13b0a5723fe4327ef81a94d08427476dacbf327ab3582607955c",
       "state": null
     },
     {
@@ -76,7 +76,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "3629184c2f7696e91a128c26c33c087bd831a71556519f1dcb37ed011a0d4e7e",
+      "sha256": "4cd5ce4f2f451705041aa38be280b2c49d7659299fb6666f241a6da56cac439a",
       "state": "empty"
     },
     {
@@ -104,7 +104,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "78df88deb254d43a6cf44379f377ef1dce486e6431f9c497a2e24eef172f936e",
+      "sha256": "e804da0868784446576c229df595d0009d3a56d18bd4a918d42823fcca7795ec",
       "state": "success"
     },
     {
@@ -406,6 +406,55 @@
       "model": "ErrorEnvelope",
       "path": "examples/pipeline/unavailable-service.json",
       "sha256": "152f17b333cbd64be186f3b462eaa7f76cd5996937d7a04111b835785f4bb9ac",
+      "state": "unavailable-service"
+    },
+    {
+      "capability": "praxis",
+      "model": "NotApplicableExample",
+      "path": "examples/praxis/care-escalation.json",
+      "sha256": "a284f5f1745565cb2e8d7c7537c298ad82b6c06d638f69c02e41ae8251030c06",
+      "state": "care-escalation"
+    },
+    {
+      "capability": "praxis",
+      "model": "PraxisListResponse",
+      "path": "examples/praxis/empty.json",
+      "sha256": "cdbf2ac0e9c980f80c3de2c33c88f90df46389381b4966fdfd66aea825ab0da6",
+      "state": "empty"
+    },
+    {
+      "capability": "praxis",
+      "model": "ErrorEnvelope",
+      "path": "examples/praxis/incompatible-version.json",
+      "sha256": "2d6e182344c40b8be36860a5e67727facdf601a4c49ded732beba711c6cd615a",
+      "state": "incompatible-version"
+    },
+    {
+      "capability": "praxis",
+      "model": "ErrorEnvelope",
+      "path": "examples/praxis/malformed-input.json",
+      "sha256": "3f048d0e15905a6c2860031d696edafe9085b1c2706a81aa40b390d42b686e0f",
+      "state": "malformed-input"
+    },
+    {
+      "capability": "praxis",
+      "model": "ErrorEnvelope",
+      "path": "examples/praxis/refusal.json",
+      "sha256": "9832868336bc40ae675a2a4328d95ede23a1eb9437e8864199e5bc2b59a0b36b",
+      "state": "refusal"
+    },
+    {
+      "capability": "praxis",
+      "model": "PraxisListResponse",
+      "path": "examples/praxis/success.json",
+      "sha256": "6b39fe636bb54f70e665c0f057fc371dc5b4c9aefa6bd49d935f50f7fb3a8cc9",
+      "state": "success"
+    },
+    {
+      "capability": "praxis",
+      "model": "ErrorEnvelope",
+      "path": "examples/praxis/unavailable-service.json",
+      "sha256": "c275cca489c57c5f3a499a3f88733a23eca5fc96f406c1642fa392677c8610e1",
       "state": "unavailable-service"
     },
     {
@@ -755,7 +804,7 @@
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "schemas/CapabilitiesResponse.schema.json",
-      "sha256": "bbaa8e3d534dbb6b8816ce93322ecf950fdb8aa34825deacfabd3c9c8e84cce6",
+      "sha256": "f7b0616fa8bef7df2afaaf9e42857c98598f0b123b23af6fb7aeac772156c189",
       "state": null
     },
     {
@@ -1001,6 +1050,41 @@
       "model": "PipelineTotals",
       "path": "schemas/PipelineTotals.schema.json",
       "sha256": "de4dd63cabe498c82189973f8c3a66c0de35c1d6ad4d97de687aebacda75cf05",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "PraxisListResponse",
+      "path": "schemas/PraxisListResponse.schema.json",
+      "sha256": "c7cf59eaa66d168477e6a4a2f320df1db389b9ebf28f2717e7638e3950034d1b",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "PraxisPageResponse",
+      "path": "schemas/PraxisPageResponse.schema.json",
+      "sha256": "84f3cb12392bfb5d7c130e8239a1a84ce5f5ad010556542904dee5bc0bc4d5b2",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "PraxisSourceRef",
+      "path": "schemas/PraxisSourceRef.schema.json",
+      "sha256": "92d383a486d441aeb910abd10b3ed062e3107088073e74f4769e2f192124e1c1",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "PraxisSummary",
+      "path": "schemas/PraxisSummary.schema.json",
+      "sha256": "774f6c4a0e0f4d497c5784c53d5721fbb5f137856db6e544b1e2c82697f2cc81",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "PraxisWireDerivation",
+      "path": "schemas/PraxisWireDerivation.schema.json",
+      "sha256": "96d8bdb0f44960c51c5b7d7ec7358ce009dd121bac1778150af8223400577812",
       "state": null
     },
     {

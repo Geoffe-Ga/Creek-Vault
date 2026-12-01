@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.48.0",
+    "version": "0.49.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -3130,6 +3130,254 @@
         }
       }
     },
+    "/v1/praxis": {
+      "get": {
+        "operationId": "listPraxis",
+        "summary": "List the admitted 04-Praxis pages, with sources and derivation.",
+        "parameters": [
+          {
+            "name": "X-Creek-Contract-Version",
+            "in": "header",
+            "required": true,
+            "description": "Contract major.minor; matched by strict membership.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Tier-Ceiling",
+            "in": "header",
+            "required": false,
+            "description": "Declared tier ceiling; absent reads as 'open'.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List the admitted 04-Praxis pages, with sources and derivation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PraxisListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "the request carried no valid consumer credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "resolved content exceeds the declared tier ceiling",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such endpoint on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the requested contract minor is not served here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the request does not satisfy the published schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "the server failed to complete this request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the service is briefly unable to answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Advisory wait before retrying, as integer delta-seconds (RFC 9110 §10.2.3). Sent to callers declaring contract 0.31 or later, and always the constant 30: the commonest cause is the vault's content-mutation lock, held for the whole of a classify or link pass, and a wait derived from that pass's progress would tell a prober how much work the vault holds. Deliberately outside retry-policy.json, which says whether to retry and is contract; this says when and is a hint.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/praxis/{praxis_id}": {
+      "get": {
+        "operationId": "getPraxis",
+        "summary": "Read one admitted 04-Praxis page by its id.",
+        "parameters": [
+          {
+            "name": "praxis_id",
+            "in": "path",
+            "required": true,
+            "description": "A praxis page's id, as GET /v1/praxis lists it.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[^\u0000-\u001f/]+$"
+            }
+          },
+          {
+            "name": "X-Creek-Contract-Version",
+            "in": "header",
+            "required": true,
+            "description": "Contract major.minor; matched by strict membership.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Tier-Ceiling",
+            "in": "header",
+            "required": false,
+            "description": "Declared tier ceiling; absent reads as 'open'.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read one admitted 04-Praxis page by its id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PraxisPageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "the request carried no valid consumer credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "resolved content exceeds the declared tier ceiling",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such endpoint on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the requested contract minor is not served here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the request does not satisfy the published schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "the server failed to complete this request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the service is briefly unable to answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Advisory wait before retrying, as integer delta-seconds (RFC 9110 §10.2.3). Sent to callers declaring contract 0.31 or later, and always the constant 30: the commonest cause is the vault's content-mutation lock, held for the whole of a classify or link pass, and a wait derived from that pass's progress would tell a prober how much work the vault holds. Deliberately outside retry-policy.json, which says whether to retry and is contract; this says when and is a hint.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/health": {
       "get": {
         "operationId": "getHealth",
@@ -3433,7 +3681,7 @@
         "type": "string"
       },
       "Capability": {
-        "description": "The capabilities ``/v1`` publishes.\n\nThe list was identical for every minor in\n:data:`SUPPORTED_CONTRACT_MINORS` up to and including 0.7: contract 0.3\ngrew the *MCP* tool surface (``creek.upload``, #1023) and added no ``/v1``\nroute, so a ``0.2`` client and a ``0.7`` client were answered from the same\nfour names. Contract 0.8 (#1524) ends that by publishing ``UPLOAD``, and\nthe list is therefore **no longer minor-independent**: what a caller is\ntold, and what it is served, are both keyed on\n:data:`CAPABILITY_SINCE_MINOR`.\n\nThe values are also the directory names of the example matrix in\n:mod:`creek_mcp.api.bundle`, so the advertised capability list and the\ndocumented fixtures cannot name different things.\n\nAttributes:\n    CAPABILITIES: Version and feature handshake; safe before any read.\n    JOURNAL_UPSERT: Idempotent journal entry create/update.\n    REFLECTIONS: Margin notes on an entry, care-guarded.\n    WHEEL: Aggregate APTITUDE frequency distribution.\n    UPLOAD: Idempotent document upload — base64 bytes plus a filename,\n        dispatched to an ingestor by extension. Since contract 0.8.\n    DRIVE_CONNECTOR: The read-only Google Drive connector's *state* and\n        its two verbs — one incremental sync, and disconnection. Since\n        contract 0.9 (#1527). Three routes rather than one, and one\n        capability rather than three, because a client cannot usefully\n        negotiate \"may I read the connector's state\" separately from \"may\n        I sync it\": they are one feature, and splitting them would let a\n        server advertise half a connector.\n\n        **It does not include authorisation.** No route begins, completes\n        or carries an OAuth flow; the credential is minted locally by\n        ``creek gdrive --download`` and never leaves the host.\n    PIPELINE: Whole-vault classification and linking — the two passes that\n        turn ingested bytes into a *usable* corpus. Since contract 0.10\n        (#1570). Two routes and one capability, for the\n        ``drive-connector`` reason: a consumer cannot usefully negotiate\n        \"may I classify\" apart from \"may I link\", because a classified\n        corpus with no resonances is as inert as an unclassified one, and\n        a server advertising half the pipeline would be advertising a\n        vault it cannot finish.\n\n        **It is the tightening half of the surface, not a widening one.**\n        :data:`creek_mcp.tier_ceiling._TIER_RANK` admits ``unclassified``\n        at ceiling ``personal``, so a network-seeded corpus is *already*\n        readable by a remote consumer; classification is what can move a\n        fragment up to ``intimate`` and out of that reach. Neither\n        response carries a fragment id, a path or a byte of prose, which\n        is what makes running the whole vault under a remote ceiling\n        disclose nothing.\n    VOICE_DRAFTS: AI-attributed draft upsert, recall, and retraction by a\n        caller-owned external id. Since contract 0.15 (#1727).\n    JOURNAL_WITHDRAW: Consumer-scoped, idempotent journal erasure. Since\n        contract 0.16 (#1799).\n    LETTERS: The vault writes one margin note's Voice Draft letter and\n        stores it at a caller-owned external id. Since contract 0.17\n        (#1862).\n    AGENT_ACTIVITY: A content-free projection of the MCP audit chain —\n        who asked the vault for what, when, and whether it was admitted.\n        Since contract 0.22 (#1968).\n    READING_RECOMMENDATIONS: A grounded reading suggestion. Since 0.25.\n    EXPORT: The owner's own vault-held content — staged documents and\n        every fragment, at every tier — paged by an opaque cursor. Since\n        contract 0.27 (#2033). Served only to the vault's sole configured\n        consumer, because uploads are not consumer-scoped on disk and\n        nothing else can prove the caller owns them.\n    VOICE_PROFILES: The owner's voice profiles and register samples,\n        built from the corpus by a durable job whose result is counts\n        only. Since contract 0.45 (#2153).",
+        "description": "The capabilities ``/v1`` publishes.\n\nThe list was identical for every minor in\n:data:`SUPPORTED_CONTRACT_MINORS` up to and including 0.7: contract 0.3\ngrew the *MCP* tool surface (``creek.upload``, #1023) and added no ``/v1``\nroute, so a ``0.2`` client and a ``0.7`` client were answered from the same\nfour names. Contract 0.8 (#1524) ends that by publishing ``UPLOAD``, and\nthe list is therefore **no longer minor-independent**: what a caller is\ntold, and what it is served, are both keyed on\n:data:`CAPABILITY_SINCE_MINOR`.\n\nThe values are also the directory names of the example matrix in\n:mod:`creek_mcp.api.bundle`, so the advertised capability list and the\ndocumented fixtures cannot name different things.\n\nAttributes:\n    CAPABILITIES: Version and feature handshake; safe before any read.\n    JOURNAL_UPSERT: Idempotent journal entry create/update.\n    REFLECTIONS: Margin notes on an entry, care-guarded.\n    WHEEL: Aggregate APTITUDE frequency distribution.\n    UPLOAD: Idempotent document upload — base64 bytes plus a filename,\n        dispatched to an ingestor by extension. Since contract 0.8.\n    DRIVE_CONNECTOR: The read-only Google Drive connector's *state* and\n        its two verbs — one incremental sync, and disconnection. Since\n        contract 0.9 (#1527). Three routes rather than one, and one\n        capability rather than three, because a client cannot usefully\n        negotiate \"may I read the connector's state\" separately from \"may\n        I sync it\": they are one feature, and splitting them would let a\n        server advertise half a connector.\n\n        **It does not include authorisation.** No route begins, completes\n        or carries an OAuth flow; the credential is minted locally by\n        ``creek gdrive --download`` and never leaves the host.\n    PIPELINE: Whole-vault classification and linking — the two passes that\n        turn ingested bytes into a *usable* corpus. Since contract 0.10\n        (#1570). Two routes and one capability, for the\n        ``drive-connector`` reason: a consumer cannot usefully negotiate\n        \"may I classify\" apart from \"may I link\", because a classified\n        corpus with no resonances is as inert as an unclassified one, and\n        a server advertising half the pipeline would be advertising a\n        vault it cannot finish.\n\n        **It is the tightening half of the surface, not a widening one.**\n        :data:`creek_mcp.tier_ceiling._TIER_RANK` admits ``unclassified``\n        at ceiling ``personal``, so a network-seeded corpus is *already*\n        readable by a remote consumer; classification is what can move a\n        fragment up to ``intimate`` and out of that reach. Neither\n        response carries a fragment id, a path or a byte of prose, which\n        is what makes running the whole vault under a remote ceiling\n        disclose nothing.\n    VOICE_DRAFTS: AI-attributed draft upsert, recall, and retraction by a\n        caller-owned external id. Since contract 0.15 (#1727).\n    JOURNAL_WITHDRAW: Consumer-scoped, idempotent journal erasure. Since\n        contract 0.16 (#1799).\n    LETTERS: The vault writes one margin note's Voice Draft letter and\n        stores it at a caller-owned external id. Since contract 0.17\n        (#1862).\n    AGENT_ACTIVITY: A content-free projection of the MCP audit chain —\n        who asked the vault for what, when, and whether it was admitted.\n        Since contract 0.22 (#1968).\n    READING_RECOMMENDATIONS: A grounded reading suggestion. Since 0.25.\n    EXPORT: The owner's own vault-held content — staged documents and\n        every fragment, at every tier — paged by an opaque cursor. Since\n        contract 0.27 (#2033). Served only to the vault's sole configured\n        consumer, because uploads are not consumer-scoped on disk and\n        nothing else can prove the caller owns them.\n    VOICE_PROFILES: The owner's voice profiles and register samples,\n        built from the corpus by a durable job whose result is counts\n        only. Since contract 0.45 (#2153).\n    PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each\n        with its sources and how it was derived: a listing and a read by\n        page id. Since contract 0.49 (#2184).",
         "enum": [
           "capabilities",
           "journal-upsert",
@@ -3448,7 +3696,8 @@
           "agent-activity",
           "reading-recommendations",
           "export",
-          "voice-profiles"
+          "voice-profiles",
+          "praxis"
         ],
         "title": "Capability",
         "type": "string"
@@ -4532,6 +4781,137 @@
           "stages"
         ],
         "title": "PipelineTotals",
+        "type": "object"
+      },
+      "PraxisCadence": {
+        "description": "The ``04-Praxis`` folder a page sits in (#2184): how often it is reviewed.",
+        "enum": [
+          "Daily",
+          "Seasonal",
+          "Situational"
+        ],
+        "title": "PraxisCadence",
+        "type": "string"
+      },
+      "PraxisDerivationSource": {
+        "description": "Who made one of a praxis page's two judgments (#2183, #2184).\n\n``model`` only on the writer's exact ``derived_by: model`` stamp (and, for\nthe cadence, only while the page still sits where the model's type filed\nit); ``keyword`` for every page that cannot prove it, including every page\nwritten before the stamp existed. Never inferred upward.",
+        "enum": [
+          "model",
+          "keyword"
+        ],
+        "title": "PraxisDerivationSource",
+        "type": "string"
+      },
+      "PraxisSourceRef": {
+        "additionalProperties": false,
+        "description": "One admitted source fragment of a praxis page.\n\nAttributes:\n    fragment_id: The fragment's vault id.\n    title: The fragment's title.\n    external_id: The caller's own journal-entry id when the fragment is a\n        journal entry this caller upserted; ``null`` otherwise.",
+        "properties": {
+          "fragment_id": {
+            "description": "The source fragment's vault id.",
+            "title": "Fragment Id",
+            "type": "string"
+          },
+          "title": {
+            "description": "The source fragment's title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The caller's own journal-entry external id when the source is an entry this caller upserted; null otherwise.",
+            "title": "External Id"
+          }
+        },
+        "required": [
+          "fragment_id",
+          "title"
+        ],
+        "title": "PraxisSourceRef",
+        "type": "object"
+      },
+      "PraxisSummary": {
+        "additionalProperties": false,
+        "description": "One ceiling-admitted ``04-Praxis`` page (#2184).\n\nAdmitted only when the page's own ``privacy_tier`` stamp and every\nfragment it was derived from are within the caller's ceiling\n(:mod:`creek_mcp.praxis_pages`). No tier, no source body and no path.\n\nAttributes:\n    praxis_id: The page's frontmatter ``id``.\n    cadence: The folder it sits in.\n    praxis_type: Which kind of praxis it is.\n    status: Where it sits in its lifecycle.\n    title: Its title.\n    excerpt: Its opening prose, whitespace-collapsed and capped.\n    sources: Its admitted source fragments, in ``derived_from`` order.\n    derivation: How it was derived.",
+        "properties": {
+          "praxis_id": {
+            "description": "The page's frontmatter id.",
+            "title": "Praxis Id",
+            "type": "string"
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/PraxisCadence",
+            "description": "The cadence folder it sits in."
+          },
+          "praxis_type": {
+            "$ref": "#/components/schemas/PraxisKind",
+            "description": "Which kind of praxis this is."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PraxisLifecycle",
+            "description": "Where it sits in its lifecycle."
+          },
+          "title": {
+            "description": "The page's title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "excerpt": {
+            "description": "The page's own opening prose, capped.",
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "sources": {
+            "description": "The admitted source fragments, in derived_from order.",
+            "items": {
+              "$ref": "#/components/schemas/PraxisSourceRef"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "derivation": {
+            "$ref": "#/components/schemas/PraxisWireDerivation",
+            "description": "How it was derived."
+          }
+        },
+        "required": [
+          "praxis_id",
+          "cadence",
+          "praxis_type",
+          "status",
+          "title",
+          "excerpt",
+          "sources",
+          "derivation"
+        ],
+        "title": "PraxisSummary",
+        "type": "object"
+      },
+      "PraxisWireDerivation": {
+        "additionalProperties": false,
+        "description": "How a praxis page was derived.\n\nAttributes:\n    potential: Who judged the source a practice.\n    cadence: Who chose its folder.",
+        "properties": {
+          "potential": {
+            "$ref": "#/components/schemas/PraxisDerivationSource",
+            "description": "Who judged the source a practice: model or keyword."
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/PraxisDerivationSource",
+            "description": "Who chose the page's cadence folder: model or keyword."
+          }
+        },
+        "required": [
+          "potential",
+          "cadence"
+        ],
+        "title": "PraxisWireDerivation",
         "type": "object"
       },
       "NoteKind": {
@@ -5863,6 +6243,78 @@
           "jobs"
         ],
         "title": "PipelineStatusResponse",
+        "type": "object"
+      },
+      "PraxisListResponse": {
+        "additionalProperties": false,
+        "description": "``GET /v1/praxis``: every admitted page, at most 100 (#2184).\n\nAttributes:\n    status: Always ``\"ok\"``; nothing admitted is an empty list.\n    tier_ceiling: The ceiling the listing was admitted at.\n    pages: By cadence (Daily, Seasonal, Situational), then title.\n    keyword_derived: How many listed pages have either judgment not\n        provably the model's.",
+        "properties": {
+          "status": {
+            "const": "ok",
+            "description": "The listing succeeded.",
+            "title": "Status",
+            "type": "string"
+          },
+          "tier_ceiling": {
+            "$ref": "#/components/schemas/WireTierCeiling",
+            "description": "Ceiling admitted at."
+          },
+          "pages": {
+            "description": "Admitted pages by cadence, then title.",
+            "items": {
+              "$ref": "#/components/schemas/PraxisSummary"
+            },
+            "maxItems": 100,
+            "title": "Pages",
+            "type": "array"
+          },
+          "keyword_derived": {
+            "description": "Listed pages not provably model-derived.",
+            "minimum": 0,
+            "title": "Keyword Derived",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "tier_ceiling",
+          "pages",
+          "keyword_derived"
+        ],
+        "title": "PraxisListResponse",
+        "type": "object"
+      },
+      "PraxisPageResponse": {
+        "additionalProperties": false,
+        "description": "``GET /v1/praxis/{praxis_id}``: one admitted page and its body (#2184).\n\nAttributes:\n    status: Always ``\"ok\"``.\n    tier_ceiling: The ceiling the read was admitted at.\n    page: The page's listing fields. Nested because its own ``status`` is\n        the page's lifecycle status.\n    markdown: The page body without frontmatter.",
+        "properties": {
+          "status": {
+            "const": "ok",
+            "description": "The read succeeded.",
+            "title": "Status",
+            "type": "string"
+          },
+          "tier_ceiling": {
+            "$ref": "#/components/schemas/WireTierCeiling",
+            "description": "Ceiling admitted at."
+          },
+          "page": {
+            "$ref": "#/components/schemas/PraxisSummary",
+            "description": "The page's listing fields."
+          },
+          "markdown": {
+            "description": "The page body without frontmatter.",
+            "title": "Markdown",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "tier_ceiling",
+          "page",
+          "markdown"
+        ],
+        "title": "PraxisPageResponse",
         "type": "object"
       },
       "ReflectionRequest": {

@@ -345,8 +345,8 @@ lives in `07-Voice/Mission/`.
 `creek.praxis.read(path?, privacy_tier_ceiling?)` lists the practices the
 vault has surfaced in `04-Praxis/` and where each came from, or reads one
 ([#2183](https://github.com/Geoffe-Ga/Creek-Vault/issues/2183)). Its
-admission lives in `creek_mcp/praxis_pages.py`, for any other surface that
-serves praxis to adapt rather than re-implement.
+admission lives in `creek_mcp/praxis_pages.py`, which `GET /v1/praxis` and
+`GET /v1/praxis/{praxis_id}` (contract `0.49`, [api.md](api.md)) adapt too.
 
 - **Scope.** Only `.md` files directly under `04-Praxis/Daily/`,
   `04-Praxis/Seasonal/` and `04-Praxis/Situational/`. Any other path, `..`, a

@@ -980,6 +980,57 @@ _VOICE_PROFILES_EMPTY: Final[dict[str, Any]] = {
 }
 """A voice pass over a corpus with no exemplar yet: all zeroes, and a success."""
 
+_PRAXIS_SUCCESS: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "tier_ceiling": WireTierCeiling.PERSONAL.value,
+    "pages": [
+        {
+            "praxis_id": "praxis-frag-abc",
+            "cadence": "Daily",
+            "praxis_type": "habit",
+            "status": "proposed",
+            "title": "From now on, I'm committing to a 10-minute morning sit.",
+            "excerpt": (
+                "Praxis `From now on, I'm committing to a 10-minute morning "
+                "sit.` is a habit (proposed); review as_needed."
+            ),
+            "sources": [
+                {
+                    "fragment_id": "frag-abc",
+                    "title": "Morning sit",
+                    "external_id": "entry-42",
+                }
+            ],
+            "derivation": {"potential": "model", "cadence": "model"},
+        },
+        {
+            "praxis_id": "praxis-frag-def",
+            "cadence": "Situational",
+            "praxis_type": "insight",
+            "status": "active",
+            "title": "When I am tired, I mistake fatigue for failure.",
+            "excerpt": (
+                "Praxis `When I am tired, I mistake fatigue for failure.` is "
+                "an insight (active); review as_needed."
+            ),
+            "sources": [
+                {"fragment_id": "frag-def", "title": "Tired", "external_id": None}
+            ],
+            "derivation": {"potential": "keyword", "cadence": "keyword"},
+        },
+    ],
+    "keyword_derived": 1,
+}
+"""Two admitted practices: one the model found, one written before the stamp."""
+
+_PRAXIS_EMPTY: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "tier_ceiling": WireTierCeiling.PERSONAL.value,
+    "pages": [],
+    "keyword_derived": 0,
+}
+"""No admitted practice yet: an empty list, and a success."""
+
 
 # --------------------------------------------------------------------------
 # The 11 x 7 matrix
@@ -1051,6 +1102,10 @@ _SUCCESS_EXAMPLES: Final[dict[str, _Example]] = {
         model="VoiceProfilesResponse",
         payload=_VOICE_PROFILES_SUCCESS,
     ),
+    Capability.PRAXIS.value: _Example(
+        model="PraxisListResponse",
+        payload=_PRAXIS_SUCCESS,
+    ),
 }
 """The ``success`` column: one canonical happy response per capability.
 
@@ -1118,6 +1173,10 @@ _EMPTY_EXAMPLES: Final[dict[str, _Example]] = {
     Capability.VOICE_PROFILES.value: _Example(
         model="VoiceProfilesResponse",
         payload=_VOICE_PROFILES_EMPTY,
+    ),
+    Capability.PRAXIS.value: _Example(
+        model="PraxisListResponse",
+        payload=_PRAXIS_EMPTY,
     ),
 }
 """The ``empty`` column. Every cell is a success envelope, not an error."""

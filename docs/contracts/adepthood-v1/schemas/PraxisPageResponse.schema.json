@@ -1,0 +1,198 @@
+{
+  "$defs": {
+    "PraxisCadence": {
+      "description": "The ``04-Praxis`` folder a page sits in (#2184): how often it is reviewed.",
+      "enum": [
+        "Daily",
+        "Seasonal",
+        "Situational"
+      ],
+      "title": "PraxisCadence",
+      "type": "string"
+    },
+    "PraxisDerivationSource": {
+      "description": "Who made one of a praxis page's two judgments (#2183, #2184).\n\n``model`` only on the writer's exact ``derived_by: model`` stamp (and, for\nthe cadence, only while the page still sits where the model's type filed\nit); ``keyword`` for every page that cannot prove it, including every page\nwritten before the stamp existed. Never inferred upward.",
+      "enum": [
+        "model",
+        "keyword"
+      ],
+      "title": "PraxisDerivationSource",
+      "type": "string"
+    },
+    "PraxisKind": {
+      "description": "The five praxis types, mirroring the vault's own vocabulary.\n\nKept in lock-step with :class:`creek.models.PraxisType`, which is what a\n``04-Praxis/`` page's ``praxis_type`` is actually constrained to;\n:mod:`creek_mcp.compiled_pages` withholds any page naming something outside\nit, so a wire enum that drifted would refuse a legitimate page on the way\nout \u2014 or, worse, admit a hand-edited value the vault never sanctioned.\n``tests/test_adepthood_contract_models.py`` pins the two lists equal.\n\nAttributes:\n    COMMITMENT: A promise the writer has made.\n    FRAMEWORK: A way of seeing they reuse.\n    HABIT: Something done repeatedly, near-automatically.\n    INSIGHT: A distilled realisation.\n    PRACTICE: Something done deliberately and returned to.",
+      "enum": [
+        "commitment",
+        "framework",
+        "habit",
+        "insight",
+        "practice"
+      ],
+      "title": "PraxisKind",
+      "type": "string"
+    },
+    "PraxisLifecycle": {
+      "description": "The four praxis lifecycle statuses, mirroring :class:`creek.models.PraxisStatus`.\n\nAttributes:\n    ACTIVE: Currently being practised.\n    INTEGRATED: Absorbed; no longer needs deliberate attention.\n    PROPOSED: Named but not yet taken up.\n    RELEASED: Deliberately let go.",
+      "enum": [
+        "active",
+        "integrated",
+        "proposed",
+        "released"
+      ],
+      "title": "PraxisLifecycle",
+      "type": "string"
+    },
+    "PraxisSourceRef": {
+      "additionalProperties": false,
+      "description": "One admitted source fragment of a praxis page.\n\nAttributes:\n    fragment_id: The fragment's vault id.\n    title: The fragment's title.\n    external_id: The caller's own journal-entry id when the fragment is a\n        journal entry this caller upserted; ``null`` otherwise.",
+      "properties": {
+        "external_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The caller's own journal-entry external id when the source is an entry this caller upserted; null otherwise.",
+          "title": "External Id"
+        },
+        "fragment_id": {
+          "description": "The source fragment's vault id.",
+          "title": "Fragment Id",
+          "type": "string"
+        },
+        "title": {
+          "description": "The source fragment's title.",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fragment_id",
+        "title"
+      ],
+      "title": "PraxisSourceRef",
+      "type": "object"
+    },
+    "PraxisSummary": {
+      "additionalProperties": false,
+      "description": "One ceiling-admitted ``04-Praxis`` page (#2184).\n\nAdmitted only when the page's own ``privacy_tier`` stamp and every\nfragment it was derived from are within the caller's ceiling\n(:mod:`creek_mcp.praxis_pages`). No tier, no source body and no path.\n\nAttributes:\n    praxis_id: The page's frontmatter ``id``.\n    cadence: The folder it sits in.\n    praxis_type: Which kind of praxis it is.\n    status: Where it sits in its lifecycle.\n    title: Its title.\n    excerpt: Its opening prose, whitespace-collapsed and capped.\n    sources: Its admitted source fragments, in ``derived_from`` order.\n    derivation: How it was derived.",
+      "properties": {
+        "cadence": {
+          "$ref": "#/$defs/PraxisCadence",
+          "description": "The cadence folder it sits in."
+        },
+        "derivation": {
+          "$ref": "#/$defs/PraxisWireDerivation",
+          "description": "How it was derived."
+        },
+        "excerpt": {
+          "description": "The page's own opening prose, capped.",
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "praxis_id": {
+          "description": "The page's frontmatter id.",
+          "title": "Praxis Id",
+          "type": "string"
+        },
+        "praxis_type": {
+          "$ref": "#/$defs/PraxisKind",
+          "description": "Which kind of praxis this is."
+        },
+        "sources": {
+          "description": "The admitted source fragments, in derived_from order.",
+          "items": {
+            "$ref": "#/$defs/PraxisSourceRef"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/PraxisLifecycle",
+          "description": "Where it sits in its lifecycle."
+        },
+        "title": {
+          "description": "The page's title.",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "praxis_id",
+        "cadence",
+        "praxis_type",
+        "status",
+        "title",
+        "excerpt",
+        "sources",
+        "derivation"
+      ],
+      "title": "PraxisSummary",
+      "type": "object"
+    },
+    "PraxisWireDerivation": {
+      "additionalProperties": false,
+      "description": "How a praxis page was derived.\n\nAttributes:\n    potential: Who judged the source a practice.\n    cadence: Who chose its folder.",
+      "properties": {
+        "cadence": {
+          "$ref": "#/$defs/PraxisDerivationSource",
+          "description": "Who chose the page's cadence folder: model or keyword."
+        },
+        "potential": {
+          "$ref": "#/$defs/PraxisDerivationSource",
+          "description": "Who judged the source a practice: model or keyword."
+        }
+      },
+      "required": [
+        "potential",
+        "cadence"
+      ],
+      "title": "PraxisWireDerivation",
+      "type": "object"
+    },
+    "WireTierCeiling": {
+      "description": "The only two tier ceilings expressible on ``/v1``.\n\n``/v1`` is remote by construction, and\n:func:`creek_mcp.policy.admitted_ceiling` refuses any remote call declaring\na ceiling outside :data:`creek_mcp.policy.REMOTE_ADMITTED_CEILINGS` *before\ndispatch*. Since #1073 that decision is transport-neutral, so every adapter\nis meant to reach it the same way; the MCP surface does so today through\n:meth:`creek_mcp.server._BoundedFastMCP.call_tool`, and #1074 mounts the\n``/v1`` handlers that will. This enum mirrors that frozenset, so\n``intimate`` and ``all`` are not merely refused at runtime \u2014 they cannot be\nconstructed at all, which is the half of the guarantee that does not depend\non a handler remembering to ask.\n\nThe same two values double as the wire's *tier* vocabulary (see\n:class:`JournalUpsertRequest`, :class:`JournalUpsertResponse` and\n:class:`ReflectionResponse`). The two vocabularies coincide by\nconstruction: the set of tiers a remote caller may name is exactly the set\nof ceilings a remote caller may declare, because a tier above the remote\ncap is one no remote request can reach in either direction.\n\nAttributes:\n    OPEN: Openly publishable content only (ontology \u00a713.2).\n    PERSONAL: Adds personal \u2014 and, per #961, ``unclassified`` \u2014 content.",
+      "enum": [
+        "open",
+        "personal"
+      ],
+      "title": "WireTierCeiling",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``GET /v1/praxis/{praxis_id}``: one admitted page and its body (#2184).\n\nAttributes:\n    status: Always ``\"ok\"``.\n    tier_ceiling: The ceiling the read was admitted at.\n    page: The page's listing fields. Nested because its own ``status`` is\n        the page's lifecycle status.\n    markdown: The page body without frontmatter.",
+  "properties": {
+    "markdown": {
+      "description": "The page body without frontmatter.",
+      "title": "Markdown",
+      "type": "string"
+    },
+    "page": {
+      "$ref": "#/$defs/PraxisSummary",
+      "description": "The page's listing fields."
+    },
+    "status": {
+      "const": "ok",
+      "description": "The read succeeded.",
+      "title": "Status",
+      "type": "string"
+    },
+    "tier_ceiling": {
+      "$ref": "#/$defs/WireTierCeiling",
+      "description": "Ceiling admitted at."
+    }
+  },
+  "required": [
+    "status",
+    "tier_ceiling",
+    "page",
+    "markdown"
+  ],
+  "title": "PraxisPageResponse",
+  "type": "object"
+}

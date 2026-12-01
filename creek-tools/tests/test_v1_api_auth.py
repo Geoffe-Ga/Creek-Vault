@@ -90,6 +90,7 @@ _PATH_PARAMETER_VALUES: Final[dict[str, str]] = {
     "external_id": "abc",
     "job_id": "00000000-0000-4000-8000-000000000000",
     "state": "abc",
+    "praxis_id": "praxis-abc",
 }
 
 # Contract 0.11 publishes thirteen operations. Stated as a floor rather than an

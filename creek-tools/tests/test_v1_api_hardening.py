@@ -2649,6 +2649,7 @@ _READ_DISPATCH_MODULES: Final[frozenset[str]] = frozenset(
         "export",
         "generation",
         "pipeline_status",
+        "praxis",
         "provisioning",
         "routing",
         "vault_alerts",

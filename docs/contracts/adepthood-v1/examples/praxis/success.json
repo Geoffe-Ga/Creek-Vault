@@ -1,0 +1,45 @@
+{
+  "keyword_derived": 1,
+  "pages": [
+    {
+      "cadence": "Daily",
+      "derivation": {
+        "cadence": "model",
+        "potential": "model"
+      },
+      "excerpt": "Praxis `From now on, I'm committing to a 10-minute morning sit.` is a habit (proposed); review as_needed.",
+      "praxis_id": "praxis-frag-abc",
+      "praxis_type": "habit",
+      "sources": [
+        {
+          "external_id": "entry-42",
+          "fragment_id": "frag-abc",
+          "title": "Morning sit"
+        }
+      ],
+      "status": "proposed",
+      "title": "From now on, I'm committing to a 10-minute morning sit."
+    },
+    {
+      "cadence": "Situational",
+      "derivation": {
+        "cadence": "keyword",
+        "potential": "keyword"
+      },
+      "excerpt": "Praxis `When I am tired, I mistake fatigue for failure.` is an insight (active); review as_needed.",
+      "praxis_id": "praxis-frag-def",
+      "praxis_type": "insight",
+      "sources": [
+        {
+          "external_id": null,
+          "fragment_id": "frag-def",
+          "title": "Tired"
+        }
+      ],
+      "status": "active",
+      "title": "When I am tired, I mistake fatigue for failure."
+    }
+  ],
+  "status": "ok",
+  "tier_ceiling": "personal"
+}

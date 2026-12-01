@@ -102,6 +102,23 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
+## Praxis pages on `/v1` (contract `0.49`)
+
+`GET /v1/praxis` (capability `praxis`) lists the practices the owner's writing
+has surfaced in `04-Praxis`, and `GET /v1/praxis/{praxis_id}` reads one with
+its body (`markdown`). Send `X-Creek-Tier-Ceiling` as on `/v1/reflections`: a
+page is served only when its own tier stamp and every source fragment are
+within it. The listing simply leaves the rest out; an id that is missing,
+ambiguous or above the ceiling is the same `403 privacy_refused`, so never
+read that as "deleted". Each page names its `cadence` (`Daily`, `Seasonal`,
+`Situational` — the folder), `praxis_type`, lifecycle `status`, `sources`
+(`fragment_id`, `title`, and `external_id` when the source is a journal entry
+you upserted, so you can link back to your own entry; `null` otherwise) and
+`derivation: {potential, cadence}`. Show `keyword` honestly — "found by
+keyword matching, not by the model" — for pages written before Creek stamped
+model-derived pages; `keyword_derived` counts them. At most 100 pages, no
+pagination. A caller below `0.49` is neither told about nor served the routes.
+
 ## No keyword classifier anywhere (contract `0.48`)
 
 Nothing on `/v1` moves: `POST /v1/classifications` has taken `method: "llm"`
