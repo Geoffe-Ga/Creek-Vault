@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek.classify.privacy_filter import raw_privacy_tier
 from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.link.neighbours import cosine_neighbours
 from creek.models import PrivacyTier
@@ -632,8 +633,8 @@ def generate_paradoxes(
     from creek.vault.reader import iter_vault_fragments
 
     passages = [
-        Passage(fragment=fragment, body=body)
-        for _path, fragment, body, _raw in iter_vault_fragments(
+        Passage(fragment=_tier_from_front_matter(fragment, raw), body=body)
+        for _path, fragment, body, raw in iter_vault_fragments(
             vault_path / "01-Fragments",
         )
     ]
@@ -726,3 +727,23 @@ def _warn(advisory: str | None, on_warning: Callable[[str], None] | None) -> Non
     logger.warning("%s", advisory)
     if on_warning is not None:
         on_warning(advisory)
+
+
+def _tier_from_front_matter(fragment: Fragment, raw: Mapping[str, object]) -> Fragment:
+    """Return *fragment* carrying the tier its raw front matter states.
+
+    The model reader defaults a missing or unreadable ``privacy_tier:`` to
+    ``unclassified``, a tier a cloud route admits. Each body here may go to a
+    model, so the route gate must see the tier
+    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads, which fails
+    closed to ``intimate`` -- the same screen decisions applies (#1431). The
+    note written for a pair then carries that tier too.
+
+    Args:
+        fragment: The fragment as the vault reader validated it.
+        raw: Its raw front matter.
+
+    Returns:
+        The fragment with its tier taken from *raw*.
+    """
+    return fragment.model_copy(update={"privacy_tier": raw_privacy_tier(raw)})

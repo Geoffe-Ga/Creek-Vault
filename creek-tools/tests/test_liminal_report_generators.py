@@ -230,3 +230,33 @@ class TestSynchronicityReadBackScanRobustness:
         # on-disk check filters to real files rather than counting entries:
         # the note this run reported is genuinely in the folder.
         assert written[0] in [p for p in sync_notes(vault) if p.is_file()]
+
+
+def test_a_fragment_with_no_tier_key_never_reaches_a_cloud_route(
+    tmp_path: Path,
+) -> None:
+    """A keyless fragment ranks intimate, as for decisions (#1431), not unclassified.
+
+    The model reader defaults a missing ``privacy_tier:`` to ``unclassified``,
+    which a cloud route admits. The paradox judge reads the raw front matter,
+    which fails closed, so the pair is never sent.
+    """
+    import frontmatter
+
+    vault = scaffold_vault(tmp_path)
+    _seed_pair(vault)
+    (keyless,) = vault.glob("01-Fragments/**/frag-parax-bbbb.md")
+    post = frontmatter.load(str(keyless))
+    del post.metadata["privacy_tier"]
+    keyless.write_text(frontmatter.dumps(post), encoding="utf-8")
+    model = FakeVoiceModel()
+
+    with pytest.raises(LiminalJudgmentRefusedError):
+        generate_paradoxes(
+            vault,
+            EmbeddingsConfig(),
+            judge=liminal_judge(model, provider_name="anthropic"),
+        )
+
+    assert model.prompts == []
+    assert _paradox_notes(vault) == []

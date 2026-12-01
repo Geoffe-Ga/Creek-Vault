@@ -15,6 +15,7 @@ them (epic #2155), as were the Jaccard tests of the unused context gatherer.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
@@ -37,6 +38,7 @@ from creek.generate.liminal_judge import (
     LiminalJudgmentRefusedError,
     Passage,
 )
+from creek.link.cluster_names import NamingRoute
 from creek.models import (
     Confidence,
     DecisionCandidate,
@@ -2256,3 +2258,52 @@ def test_the_note_records_the_models_reason(
     assert post["judged_by"] == "fake-voice"
     assert "confidence_score" not in post.metadata
     assert "## What Is Being Decided\n\nWhether to change course." in post.content
+
+
+@dataclass(frozen=True)
+class _SeesOnly(NamingRoute):
+    """A route that may see only the fragments named in *visible*."""
+
+    visible: frozenset[str] = frozenset()
+
+    def admits(self, fragment: Fragment) -> bool:
+        """Return whether *fragment* is one this route may see."""
+        return fragment.id in self.visible
+
+
+def test_a_fragment_no_route_saw_is_not_recorded_as_judged_no(
+    vault_path: Path,
+) -> None:
+    """Only a model's answer clears a fragment: an unseen one is asked next run."""
+    seen = Fragment(
+        id="frag-seen-0001",
+        title="A quiet afternoon",
+        source=FragmentSource(platform=SourcePlatform.JOURNAL),
+    )
+    unseen = Fragment(
+        id="frag-unseen-01",
+        title="Another quiet afternoon",
+        source=FragmentSource(platform=SourcePlatform.JOURNAL),
+    )
+    _seed_fragment(vault_path, seen)
+    _seed_fragment(vault_path, unseen)
+    first = FakeVoiceModel(decide=_asks_should_i)
+    partial = LiminalJudge.of(
+        _SeesOnly(provider=first, provider_name="ollama", visible=frozenset({seen.id}))
+    )
+
+    generate_decisions(vault_path, judge=partial)
+
+    ledger = (
+        vault_path / "00-Creek-Meta" / "State" / "decision-judgments.json"
+    ).read_text(encoding="utf-8")
+    assert seen.id in ledger
+    assert unseen.id not in ledger
+    assert partial.unseen == 1
+
+    again = FakeVoiceModel(decide=_asks_should_i)
+    generate_decisions(vault_path, judge=_judge(again))
+
+    assert len(again.decision_prompts) == 1
+    assert unseen.title in again.decision_prompts[0]
+    assert seen.title not in again.decision_prompts[0]

@@ -168,10 +168,14 @@ class LiminalJudge:
         resolve_routes: Returns the routes this judge may use, in preference
             order. An empty answer means every judgment is refused.
         unseen: Candidates no route was allowed to see, across all calls.
+        judged: Ids of the passages a model answered for in :meth:`decisions`,
+            yes or no. Only these may be recorded as judged: a passage no
+            route saw was never asked, and its silence is not a no.
     """
 
     resolve_routes: Callable[[], tuple[NamingRoute, ...]]
     unseen: int = 0
+    judged: set[str] = field(default_factory=set)
     _routes: tuple[NamingRoute, ...] | None = field(
         default=None, init=False, repr=False
     )
@@ -217,9 +221,9 @@ class LiminalJudge:
                     for n, p in enumerate(batch, 1)
                 )
                 answer = _ask(route, DECISION_PROMPT.format(notes=notes))
-                for index, reason in _verdicts(
-                    answer, "note", "decision", "reason", len(batch)
-                ):
+                verdicts = _verdicts(answer, "note", "decision", "reason", len(batch))
+                self.judged.update(p.fragment.id for p in batch)
+                for index, reason in verdicts:
                     found.append(
                         Verdict(
                             (batch[index].fragment.id,), reason, route.provider.model

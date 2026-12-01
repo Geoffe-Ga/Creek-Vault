@@ -1042,6 +1042,10 @@ def _write_judged(
 ) -> tuple[Path, ...]:
     """Ask *judge* about *pending*, write a note per yes, record the noes.
 
+    Only a passage a model answered for is recorded as a no. One no route
+    could see was never asked, so it stays pending for the next run rather
+    than being cleared on a silence.
+
     Args:
         vault_path: Root of the Obsidian vault.
         pending: Passages no note captures and the ledger has not cleared.
@@ -1063,7 +1067,7 @@ def _write_judged(
     ledger.update(
         (p.fragment.id, _digest(p.body))
         for p in pending
-        if p.fragment.id not in decided
+        if p.fragment.id in judge.judged and p.fragment.id not in decided
     )
     _write_ledger(vault_path, ledger)
     return written
