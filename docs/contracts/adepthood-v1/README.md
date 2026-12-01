@@ -164,8 +164,14 @@ a succeeded job's `result` is `VoiceProfilesResponse` — `profiles`,
 `samples_written`, `samples_removed`, counts only. A failed job's
 `failure_code` is `busy` when another writer held the vault (resubmit) and
 `null` otherwise. A second pass while your first still runs is `503
-unavailable`. The route takes no provider key today; it will when the
-judgment halves become the model's (#2161). A voice job is not a `jobs` row
+unavailable`. From `0.50` (#2161) a model judges the pass — which passages a
+register keeps, and each profile's metaphor families and rhetorical moves —
+and the route accepts the writer's relayed key (`X-Creek-Provider` /
+`X-Creek-Provider-Key`), asked before the vault's own model; INTIMATE content
+never reaches it. A pass no model could judge still writes each profile's
+measurements and fails `inference_unavailable`; a failed model call fails with
+`failure_code: null` (resubmit); a refused key fails `request_key_rejected`.
+A caller below `0.50` has the headers ignored. A voice job is not a `jobs` row
 of `GET /v1/pipeline/status`. A caller below `0.45` cannot reach the route.
 
 ## A praxis page's folder is the model's (contract `0.44`)

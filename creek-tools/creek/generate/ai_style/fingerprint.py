@@ -271,11 +271,11 @@ def _eligible_texts(
             audience-facing documents; ``None`` keeps the flat-average path.
             Note the semantics below: ``if weight > 0.0`` makes a zero
             authority a **membership gate** on this path — a fragment weighted
-            to zero is dropped from the corpus outright. On the exemplar path
-            (:meth:`creek.generate.voice.VoiceExemplarCollector.rank_exemplars`)
-            the same zero only de-ranks, because that method returns
-            ``scored[:max]`` whatever the scores are. That difference is
-            semantic, not a defaulting accident (#1313).
+            to zero is dropped from the corpus outright. On the voice-profile
+            path the same zero only drops a fragment's citation habits from
+            the measured density; since #2161 a model, not the weighting,
+            chooses the exemplars. That difference is semantic, not a
+            defaulting accident (#1313).
 
     Returns:
         One ``(weight, text)`` pair per eligible fragment.

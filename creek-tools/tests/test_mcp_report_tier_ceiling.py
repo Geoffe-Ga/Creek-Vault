@@ -20,10 +20,15 @@ are the difference between a real test and a vacuous one:
    An *intimate* canary in those fixtures would have been excluded by the
    pre-existing filter and the test would have gone green without the ceiling
    being enforced at all. Their above-ceiling canary is therefore ``personal``.
-2. ``rhetorical-patterns`` writes **no fragment-derived text** — three integer
-   counts and nothing else — so a substring sweep over its artifact passes for
+2. ``rhetorical-patterns`` writes **no fragment-derived text** — move names
+   and descriptions only — so a substring sweep over its artifact passes for
    free. Its gate is pinned by file-set (the above-ceiling fragment's register
-   note must not exist) and by count identity across ceilings instead.
+   note must not exist) and by note identity across ceilings instead.
+
+Since #2161 the three voice reports need a model; every test here runs with a
+deterministic fake (:func:`_probing_model`) that quotes each passage it is
+shown, so a passage the gate admitted reaches the artifact and one it refused
+cannot.
 """
 
 from __future__ import annotations
@@ -53,6 +58,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from creek.classify.privacy_filter import PrivacyTierOverride
+    from tests.generate.voice_model import FakeVoiceModel
 
 runner = CliRunner()
 
@@ -83,11 +89,10 @@ _NOTIER_CANARY = "CANARY-RPT-NOTIER-6b02"
 """Carried by a fragment whose front matter has no ``privacy_tier`` key at all."""
 
 
-# Bodies for the voice-corpus fixture. ``sangha`` and ``dharma`` are members of
-# ``creek.generate.lexicon.TRADITION_GLOSSARIES["buddhist"]``, and
-# ``LexiconGenerator._build_borrowed_terms`` records the *whole surrounding
-# sentence* verbatim with no occurrence threshold — the cheapest way to get a
-# fragment's own prose copied into ``glossary.md`` byte for byte.
+# Bodies for the voice-corpus fixture. :func:`_probing_model` names each
+# passage's first sentence a borrowed term's usage, and the lexicon records a
+# usage's sentence verbatim — the cheapest way to get a fragment's own prose
+# copied into ``glossary.md`` byte for byte.
 _OPEN_VOICE_BODY = (
     f"The sangha of {_OPEN_CANARY} gathers, and yet the room stays quiet."
 )
@@ -96,18 +101,41 @@ _PERSONAL_VOICE_BODY = (
     "As I mentioned, it returns."
 )
 
-# The exact rhetorical-move tally ``_OPEN_VOICE_BODY`` produces: one paradox
-# construction ("and yet") and nothing else. Pinned as values rather than as a
-# bare "the two files match" so a gate that silently emptied the analytical
-# register would fail here too.
-_EXPECTED_ANALYTICAL_MOVES = {
-    "Self-deprecation before insight": 0,
-    "Paradox constructions": 1,
-    "Callbacks to earlier points": 0,
-}
+_EXPECTED_ANALYTICAL_MOVE = "- **Probe move**: Seen in 1 passage(s)."
+"""The analytical note's one move when only the ``open`` passage was judged.
 
-_MOVE_LINE_RE = re.compile(r"^- (?P<label>[^:\n]+): (?P<count>\d+)\.$", re.MULTILINE)
-"""Matches one ``- <label>: <n>.`` line of ``_format_rhetorical_moves`` output."""
+The fake's description counts the passages it was shown, so an above-ceiling
+passage folded into the admitted register would change this line.
+"""
+
+
+def _probe_extraction(notes: list[str]) -> dict[str, Any]:
+    """Quote every note's first sentence as a usage of one probe term and move."""
+    quotes = [
+        {"note": index, "sentence": re.split(r"(?<=[.!?])\s+", note)[0]}
+        for index, note in enumerate(notes, start=1)
+    ]
+    return {
+        "metaphor_families": [],
+        "rhetorical_moves": [
+            {
+                "name": "Probe move",
+                "description": f"Seen in {len(notes)} passage(s).",
+                "quotes": quotes,
+            }
+        ],
+        "coinages": [],
+        "borrowed_terms": [
+            {"term": "probe", "tradition": "test", "quotes": quotes},
+        ],
+    }
+
+
+@pytest.fixture(autouse=True)
+def _probing_model(voice_model: FakeVoiceModel) -> FakeVoiceModel:
+    """Give every report here a fake model that quotes what it is shown (#2161)."""
+    voice_model.extract = _probe_extraction
+    return voice_model
 
 
 # ---------------------------------------------------------------------------
@@ -570,21 +598,6 @@ def _new_tags_section(garden: str) -> str:
     return rest if end == -1 else rest[:end]
 
 
-def _move_counts(note: str) -> dict[str, int]:
-    """Parse the ``### Rhetorical Moves`` counts out of a register note.
-
-    Args:
-        note: The full text of a ``07-Voice/Rhetorical-Patterns/<register>.md``.
-
-    Returns:
-        Mapping of move label to its integer count.
-    """
-    return {
-        match.group("label"): int(match.group("count"))
-        for match in _MOVE_LINE_RE.finditer(note)
-    }
-
-
 # ---------------------------------------------------------------------------
 # The six report types, described once
 # ---------------------------------------------------------------------------
@@ -716,7 +729,7 @@ def test_report_at_open_ceiling_excludes_above_ceiling_content(
     perfectly while being an outage rather than a gate.
 
     ``rhetorical-patterns`` has no below-ceiling substring to assert (its
-    artifact is three integers), so its positive control is the file-set: the
+    artifact names moves only), so its positive control is the file-set: the
     ``open`` fragment's register note must exist while the ``personal``
     fragment's must not.
 
@@ -772,13 +785,13 @@ def test_report_at_all_ceiling_admits_everything(
     enforced" and "the report is broken" are indistinguishable.
 
     ``rhetorical-patterns`` is exempt from the substring half, and it has to be:
-    its artifact is three integer counts, so *neither* sentinel is findable in
+    its artifact names moves only, so *neither* sentinel is findable in
     it by a sweep — in either direction. A ``ceiling=all`` assertion that the
     above-ceiling canary is present would be false by construction rather than
     by regression. Its permissive-direction evidence is the ``forbidden_glob``
     assertion at the end of this test (the above-ceiling fragment's register
     note must exist at ``ceiling=all``) plus
-    :func:`test_rhetorical_pattern_counts_are_identical_across_ceilings`.
+    :func:`test_rhetorical_patterns_are_identical_across_ceilings`.
     ``below_canary is None`` is the flag for that case — it marks the artifact,
     not the tier, which is why it gates both sentinels here.
 
@@ -821,24 +834,21 @@ def test_report_at_all_ceiling_admits_everything(
         )
 
 
-def test_rhetorical_pattern_counts_are_identical_across_ceilings(
+def test_rhetorical_patterns_are_identical_across_ceilings(
     tmp_path: Path,
 ) -> None:
-    """The admitted register's counts do not move when the ceiling widens.
+    """The admitted register's note does not move when the ceiling widens.
 
     ``rhetorical-patterns`` is the one report whose artifact contains no
     fragment-derived string, so a canary sweep over it is structurally vacuous.
     Two properties replace it: the file-set assertions in the two tests above,
-    and this one — the numbers in ``analytical.md`` must be byte-identical at
-    ``ceiling=open`` and ``ceiling=all``.
+    and this one — the move in ``analytical.md`` must be the same at
+    ``ceiling=open`` and ``ceiling=all``. The fake's description counts the
+    passages it was shown, so an above-ceiling fragment folded into the
+    *admitted* register would show here.
 
-    That is what rules out the subtler failure the file-set check cannot see: an
-    above-ceiling fragment being folded into an *admitted* register's corpus,
-    which would leave the file names unchanged and only shift the counts.
-
-    The expected tally is pinned by value as well as by equality, so a
-    generator that emptied the analytical corpus (making both files trivially
-    equal at zero) fails here.
+    Pinned by value as well as by equality, so a generator that emptied the
+    analytical corpus fails here.
 
     Args:
         tmp_path: pytest's per-test temporary directory.
@@ -858,8 +868,8 @@ def test_rhetorical_pattern_counts_are_identical_across_ceilings(
     relpath = "07-Voice/Rhetorical-Patterns/analytical.md"
     at_open = (open_vault / relpath).read_text(encoding="utf-8")
     at_all = (all_vault / relpath).read_text(encoding="utf-8")
-    assert _move_counts(at_open) == _EXPECTED_ANALYTICAL_MOVES
-    assert _move_counts(at_all) == _EXPECTED_ANALYTICAL_MOVES
+    assert _EXPECTED_ANALYTICAL_MOVE in at_open.splitlines()
+    assert _EXPECTED_ANALYTICAL_MOVE in at_all.splitlines()
 
 
 # ---------------------------------------------------------------------------

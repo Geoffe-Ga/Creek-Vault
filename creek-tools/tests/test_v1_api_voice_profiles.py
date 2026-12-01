@@ -9,6 +9,11 @@ register samples, pruning included — and the caller reads the outcome on
 The happy-path tests drive real fixture vaults end to end; only the
 contention, refusal and fault tests replace the pass, and they replace it
 *below* the tool so the tool's own translation stays under test.
+
+Since #2161 (contract 0.50) a model judges the pass. Every test here has a
+configured fake model unless it removes it; the route honours the writer's
+relayed key from 0.50, and a pass no model could judge fails
+``inference_unavailable`` after writing its measurements.
 """
 
 from __future__ import annotations
@@ -20,6 +25,9 @@ from typing import TYPE_CHECKING, Any, Final
 import pytest
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
+from creek.classify.llm.providers import RequestKeyRejectedError
+from creek.link import cluster_names
+from creek.link.cluster_names import NamingRoute
 from creek.vault.mutations import content_mutation_lock_path
 from creek_mcp.api.models import (
     CAPABILITY_SINCE_MINOR,
@@ -29,11 +37,13 @@ from creek_mcp.api.models import (
 )
 from creek_mcp.api.routes import ROUTES
 from creek_mcp.httpapi import pipeline as pipeline_module
+from creek_mcp.tools import voice_profiles as voice_profiles_module
 from creek_mcp.tools.voice_profiles import (
     CONFIG_UNAVAILABLE_PREFIX,
     TOOL_NAME,
     voice_profiles_tool,
 )
+from tests.generate.voice_model import FakeVoiceModel
 from tests.v1_api_support import (
     CAPABILITIES_PATH,
     PIPELINE_STATUS_PATH,
@@ -47,6 +57,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from starlette.testclient import TestClient
+
+    from creek.classify.llm.request_key import RequestKey
 
 VOICE_PROFILES_PATH: Final[str] = "/v1/voice-profiles"
 """The route under test, spelled as a consumer would."""
@@ -73,6 +85,29 @@ _LEAK_MARKER: Final[str] = "LEAK-MARKER-2153"
 
 _PASS: Final[str] = "creek_mcp.tools.voice_profiles.run_voice_pass"
 """The pass the tool calls, patched below the tool for the fault tests."""
+
+
+_KEYED_MINOR: Final[str] = "0.50"
+"""The minor from which the route honours a relayed key (#2161)."""
+
+_PROVIDER_HEADERS: Final[dict[str, str]] = {
+    "X-Creek-Provider": "anthropic",
+    "X-Creek-Provider-Key": "sk-ant-test-2161",
+}
+"""A well-formed relayed key pair."""
+
+_HTTP_UNPROCESSABLE: Final[int] = 422
+
+
+@pytest.fixture(autouse=True)
+def _judged(voice_model: FakeVoiceModel) -> FakeVoiceModel:
+    """Give the vault a configured (fake) voice model unless a test removes it."""
+    return voice_model
+
+
+def _no_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the vault's configured model away again."""
+    monkeypatch.setattr(cluster_names, "_configured_route", lambda _cfg, _admit: None)
 
 
 def _body(marker: str) -> str:
@@ -389,12 +424,12 @@ def test_the_capability_is_published_at_0_45() -> None:
     assert minor_at_least(CONTRACT_MINOR, _MINOR)
 
 
-def test_the_route_calls_no_model_so_publishes_no_key_headers() -> None:
-    """No request key: the pass has nothing to spend one on yet (#2161)."""
+def test_the_route_publishes_the_request_key_headers() -> None:
+    """A model judges the pass, so the writer's key is accepted (#2161)."""
     (spec,) = (spec for spec in ROUTES if spec.path == VOICE_PROFILES_PATH)
 
     assert spec.method == "POST"
-    assert spec.accepts_request_key is False
+    assert spec.accepts_request_key is True
     assert spec.request_model is None
 
 
@@ -420,3 +455,133 @@ def test_a_voice_job_is_not_a_pipeline_status_row(api: TestClient, vault: Path) 
 
     assert status.status_code == _HTTP_OK, status.text
     assert status.json()["jobs"] == []
+
+
+# --------------------------------------------------------------------------- #
+# The model judges (#2161, contract 0.50)
+# --------------------------------------------------------------------------- #
+
+
+def _post(api: TestClient, extra: dict[str, str], minor: str) -> dict[str, Any]:
+    """Queue one voice pass with *extra* headers and poll it to a terminal state."""
+    accepted = api.post(
+        VOICE_PROFILES_PATH,
+        headers={**headers(minor=minor, ceiling="personal"), **extra},
+    )
+    assert accepted.status_code == _HTTP_ACCEPTED, accepted.text
+    job_id: str = accepted.json()["job_id"]
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        body: dict[str, Any] = api.get(f"/v1/jobs/{job_id}", headers=headers()).json()
+        if body["state"] in {"succeeded", "failed"}:
+            return body
+        time.sleep(0.01)
+    pytest.fail("voice job did not reach a terminal state")
+
+
+def test_with_no_model_the_job_fails_inference_unavailable_after_measuring(
+    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The measurements are written; no sample is chosen; the job says why."""
+    _no_model(monkeypatch)
+    _fragment(vault, "alone")
+
+    body = _terminal(api, ceiling="personal")
+
+    assert body["state"] == "failed"
+    assert body["failure_code"] == "inference_unavailable"
+    assert body["result"] is None
+    profile = vault / "07-Voice" / "confessional-profile.md"
+    assert "judged: false" in profile.read_text(encoding="utf-8")
+    assert _copies(vault) == []
+    record = _stored(vault, body["job_id"])
+    assert record["failure_reason"] == "refused: no model available to judge the voice"
+
+
+def test_a_failed_model_call_fails_the_job_without_a_code(
+    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient model failure is not ``inference_unavailable``."""
+    from tests.generate.voice_model import install_configured_model
+
+    install_configured_model(monkeypatch, FakeVoiceModel(error=RuntimeError("x")))
+    _fragment(vault, "alone")
+
+    body = _terminal(api, ceiling="personal")
+
+    assert body["state"] == "failed"
+    assert body["failure_code"] is None
+
+
+def _capture_relayed_key(
+    monkeypatch: pytest.MonkeyPatch, model: FakeVoiceModel
+) -> list[RequestKey | None]:
+    """Record the key each pass receives, routing it to *model* when present."""
+    seen: list[RequestKey | None] = []
+
+    def routes(request_key: RequestKey | None) -> tuple[NamingRoute, ...]:
+        seen.append(request_key)
+        if request_key is None:
+            return ()
+        return (NamingRoute(provider=model, provider_name="anthropic"),)
+
+    monkeypatch.setattr(voice_profiles_module, "relayed_key_routes", routes)
+    return seen
+
+
+def test_the_relayed_key_judges_the_pass_from_0_50(
+    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key rides to the worker and its route is asked first."""
+    _no_model(monkeypatch)
+    keyed = FakeVoiceModel()
+    seen = _capture_relayed_key(monkeypatch, keyed)
+    _fragment(vault, "one")
+
+    body = _post(api, _PROVIDER_HEADERS, _KEYED_MINOR)
+
+    assert body["state"] == "succeeded", body
+    assert [key.provider if key else None for key in seen] == ["anthropic"]
+    assert keyed.ranking_prompts
+    assert _copies(vault) == ["one.md"]
+    record = json.dumps(_stored(vault, body["job_id"]))
+    assert "sk-ant-test-2161" not in record
+
+
+def test_a_caller_below_0_50_has_the_key_ignored(
+    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``0.49`` caller's headers never reach the pass."""
+    seen = _capture_relayed_key(monkeypatch, FakeVoiceModel())
+    _fragment(vault, "one")
+
+    body = _post(api, _PROVIDER_HEADERS, "0.49")
+
+    assert body["state"] == "succeeded", body
+    assert seen == [None]
+
+
+def test_a_malformed_key_pair_is_invalid_request(api: TestClient) -> None:
+    """One header without the other is ``422``, echoing neither."""
+    refused = api.post(
+        VOICE_PROFILES_PATH,
+        headers={**headers(minor=_KEYED_MINOR), "X-Creek-Provider": "anthropic"},
+    )
+
+    assert refused.status_code == _HTTP_UNPROCESSABLE
+    assert "anthropic" not in refused.text
+
+
+def test_a_rejected_key_fails_the_job_request_key_rejected(
+    api: TestClient, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vendor refusing the writer's key is the remedy-bearing code."""
+    _capture_relayed_key(
+        monkeypatch, FakeVoiceModel(error=RequestKeyRejectedError("refused"))
+    )
+    _fragment(vault, "one")
+
+    body = _post(api, _PROVIDER_HEADERS, _KEYED_MINOR)
+
+    assert body["state"] == "failed"
+    assert body["failure_code"] == "request_key_rejected"

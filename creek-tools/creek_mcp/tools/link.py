@@ -269,17 +269,42 @@ def _link_pass(
     }
 
 
-def _admitted_by_pin(provider: LLMProvider) -> bool:
-    """Return whether the model pin lets *provider* name a cluster.
+def admitted_by_pin(provider: LLMProvider) -> bool:
+    """Return whether the model pin lets *provider* judge vault content.
 
     Args:
-        provider: A built, available naming provider.
+        provider: A built, available naming or voice-judging provider.
 
     Returns:
         ``True`` outside both pin modes; otherwise only the pinned model at
         its digest (#1849), as for classification.
     """
     return not model_pin_enforced() or pinned_model_serves(provider)
+
+
+def relayed_key_routes(request_key: RequestKey | None) -> tuple[NamingRoute, ...]:
+    """Return the writer's relayed key as a leading model route, if admitted.
+
+    Shared by the link namer (#2159) and the voice judge (#2161): the key's
+    vendor is shown OPEN and PERSONAL content only, because each item's own
+    tier is asked of the chokepoint before a prompt is built (ADR-0015).
+
+    Args:
+        request_key: The writer's relayed key, or ``None``.
+
+    Returns:
+        One route for an admitted key, else none.
+    """
+    if request_key is None or not request_key_admitted(
+        request_key.stage_config(), request_key
+    ):
+        return ()
+    return (
+        NamingRoute(
+            provider=build_request_scoped_provider(request_key),
+            provider_name=request_key.stage_config().provider,
+        ),
+    )
 
 
 def link_namer(config: CreekConfig, request_key: RequestKey | None) -> ClusterNamer:
@@ -298,14 +323,6 @@ def link_namer(config: CreekConfig, request_key: RequestKey | None) -> ClusterNa
     Returns:
         The namer; its routes are resolved on first use.
     """
-    leading: tuple[NamingRoute, ...] = ()
-    if request_key is not None and request_key_admitted(
-        request_key.stage_config(), request_key
-    ):
-        leading = (
-            NamingRoute(
-                provider=build_request_scoped_provider(request_key),
-                provider_name=request_key.stage_config().provider,
-            ),
-        )
-    return cluster_namer_from_config(config, admit=_admitted_by_pin, leading=leading)
+    return cluster_namer_from_config(
+        config, admit=admitted_by_pin, leading=relayed_key_routes(request_key)
+    )

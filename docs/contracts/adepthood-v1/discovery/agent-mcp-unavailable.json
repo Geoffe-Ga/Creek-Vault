@@ -17,8 +17,8 @@
     "voice-profiles",
     "praxis"
   ],
-  "contract_minor": "0.49",
-  "contract_version": "0.49.0",
+  "contract_minor": "0.50",
+  "contract_version": "0.50.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -31,6 +31,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.50",
     "0.49",
     "0.48",
     "0.47",

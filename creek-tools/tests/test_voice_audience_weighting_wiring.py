@@ -16,6 +16,15 @@ directory* (``creek/config.py``) and never looks inside the vault. A fix
 that satisfies the structural guard while sourcing config from the cwd stays
 inert for ``creek report --type voice --vault X`` and would pass a suite that
 set ``CREEK_CONFIG``.
+
+Since #2161 a model chooses the exemplars (a deterministic fake here, the
+``voice_model`` fixture), told each candidate's audience; the weighting no
+longer ranks. What it still governs on this path is the profile's measured
+``citation_density``, which these tests observe through the rate the profile's
+voice prompt states. The tests that pinned the weighting's effect on the
+ranking, the persisted sample set, the profile's sample passages and the
+rhetorical-move tallies were deleted with the hand-weighted ranking and the
+regex move counts: none of those outputs carries a weighted quantity any more.
 """
 
 from __future__ import annotations
@@ -42,19 +51,53 @@ from creek_mcp.tools.report import report_tool
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pathlib import Path
 
+    from tests.generate.voice_model import FakeVoiceModel
+
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _judged(voice_model: FakeVoiceModel) -> FakeVoiceModel:
+    """Every report in this module runs with a configured (fake) voice model."""
+    return voice_model
+
+
+_CITED_BODY = "word " * 99 + "https://example.com/source"
+"""100 words carrying one outbound link: a citation density of exactly 10.0."""
+
+_UNCITED_BODY = "word " * 100
+"""100 words carrying no citation signal: a density of 0.0."""
+
+_CITE_RATE_RE = re.compile(r"you cite at roughly (?P<rate>[\d.]+) markers per 1000")
+
+
+def _seed_citation_corpus(vault: Path) -> None:
+    """Seed an OPEN fragment that cites and a PERSONAL one that does not.
+
+    The profile's citation density is the audience-weighted mean of the two
+    rates (10.0 and 0.0): ``5.0`` unweighted, ``6.0`` under the default 1.5x
+    ``open`` authority, ``3.3`` under a 0.5x one.
+
+    Args:
+        vault: Vault root to seed.
+    """
+    _write_voice_fragment(vault, "a-open", tier="open", body=_CITED_BODY)
+    _write_voice_fragment(vault, "b-personal", tier="personal", body=_UNCITED_BODY)
+
+
+def _cite_rate(vault: Path, register: str = "confessional") -> str:
+    """Return the citation rate a register's profile prompt states."""
+    text = (vault / "07-Voice" / f"{register}-profile.md").read_text(encoding="utf-8")
+    match = _CITE_RATE_RE.search(text)
+    assert match is not None, text
+    return match.group("rate")
+
 
 _SAMPLES_SUBPATH = ("07-Voice", "Register-Samples")
 
 
 def _voice_body(marker: str) -> str:
-    """Return a body of 232 whitespace tokens, inside the length-bonus band.
-
-    ``VoiceExemplarCollector.rank_exemplars`` awards its length bonus for a
-    word count in ``[200, 800]``, so every fixture fragment must land there
-    for the two candidates to share an identical quality base. 232 = the
-    marker plus 33 repetitions of a seven-word clause.
-    """
+    """Return a body of 232 whitespace tokens: the marker plus 33 seven-word clauses."""
     return f"{marker} " + ("the creek of thought flows gently downstream " * 33)
 
 
@@ -220,56 +263,25 @@ def _run_report(vault: Path, report_type: str, *args: str) -> None:
     assert result.exit_code == 0, result.output
 
 
-def test_report_voice_ranks_unweighted_when_vault_config_disables_it(
+@pytest.mark.parametrize(("enabled", "rate"), [(False, "5.0"), (True, "6.0")])
+def test_report_voice_weights_citation_density_by_the_vault_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    rate: str,
 ) -> None:
-    """``enabled: false`` in the VAULT's config yields an unweighted ranking.
+    """``enabled`` in the VAULT's config decides the profile's citation rate.
 
-    Two candidates with an identical quality base (conviction 3 + length 1 +
-    fully-classified 1 = 5) differ only in ``privacy_tier``. With the
-    weighting disabled both stay at 5 and ``rank_exemplars`` breaks the tie on
-    ascending id; with it enabled ``b-open`` takes the 1.5x ``open``
-    multiplier and leads.
-
-    Before #1313 the collector substituted a fresh config at construction, so
-    ``b-open`` led regardless of what the vault's file said.
+    The two vaults differ in exactly one config value and state two different
+    rates, so neither result can be explained by the fixture.
     """
     _isolate(monkeypatch, tmp_path)
-    vault = _weighted_vault(tmp_path, enabled=False)
-    _write_voice_fragment(vault, "a-personal", tier="personal")
-    _write_voice_fragment(vault, "b-open", tier="open")
+    vault = _weighted_vault(tmp_path, enabled=enabled)
+    _seed_citation_corpus(vault)
 
     _run_report(vault, "voice")
 
-    assert _summary_links(vault) == [
-        "- [[a-personal|a-personal]]",
-        "- [[b-open|b-open]]",
-    ]
-
-
-def test_report_voice_ranks_weighted_when_vault_config_enables_it(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The enabled half of the two-vault diff: ``b-open`` takes the 1.5x lead.
-
-    Paired with the disabled case above, this is what makes the pair a
-    *diff* rather than a single assertion: the two vaults differ in exactly
-    one config value and produce opposite orderings, so neither result can be
-    explained by the fixture.
-    """
-    _isolate(monkeypatch, tmp_path)
-    vault = _weighted_vault(tmp_path, enabled=True)
-    _write_voice_fragment(vault, "a-personal", tier="personal")
-    _write_voice_fragment(vault, "b-open", tier="open")
-
-    _run_report(vault, "voice")
-
-    assert _summary_links(vault) == [
-        "- [[b-open|b-open]]",
-        "- [[a-personal|a-personal]]",
-    ]
+    assert _cite_rate(vault) == rate
 
 
 def _seed_cut_corpus(vault: Path) -> None:
@@ -297,142 +309,11 @@ def _persisted_stems(vault: Path, register: str = "confessional") -> set[str]:
     return {p.name for p in register_dir.glob("*.md") if p.name != "_Summary.md"}
 
 
-def test_weighting_changes_which_bodies_are_persisted_verbatim(
+def test_custom_privacy_tier_authority_reaches_the_citation_rate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The knob changes top-N SET MEMBERSHIP, not just ordering.
-
-    This is the privacy-relevant half of the fix. A persisted register sample
-    is a source fragment's file copied into the vault byte for byte, so which
-    fragments survive the cut decides *whose prose is duplicated* into
-    ``07-Voice/Register-Samples/`` and seeds drafts. Asserting only on
-    ordering would miss that entirely.
-    """
-    _isolate(monkeypatch, tmp_path)
-    on_vault = _weighted_vault(tmp_path, enabled=True, name="on")
-    off_vault = _weighted_vault(tmp_path, enabled=False, name="off")
-    _seed_cut_corpus(on_vault)
-    _seed_cut_corpus(off_vault)
-
-    _run_report(on_vault, "voice")
-    _run_report(off_vault, "voice")
-
-    on_stems = _persisted_stems(on_vault)
-    off_stems = _persisted_stems(off_vault)
-    assert len(on_stems) == len(off_stems) == DEFAULT_MAX_PER_REGISTER
-    assert on_stems != off_stems, (
-        "Flipping voice_audience_weighting.enabled left the persisted sample "
-        "set identical, so the knob is not reaching the top-N cut."
-    )
-    assert "z-open.md" in on_stems
-    assert "z-open.md" not in off_stems
-
-
-def test_enabling_the_weighting_prunes_the_sample_that_left_the_cut(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A fragment pushed out of the top-N has its verbatim copy DELETED.
-
-    ``generate_register_samples`` both writes and deletes. If activation
-    changed the cut but left the displaced fragment's byte-for-byte copy
-    behind, the vault would accumulate orphaned above-weight prose that no
-    summary references — the worst of both configurations.
-    """
-    _isolate(monkeypatch, tmp_path)
-    vault = _weighted_vault(tmp_path, enabled=False)
-    _seed_cut_corpus(vault)
-
-    _run_report(vault, "voice")
-    assert "z-open.md" not in _persisted_stems(vault)
-    displaced = sorted(_persisted_stems(vault))[-1]
-
-    _write_vault_config(vault, enabled=True)
-    result = runner.invoke(
-        app,
-        ["report", "--type", "voice", "--vault", str(vault)],
-    )
-    assert result.exit_code == 0, result.output
-
-    stems = _persisted_stems(vault)
-    assert "z-open.md" in stems
-    assert displaced not in stems, (
-        f"{displaced} left the top-N but its verbatim copy survived on disk."
-    )
-    assert "pruned" in result.output.lower()
-
-
-def _profile_passages(vault: Path, register: str = "confessional") -> list[str]:
-    """Return the ``### Sample Passages`` block of a rendered profile.
-
-    Reads the numbered passage lines the profile renderer emits between the
-    ``### Sample Passages`` and ``### Anti-Patterns (DO NOT)`` headings.
-
-    Args:
-        vault: Vault root.
-        register: Voice register whose profile to read.
-
-    Returns:
-        The passage lines, in rendered order.
-    """
-    text = (vault / "07-Voice" / f"{register}-profile.md").read_text(encoding="utf-8")
-    body = text.split("### Sample Passages", 1)[1]
-    body = body.split("### Anti-Patterns", 1)[0]
-    return [line for line in body.splitlines() if line and line[0].isdigit()]
-
-
-def test_profile_sample_passages_depend_on_the_vault_weighting(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``VoiceProfileGenerator`` at the CLI honours the vault's config.
-
-    Independent of the register-samples path: this guards the *profile*
-    construction, which the MCP surface also drives. Enough candidates are
-    seeded that the selected SET differs, not merely its order — the profile
-    cap is below the seeded corpus, so exactly one member of the cohort is
-    decided by the config.
-
-    Named rather than merely different: ``z-open`` leads the weighted profile
-    and is absent from the unweighted one. A fixture that reordered the
-    passages without changing the set could satisfy an inequality but not
-    both halves of this.
-    """
-    _isolate(monkeypatch, tmp_path)
-    on_vault = _weighted_vault(tmp_path, enabled=True, name="on")
-    off_vault = _weighted_vault(tmp_path, enabled=False, name="off")
-    _seed_cut_corpus(on_vault)
-    _seed_cut_corpus(off_vault)
-
-    _run_report(on_vault, "voice")
-    _run_report(off_vault, "voice")
-
-    on_passages = _profile_passages(on_vault)
-    off_passages = _profile_passages(off_vault)
-    assert on_passages != off_passages
-    assert on_passages[0].startswith("1. z-open "), on_passages[0]
-    assert all("z-open" not in line for line in off_passages)
-
-
-def test_custom_privacy_tier_authority_inverts_the_ranking(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A whole config object is threaded, not merely the ``enabled`` boolean.
-
-    The ids are chosen so the expected order is one **no other configuration
-    can produce**, which a `personal`-first-by-id fixture could not claim:
-
-    * shipped default (``open: 1.5``) ranks ``a-open`` first on its multiplier;
-    * disabled ranks ``a-open`` first on the ascending-id tiebreak;
-    * only this custom map — ``open`` demoted to 0.5 — puts ``b-personal``
-      first.
-
-    So a fix that forwarded merely a boolean, special-cased ``enabled``, or
-    dropped the config entirely fails here, and the test cannot be satisfied
-    by accident.
-    """
+    """An operator-set ``open`` authority below ``personal``'s lowers the rate."""
     _isolate(monkeypatch, tmp_path)
     vault = _weighted_vault(
         tmp_path,
@@ -444,15 +325,11 @@ def test_custom_privacy_tier_authority_inverts_the_ranking(
             "intimate": 0.0,
         },
     )
-    _write_voice_fragment(vault, "a-open", tier="open")
-    _write_voice_fragment(vault, "b-personal", tier="personal")
+    _seed_citation_corpus(vault)
 
     _run_report(vault, "voice")
 
-    assert _summary_links(vault) == [
-        "- [[b-personal|b-personal]]",
-        "- [[a-open|a-open]]",
-    ]
+    assert _cite_rate(vault) == "3.3"
 
 
 def test_the_vault_config_beats_a_cwd_config_that_names_the_vault(
@@ -471,8 +348,7 @@ def test_the_vault_config_beats_a_cwd_config_that_names_the_vault(
     """
     monkeypatch.delenv("CREEK_CONFIG", raising=False)
     vault = _weighted_vault(tmp_path, enabled=False)
-    _write_voice_fragment(vault, "a-personal", tier="personal")
-    _write_voice_fragment(vault, "b-open", tier="open")
+    _seed_citation_corpus(vault)
 
     cwd = tmp_path / "elsewhere"
     cwd.mkdir()
@@ -488,10 +364,7 @@ def test_the_vault_config_beats_a_cwd_config_that_names_the_vault(
     result = runner.invoke(app, ["report", "--type", "voice"])
     assert result.exit_code == 0, result.output
 
-    assert _summary_links(vault) == [
-        "- [[a-personal|a-personal]]",
-        "- [[b-open|b-open]]",
-    ]
+    assert _cite_rate(vault) == "5.0"
 
 
 _MEMBERSHIP_CEILINGS = ["all", "open"]
@@ -509,12 +382,11 @@ def test_weighting_can_never_widen_corpus_membership(
 ) -> None:
     """No authority value can admit an intimate or above-ceiling fragment.
 
-    The knob multiplies a ranking score; membership is decided upstream and
-    independently by ``within_ceiling`` and ``_eligible_register``, and
-    ``rank_exemplars`` returns ``scored[:max]`` regardless of score. So even a
-    deliberately absurd ``intimate: 10.0`` cannot pull an intimate fragment in
-    — and under a narrowed ceiling an above-ceiling PERSONAL fragment stays
-    out too.
+    The knob weights a measurement; membership is decided upstream and
+    independently by ``within_ceiling`` and ``_eligible_register``, before the
+    model is shown anything. So even a deliberately absurd ``intimate: 10.0``
+    cannot pull an intimate fragment in — and under a narrowed ceiling an
+    above-ceiling PERSONAL fragment stays out too.
 
     Asserted at both ceilings because the two gates are separate: the consent
     gate excludes intimate content at every ceiling, while ``--include-tier
@@ -647,6 +519,7 @@ def test_untouched_default_config_produces_unchanged_voice_output(
 def test_lexicon_output_is_invariant_to_the_audience_weighting(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    _judged: FakeVoiceModel,
 ) -> None:
     """The lexicon is unranked, therefore unweighted — pinned as a tripwire.
 
@@ -666,14 +539,11 @@ def test_lexicon_output_is_invariant_to_the_audience_weighting(
     off_vault = _weighted_vault(tmp_path, enabled=False, name="off")
     for vault in (on_vault, off_vault):
         _seed_cut_corpus(vault)
-        # Give the one OPEN fragment — the exact fragment the weighting moves
-        # across the top-N cut on every other path — a borrowed term. This is
-        # what gives the tripwire teeth: `_build_borrowed_terms` copies the
-        # whole surrounding sentence into `glossary.md` with no occurrence
-        # threshold, so if `collect_all_exemplars` ever gained ranking or a
-        # cap, `z-open` would leave one side's corpus and this sentence would
-        # vanish from one glossary only. Without it, both corpora differ by
-        # two near-identical bodies and the assertion might not notice.
+        # Give the one OPEN fragment a borrowed term the fake model names and
+        # quotes verbatim into `glossary.md`. That is what gives the tripwire
+        # teeth: if `collect_all_exemplars` ever gained a weighted ranking or
+        # a cap, `z-open` would leave one side's corpus and this sentence
+        # would vanish from one glossary only.
         _write_voice_fragment(
             vault,
             "z-open",
@@ -684,6 +554,25 @@ def test_lexicon_output_is_invariant_to_the_audience_weighting(
             ),
         )
 
+    def borrowings(notes: list[str]) -> dict[str, object]:
+        """Name the two borrowings wherever their sentence appears."""
+        sentence = "The sangha is not the point and the dharma is not the point."
+        quotes = [
+            {"note": index, "sentence": sentence}
+            for index, note in enumerate(notes, start=1)
+            if sentence in note
+        ]
+        return {
+            "metaphor_families": [],
+            "rhetorical_moves": [],
+            "coinages": [],
+            "borrowed_terms": [
+                {"term": term, "tradition": "buddhist", "quotes": quotes}
+                for term in ("sangha", "dharma")
+            ],
+        }
+
+    _judged.extract = borrowings
     _run_report(on_vault, "lexicon")
     _run_report(off_vault, "lexicon")
 
@@ -710,138 +599,6 @@ def test_lexicon_output_is_invariant_to_the_audience_weighting(
     assert "sangha" in glossary and "dharma" in glossary, glossary[:400]
 
     assert on_tree == _lexicon_tree(off_vault)
-
-
-_PARADOX_SENTENCE = " The current holds, and yet the bank runs dry."
-"""One paradox construction, and the only rhetorical move in any fixture body.
-
-``_compute_rhetorical_moves`` scores three families, and exactly one member of
-one of them — the ``and yet`` alternation of ``_PARADOX_PATTERNS`` — appears
-here. Nothing in :func:`_voice_body` matches any self-deprecation, paradox or
-callback pattern, so a register's whole tally is
-:data:`_MOVES_WITH_THE_OPEN_FRAGMENT` when the fragment carrying this sentence
-is in the cohort and :data:`_MOVES_WITHOUT_THE_OPEN_FRAGMENT` when it is not.
-One construction rather than many on purpose: the tally is then an exact
-expected value rather than a number nobody can check by reading the fixture,
-and an exact value is what kills a mutant.
-"""
-
-_MOVES_WITH_THE_OPEN_FRAGMENT = {
-    "Self-deprecation before insight": 0,
-    "Paradox constructions": 1,
-    "Callbacks to earlier points": 0,
-}
-"""The tally when the weighting lifted ``z-open`` into the top-N cohort."""
-
-_MOVES_WITHOUT_THE_OPEN_FRAGMENT = {
-    "Self-deprecation before insight": 0,
-    "Paradox constructions": 0,
-    "Callbacks to earlier points": 0,
-}
-"""The tally when ``z-open`` fell off the end of the unweighted cut."""
-
-_MOVE_LINE_RE = re.compile(r"^- (?P<label>[^:\n]+): (?P<count>\d+)\.$", re.MULTILINE)
-"""Matches one ``- <label>: <n>.`` line of ``_format_rhetorical_moves`` output.
-
-A local clone of the regex in ``tests/test_mcp_report_tier_ceiling.py`` rather
-than an import: private test helpers are not shared across modules here.
-"""
-
-
-def _seed_rhetorical_corpus(vault: Path) -> None:
-    """Seed a corpus where the OPEN fragment is the only paradox-carrying one.
-
-    ``generate_rhetorical_patterns`` counts rhetorical moves over the *ranked*
-    top-N exemplars, and its note renders nothing but three integer counts —
-    no fragment-derived text at all. Making the single OPEN fragment the only
-    carrier of a paradox marker is therefore what gives that note an observable
-    at all: the tally moves if and only if the weighting lifted ``z-open`` into
-    the cohort.
-
-    Args:
-        vault: Vault root to seed.
-    """
-    for index in range(DEFAULT_MAX_PER_REGISTER):
-        _write_voice_fragment(vault, f"p-{index:02d}", tier="personal")
-    _write_voice_fragment(
-        vault,
-        "z-open",
-        tier="open",
-        body=_voice_body("z-open") + _PARADOX_SENTENCE,
-    )
-
-
-def _move_counts(vault: Path, register: str = "confessional") -> dict[str, int]:
-    """Return a register's ``### Rhetorical Moves`` tally, parsed off disk.
-
-    Parsed rather than diffed as text, and that is load-bearing: the renderer
-    stamps ``datetime.now()`` into every note, so two notes ALWAYS differ and a
-    bare inequality over the raw file passes unconditionally — it would survive
-    a mutation deleting the very keyword these tests exist to guard.
-
-    Args:
-        vault: Vault root.
-        register: Voice register whose note to read.
-
-    Returns:
-        Mapping of move label to its integer count.
-    """
-    path = vault.joinpath("07-Voice", "Rhetorical-Patterns", f"{register}.md")
-    return {
-        match.group("label"): int(match.group("count"))
-        for match in _MOVE_LINE_RE.finditer(path.read_text(encoding="utf-8"))
-    }
-
-
-def test_cli_rhetorical_patterns_read_the_vault_config(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``report --type rhetorical-patterns`` honours the vault's weighting.
-
-    A second, independently-droppable ``VoiceProfileGenerator`` construction
-    that the issue body never listed. Its output looks like ordinary working
-    code at the call site, which is exactly why it needs its own behavioural
-    test rather than relying on the profile one.
-
-    Both tallies are pinned by value, in both directions. Asserting only that
-    the two differ would also be satisfied by a generator that emptied the
-    register on one side, which is an outage rather than a gate.
-    """
-    _isolate(monkeypatch, tmp_path)
-    on_vault = _weighted_vault(tmp_path, enabled=True, name="on")
-    off_vault = _weighted_vault(tmp_path, enabled=False, name="off")
-    _seed_rhetorical_corpus(on_vault)
-    _seed_rhetorical_corpus(off_vault)
-
-    _run_report(on_vault, "rhetorical-patterns")
-    _run_report(off_vault, "rhetorical-patterns")
-
-    assert _move_counts(on_vault) == _MOVES_WITH_THE_OPEN_FRAGMENT
-    assert _move_counts(off_vault) == _MOVES_WITHOUT_THE_OPEN_FRAGMENT
-
-
-def test_mcp_rhetorical_patterns_read_the_vault_config(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The MCP ``report_type="rhetorical-patterns"`` tool honours the config too.
-
-    ``creek_mcp/tools/report.py`` builds its own ``VoiceProfileGenerator`` for
-    this type, independently of both the CLI handler and its own ``voice``
-    branch, so the keyword can be dropped here alone.
-    """
-    _isolate(monkeypatch, tmp_path)
-    on_vault = _weighted_vault(tmp_path, enabled=True, name="on")
-    off_vault = _weighted_vault(tmp_path, enabled=False, name="off")
-    _seed_rhetorical_corpus(on_vault)
-    _seed_rhetorical_corpus(off_vault)
-
-    _mcp_report(on_vault, "rhetorical-patterns", TierCeiling.ALL)
-    _mcp_report(off_vault, "rhetorical-patterns", TierCeiling.ALL)
-
-    assert _move_counts(on_vault) == _MOVES_WITH_THE_OPEN_FRAGMENT
-    assert _move_counts(off_vault) == _MOVES_WITHOUT_THE_OPEN_FRAGMENT
 
 
 def _fingerprint(vault: Path) -> dict[str, Any]:
@@ -1013,17 +770,14 @@ def test_mcp_voice_report_reads_the_vault_config(
     _isolate(monkeypatch, tmp_path)
     on_vault = _weighted_vault(tmp_path, enabled=True, name="on")
     off_vault = _weighted_vault(tmp_path, enabled=False, name="off")
-    _seed_cut_corpus(on_vault)
-    _seed_cut_corpus(off_vault)
+    _seed_citation_corpus(on_vault)
+    _seed_citation_corpus(off_vault)
 
     _mcp_report(on_vault, "voice", TierCeiling.ALL)
     _mcp_report(off_vault, "voice", TierCeiling.ALL)
 
-    on_passages = _profile_passages(on_vault)
-    off_passages = _profile_passages(off_vault)
-    assert on_passages != off_passages
-    assert on_passages[0].startswith("1. z-open "), on_passages[0]
-    assert all("z-open" not in line for line in off_passages)
+    assert _cite_rate(on_vault) == "6.0"
+    assert _cite_rate(off_vault) == "5.0"
     assert not (on_vault / "07-Voice" / "Register-Samples").exists(), (
         "The MCP voice tool wrote register samples. That it does not is a "
         "recorded decision (#1204); if it changes, this module needs the "
@@ -1170,8 +924,7 @@ def test_fill_voice_step_honours_the_vault_audience_weighting(
 
     _isolate(monkeypatch, tmp_path)
     vault = _weighted_vault(tmp_path, enabled=False)
-    _write_voice_fragment(vault, "a-personal", tier="personal")
-    _write_voice_fragment(vault, "b-open", tier="open")
+    _seed_citation_corpus(vault)
 
     steps = dict(
         _build_fill_steps(vault, _load_config_for_vault(vault), with_compost=False),
@@ -1179,7 +932,4 @@ def test_fill_voice_step_honours_the_vault_audience_weighting(
     assert "report/voice" in steps
     steps["report/voice"]()
 
-    assert _summary_links(vault) == [
-        "- [[a-personal|a-personal]]",
-        "- [[b-open|b-open]]",
-    ]
+    assert _cite_rate(vault) == "5.0"

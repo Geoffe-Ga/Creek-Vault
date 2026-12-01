@@ -95,6 +95,7 @@ from creek.classify.classify_engine import LLM_PROVIDER_UNAVAILABLE_REASON
 from creek.classify.llm.consent import is_managed_vault
 from creek.classify.llm.providers import REQUEST_KEY_REJECTED_REASON
 from creek.classify.llm.request_key import InvalidRequestKeyError
+from creek.generate.voice_judge import VOICE_MODEL_UNAVAILABLE_REASON
 from creek.link.embeddings import (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
     EmbeddingModelUnavailableError,
@@ -108,6 +109,7 @@ from creek_mcp.api.models import (
     LINK_REQUEST_KEY_SINCE_MINOR,
     OK_STATUS,
     PROVENANCE_SINCE_MINOR,
+    VOICE_REQUEST_KEY_SINCE_MINOR,
     ClassificationMethod,
     ClassificationRequest,
     ClassificationResponse,
@@ -186,6 +188,7 @@ Each is followed by the exception's bare type name and nothing else.
 _INFERENCE_UNAVAILABLE_REASONS: Final[tuple[str, ...]] = (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
     LLM_PROVIDER_UNAVAILABLE_REASON,
+    VOICE_MODEL_UNAVAILABLE_REASON,
 )
 """The tools' fixed refusals that mean no inference route can run (#2152).
 
@@ -743,18 +746,21 @@ def _link_outcome(
 
 
 def _voice_outcome(
-    vault: Path, claimed: StoredJob, _request_key: RequestKey | None = None
+    vault: Path, claimed: StoredJob, request_key: RequestKey | None = None
 ) -> _PipelineOutcome:
     """Run one voice-profiles job and project its outcome (#2153).
 
-    No key reaches here: the route publishes none, because neither half of
-    the pass calls a model yet (#2161). A timed-out content lock is the
-    tool's busy refusal, published ``failure_code: "busy"`` (#2075).
+    *request_key* is the writer's relayed key (0.50+, #2161), in memory only;
+    a model judges the pass on it first. A pass no model could judge fails
+    ``inference_unavailable``, a refused key ``request_key_rejected``, and a
+    timed-out content lock is the tool's busy refusal, published
+    ``failure_code: "busy"`` (#2075).
     """
     raw = voice_profiles_tool(
         vault_path=vault,
         privacy_tier_ceiling=TierCeiling(claimed.ceiling),
         consumer=claimed.consumer,
+        request_key=request_key,
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)
@@ -1117,18 +1123,31 @@ async def handle_voice_profiles(request: Request) -> Response:
     ``503 unavailable`` while the same consumer's pass is still running, and
     its job fails ``busy`` when another writer holds the vault past the bound.
 
+    From contract 0.50 (#2161) a model judges the pass, and the route honours
+    the writer's relayed key (``X-Creek-Provider`` /
+    ``X-Creek-Provider-Key``) for it: the key rides to the worker in memory,
+    never onto the job record. A malformed pair is ``422 invalid_request``. A
+    caller declaring an earlier minor has the headers ignored.
+
     Args:
         request: The request in flight.
 
     Returns:
         ``202`` with the job handle, or the published refusal.
     """
+    context = context_of(request.scope)
+    keyed = declared_minor_at_least(request, VOICE_REQUEST_KEY_SINCE_MINOR)
+    try:
+        request_key = request_key_of(request) if keyed else None
+    except InvalidRequestKeyError:
+        return error_response(ErrorCode.INVALID_REQUEST, context)
     return await _accepted_job(
         request,
         kind="voice",
         method="voice",
         retier=False,
-        context=context_of(request.scope),
+        context=context,
+        request_key=request_key,
     )
 
 

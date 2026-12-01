@@ -4,7 +4,9 @@
 two halves over the same corpus: the per-register profiles under ``07-Voice/``
 and the ranked exemplar copies under ``07-Voice/Register-Samples/``, including
 the deletion of copies whose fragment left the corpus. These tests drive real
-fixture vaults through it; nothing is patched.
+fixture vaults through it; only the model is a fake
+(:class:`~tests.generate.voice_model.FakeVoiceModel`), since #2161 makes it
+the judge of which passages a register keeps.
 
 What they pin is what a counts-only caller needs: how many profiles were
 written, how many copies were written and how many were removed, and that every
@@ -18,6 +20,8 @@ from typing import TYPE_CHECKING, Final
 from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.config import VoiceAudienceWeightingConfig
 from creek.generate.voice import VoicePassSummary, run_voice_pass
+from creek.generate.voice_judge import VoiceJudge
+from tests.generate.voice_model import FakeVoiceModel, voice_judge
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -77,11 +81,21 @@ def _copies(vault: Path, register: str = "confessional") -> list[str]:
     return sorted(p.name for p in folder.glob("*.md") if p.name != "_Summary.md")
 
 
+_NO_JUDGE: Final[object] = object()
+"""Sentinel: run with a fresh order-keeping fake model."""
+
+
 def _run(
-    vault: Path, override: PrivacyTierOverride = PrivacyTierOverride.ALL
+    vault: Path,
+    override: PrivacyTierOverride = PrivacyTierOverride.ALL,
+    judge: VoiceJudge | object | None = _NO_JUDGE,
 ) -> VoicePassSummary:
-    """Run the pass with the default weighting."""
-    return run_voice_pass(vault, override=override, audience_weighting=_WEIGHTING)
+    """Run the pass with the default weighting and, unless told, a fake model."""
+    resolved = voice_judge(FakeVoiceModel()) if judge is _NO_JUDGE else judge
+    assert resolved is None or isinstance(resolved, VoiceJudge)
+    return run_voice_pass(
+        vault, override=override, audience_weighting=_WEIGHTING, judge=resolved
+    )
 
 
 def test_both_halves_run_and_are_counted(tmp_path: Path) -> None:
@@ -190,3 +204,107 @@ def test_an_unsafe_id_is_neither_written_nor_counted(tmp_path: Path) -> None:
 
     assert _copies(vault) == ["fine.md"]
     assert [path.name for path in summary.samples_written] == ["fine.md"]
+
+
+def test_the_model_chooses_the_samples(tmp_path: Path) -> None:
+    """Only what the model ranks becomes a sample; nothing is scored here."""
+    vault = _vault(tmp_path)
+    for index in range(3):
+        _fragment(vault, f"conf-{index}")
+    model = FakeVoiceModel(rank=lambda _excerpts: [3, 1])
+
+    summary = _run(vault, judge=voice_judge(model))
+
+    assert _copies(vault) == ["conf-0.md", "conf-2.md"]
+    assert [path.name for path in summary.samples_written] == [
+        "conf-2.md",
+        "conf-0.md",
+    ]
+    assert summary.unjudged == {}
+    assert summary.refusal is None
+
+
+def test_both_halves_share_one_ranking_per_register(tmp_path: Path) -> None:
+    """The profiles half is served the samples half's ranking, not asked again."""
+    vault = _vault(tmp_path)
+    for index in range(3):
+        _fragment(vault, f"conf-{index}")
+    model = FakeVoiceModel()
+
+    _run(vault, judge=voice_judge(model))
+
+    assert len(model.ranking_prompts) == 1
+    assert len(model.extraction_prompts) == 1
+
+
+def test_with_no_model_the_profile_keeps_its_measurements_only(
+    tmp_path: Path,
+) -> None:
+    """No sample is chosen and the judged sections say so; nothing is guessed."""
+    vault = _vault(tmp_path)
+    for index in range(2):
+        _fragment(vault, f"conf-{index}")
+
+    summary = _run(vault, judge=None)
+
+    assert [path.name for path in summary.profile_paths] == ["confessional-profile.md"]
+    profile = summary.profile_paths[0].read_text(encoding="utf-8")
+    assert "judged: false" in profile
+    assert "needs-judgment" in profile
+    assert "Average sentence length" in profile
+    assert "Not judged: no model could read" in profile
+    assert "conf-0 the creek" not in profile
+    assert summary.samples_written == ()
+    assert _copies(vault) == []
+    assert summary.refusal is not None
+    assert summary.refusal.unavailable
+    assert sorted(summary.unjudged) == ["confessional"]
+
+
+def test_with_no_model_earlier_samples_stay_only_while_eligible(
+    tmp_path: Path,
+) -> None:
+    """A still-eligible copy stays; one whose fragment left or was re-tiered goes."""
+    vault = _vault(tmp_path)
+    _fragment(vault, "keep")
+    dropped = _fragment(vault, "drop")
+    _fragment(vault, "retier")
+    _run(vault)
+    dropped.unlink()
+    _fragment(vault, "retier", tier="intimate")
+
+    summary = _run(vault, judge=None)
+
+    assert _copies(vault) == ["keep.md"]
+    assert sorted(path.name for path in summary.samples_removed) == [
+        "drop.md",
+        "retier.md",
+    ]
+    assert [path.name for path in summary.samples_written] == ["keep.md"]
+
+
+def test_an_intimate_passage_is_never_shown_to_the_model(tmp_path: Path) -> None:
+    """The consent gate runs before any prompt is built."""
+    vault = _vault(tmp_path)
+    _fragment(vault, "open-ctl", tier="open")
+    _fragment(vault, "secret", tier="intimate")
+    model = FakeVoiceModel()
+
+    _run(vault, judge=voice_judge(model, provider_name="anthropic"))
+
+    assert model.prompts
+    assert not any("secret" in prompt for prompt in model.prompts)
+
+
+def test_a_failed_call_refuses_without_claiming_the_model_is_missing(
+    tmp_path: Path,
+) -> None:
+    """A provider error is a failed judgment, not an unavailable one."""
+    vault = _vault(tmp_path)
+    _fragment(vault, "conf-0")
+
+    summary = _run(vault, judge=voice_judge(FakeVoiceModel(error=RuntimeError("boom"))))
+
+    assert summary.refusal is not None
+    assert not summary.refusal.unavailable
+    assert summary.samples_written == ()

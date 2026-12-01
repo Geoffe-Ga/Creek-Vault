@@ -334,11 +334,11 @@ def test_a_missing_version_header_is_409(vault: Path, method: str, path: str) ->
         ("0.2", _OK_STATUS),
         ("0.2.0", _INCOMPATIBLE_STATUS),
         ("0.2.1", _INCOMPATIBLE_STATUS),
-        # ``0.50`` is to the served ``0.5`` what ``0.20``, ``0.30`` and ``0.40``
-        # were to ``0.2``, ``0.3`` and ``0.4`` until #1938, the revoice voice
-        # check and the scoped classification (#2182) minted them: equal as a
-        # float, not as a string.
-        ("0.50", _INCOMPATIBLE_STATUS),
+        # ``0.60`` is to the served ``0.6`` what ``0.20``, ``0.30``, ``0.40``
+        # and ``0.50`` were to ``0.2`` … ``0.5`` until #1938, the revoice voice
+        # check, the scoped classification (#2182) and the voice judgment
+        # (#2161) minted them: equal as a float, not as a string.
+        ("0.60", _INCOMPATIBLE_STATUS),
         # And one that can never be minted, so this row never expires: ``0.200``
         # is float-equal to both ``0.2`` and ``0.20`` and prefix-matches both,
         # while no bump will ever reach it.

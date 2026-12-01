@@ -20,8 +20,21 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.49.0"
+CONTRACT_VERSION: Final[str] = "0.50.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.50.0 (#2161), additive: the voice pass is judged by a model (epic #2155).
+Which passages a register keeps under ``07-Voice/Register-Samples/``, and the
+metaphor families and rhetorical moves a profile lists, come from the
+writer's relayed key (``X-Creek-Provider`` / ``X-Creek-Provider-Key``, which
+``POST /v1/voice-profiles`` now accepts) or the vault's own
+``classification`` routes; the hand-weighted ranking and keyword families
+are deleted. Each passage's own tier is asked of the router chokepoint before
+a prompt is built. A job no model could judge still writes each profile's
+measurements and prunes stale samples, then fails ``inference_unavailable``;
+a failed call fails it with no code; a refused key fails it
+``request_key_rejected``. ``0.49`` stays served; a caller below ``0.50`` has
+the key headers ignored on this route, as before.
 
 0.49.0 (#2184), additive: a fifteenth capability, ``praxis``, publishes ``GET
 /v1/praxis`` (``PraxisListResponse``: the ``04-Praxis`` pages the caller's

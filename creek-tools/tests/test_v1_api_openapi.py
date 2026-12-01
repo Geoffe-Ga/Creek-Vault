@@ -118,9 +118,12 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.49.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.50.0.json"
 )
-"""The published document at contract 0.49.0.
+"""The published document at contract 0.50.0.
+
+0.50.0 (#2161) publishes the two request-key headers on ``POST
+/v1/voice-profiles``: a model judges the voice pass, on the writer's key first.
 
 0.49.0 (#2184) adds ``GET /v1/praxis`` (``listPraxis``) and ``GET
 /v1/praxis/{praxis_id}`` (``getPraxis``), the ``praxis`` capability, the

@@ -719,11 +719,13 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         capability=Capability.VOICE_PROFILES,
         request_model=None,
         # The VoiceProfilesResponse arrives inside ``GET /v1/jobs/{job_id}``.
-        # No model is called yet, so no request key is published (#2161).
         response_model=JobAcceptedResponse,
         success_responses=((202, JobAcceptedResponse),),
         requires_contract_version=True,
         summary="Queue a rebuild of the owner's voice profiles and register samples.",
+        # From 0.50 a model judges the pass, on the writer's key first
+        # (#2161); a caller below it has the headers ignored.
+        accepts_request_key=True,
     ),
     RouteSpec(
         path="/v1/praxis",

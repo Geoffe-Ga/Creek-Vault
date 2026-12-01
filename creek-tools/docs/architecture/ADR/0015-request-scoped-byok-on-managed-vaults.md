@@ -303,3 +303,21 @@ stage with no model fails visibly rather than passing on a stand-in.
   id, so a later move to the pool re-embeds rather than mixing spaces.
 - **Pinned by** `tests/test_v1_api_link_request_key.py`, through the real SDK
   with only the socket replaced.
+
+## Amendment (2026-12-01, contract 0.50.0, #2161): the voice pass on the writer's key
+
+The voice pass's judgments — which passages a register keeps, and a profile's
+metaphor families and rhetorical moves — are a model's now (epic #2155), so
+`POST /v1/voice-profiles` accepts the two headers from contract `0.50`.
+
+- **The route.** The relayed key's route is asked first, then the vault's own
+  `classification` routes under the model pin. With neither, the job still
+  writes each profile's measurements and fails `inference_unavailable`.
+- **The boundary.** As for links: each passage's own tier is asked of the
+  router's chokepoint before a prompt is built, so OPEN and PERSONAL passages
+  may be sent and INTIMATE ones never are (the collector's consent gate keeps
+  them out of the corpus first).
+- **Custody.** Unchanged: the key rides to the job's worker in memory, never
+  onto the job record, the audit entry or a log line. A vendor `401`/`403`
+  fails the job `request_key_rejected`.
+- **Pinned by** `tests/test_v1_api_voice_profiles.py`.

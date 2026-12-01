@@ -1,10 +1,15 @@
 """Audience-weighted voice authority for the voice pipeline.
 
 Public-facing (``OPEN``) fragments carry more authority over the voice proxy
-than ``PERSONAL`` ones; ``INTIMATE`` stays excluded; and the previously-unused
-``representativeness`` field now shapes ranking. The multiplier composes with
-the existing ``voice_weight`` gate and flows through exemplar ranking so the
-patterns of public work dominate generated profiles.
+than ``PERSONAL`` ones; ``INTIMATE`` stays excluded; and the
+``representativeness`` field shapes the multiplier too.
+
+Since #2161 the multiplier no longer ranks exemplars: a model chooses them and
+is told each candidate's audience. It weights only a profile's measured
+citation density. The five tests that pinned the multiplier's effect on the
+hand-weighted ranking (open over personal, self over aspirational, uniform
+tiers keeping the confidence order, the profile favouring open work, the
+generator's ``_rank_exemplars``) were deleted with that ranking.
 """
 
 from __future__ import annotations
@@ -17,9 +22,7 @@ import pytest
 
 from creek.config import VoiceAudienceWeightingConfig
 from creek.generate.voice import (
-    Exemplar,
     VoiceExemplarCollector,
-    VoiceProfileGenerator,
     audience_authority,
 )
 from creek.models import (
@@ -117,79 +120,6 @@ def test_disabled_weighting_is_uniform() -> None:
 
 
 # --- collector ranking ------------------------------------------------------
-
-
-def test_open_outranks_personal_in_exemplar_ranking() -> None:
-    """With equal base score, the OPEN fragment ranks above the PERSONAL one."""
-    collector = VoiceExemplarCollector()
-    personal = _fragment(frag_id="frag-personal", privacy=PrivacyTier.PERSONAL)
-    open_frag = _fragment(frag_id="frag-open", privacy=PrivacyTier.OPEN)
-    ranked = collector.rank_exemplars([personal, open_frag])
-    assert [f.id for f in ranked] == ["frag-open", "frag-personal"]
-
-
-def test_self_outranks_aspirational_in_ranking() -> None:
-    """For equal privacy tier, self-representative ranks above aspirational."""
-    collector = VoiceExemplarCollector()
-    aspirational = _fragment(
-        frag_id="frag-asp",
-        privacy=PrivacyTier.OPEN,
-        representativeness="aspirational",
-    )
-    own = _fragment(
-        frag_id="frag-self",
-        privacy=PrivacyTier.OPEN,
-        representativeness="self",
-    )
-    ranked = collector.rank_exemplars([aspirational, own])
-    assert [f.id for f in ranked] == ["frag-self", "frag-asp"]
-
-
-def test_uniform_tier_preserves_confidence_ordering() -> None:
-    """Backward-compat: same tier/representativeness keeps the old ranking."""
-    collector = VoiceExemplarCollector()
-    settled = _fragment(frag_id="frag-settled", confidence=Confidence.SETTLED)
-    conviction = _fragment(frag_id="frag-conv", confidence=Confidence.CONVICTION)
-    ranked = collector.rank_exemplars([settled, conviction])
-    # Conviction still outranks settled when audience authority is uniform.
-    assert [f.id for f in ranked] == ["frag-conv", "frag-settled"]
-
-
-# --- end-to-end profile generation ------------------------------------------
-
-
-def test_generated_profile_favours_open_over_personal(tmp_path: Path) -> None:
-    """With a single exemplar slot, the OPEN fragment wins the profile."""
-    vault = tmp_path / "vault"
-    open_frag = _fragment(frag_id="frag-open", privacy=PrivacyTier.OPEN)
-    personal = _fragment(frag_id="frag-personal", privacy=PrivacyTier.PERSONAL)
-    _write(vault, open_frag, body="OPEN_SIGNATURE " + "word " * 300)
-    _write(vault, personal, body="PERSONAL_SIGNATURE " + "word " * 300)
-
-    generator = VoiceProfileGenerator(max_exemplars=1, min_exemplars=1)
-    written = generator.generate_all_profiles(vault)
-
-    # Both fragments share the ANALYTICAL register, but only one exemplar slot
-    # exists — the OPEN fragment must win it, so its signature appears in the
-    # generated profile note(s) and the PERSONAL one does not.
-    rendered = "\n".join(path.read_text(encoding="utf-8") for path in written)
-    assert "OPEN_SIGNATURE" in rendered
-    assert "PERSONAL_SIGNATURE" not in rendered
-
-
-def test_generator_rank_exemplars_weights_audience() -> None:
-    """The generator's exemplar ranking applies the audience multiplier."""
-    generator = VoiceProfileGenerator(max_exemplars=2, min_exemplars=1)
-    personal = Exemplar(
-        fragment=_fragment(frag_id="frag-personal", privacy=PrivacyTier.PERSONAL),
-        body="word " * 300,
-    )
-    open_ex = Exemplar(
-        fragment=_fragment(frag_id="frag-open", privacy=PrivacyTier.OPEN),
-        body="word " * 300,
-    )
-    ranked = generator._rank_exemplars([personal, open_ex])
-    assert [e.fragment.id for e in ranked] == ["frag-open", "frag-personal"]
 
 
 def test_intimate_excluded_from_collection(tmp_path: Path) -> None:

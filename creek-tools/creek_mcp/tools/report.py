@@ -78,6 +78,7 @@ from creek.generate.synchronicity import generate_synchronicities
 from creek.generate.tags import TagGardenGenerator
 from creek.generate.unnamed import UnnamedDigestGenerator
 from creek.generate.voice import VoiceProfileGenerator
+from creek.generate.voice_judge import VoiceJudgmentRefusedError
 from creek.generate.wavelength import (
     PERIOD_HELP,
     ModeProfileGenerator,
@@ -93,6 +94,7 @@ from creek.surface_modes import REPORT_TYPES
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response, to_privacy_override
+from creek_mcp.tools.voice_profiles import voice_judge_for
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -210,8 +212,26 @@ def _generate_tags(request: _ReportRequest) -> list[Path]:
     ]
 
 
+def _refuse_unjudged(unjudged: dict[str, VoiceJudgmentRefusedError]) -> None:
+    """Raise the refusal of a register left unjudged, if any (#2161).
+
+    Args:
+        unjudged: Register to refusal, as the generator reported them.
+
+    Raises:
+        VoiceJudgmentRefusedError: The unavailable refusal before a failed
+            call's, since no retry fixes the first.
+    """
+    refusals = sorted(unjudged.values(), key=lambda refusal: not refusal.unavailable)
+    if refusals:
+        raise refusals[0]
+
+
 def _generate_voice(request: _ReportRequest) -> list[Path]:
     """Render the per-register voice profiles.
+
+    Every profile is written with its measurements; a register no model
+    judged then refuses the call (#2161).
 
     Args:
         request: The resolved report request.
@@ -219,10 +239,16 @@ def _generate_voice(request: _ReportRequest) -> list[Path]:
     Returns:
         One path per rendered profile.
     """
-    return VoiceProfileGenerator(
+    config = _vault_config(request)
+    unjudged: dict[str, VoiceJudgmentRefusedError] = {}
+    written = VoiceProfileGenerator(
         override=request.override,
-        audience_weighting=_vault_config(request).voice_audience_weighting,
+        audience_weighting=config.voice_audience_weighting,
+        judge=voice_judge_for(config, None),
+        on_unjudged=unjudged.__setitem__,
     ).generate_all_profiles(request.vault_path)
+    _refuse_unjudged(unjudged)
+    return written
 
 
 def _generate_lexicon(request: _ReportRequest) -> list[Path]:
@@ -237,6 +263,7 @@ def _generate_lexicon(request: _ReportRequest) -> list[Path]:
     _lexicon, written_paths = generate_lexicon(
         request.vault_path,
         override=request.override,
+        judge=voice_judge_for(_vault_config(request), None),
     )
     return written_paths
 
@@ -274,16 +301,25 @@ def _generate_decisions(request: _ReportRequest) -> list[Path]:
 def _generate_rhetorical_patterns(request: _ReportRequest) -> list[Path]:
     """Render the per-register rhetorical-move notes (#582).
 
+    The moves are the model's (#2161); a register no model judged gets no
+    note and refuses the call.
+
     Args:
         request: The resolved report request.
 
     Returns:
         One path per rendered note.
     """
-    return VoiceProfileGenerator(
+    config = _vault_config(request)
+    unjudged: dict[str, VoiceJudgmentRefusedError] = {}
+    written = VoiceProfileGenerator(
         override=request.override,
-        audience_weighting=_vault_config(request).voice_audience_weighting,
+        audience_weighting=config.voice_audience_weighting,
+        judge=voice_judge_for(config, None),
+        on_unjudged=unjudged.__setitem__,
     ).generate_rhetorical_patterns(request.vault_path)
+    _refuse_unjudged(unjudged)
+    return written
 
 
 def _generate_mode_profiles(request: _ReportRequest) -> list[Path]:
@@ -478,11 +514,19 @@ def report_tool(
     writes no audit entry. ``paradox`` and ``synchronicity`` read only the
     parquet cache and never load the model, so they cannot reach it.
 
-    A fifth sits in the same place: the six types that read the vault config
-    (``voice``, ``rhetorical-patterns``, ``unnamed``, ``fingerprint``,
-    ``paradox``, ``synchronicity``) refuse a config that cannot load as
-    ``report unavailable: <TypeName>`` (#2096), again before any write and
-    with no audit entry. The other five read no config and are unaffected.
+    A fifth sits in the same place: the seven types that read the vault config
+    (``voice``, ``lexicon``, ``rhetorical-patterns``, ``unnamed``,
+    ``fingerprint``, ``paradox``, ``synchronicity``) refuse a config that
+    cannot load as ``report unavailable: <TypeName>`` (#2096), again before any
+    write and with no audit entry. The other four read no config and are
+    unaffected. ``lexicon`` joined them in #2161: its model routes are the
+    vault's.
+
+    A sixth is the voice judgment (#2161): ``voice``, ``lexicon`` and
+    ``rhetorical-patterns`` are judged by a model (the vault's
+    ``classification`` routes under the model pin), and a register no model
+    judged refuses the call with the judge's fixed reason. ``voice`` writes
+    every profile's measurements first; the other two write nothing.
 
     Args:
         vault_path: Vault root.
@@ -538,6 +582,14 @@ def report_tool(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
             reason=EMBEDDING_MODEL_UNAVAILABLE_REASON,
+        )
+    except VoiceJudgmentRefusedError as exc:
+        # Fixed text only (#2161). ``voice`` wrote its measurements first and
+        # is not audited, like every other refusal of this tool.
+        return refusal_response(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            reason=exc.reason,
         )
     except _ConfigUnavailableError as exc:
         # Every config-reading generator reads before it writes, so a refusal

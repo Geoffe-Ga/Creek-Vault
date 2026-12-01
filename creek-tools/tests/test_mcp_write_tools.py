@@ -1377,6 +1377,7 @@ def test_report_decisions_no_candidates_returns_empty_paths(vault: Path) -> None
     assert result["report_paths"] == []
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_rhetorical_patterns_generates(vault: Path) -> None:
     """The ``rhetorical-patterns`` report writes a per-register note (#582).
 
@@ -1474,6 +1475,7 @@ def _seed_voice_exemplar(vault: Path, frag_id: str, body: str) -> None:
     )
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_lexicon_generates_glossary(vault: Path) -> None:
     """The ``lexicon`` report now generates a real glossary (#580), not a stub.
 
