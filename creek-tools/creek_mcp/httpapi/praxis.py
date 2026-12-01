@@ -24,6 +24,7 @@ sources are looked up, one small staged file each; nothing is walked.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 import frontmatter
@@ -62,6 +63,9 @@ if TYPE_CHECKING:
     from creek_mcp.httpapi.context import RequestContext
     from creek_mcp.praxis_pages import AdmittedPraxis, PraxisSource
 
+_PROBE_ID: Final[str] = "probe"
+"""Any addressable id: only the inbox folder of its staged path is used."""
+
 AUDIT_TOOL: Final[str] = "creek.praxis.read"
 """The audit name, shared with the MCP tool: one reader, two surfaces."""
 
@@ -94,20 +98,52 @@ class _Scope:
         """
         if not origin_key:
             return None
-        staged = self.vault / origin_key
+        staged = self._contained(origin_key)
+        if staged is None:
+            return None
         candidate = _staged_source_id(staged)
         if candidate is None:
             return None
-        scopes: tuple[str | None, ...] = (
-            (self.consumer, None) if self.allow_legacy else (self.consumer,)
-        )
-        for scope in scopes:
+        for scope in self._scopes():
             if (
                 journal_staged_path(self.vault, candidate, consumer_scope=scope)
                 == staged
             ):
                 return candidate
         return None
+
+    def _scopes(self) -> tuple[str | None, ...]:
+        """The inbox scopes that are this caller's: its own, and the legacy one."""
+        return (self.consumer, None) if self.allow_legacy else (self.consumer,)
+
+    def _contained(self, origin_key: str) -> Path | None:
+        """Return the staged file ``origin_key`` names, only if it is safe to read.
+
+        ``source.origin_key`` is vault content that anyone who can write a note
+        controls, so it is untrusted path input (as in the purge engine's
+        ``_resolve_pointer_in_vault``). It is followed only when, as text, it
+        names a plain file directly inside one of this caller's own inbox
+        folders, and when that file still resolves inside the vault, so a
+        symlinked inbox cannot lead out of it. Anything else -- an absolute
+        path, a ``..`` segment, any other vault note -- is refused before the
+        filesystem is touched.
+        """
+        relative = PurePosixPath(origin_key)
+        if relative.is_absolute() or ".." in relative.parts:
+            return None
+        staged = self.vault / relative
+        inboxes = {
+            journal_staged_path(self.vault, _PROBE_ID, consumer_scope=scope).parent
+            for scope in self._scopes()
+        }
+        if staged.parent not in inboxes:
+            return None
+        try:
+            resolved = staged.resolve()
+            root = self.vault.resolve()
+        except (OSError, ValueError):
+            return None
+        return staged if resolved.is_relative_to(root) else None
 
 
 def _staged_source_id(staged: Path) -> str | None:

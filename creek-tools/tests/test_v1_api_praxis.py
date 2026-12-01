@@ -11,6 +11,7 @@ the real ``PUT /v1/journal-entries`` route. No network, no model, no clock.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import frontmatter
@@ -44,7 +45,6 @@ from tests.v1_api_support import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from starlette.testclient import TestClient
 
@@ -476,3 +476,89 @@ def test_a_vault_read_fault_is_unavailable(
 
     assert response.status_code == _HTTP_UNAVAILABLE
     assert "LEAK-MARKER" not in response.text
+
+
+def _origin_source(vault: Path, frag_id: str, origin_key: str) -> str:
+    """Write a fragment whose ``source.origin_key`` is exactly ``origin_key``."""
+    fragment = Fragment(
+        id=frag_id,
+        title="Pointed entry",
+        source=FragmentSource(
+            platform=SourcePlatform.JOURNAL,
+            author=Authorship.SELF,
+            origin_key=origin_key,
+        ),
+        privacy_tier=PrivacyTier.PERSONAL,
+    )
+    write_fragment_file(vault=vault, fragment=fragment, body="Pointed.")
+    return fragment.id
+
+
+def _reads_of(monkeypatch: pytest.MonkeyPatch, targets: set[Path]) -> list[Path]:
+    """Record every ``Path.read_text`` of one of ``targets``."""
+    seen: list[Path] = []
+    real_read = Path.read_text
+
+    def _spy(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.resolve() in targets:
+            seen.append(self)
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _spy)
+    return seen
+
+
+def test_an_origin_key_outside_the_callers_inbox_is_never_followed(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``origin_key`` is vault content, so it is contained before any read.
+
+    An absolute path, a ``..`` escape, or another vault note each names no
+    ``external_id``, and no file outside the caller's own inbox is opened.
+    """
+    outside = tmp_path / "outside.md"
+    outside.write_text(
+        "---\nsource_id: old-9\n---\nNot the vault's.\n", encoding="utf-8"
+    )
+    inbox = journal_staged_path(vault, "old-9").parent
+    inbox.mkdir(parents=True, exist_ok=True)
+    note = vault / "note.md"
+    note.write_text("---\nsource_id: old-9\n---\nA plain note.\n", encoding="utf-8")
+    keys = [
+        str(outside),
+        "../" + outside.name,
+        inbox.relative_to(vault).as_posix() + "/../../note.md",
+        "note.md",
+    ]
+    sources = [_origin_source(vault, f"frag-o{i}", key) for i, key in enumerate(keys)]
+    _hand_page(vault, "p", praxis_id="praxis-p", sources=sources)
+    outside_reads = _reads_of(monkeypatch, {outside.resolve(), note.resolve()})
+
+    with client(
+        vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)})
+    ) as api:
+        assert _source_external_ids(api, "praxis-p") == [None] * len(keys)
+    assert outside_reads == []
+
+
+def test_an_inbox_symlinked_out_of_the_vault_names_no_external_id(
+    vault: Path, tmp_path: Path
+) -> None:
+    """A staged path resolving outside the vault is refused, though it re-derives."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    staged = journal_staged_path(vault, "old-8")
+    (elsewhere / staged.name).write_text(
+        "---\nsource_id: old-8\n---\nOutside.\n", encoding="utf-8"
+    )
+    staged.parent.parent.mkdir(parents=True, exist_ok=True)
+    staged.parent.symlink_to(elsewhere, target_is_directory=True)
+    fragment_id = _origin_source(
+        vault, "frag-sym", staged.relative_to(vault).as_posix()
+    )
+    _hand_page(vault, "p", praxis_id="praxis-p", sources=[fragment_id])
+
+    with client(
+        vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)})
+    ) as api:
+        assert _source_external_ids(api, "praxis-p") == [None]
