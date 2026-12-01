@@ -3,7 +3,7 @@
 <!-- capability-set: contract-versions -->
 - **Status**: Draft — pending agreement
 - **Date**: 2026-06-30 (surface truthed-up 2026-08-21, #875/#1094)
-- **Contract version**: `0.49.0`
+- **Contract version**: `0.50.0`
 - **Ontology version**: `aptitude-wavelength/2026-05-23` (see [Ontology version](#ontology-version))
 <!-- /capability-set -->
 - **Driving issues**: [#748](https://github.com/Geoffe-Ga/Creek-Vault/issues/748) (epic), [#749](https://github.com/Geoffe-Ga/Creek-Vault/issues/749) (this doc), [#875](https://github.com/Geoffe-Ga/Creek-Vault/issues/875) (truth-up), [#1094](https://github.com/Geoffe-Ga/Creek-Vault/issues/1094) (cross-repo reconciliation)
@@ -18,7 +18,7 @@
 > `0.4.0 (draft)` while the change log's own top row said `0.9.0`; that was a
 > **stale header, not five unrecorded contract events**. `creek_mcp/contract.py`
 > has always been the runtime source of truth, and each minor between `0.1.0`
-> and `0.49.0` is now recorded in the [change log](#change-log) with the change
+> and `0.50.0` is now recorded in the [change log](#change-log) with the change
 > that earned it — four of those rows (`0.5.0`–`0.8.0`) were written by the
 > 2026-08-21 truth-up, which found them missing.
 > `test_the_change_log_has_a_row_for_every_minor_up_to_the_current_one` asserts
@@ -367,7 +367,7 @@ which.
   "transport": "stdio",
   "auth": "none",
   "available": true,
-  "contract_version": "0.49.0",
+  "contract_version": "0.50.0",
   "ontology_version": "aptitude-wavelength/2026-05-23",
   "tiers": ["open", "personal", "intimate"],
   "tier_model": { "ceilings": ["open", "personal", "intimate", "all"],
@@ -945,6 +945,7 @@ not upgrade it to a semantic identity.
 
 | Contract version | Date | Change |
 |---|---|---|
+| `0.50.0` | 2026-12-01 | **The voice pass is judged by a model (#2161, epic #2155).** Which passages a register keeps under `07-Voice/Register-Samples/`, and the metaphor families and rhetorical moves a voice profile lists, are now a model's judgment; the hand-weighted exemplar score (confidence, length band and classification-completeness bonuses times the audience multiplier), the keyword metaphor families and the regex rhetorical-move counts are deleted. Sentence, paragraph, transition, punctuation, recurring-phrase and citation measurements stay deterministic, and `voice_audience_weighting` now weights only the measured citation density. `POST /v1/voice-profiles` accepts the writer's relayed key (`X-Creek-Provider` / `X-Creek-Provider-Key`, ADR-0015): the key's route is asked first, then the vault's own `classification` routes under the model pin; each passage's own tier is asked of the router chokepoint before a prompt is built, so an INTIMATE passage never reaches a route that is not intimate-eligible (the collector's consent gate already keeps it out of the corpus). Every quotation a model returns is checked verbatim against the passage it cites. A pass no model could judge still writes each profile's measurements (frontmatter `judged: false`, tag `needs-judgment`) and prunes samples whose fragment left the corpus, chooses no new sample, and fails `inference_unavailable`; a failed call fails the job with no code; a refused key fails it `request_key_rejected`. The key rides to the worker in memory only. `VoiceProfilesResponse` is unchanged. MCP `creek.report` types `voice`, `lexicon` and `rhetorical-patterns` refuse with the judge's fixed reason when no model can judge (`voice` after writing its measurements), and `lexicon` now reads the vault config, so an unloadable one refuses it as `report unavailable: <TypeName>`. `0.49` stays served; a caller below `0.50` has the key headers ignored on this route, as before. |
 | `0.49.0` | 2026-11-30 | **Praxis on `/v1`: `praxis` (#2184).** The practices the owner's writing has surfaced in `04-Praxis` reached adepthood only as the three `related_praxis` on a reflection; the Corpus page could show a count and nothing to open. A fifteenth capability, `praxis`, publishes `GET /v1/praxis` (`PraxisListResponse`: `pages` — at most 100, by cadence `Daily`, `Seasonal`, `Situational`, then title — and `keyword_derived`) and `GET /v1/praxis/{praxis_id}` (`PraxisPageResponse`: `page` plus the body as `markdown`). Each `PraxisSummary` carries `praxis_id` (the page's frontmatter id, `praxis-<fragment id>` for a written page), `cadence`, `praxis_type`, `status`, `title`, `excerpt`, `sources: [{fragment_id, title, external_id}]` and `derivation: {potential, cadence}` (`model` | `keyword`). Both routes adapt `creek_mcp/praxis_pages.py`, the admission MCP `creek.praxis.read` (#2183) uses: a page is served only when its own `privacy_tier` stamp (missing ranks intimate) and every `derived_from` fragment resolve and are within the request's ceiling header. A missing, ambiguous, opaque or above-ceiling id is the same `privacy_refused`; the listing omits what is not admitted. `external_id` is set only for a source that is a journal entry this caller upserted, `null` otherwise. `derivation.potential` is `model` only on the writer's `derived_by: model` stamp (every page written since #2183); pages written before read `keyword` until the #2163 reset. The audit records `has_id` only. `0.48` stays served; a caller below `0.49` is neither told about nor served the routes. |
 | *(no contract change)* | 2026-10-27 | **Documentation: `/mcp` on managed vaults truthed up after #1974.** The paragraph that said provisioning does not yet write `CREEK_MCP_RESOURCE_URL` / `CREEK_MCP_AUTHORIZATION_SERVER` now records what #1983 shipped: per-activation settings written by the control plane given `--oauth-authorization-server`, and `--roll-mcp-oauth` for allocations provisioned earlier. No tool, shape or version moves. |
 | *(no contract change)* | 2026-10-24 | **Documentation: the agent surface of epic #1961 is recorded (#1969).** Adds [Agents over `/mcp`](#agents-over-mcp-epic-1961) — `/mcp` inside every `/v1` process and behind the Fly edge (#1962), the RFC 9728 metadata, `401`/`403` challenges and JWT acceptance rules (#1963), the four grant names and their tool sets (#1964), `creek.jobs.read` and the `accepted` long-call envelope (#1966) and the per-person attribution limit (#1976) — adds the OAuth row to [Consumer identity & auth model](#consumer-identity--auth-model), corrects the `network` transport row (an issuer alone now satisfies its auth requirement), and moves this document's two "every minor up to …" notes from `0.18.0` to `0.22.0`. **No minor moved here, and none moved for #1962–#1967 either**: they changed the agent adapter's surface — a new tool (`creek.jobs.read`), a new `status` value and two new keys on `creek.draft`, a grant-filtered `tools/list`, two new handshake keys (`auth`, #1963; `request_key_providers`, #1967), the BYOK headers and `inference_source` on the three model-calling tools (#1967) — while `0.21` was current, and `0.22.0` (#1968) was cut after all of them, so every `0.22` server carries them and a `0.21` server may already. This row records that fact rather than a new contract event. `creek.jobs.read` has been in the shipped-surface test's `NON_ADEPTHOOD_TOOLS` since #1966: it is an agent tool, not one Adepthood's backend calls. |
@@ -999,7 +1000,7 @@ not upgrade it to a semantic identity.
 | `0.2.0` | 2026-07-30 | `unclassified` (untiered) content now ranks with `personal`, not `open`, on the MCP ceiling — matching `creek.classify.privacy_filter` since #876 (#961). `open`-ceiling consumers no longer read untiered content; remedy is `creek classify`. See the amendment note under [Tier ceiling semantics](#tier-ceiling-semantics). |
 | `0.1.0` | 2026-06-30 | Initial draft, mirroring `adepthood#950`. Enumerates capabilities, maps to existing (`creek.ingest`, `creek.classify`) and planned (`creek.handshake`/`reflect`/`wheel`) tools, fixes tier/care/auth/transport semantics, pins ontology version. |
 
-> **Every minor from `0.1.0` to `0.49.0` has a row above**, including the four
+> **Every minor from `0.1.0` to `0.50.0` has a row above**, including the four
 > — `0.5.0`, `0.6.0`, `0.7.0`, `0.8.0` — that this document omitted until
 > 2026-08-21. Three of them moved the MCP surface and belonged here all along:
 > `0.5.0` changed `creek.link` / `creek.journal` / `creek.upload` return

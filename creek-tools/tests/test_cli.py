@@ -2713,6 +2713,7 @@ def _seed_rhetorical_patterns_vault(vault: Path, *, tier_line: str) -> Path:
     return vault
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_rhetorical_patterns_generates(tmp_path: Path) -> None:
     """``report --type rhetorical-patterns`` writes a per-register note (#582).
 
@@ -2738,6 +2739,7 @@ def test_report_rhetorical_patterns_generates(tmp_path: Path) -> None:
     assert (vault / "07-Voice" / "Rhetorical-Patterns" / "confessional.md").exists()
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_rhetorical_patterns_refuses_an_untiered_fragment(
     tmp_path: Path,
 ) -> None:
@@ -2827,6 +2829,7 @@ def test_report_mode_profiles_generates(tmp_path: Path) -> None:
     assert (vault / "05-Wavelength" / "Mode-Profiles" / "express.md").exists()
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_command(tmp_path: Path) -> None:
     """Test that report --type voice generates register profiles."""
     from datetime import UTC, datetime
@@ -3002,6 +3005,7 @@ def _voice_vault(tmp_path: Path) -> Path:
     return vault
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_writes_register_samples(tmp_path: Path) -> None:
     """``report --type voice`` copies ranked exemplars into Register-Samples.
 
@@ -3021,6 +3025,7 @@ def test_report_voice_writes_register_samples(tmp_path: Path) -> None:
     assert _copied_names(vault) == [f"frag-rs-{index}.md" for index in range(6)]
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_register_samples_carry_the_source_body(
     tmp_path: Path,
 ) -> None:
@@ -3055,6 +3060,7 @@ def test_report_voice_register_samples_carry_the_source_body(
     assert copy.read_bytes() == source.read_bytes()
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_register_samples_exclude_intimate_by_default(
     tmp_path: Path,
 ) -> None:
@@ -3079,6 +3085,7 @@ def test_report_voice_register_samples_exclude_intimate_by_default(
     assert "frag-intimate" not in written
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_register_samples_honour_the_tier_ceiling(
     tmp_path: Path,
 ) -> None:
@@ -3098,6 +3105,7 @@ def test_report_voice_register_samples_honour_the_tier_ceiling(
     assert _copied_names(vault) == ["frag-open.md"]
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_register_samples_fail_closed_on_an_absent_tier(
     tmp_path: Path,
 ) -> None:
@@ -3128,6 +3136,7 @@ def test_report_voice_register_samples_fail_closed_on_an_absent_tier(
     assert _copied_names(vault) == ["frag-personal-ctl.md"]
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_register_samples_are_idempotent(tmp_path: Path) -> None:
     """A second run writes the same set of files, and no more of them."""
     vault = _voice_vault(tmp_path)
@@ -3143,6 +3152,7 @@ def test_report_voice_register_samples_are_idempotent(tmp_path: Path) -> None:
     assert _sample_relpaths(vault) == first
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_prunes_samples_whose_fragment_is_gone(
     tmp_path: Path,
 ) -> None:
@@ -3166,6 +3176,7 @@ def test_report_voice_prunes_samples_whose_fragment_is_gone(
     assert _copied_names(vault) == ["frag-keep.md"]
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_prunes_a_sample_that_becomes_intimate(
     tmp_path: Path,
 ) -> None:
@@ -3192,6 +3203,7 @@ def test_report_voice_prunes_a_sample_that_becomes_intimate(
     assert "frag-secret" not in written
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_pruning_spares_operator_notes(tmp_path: Path) -> None:
     """Pruning removes stale samples only — never the operator's own files.
 
@@ -3258,6 +3270,7 @@ def _load_register_summary(
     return frontmatter.load(str(_samples_root(vault) / register / "_Summary.md"))
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_rewrites_the_summary_of_an_emptied_register(
     tmp_path: Path,
 ) -> None:
@@ -3324,6 +3337,7 @@ def test_report_voice_rewrites_the_summary_of_an_emptied_register(
     assert _copied_names(vault) == ["frag-ctl.md"]
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_pruning_spares_a_curated_fragment_copy(
     tmp_path: Path,
 ) -> None:
@@ -3368,6 +3382,7 @@ def test_report_voice_pruning_spares_a_curated_fragment_copy(
     assert _copied_names(vault) == ["frag-a.md", "frag-b.md", "frag-curated.md"]
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_prunes_a_copy_whose_id_purge_has_scrubbed(
     tmp_path: Path,
 ) -> None:
@@ -3409,6 +3424,7 @@ def test_report_voice_prunes_a_copy_whose_id_purge_has_scrubbed(
     assert marker not in _samples_text(vault)
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_survives_an_unwritably_long_fragment_id(
     tmp_path: Path,
 ) -> None:
@@ -3442,6 +3458,7 @@ def test_report_voice_survives_an_unwritably_long_fragment_id(
     assert (_samples_root(vault) / "confessional" / "_Summary.md").is_file()
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_summary_stamps_an_unfiltered_tier_ceiling(
     tmp_path: Path,
 ) -> None:
@@ -3467,6 +3484,7 @@ def test_report_voice_summary_stamps_an_unfiltered_tier_ceiling(
     assert _load_register_summary(vault)["tier_ceiling"] == "all"
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_summary_stamps_a_narrowed_tier_ceiling(
     tmp_path: Path,
 ) -> None:
@@ -3484,6 +3502,7 @@ def test_report_voice_summary_stamps_a_narrowed_tier_ceiling(
     assert _load_register_summary(vault)["tier_ceiling"] == "open"
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_narrowed_rerun_retracts_a_wider_runs_sample(
     tmp_path: Path,
 ) -> None:

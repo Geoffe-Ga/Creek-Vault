@@ -304,6 +304,7 @@ def _make_voice_vault(tmp_path: Path) -> Path:
     return vault
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_with_include_tier_writes_audit(tmp_path: Path) -> None:
     """``report --type voice --include-tier personal`` records ``report.voice``.
 
@@ -338,6 +339,7 @@ def test_report_voice_with_include_tier_writes_audit(tmp_path: Path) -> None:
     assert entries[0]["fragment_ids"] == []
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_without_include_tier_writes_no_audit(
     tmp_path: Path,
 ) -> None:
@@ -357,6 +359,7 @@ def test_report_voice_without_include_tier_writes_no_audit(
     assert not (vault / PRIVACY_AUDIT_RELPATH).exists()
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_voice_include_tier_open_writes_no_audit(tmp_path: Path) -> None:
     """``--include-tier open`` records nothing: ``open`` does not elevate.
 

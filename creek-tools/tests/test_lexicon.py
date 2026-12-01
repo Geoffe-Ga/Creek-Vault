@@ -4,6 +4,12 @@ Covers :class:`LexiconGenerator` implementing Section 11.3 of the Creek
 Ontology: build a living glossary at ``07-Voice/Lexicon/`` containing
 coined terms, recurring metaphors with contexts, distinctive phrases,
 and terms borrowed from specific traditions.
+
+Since #2161 the coinages, metaphors and borrowings are the model's (a
+deterministic fake here). The tests of the tradition glossaries, of coinage
+by absence from a reference word list and its occurrence threshold, and of
+keyword metaphor rehydration were deleted with those stand-ins (epic #2155);
+the phrase counts and every rendering test stay.
 """
 
 from __future__ import annotations
@@ -15,7 +21,6 @@ import frontmatter
 import pytest
 
 from creek.generate.lexicon import (
-    TRADITION_GLOSSARIES,
     BorrowedTermEntry,
     CoinedTermEntry,
     DistinctivePhraseEntry,
@@ -25,15 +30,14 @@ from creek.generate.lexicon import (
     MetaphorInventory,
     generate_lexicon,
 )
-from creek.generate.voice import (
-    Exemplar,
+from creek.generate.voice import Exemplar
+from creek.generate.voice_judge import (
+    BorrowedTerm,
+    Coinage,
     MetaphorFamily,
-    ParagraphMetrics,
-    PunctuationHabits,
-    RhetoricalMoves,
-    SentenceMetrics,
-    VocabularyFingerprint,
-    VoicePatterns,
+    Usage,
+    VoiceExtraction,
+    VoiceJudgmentRefusedError,
 )
 from creek.models import (
     Authorship,
@@ -50,6 +54,7 @@ from creek.models import (
     VoiceRegister,
     WavelengthClassification,
 )
+from tests.generate.voice_model import EMPTY_EXTRACTION, FakeVoiceModel, voice_judge
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -111,13 +116,23 @@ def _seed_exemplar_file(
     )
 
 
-def test_generate_lexicon_writes_populated_glossary(tmp_path: Path) -> None:
-    """generate_lexicon collects vault exemplars and writes a filled glossary.
+def _borrowed_dharma(notes: list[str]) -> dict[str, object]:
+    """Name ``dharma`` as borrowed wherever a note's first sentence carries it."""
+    quotes = [
+        {"note": index, "sentence": note.split("; ")[0]}
+        for index, note in enumerate(notes, start=1)
+        if "dharma" in note.split("; ")[0]
+    ]
+    return {
+        **EMPTY_EXTRACTION,
+        "borrowed_terms": [
+            {"term": "Dharma", "tradition": "Buddhist", "quotes": quotes},
+        ],
+    }
 
-    Bodies carry Buddhist tradition keywords (``dharma`` / ``karma``) and a
-    twice-repeated phrase so the borrowed-term and distinctive-phrase
-    inventories are non-empty (#580).
-    """
+
+def test_generate_lexicon_writes_populated_glossary(tmp_path: Path) -> None:
+    """generate_lexicon collects exemplars, asks the model, writes the glossary."""
     _seed_exemplar_file(
         tmp_path,
         "ex-1",
@@ -128,17 +143,19 @@ def test_generate_lexicon_writes_populated_glossary(tmp_path: Path) -> None:
         "ex-2",
         "With karma in mind, the river flows again and the river flows still.",
     )
+    model = FakeVoiceModel(extract=_borrowed_dharma)
 
-    lexicon, paths = generate_lexicon(tmp_path)
+    lexicon, paths = generate_lexicon(tmp_path, judge=voice_judge(model))
 
     assert lexicon is not None
     glossary = tmp_path / "07-Voice" / "Lexicon" / "glossary.md"
-    assert glossary.exists()
     assert glossary == paths[0]
-    text = glossary.read_text(encoding="utf-8").lower()
-    assert "voice lexicon" in text
-    # The Buddhist borrowed terms were detected — a non-empty glossary section.
-    assert "dharma" in text
+    text = glossary.read_text(encoding="utf-8")
+    assert "# Voice Lexicon" in text
+    assert "### dharma (buddhist)" in text
+    assert "[[ex-1]] — The dharma teaches that the river flows toward the sea" in text
+    assert "`the river flows`" in text
+    assert len(model.extraction_prompts) == 1
 
 
 @pytest.mark.parametrize(
@@ -149,15 +166,7 @@ def test_generate_lexicon_excludes_non_self_authors(
     tmp_path: Path,
     author: Authorship,
 ) -> None:
-    """A borrowed fragment's verbatim sentence never reaches the glossary (#1213).
-
-    The sharpest exposure of the whole bug: ``_build_borrowed_terms`` records
-    the *whole surrounding sentence* around a detected tradition keyword, so
-    an unfixed gate writes third-party prose verbatim into a generated vault
-    file. The self-authored fragment supplies its own keyword so the glossary
-    is written at all — the assertion is what is missing from a file that
-    exists.
-    """
+    """A borrowed fragment never reaches the model or the glossary (#1213)."""
     _seed_exemplar_file(
         tmp_path,
         "lex-mine",
@@ -166,23 +175,25 @@ def test_generate_lexicon_excludes_non_self_authors(
     _seed_exemplar_file(
         tmp_path,
         "lex-borrowed",
-        "Their karma was a zarquon of borrowed prose that nobody here ever wrote.",
+        "Their dharma was a zarquon of borrowed prose that nobody here ever wrote.",
         author=author,
     )
+    model = FakeVoiceModel(extract=_borrowed_dharma)
 
-    lexicon, _paths = generate_lexicon(tmp_path)
+    lexicon, _paths = generate_lexicon(tmp_path, judge=voice_judge(model))
 
     assert lexicon is not None
     text = (tmp_path / "07-Voice" / "Lexicon" / "glossary.md").read_text(
         encoding="utf-8",
     )
-    assert "dharma" in text.lower()
+    assert "dharma" in text
     assert "zarquon" not in text.lower()
     assert "lex-borrowed" not in text
+    assert not any("zarquon" in prompt for prompt in model.prompts)
 
 
 def test_generate_lexicon_empty_vault_returns_none(tmp_path: Path) -> None:
-    """A vault with no qualifying exemplars yields (None, []) and writes nothing."""
+    """A vault with no qualifying exemplars yields (None, []) and asks nothing."""
     (tmp_path / "01-Fragments").mkdir(parents=True)
 
     lexicon, paths = generate_lexicon(tmp_path)
@@ -192,449 +203,98 @@ def test_generate_lexicon_empty_vault_returns_none(tmp_path: Path) -> None:
     assert not (tmp_path / "07-Voice" / "Lexicon").exists()
 
 
-def _empty_patterns() -> VoicePatterns:
-    """Build a VoicePatterns with all-zero structural metrics."""
-    return VoicePatterns(
-        sentence_metrics=SentenceMetrics(
-            average_length=0.0,
-            short_count=0,
-            medium_count=0,
-            long_count=0,
-            fragment_count=0,
-            question_frequency=0.0,
-            total_sentences=0,
-        ),
-        paragraph_metrics=ParagraphMetrics(
-            average_sentences_per_paragraph=0.0,
-        ),
-        transitions=(),
-        metaphor_families=(),
-        rhetorical_moves=RhetoricalMoves(
-            self_deprecation_count=0,
-            paradox_count=0,
-            callback_count=0,
-        ),
-        vocabulary=VocabularyFingerprint(
-            distinctive_words=(),
-            coined_terms=(),
-            recurring_phrases=(),
-        ),
-        punctuation=PunctuationHabits(
-            em_dash_frequency=0.0,
-            ellipsis_frequency=0.0,
-            parenthetical_frequency=0.0,
-            exclamation_frequency=0.0,
-        ),
-    )
+def test_generate_lexicon_with_no_model_refuses_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    """No glossary is guessed without a model (#2161)."""
+    _seed_exemplar_file(tmp_path, "ex-1", "The dharma teaches. The river flows.")
+
+    with pytest.raises(VoiceJudgmentRefusedError) as caught:
+        generate_lexicon(tmp_path)
+
+    assert caught.value.unavailable
+    assert not (tmp_path / "07-Voice" / "Lexicon").exists()
 
 
-def _patterns_with_water_metaphor() -> VoicePatterns:
-    """Build VoicePatterns with a single ``water`` metaphor family."""
-    base = _empty_patterns()
-    return VoicePatterns(
-        sentence_metrics=base.sentence_metrics,
-        paragraph_metrics=base.paragraph_metrics,
-        transitions=base.transitions,
-        metaphor_families=(
-            MetaphorFamily(
-                domain="water",
-                matches=("creek", "flow"),
-                example_sentences=("The creek flows downstream.",),
-            ),
-        ),
-        rhetorical_moves=base.rhetorical_moves,
-        vocabulary=base.vocabulary,
-        punctuation=base.punctuation,
-    )
+def test_generate_lexicon_with_a_failed_call_refuses_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    """A failed call is a refusal too, never a partial glossary."""
+    _seed_exemplar_file(tmp_path, "ex-1", "The dharma teaches. The river flows.")
+    model = FakeVoiceModel(error=RuntimeError("down"))
+
+    with pytest.raises(VoiceJudgmentRefusedError) as caught:
+        generate_lexicon(tmp_path, judge=voice_judge(model))
+
+    assert not caught.value.unavailable
+    assert not (tmp_path / "07-Voice" / "Lexicon").exists()
 
 
-# ---- Fixtures ----
+# ---- build_lexicon ----
 
 
-@pytest.fixture()
-def generator() -> LexiconGenerator:
-    """A LexiconGenerator with a small reference word set for coinage tests."""
-    reference = frozenset(
-        {
-            "the",
-            "and",
-            "of",
-            "a",
-            "is",
-            "that",
-            "we",
-            "it",
-            "be",
-            "this",
-            "have",
-            "not",
-            "for",
-            "to",
-            "in",
-            "on",
-            "with",
-            "as",
-            "are",
-            "at",
-            "by",
-            "an",
-            "about",
-            "into",
-            "through",
-            "word",
-            "words",
-            "day",
-            "way",
-            "sense",
-            "thing",
-            "part",
-            "people",
-            "world",
-            "life",
-            "idea",
-            "good",
-            "see",
-            "seen",
-            "make",
-            "made",
-            "know",
-            "known",
-            "take",
-            "takes",
-            "said",
-            "say",
-            "says",
-            "thought",
-            "think",
-            "thinks",
-            "feel",
-            "feels",
-            "found",
-            "find",
-            "finds",
-            "walk",
-            "walks",
-            "road",
-            "between",
-            "creek",
-            "flow",
-            "flows",
-            "downstream",
-            "gentle",
-            "water",
-        },
-    )
-    return LexiconGenerator(reference_words=reference)
-
-
-@pytest.fixture()
-def empty_patterns() -> VoicePatterns:
-    """VoicePatterns with zeroed metrics and no metaphors."""
-    return _empty_patterns()
-
-
-# ---- Module surface ----
-
-
-class TestModuleSurface:
-    """Public exports and default constants."""
-
-    def test_tradition_glossaries_contains_buddhist(self) -> None:
-        """Default glossary includes buddhist keyword set."""
-        assert "buddhist" in TRADITION_GLOSSARIES
-        buddhist = TRADITION_GLOSSARIES["buddhist"]
-        for term in ("dharma", "sangha", "anatta"):
-            assert term in buddhist
-
-    def test_tradition_glossaries_contains_spiral_dynamics(self) -> None:
-        """Default glossary includes spiral dynamics keyword set."""
-        assert "spiral_dynamics" in TRADITION_GLOSSARIES
-
-    def test_tradition_glossaries_contains_recovery(self) -> None:
-        """Default glossary includes recovery keyword set."""
-        assert "recovery" in TRADITION_GLOSSARIES
-
-
-# ---- Coined terms ----
-
-
-class TestCoinedTerms:
-    """Detection of coined terms via reference-set absence + repetition."""
-
-    def test_coined_term_detected_when_repeated(
-        self,
-        generator: LexiconGenerator,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Word absent from reference set + 3+ uses is a coinage."""
-        exemplars = [
-            _exemplar("frag-001", "I have coined polygnosticism as a stance."),
-            _exemplar("frag-002", "Polygnosticism honours many ways of knowing."),
-            _exemplar("frag-003", "The polygnosticism I advocate is pragmatic."),
-        ]
-        lexicon = generator.build_lexicon(exemplars, empty_patterns)
-        terms = {entry.term for entry in lexicon.coined_terms}
-        assert "polygnosticism" in terms
-
-    def test_coined_term_below_threshold_excluded(
-        self,
-        generator: LexiconGenerator,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Word appearing fewer than min_coinage_occurrences is excluded."""
-        exemplars = [
-            _exemplar("frag-001", "I tried polygnosticism once."),
-            _exemplar("frag-002", "Polygnosticism is only used twice here."),
-        ]
-        lexicon = generator.build_lexicon(exemplars, empty_patterns)
-        terms = {entry.term for entry in lexicon.coined_terms}
-        assert "polygnosticism" not in terms
-
-    def test_coined_term_entry_has_count(
-        self,
-        generator: LexiconGenerator,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """CoinedTermEntry records total usage count across fragments."""
-        exemplars = [
-            _exemplar("frag-001", "Polygnosticism once. Polygnosticism twice."),
-            _exemplar("frag-002", "Again polygnosticism."),
-        ]
-        lexicon = generator.build_lexicon(exemplars, empty_patterns)
-        entry = next(e for e in lexicon.coined_terms if e.term == "polygnosticism")
-        assert entry.count == 3
-
-    def test_coined_term_entry_has_contexts(
-        self,
-        generator: LexiconGenerator,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Each coined term records example contexts with fragment IDs."""
-        exemplars = [
-            _exemplar("frag-001", "I have coined polygnosticism as a stance."),
-            _exemplar("frag-002", "Polygnosticism honours many ways of knowing."),
-            _exemplar("frag-003", "The polygnosticism I advocate is pragmatic."),
-        ]
-        lexicon = generator.build_lexicon(exemplars, empty_patterns)
-        entry = next(e for e in lexicon.coined_terms if e.term == "polygnosticism")
-        assert len(entry.contexts) >= 1
-        fragment_ids = {ctx.fragment_id for ctx in entry.contexts}
-        assert fragment_ids & {"frag-001", "frag-002", "frag-003"}
-
-    def test_no_coined_terms_without_reference(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """A generator with no reference words returns no coinages."""
-        gen = LexiconGenerator()
-        exemplars = [
-            _exemplar("frag-001", "polygnosticism polygnosticism polygnosticism."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        assert lexicon.coined_terms == ()
-
-
-# ---- Metaphor inventory ----
-
-
-class TestMetaphorInventory:
-    """Rich metaphor usage collection, linked to fragments."""
-
-    def test_metaphor_inventory_builds_from_patterns(
-        self,
-        generator: LexiconGenerator,
-    ) -> None:
-        """Each metaphor family in patterns becomes a MetaphorInventory."""
-        exemplars = [
-            _exemplar("frag-001", "The creek flows through the valley."),
-        ]
-        patterns = _patterns_with_water_metaphor()
-        lexicon = generator.build_lexicon(exemplars, patterns)
-        domains = {inv.domain for inv in lexicon.metaphors}
-        assert "water" in domains
-
-    def test_metaphor_usage_links_to_fragment(
-        self,
-        generator: LexiconGenerator,
-    ) -> None:
-        """A metaphor usage records the fragment id of its source."""
-        exemplars = [
-            _exemplar("frag-alpha", "The creek of thought flows into a pool."),
-        ]
-        patterns = _patterns_with_water_metaphor()
-        lexicon = generator.build_lexicon(exemplars, patterns)
-        water = next(inv for inv in lexicon.metaphors if inv.domain == "water")
-        assert any(u.fragment_id == "frag-alpha" for u in water.usages)
-
-    def test_metaphor_usage_captures_surrounding_sentence(
-        self,
-        generator: LexiconGenerator,
-    ) -> None:
-        """A metaphor usage includes the sentence that contains the match."""
-        exemplars = [
-            _exemplar(
-                "frag-beta",
-                "A short opener. The creek flows gently downstream. End.",
-            ),
-        ]
-        patterns = _patterns_with_water_metaphor()
-        lexicon = generator.build_lexicon(exemplars, patterns)
-        water = next(inv for inv in lexicon.metaphors if inv.domain == "water")
-        sentences = {u.sentence for u in water.usages}
-        assert any("creek flows" in s for s in sentences)
-
-    def test_metaphor_inventory_preserves_keywords(
-        self,
-        generator: LexiconGenerator,
-    ) -> None:
-        """The MetaphorInventory carries the matched keywords."""
-        exemplars = [
-            _exemplar("frag-001", "The creek flows downstream."),
-        ]
-        patterns = _patterns_with_water_metaphor()
-        lexicon = generator.build_lexicon(exemplars, patterns)
-        water = next(inv for inv in lexicon.metaphors if inv.domain == "water")
-        assert set(water.keywords) == {"creek", "flow"}
-
-
-# ---- Distinctive phrases ----
-
-
-class TestDistinctivePhrases:
-    """N-gram extraction (bigrams through 4-grams) with recurrence."""
-
-    def test_repeated_bigram_captured(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """A bigram repeated across fragments appears as a distinctive phrase."""
-        gen = LexiconGenerator(min_phrase_occurrences=2)
-        exemplars = [
-            _exemplar(
-                "frag-001",
-                "The creek of thought flows. The creek of thought returns.",
-            ),
-            _exemplar("frag-002", "Again the creek of thought appears."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        phrases = {entry.phrase for entry in lexicon.distinctive_phrases}
-        assert "creek of thought" in phrases
-
-    def test_phrase_count_is_recorded(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Each distinctive phrase records its occurrence count."""
-        gen = LexiconGenerator(min_phrase_occurrences=2)
-        exemplars = [
-            _exemplar(
-                "frag-001",
-                "The creek of thought flows. The creek of thought returns.",
-            ),
-            _exemplar("frag-002", "Again the creek of thought appears."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        entry = next(
-            e for e in lexicon.distinctive_phrases if e.phrase == "creek of thought"
-        )
-        assert entry.count >= 3
-
-    def test_phrase_below_threshold_excluded(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Phrases below min_phrase_occurrences are excluded."""
-        gen = LexiconGenerator(min_phrase_occurrences=3)
-        exemplars = [
-            _exemplar("frag-001", "A rare phrase never repeated here."),
-            _exemplar("frag-002", "Another single occurrence of something."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        # None of these phrases repeat 3 times, so distinctive_phrases is empty.
-        assert lexicon.distinctive_phrases == ()
-
-
-# ---- Borrowed terms ----
-
-
-class TestBorrowedTerms:
-    """Detection of tradition-specific terms via glossary matching."""
-
-    def test_buddhist_term_detected(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """A buddhist term like ``dharma`` is detected and attributed."""
-        gen = LexiconGenerator()
-        exemplars = [
-            _exemplar("frag-001", "The dharma asks for presence, not perfection."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        terms = {e.term: e.tradition for e in lexicon.borrowed_terms}
-        assert terms.get("dharma") == "buddhist"
-
-    def test_borrowed_term_count_and_contexts(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Borrowed term entry records count and a fragment-linked context."""
-        gen = LexiconGenerator()
-        exemplars = [
-            _exemplar("frag-001", "Dharma walks in a small sangha."),
-            _exemplar("frag-002", "Again dharma calls."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        dharma = next(e for e in lexicon.borrowed_terms if e.term == "dharma")
-        assert dharma.count >= 2
-        assert any(ctx.fragment_id == "frag-001" for ctx in dharma.contexts)
-
-    def test_custom_tradition_glossary(
-        self,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Callers can supply their own tradition glossaries."""
-        custom = {"sufi": frozenset({"fana", "baqa"})}
-        gen = LexiconGenerator(tradition_glossaries=custom)
-        exemplars = [
-            _exemplar("frag-001", "The doctrine of fana dissolves the self."),
-        ]
-        lexicon = gen.build_lexicon(exemplars, empty_patterns)
-        terms = {e.term: e.tradition for e in lexicon.borrowed_terms}
-        assert terms.get("fana") == "sufi"
-
-
-# ---- Integration: build_lexicon ----
+_USAGE = Usage(fragment_id="frag-001", sentence="The creek flows downstream.")
 
 
 class TestBuildLexicon:
-    """End-to-end build_lexicon invariants."""
+    """build_lexicon maps the model's findings and counts phrases."""
 
-    def test_returns_lexicon_type(
-        self,
-        generator: LexiconGenerator,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """build_lexicon returns a Lexicon instance."""
-        lexicon = generator.build_lexicon(
-            [_exemplar("frag-001", "A sentence.")],
-            empty_patterns,
+    def test_maps_every_finding_with_its_contexts(self) -> None:
+        """Coinages, metaphors and borrowings come straight from the extraction."""
+        extraction = VoiceExtraction(
+            metaphor_families=(
+                MetaphorFamily(
+                    domain="water", expressions=("creek",), usages=(_USAGE,)
+                ),
+            ),
+            coinages=(
+                Coinage(term="a", gloss="first", usages=(_USAGE,)),
+                Coinage(term="b", gloss="second", usages=(_USAGE, _USAGE)),
+            ),
+            borrowed_terms=(
+                BorrowedTerm(term="zazen", tradition="zen", usages=(_USAGE,)),
+                BorrowedTerm(term="anima", tradition="jungian", usages=(_USAGE,)),
+            ),
         )
-        assert isinstance(lexicon, Lexicon)
 
-    def test_empty_input_returns_empty_lexicon(
-        self,
-        generator: LexiconGenerator,
-        empty_patterns: VoicePatterns,
-    ) -> None:
-        """Empty exemplars produce an empty Lexicon."""
-        lexicon = generator.build_lexicon([], empty_patterns)
-        assert lexicon.coined_terms == ()
-        assert lexicon.metaphors == ()
+        lexicon = LexiconGenerator().build_lexicon([], extraction)
+
+        assert [(c.term, c.gloss, c.count) for c in lexicon.coined_terms] == [
+            ("b", "second", 2),
+            ("a", "first", 1),
+        ]
+        context = LexiconContext(fragment_id="frag-001", sentence=_USAGE.sentence)
+        assert lexicon.coined_terms[1].contexts == (context,)
+        assert lexicon.metaphors == (
+            MetaphorInventory(domain="water", keywords=("creek",), usages=(context,)),
+        )
+        assert [b.tradition for b in lexicon.borrowed_terms] == ["jungian", "zen"]
         assert lexicon.distinctive_phrases == ()
-        assert lexicon.borrowed_terms == ()
 
+    def test_repeated_phrases_are_counted(self) -> None:
+        """An n-gram the corpus repeats is recorded with its count."""
+        exemplars = [
+            _exemplar("a", "The creek of thought runs. The creek of thought rests."),
+            _exemplar("b", "Nothing repeats here."),
+        ]
 
-# ---- Glossary writing ----
+        lexicon = LexiconGenerator().build_lexicon(exemplars, VoiceExtraction())
+
+        phrases = {e.phrase: e.count for e in lexicon.distinctive_phrases}
+        assert phrases["creek of thought"] == 2
+        assert "nothing repeats" not in phrases
+
+    def test_phrase_threshold_and_cap_apply(self) -> None:
+        """min_phrase_occurrences and top_phrases bound the phrase list."""
+        exemplars = [_exemplar("a", "one two one two one two three four three four")]
+
+        lexicon = LexiconGenerator(
+            min_phrase_occurrences=3, top_phrases=1, ngram_range=(2, 2)
+        ).build_lexicon(exemplars, VoiceExtraction())
+
+        assert lexicon.distinctive_phrases == (
+            DistinctivePhraseEntry(phrase="one two", count=3),
+        )
 
 
 class TestWriteLexicon:
@@ -645,6 +305,7 @@ class TestWriteLexicon:
             coined_terms=(
                 CoinedTermEntry(
                     term="polygnosticism",
+                    gloss="holding many knowings at once",
                     count=5,
                     contexts=(
                         LexiconContext(
@@ -710,6 +371,7 @@ class TestWriteLexicon:
         target = gen.write_lexicon(self._sample_lexicon(), tmp_path)
         text = target.read_text(encoding="utf-8")
         assert "polygnosticism" in text
+        assert "- **Gloss:** holding many knowings at once" in text
         assert "[[frag-001]]" in text
         assert "dharma" in text
         assert "buddhist" in text.lower()
@@ -727,11 +389,6 @@ class TestWriteLexicon:
 
 class TestValidation:
     """Constructor guards against invalid configuration."""
-
-    def test_rejects_non_positive_coinage_threshold(self) -> None:
-        """min_coinage_occurrences < 1 raises ValueError."""
-        with pytest.raises(ValueError, match="min_coinage_occurrences"):
-            LexiconGenerator(min_coinage_occurrences=0)
 
     def test_rejects_non_positive_phrase_threshold(self) -> None:
         """min_phrase_occurrences < 1 raises ValueError."""
@@ -766,10 +423,10 @@ class TestEmptyLexiconRendering:
         )
         target = gen.write_lexicon(empty, tmp_path)
         text = target.read_text(encoding="utf-8")
-        assert "_No coined terms detected._" in text
-        assert "_No metaphor families detected._" in text
+        assert "_No coined terms found._" in text
+        assert "_No metaphor families found._" in text
         assert "_No distinctive phrases detected._" in text
-        assert "_No borrowed terms detected._" in text
+        assert "_No borrowed terms found._" in text
 
     def test_empty_metaphor_inventory_renders_placeholder(
         self,
@@ -839,7 +496,7 @@ class TestWriteMetaphorIndex:
         self,
         tmp_path: Path,
     ) -> None:
-        """A metaphor note lists keywords and linked example sentences."""
+        """A metaphor note lists expressions and linked example sentences."""
         gen = LexiconGenerator()
         paths = gen.write_metaphor_index(self._multi_domain_lexicon(), tmp_path)
         water = next(p for p in paths if p.name == "water.md")

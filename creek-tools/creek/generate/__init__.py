@@ -53,7 +53,6 @@ from creek.generate.drafts import (
 )
 from creek.generate.indexes import FREQUENCY_COLORS, FREQUENCY_NAMES, IndexGenerator
 from creek.generate.lexicon import (
-    TRADITION_GLOSSARIES,
     BorrowedTermEntry,
     CoinedTermEntry,
     DistinctivePhraseEntry,
@@ -110,17 +109,19 @@ from creek.generate.tags import TagGardenGenerator, TagScanResult
 from creek.generate.voice import (
     DEFAULT_MAX_PER_REGISTER,
     DEFAULT_MIN_PER_REGISTER,
-    METAPHOR_DOMAINS,
     VOICE_REGISTERS,
-    MetaphorFamily,
     ParagraphMetrics,
     PunctuationHabits,
-    RhetoricalMoves,
     SentenceMetrics,
-    VocabularyFingerprint,
     VoiceExemplarCollector,
     VoicePatternExtractor,
     VoicePatterns,
+)
+from creek.generate.voice_judge import (
+    MetaphorFamily,
+    RhetoricalMove,
+    VoiceExtraction,
+    VoiceJudge,
 )
 from creek.generate.wavelength import (
     DEFAULT_ROLLING_WEEKS,
@@ -159,7 +160,6 @@ __all__ = [
     "FREQUENCY_MEDICINE_VS_TOXIC",
     "FREQUENCY_NAMES",
     "FREQUENCY_VOICE_TEXTURES",
-    "METAPHOR_DOMAINS",
     "MODE_ORIENTATION_KEYS",
     "MODE_ORIENTATION_STANCES",
     "PACKAGED_EXEMPLARS_PATH",
@@ -171,7 +171,6 @@ __all__ = [
     "REGISTER_KEYS",
     "REGISTER_VOICE_PROMPTS",
     "SECTION_ORDER",
-    "TRADITION_GLOSSARIES",
     "VOICE_REGISTERS",
     "BorrowedTermEntry",
     "CoinedTermEntry",
@@ -208,7 +207,7 @@ __all__ = [
     "ParagraphMetrics",
     "PhaseTransition",
     "PunctuationHabits",
-    "RhetoricalMoves",
+    "RhetoricalMove",
     "SeedResolutionError",
     "SeedSpec",
     "SentenceMetrics",
@@ -220,8 +219,9 @@ __all__ = [
     "TagGardenGenerator",
     "TagScanResult",
     "VaultSnapshot",
-    "VocabularyFingerprint",
     "VoiceExemplarCollector",
+    "VoiceExtraction",
+    "VoiceJudge",
     "VoicePatternExtractor",
     "VoicePatterns",
     "WavelengthSnapshot",

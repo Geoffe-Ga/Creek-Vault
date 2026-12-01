@@ -9,6 +9,33 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The voice is judged by a model (contract 0.50, #2161, epic #2155).**
+  Which passages a register keeps as samples, and the metaphor families,
+  rhetorical moves, coinages and borrowed terms of the voice reports, are now
+  a model's judgment (`creek/generate/voice_judge.py`). The hand-weighted
+  exemplar score, the keyword `METAPHOR_DOMAINS`, the regex rhetorical-move
+  counts, the TF-IDF distinctive words, coinage by absence from a word list
+  and the `TRADITION_GLOSSARIES` are deleted. Sentence, paragraph,
+  transition, punctuation, recurring-phrase and citation measurements stay.
+  - The model sees candidates by fragment id with their audience, ranks in
+    rounds of 40, reads passages in batches of 10, and every quotation it
+    returns is checked verbatim against the passage it cites; a metaphor
+    domain is reduced to a filename-safe slug. Each passage's own tier is
+    asked of the router chokepoint before a prompt is built.
+  - The routes are the vault's `classification` routes (as cluster naming
+    uses); on `/v1` the writer's relayed key first, under the model pin.
+    `POST /v1/voice-profiles` accepts `X-Creek-Provider` /
+    `X-Creek-Provider-Key` from 0.50.
+  - With no model, a profile keeps its measurements (`judged: false`, tag
+    `needs-judgment`), no new sample is chosen (copies whose fragment left or
+    was re-tiered are still pruned), and the lexicon and rhetorical-patterns
+    notes are not written. `creek report` exits 1 saying so; MCP
+    `creek.report` refuses with `no model available to judge the voice`; the
+    `/v1` job fails `inference_unavailable` (a failed call fails it with no
+    code, a refused key `request_key_rejected`).
+  - `voice_audience_weighting` now weights only the measured citation
+    density. MCP `creek.report` type `lexicon` reads the vault config.
+
 - **Praxis on `/v1` (contract 0.49, #2184).** A fifteenth capability,
   `praxis`: `GET /v1/praxis` lists the `04-Praxis` pages the request's ceiling
   admits (`PraxisListResponse`: `pages`, at most 100 by cadence then title,

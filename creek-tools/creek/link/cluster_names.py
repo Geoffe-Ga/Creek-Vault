@@ -301,12 +301,9 @@ def cluster_namer_from_config(
 ) -> ClusterNamer:
     """Build the namer a link pass uses from the vault's model routing.
 
-    Two routes are resolved for :data:`NAMING_STAGE`: the one non-intimate
-    content takes, and the one INTIMATE content takes (the router redirects
-    gated content to the vault's local ``default``, or refuses). A route
-    whose provider cannot be built — a cloud key or the consent variable
-    missing, an unknown provider — or reports itself unavailable is left out,
-    so a vault with no reachable model gets a namer that refuses every name.
+    The routes are :func:`stage_routes` for :data:`NAMING_STAGE`, resolved on
+    first use; a vault with no reachable model gets a namer that refuses every
+    name.
 
     Args:
         config: The vault's own configuration.
@@ -318,31 +315,50 @@ def cluster_namer_from_config(
     Returns:
         The namer; its routes, possibly none, are resolved on first use.
     """
+    return ClusterNamer(
+        resolve_routes=lambda: stage_routes(
+            config, stage=NAMING_STAGE, admit=admit, leading=leading
+        )
+    )
 
-    def resolve() -> tuple[NamingRoute, ...]:
-        """Build the configured routes, leaving out any that cannot serve.
 
-        Returns:
-            The leading routes, then the usable configured ones.
-        """
-        configs: list[LLMConfig] = [
-            config.model_router.resolve(NAMING_STAGE, NON_INTIMATE_ROUTE)
-        ]
-        try:
-            configs.append(
-                config.model_router.resolve(NAMING_STAGE, PrivacyTier.INTIMATE)
-            )
-        except IntimateRoutingError:
-            logger.debug("No local route for intimate cluster members")
-        routes = list(leading)
-        distinct = [cfg for i, cfg in enumerate(configs) if cfg not in configs[:i]]
-        for cfg in distinct:
-            route = _configured_route(cfg, admit)
-            if route is not None:
-                routes.append(route)
-        return tuple(routes)
+def stage_routes(
+    config: CreekConfig,
+    *,
+    stage: str,
+    admit: Callable[[LLMProvider], bool] | None = None,
+    leading: Sequence[NamingRoute] = (),
+) -> tuple[NamingRoute, ...]:
+    """Build the routes a judgment over vault content may call for *stage*.
 
-    return ClusterNamer(resolve_routes=resolve)
+    Two routes are resolved: the one non-intimate content takes, and the one
+    INTIMATE content takes (the router redirects gated content to the vault's
+    local ``default``, or refuses). A route whose provider cannot be built — a
+    cloud key or the consent variable missing, an unknown provider — or
+    reports itself unavailable is left out. Cluster naming (#2159) and the
+    voice judgment (#2161) both resolve their routes here.
+
+    Args:
+        config: The vault's own configuration.
+        stage: The routing stage asked, e.g. :data:`NAMING_STAGE`.
+        admit: An extra test a built provider must pass, or ``None``.
+        leading: Routes to prefer over the configured ones.
+
+    Returns:
+        The leading routes, then the usable configured ones; possibly none.
+    """
+    configs: list[LLMConfig] = [config.model_router.resolve(stage, NON_INTIMATE_ROUTE)]
+    try:
+        configs.append(config.model_router.resolve(stage, PrivacyTier.INTIMATE))
+    except IntimateRoutingError:
+        logger.debug("No local %s route for intimate content", stage)
+    routes = list(leading)
+    distinct = [cfg for i, cfg in enumerate(configs) if cfg not in configs[:i]]
+    for cfg in distinct:
+        route = _configured_route(cfg, admit)
+        if route is not None:
+            routes.append(route)
+    return tuple(routes)
 
 
 def _configured_route(
@@ -360,10 +376,10 @@ def _configured_route(
     try:
         provider = build_provider(cfg)
     except (RuntimeError, ValueError) as exc:
-        logger.info("Cluster naming route %s unavailable: %s", cfg.provider, exc)
+        logger.info("Model route %s unavailable: %s", cfg.provider, exc)
         return None
     if not provider.available or (admit is not None and not admit(provider)):
-        logger.info("Cluster naming route %s unavailable", cfg.provider)
+        logger.info("Model route %s unavailable", cfg.provider)
         return None
     return NamingRoute(provider=provider, provider_name=cfg.provider)
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.49.0",
+    "version": "0.50.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -3031,6 +3031,24 @@
             "in": "header",
             "required": false,
             "description": "Declared tier ceiling; absent reads as 'open'.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Provider",
+            "in": "header",
+            "required": false,
+            "description": "Vendor of a writer's own key: 'anthropic' or 'openai'. Sent only with X-Creek-Provider-Key.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Provider-Key",
+            "in": "header",
+            "required": false,
+            "description": "A writer's own provider key, used on a managed vault for this request's open and personal model calls only. Never stored, logged or echoed; intimate content never reaches the vendor.",
             "schema": {
               "type": "string"
             }

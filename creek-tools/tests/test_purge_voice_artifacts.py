@@ -48,6 +48,7 @@ from creek.models import (
     WavelengthClassification,
 )
 from creek.purge.engine import PurgeEngine
+from tests.generate.voice_model import EMPTY_EXTRACTION, FakeVoiceModel, voice_judge
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -119,6 +120,23 @@ def _files_containing(vault: Path, needle: str) -> list[str]:
     )
 
 
+def _water_in_every_note(notes: list[str]) -> dict[str, object]:
+    """Quote each note's first sentence as a usage of a water metaphor."""
+    return {
+        **EMPTY_EXTRACTION,
+        "metaphor_families": [
+            {
+                "domain": "water",
+                "expressions": ["current"],
+                "quotes": [
+                    {"note": index, "sentence": note.split(". ")[0] + "."}
+                    for index, note in enumerate(notes, start=1)
+                ],
+            }
+        ],
+    }
+
+
 def _build_voice_vault(vault: Path) -> None:
     """Seed two exemplars and generate every ``07-Voice/`` derived artifact."""
     meta = vault / "00-Creek-Meta"
@@ -129,11 +147,14 @@ def _build_voice_vault(vault: Path) -> None:
     )
     _seed_fragment(vault, "frag-a", "Fragment A", PURGED_BODY)
     _seed_fragment(vault, "frag-b", "Fragment B", SURVIVOR_BODY)
-    generate_register_samples(vault)
-    generator = VoiceProfileGenerator()
+    # Since #2161 a model judges the voice; this fake names a water metaphor
+    # in every passage's first sentence, which the lexicon quotes verbatim.
+    judge = voice_judge(FakeVoiceModel(extract=_water_in_every_note))
+    generate_register_samples(vault, judge=judge)
+    generator = VoiceProfileGenerator(judge=judge)
     generator.generate_all_profiles(vault)
     generator.generate_rhetorical_patterns(vault)
-    generate_lexicon(vault)
+    generate_lexicon(vault, judge=judge)
 
 
 @pytest.fixture

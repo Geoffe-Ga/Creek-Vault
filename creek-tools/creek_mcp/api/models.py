@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.49",
     "0.48",
     "0.47",
     "0.46",
@@ -566,6 +567,17 @@ writer's own OpenAI key when no pool answers; ``LinkResponse`` carries
 the key headers ignored on this route, exactly as before, and is served
 byte-identical bodies without either field. It is a literal for the reason
 :data:`_UPLOAD_MINOR` is.
+"""
+
+VOICE_REQUEST_KEY_SINCE_MINOR: Final[str] = "0.50"
+"""First minor whose ``POST /v1/voice-profiles`` honours a writer's relayed key (#2161).
+
+From it the voice pass is judged by a model: which passages a register keeps,
+and its metaphor families and rhetorical moves. The writer's relayed key leads,
+then the vault's own ``classification`` routes. A job no model could judge
+still writes its measurements and fails ``inference_unavailable``. A caller
+declaring an earlier minor has the key headers ignored on this route, exactly
+as before. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 LINK_NAMES_SINCE_MINOR: Final[str] = "0.47"

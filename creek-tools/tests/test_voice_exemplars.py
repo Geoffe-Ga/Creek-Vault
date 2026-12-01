@@ -2,8 +2,13 @@
 
 Covers the ``VoiceExemplarCollector`` class implementing Section 11.1 of
 the Creek Ontology: scan vault fragments for high-confidence voice
-samples grouped by register, rank by quality, and persist the top
-exemplars under ``07-Voice/Register-Samples/``.
+samples grouped by register, have the model choose the best of each, and
+persist them under ``07-Voice/Register-Samples/``.
+
+Since #2161 the model ranks (a deterministic fake here). The hand-weighted
+score's tests — conviction over settled, the 200-800-word length bonus, the
+classification-completeness bonus and the equal-score tie-break by id — were
+deleted with the score itself: they pinned the stand-in epic #2155 removes.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from creek.generate.voice import (
     _is_safe_sample_stem,
     audience_authority,
 )
+from creek.generate.voice_judge import VoiceJudge, VoiceJudgmentRefusedError
 from creek.models import (
     Authorship,
     Confidence,
@@ -42,9 +48,15 @@ from creek.models import (
     VoiceRegister,
     WavelengthClassification,
 )
+from tests.generate.voice_model import FakeVoiceModel, voice_judge
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def _judge() -> VoiceJudge:
+    """A fresh judge over an order-keeping fake model."""
+    return voice_judge(FakeVoiceModel())
 
 
 # ---- Fixtures ----
@@ -65,8 +77,8 @@ def vault(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def collector() -> VoiceExemplarCollector:
-    """Create a default VoiceExemplarCollector."""
-    return VoiceExemplarCollector()
+    """Create a default VoiceExemplarCollector judged by a fake model."""
+    return VoiceExemplarCollector(judge=_judge())
 
 
 def _build_fragment(
@@ -692,7 +704,7 @@ class TestVoiceCorpusExcludesBorrowedContent:
             body_words=400,
         )
 
-        assert generate_register_samples(vault) == {}
+        assert generate_register_samples(vault, judge=_judge()) == {}
         register_dir = vault / "07-Voice" / "Register-Samples" / "instructional"
         assert not register_dir.exists()
 
@@ -727,7 +739,7 @@ class TestVoiceCorpusExcludesBorrowedContent:
         summary = register_dir / "_Summary.md"
 
         first_pruned: list[Path] = []
-        generate_register_samples(vault, on_prune=first_pruned.append)
+        generate_register_samples(vault, judge=_judge(), on_prune=first_pruned.append)
         assert copy.is_file()
         assert summary.is_file()
         assert first_pruned == []
@@ -737,7 +749,9 @@ class TestVoiceCorpusExcludesBorrowedContent:
         source.write_text(frontmatter.dumps(post), encoding="utf-8")
 
         second_pruned: list[Path] = []
-        result = generate_register_samples(vault, on_prune=second_pruned.append)
+        result = generate_register_samples(
+            vault, judge=_judge(), on_prune=second_pruned.append
+        )
 
         assert second_pruned == [copy]
         assert not copy.exists()
@@ -777,81 +791,44 @@ class TestVoiceCorpusExcludesBorrowedContent:
 
 
 class TestRankExemplars:
-    """Ranking by confidence, content length, and classification completeness."""
+    """The model ranks; the collector scores nothing (#2161)."""
 
-    def test_conviction_outranks_settled(
-        self,
-        vault: Path,
-        collector: VoiceExemplarCollector,
-    ) -> None:
-        """Conviction-confidence fragments rank above settled ones."""
-        settled = _build_fragment(
-            frag_id="frag-settled",
-            title="Settled",
+    def test_the_models_order_is_kept(self, vault: Path) -> None:
+        """Whatever order the model gives is the order returned."""
+        fragments = []
+        for idx in range(3):
+            frag = _build_fragment(
+                frag_id=f"frag-order-{idx}",
+                title=f"Frag {idx}",
+                register=VoiceRegister.ANALYTICAL,
+                confidence=Confidence.SETTLED,
+            )
+            _write_fragment(vault, frag, body_words=10)
+            fragments.append(frag)
+        model = FakeVoiceModel(rank=lambda _excerpts: [2, 3, 1])
+        collector = VoiceExemplarCollector(judge=voice_judge(model))
+        collector.collect_exemplars(vault)
+
+        ranked = collector.rank_exemplars("analytical", fragments)
+
+        assert [f.id for f in ranked] == [
+            "frag-order-1",
+            "frag-order-2",
+            "frag-order-0",
+        ]
+        assert "word word word" in model.ranking_prompts[0]
+
+    def test_no_judge_refuses(self, vault: Path) -> None:
+        """Without a model there is no ranking, and none is guessed."""
+        frag = _build_fragment(
+            frag_id="frag-alone",
+            title="Alone",
             register=VoiceRegister.ANALYTICAL,
             confidence=Confidence.SETTLED,
         )
-        conviction = _build_fragment(
-            frag_id="frag-conviction",
-            title="Conviction",
-            register=VoiceRegister.ANALYTICAL,
-            confidence=Confidence.CONVICTION,
-        )
-        _write_fragment(vault, settled, body_words=400)
-        _write_fragment(vault, conviction, body_words=400)
-        collector.collect_exemplars(vault)
-        ranked = collector.rank_exemplars([settled, conviction])
-        assert [f.id for f in ranked] == ["frag-conviction", "frag-settled"]
-
-    def test_medium_length_outranks_short(
-        self,
-        vault: Path,
-        collector: VoiceExemplarCollector,
-    ) -> None:
-        """Medium-length (200-800 words) bodies score higher than short ones."""
-        short = _build_fragment(
-            frag_id="frag-short",
-            title="Short",
-            register=VoiceRegister.PLAYFUL,
-            confidence=Confidence.SETTLED,
-        )
-        medium = _build_fragment(
-            frag_id="frag-medium",
-            title="Medium",
-            register=VoiceRegister.PLAYFUL,
-            confidence=Confidence.SETTLED,
-        )
-        _write_fragment(vault, short, body_words=50)
-        _write_fragment(vault, medium, body_words=400)
-        collector.collect_exemplars(vault)
-        ranked = collector.rank_exemplars([short, medium])
-        assert ranked[0].id == "frag-medium"
-
-    def test_full_classification_outranks_partial(
-        self,
-        vault: Path,
-        collector: VoiceExemplarCollector,
-    ) -> None:
-        """Fragments with full classification rank above partial ones."""
-        partial = _build_fragment(
-            frag_id="frag-partial",
-            title="Partial",
-            register=VoiceRegister.INSTRUCTIONAL,
-            confidence=Confidence.SETTLED,
-            fully_classified=False,
-        )
-        complete = _build_fragment(
-            frag_id="frag-complete",
-            title="Complete",
-            register=VoiceRegister.INSTRUCTIONAL,
-            confidence=Confidence.SETTLED,
-            fully_classified=True,
-        )
-        _write_fragment(vault, partial, body_words=400)
-        _write_fragment(vault, complete, body_words=400)
-        collector.collect_exemplars(vault)
-        ranked = collector.rank_exemplars([partial, complete])
-        assert ranked[0].id == "frag-complete"
+        with pytest.raises(VoiceJudgmentRefusedError) as caught:
+            VoiceExemplarCollector().rank_exemplars("analytical", [frag])
+        assert caught.value.unavailable
 
     def test_top_n_truncation(self, vault: Path) -> None:
         """rank_exemplars returns at most ``max_per_register`` entries."""
@@ -865,9 +842,11 @@ class TestRankExemplars:
             )
             _write_fragment(vault, frag, body_words=400)
             fragments.append(frag)
-        small = VoiceExemplarCollector(max_per_register=3, min_per_register=1)
+        small = VoiceExemplarCollector(
+            max_per_register=3, min_per_register=1, judge=_judge()
+        )
         small.collect_exemplars(vault)
-        ranked = small.rank_exemplars(fragments)
+        ranked = small.rank_exemplars("conversational", fragments)
         assert len(ranked) == 3
 
     def test_empty_input_returns_empty(
@@ -875,7 +854,7 @@ class TestRankExemplars:
         collector: VoiceExemplarCollector,
     ) -> None:
         """Empty input yields an empty ranked list."""
-        assert collector.rank_exemplars([]) == []
+        assert collector.rank_exemplars("raw", []) == []
 
 
 # ---- save_exemplars ----
@@ -975,7 +954,9 @@ class TestSaveExemplars:
                 confidence=Confidence.SETTLED,
             )
             _write_fragment(vault, frag, body_words=400)
-        small = VoiceExemplarCollector(max_per_register=2, min_per_register=1)
+        small = VoiceExemplarCollector(
+            max_per_register=2, min_per_register=1, judge=_judge()
+        )
         exemplars = small.collect_exemplars(vault)
         small.save_exemplars(exemplars, vault)
         register_dir = vault / "07-Voice" / "Register-Samples" / "raw"
@@ -1064,80 +1045,6 @@ class TestInitValidation:
             VoiceExemplarCollector(min_per_register=20, max_per_register=5)
 
 
-# ---- Classification completeness branches ----
-
-
-def _partial_fragment(
-    *,
-    frag_id: str,
-    frequency: FrequencyClassification,
-    wavelength: WavelengthClassification,
-    voice: VoiceClassification,
-) -> Fragment:
-    """Build a Fragment with caller-controlled classification axes."""
-    return Fragment(
-        id=frag_id,
-        title=frag_id,
-        source=FragmentSource(platform=SourcePlatform.JOURNAL),
-        frequency=frequency,
-        wavelength=wavelength,
-        voice=voice,
-    )
-
-
-class TestClassificationCompleteness:
-    """Each classification axis must be set for the bonus to apply."""
-
-    def test_each_missing_axis_drops_classification_bonus(
-        self,
-        collector: VoiceExemplarCollector,
-    ) -> None:
-        """The complete fragment outranks every single-axis-missing partial."""
-        complete = _build_fragment(
-            frag_id="frag-zcomplete",
-            title="Complete",
-            register=VoiceRegister.ANALYTICAL,
-            confidence=Confidence.SETTLED,
-        )
-        analytical_settled = VoiceClassification(
-            voice_register=VoiceRegister.ANALYTICAL,
-            confidence=Confidence.SETTLED,
-        )
-        full_wavelength = WavelengthClassification(
-            phase=Phase.RISING,
-            mode=Mode.EXPRESS,
-        )
-        full_frequency = FrequencyClassification(primary=Frequency.F5)
-        partials = [
-            _partial_fragment(
-                frag_id="frag-nofreq",
-                frequency=FrequencyClassification(),
-                wavelength=full_wavelength,
-                voice=analytical_settled,
-            ),
-            _partial_fragment(
-                frag_id="frag-nophase",
-                frequency=full_frequency,
-                wavelength=WavelengthClassification(mode=Mode.EXPRESS),
-                voice=analytical_settled,
-            ),
-            _partial_fragment(
-                frag_id="frag-nomode",
-                frequency=full_frequency,
-                wavelength=WavelengthClassification(phase=Phase.RISING),
-                voice=analytical_settled,
-            ),
-            _partial_fragment(
-                frag_id="frag-novoice",
-                frequency=full_frequency,
-                wavelength=full_wavelength,
-                voice=VoiceClassification(confidence=Confidence.SETTLED),
-            ),
-        ]
-        ranked = collector.rank_exemplars([*partials, complete])
-        assert ranked[0].id == "frag-zcomplete"
-
-
 # ---- Loader resilience ----
 
 
@@ -1220,34 +1127,6 @@ class TestSaveFallback:
 
 
 # ---- Tie-breaking ----
-
-
-class TestTieBreaking:
-    """Deterministic ordering when fragments have equal scores."""
-
-    def test_equal_score_ordered_by_ascending_id(
-        self,
-        vault: Path,
-    ) -> None:
-        """Fragments with identical scores are ordered by ascending ID."""
-        collector = VoiceExemplarCollector(max_per_register=10)
-        frag_z = _build_fragment(
-            frag_id="frag-zzz",
-            title="Z fragment",
-            register=VoiceRegister.ANALYTICAL,
-            confidence=Confidence.SETTLED,
-        )
-        frag_a = _build_fragment(
-            frag_id="frag-aaa",
-            title="A fragment",
-            register=VoiceRegister.ANALYTICAL,
-            confidence=Confidence.SETTLED,
-        )
-        _write_fragment(vault, frag_z, body_words=400)
-        _write_fragment(vault, frag_a, body_words=400)
-        collector.collect_exemplars(vault)
-        ranked = collector.rank_exemplars([frag_z, frag_a])
-        assert [f.id for f in ranked] == ["frag-aaa", "frag-zzz"]
 
 
 # ---- YAML error resilience ----
@@ -1470,7 +1349,7 @@ class TestGenerateRegisterSamples:
         )
         _write_fragment(vault, frag, body_words=400)
 
-        result = generate_register_samples(vault)
+        result = generate_register_samples(vault, judge=_judge())
 
         register_dir = vault / "07-Voice" / "Register-Samples" / "analytical"
         assert set(result) == {"analytical"}
@@ -1498,7 +1377,7 @@ class TestGenerateRegisterSamples:
         )
         source = _write_fragment(vault, frag, body_words=400)
 
-        generate_register_samples(vault)
+        generate_register_samples(vault, judge=_judge())
 
         copy = vault / "07-Voice" / "Register-Samples" / "playful" / "frag-grs-body.md"
         assert copy.read_bytes() == source.read_bytes()
@@ -1511,7 +1390,7 @@ class TestGenerateRegisterSamples:
         """No qualifying exemplars means no mapping and no folders created."""
         from creek.generate.voice import generate_register_samples
 
-        assert generate_register_samples(vault) == {}
+        assert generate_register_samples(vault, judge=_judge()) == {}
         assert list((vault / "07-Voice" / "Register-Samples").iterdir()) == []
 
     def test_override_excludes_above_ceiling_fragments(self, vault: Path) -> None:
@@ -1547,7 +1426,9 @@ class TestGenerateRegisterSamples:
             body_words=400,
         )
 
-        generate_register_samples(vault, override=PrivacyTierOverride.OPEN)
+        generate_register_samples(
+            vault, override=PrivacyTierOverride.OPEN, judge=_judge()
+        )
 
         register_dir = vault / "07-Voice" / "Register-Samples" / "raw"
         copied = sorted(
@@ -1601,7 +1482,7 @@ def _seed_pruneable_register(vault_path: Path) -> tuple[Path, Path]:
             body_words=400,
         )
 
-    generate_register_samples(vault_path)
+    generate_register_samples(vault_path, judge=_judge())
 
     register_dir = vault_path.joinpath(*_MANIFEST_REGISTER_DIR)
     stale_copy = register_dir / "frag-manifest-stale.md"
@@ -1665,7 +1546,7 @@ class TestManifestCorruptionIsFailSafe:
 
         register_dir, stale_copy = _seed_pruneable_register(vault)
 
-        generate_register_samples(vault)
+        generate_register_samples(vault, judge=_judge())
 
         assert not stale_copy.exists()
         assert (register_dir / "frag-manifest-keep.md").is_file()
@@ -1697,7 +1578,7 @@ class TestManifestCorruptionIsFailSafe:
             encoding="utf-8",
         )
 
-        generate_register_samples(vault)
+        generate_register_samples(vault, judge=_judge())
 
         assert stale_copy.read_bytes() == before
         rewritten = frontmatter.load(str(register_dir / "_Summary.md"))
@@ -1722,7 +1603,7 @@ class TestManifestCorruptionIsFailSafe:
         before = stale_copy.read_bytes()
         _rewrite_manifest(register_dir, "oops")
 
-        generate_register_samples(vault)
+        generate_register_samples(vault, judge=_judge())
 
         assert stale_copy.read_bytes() == before
         rewritten = frontmatter.load(str(register_dir / "_Summary.md"))
@@ -1753,7 +1634,7 @@ class TestManifestCorruptionIsFailSafe:
         assert isinstance(recorded, list), "the seeding run recorded no manifest"
         _rewrite_manifest(register_dir, dict.fromkeys(recorded, True))
 
-        generate_register_samples(vault)
+        generate_register_samples(vault, judge=_judge())
 
         assert stale_copy.read_bytes() == before
         assert (register_dir / "frag-manifest-keep.md").is_file()
@@ -1909,7 +1790,7 @@ class TestUntieredFragmentsAreRefused:
         _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
         _write_keyless_canary(vault)
 
-        generate_register_samples(vault)
+        generate_register_samples(vault, judge=_judge())
 
         register_dir = vault / "07-Voice" / "Register-Samples" / "confessional"
         assert (register_dir / f"{_OPEN_CONTROL_ID}.md").is_file()
@@ -1977,38 +1858,30 @@ class TestUntieredFragmentsAreRefused:
             f"intimate one is (#1212 AC3). admitted={sorted(admitted)}"
         )
 
-    def test_the_opted_in_canary_is_ranked_as_declared_intimate_content(
+    def test_the_opted_in_canary_reaches_no_cloud_model(
         self,
         vault: Path,
     ) -> None:
-        """Opting in admits the canary, at intimate's authority — deliberately.
+        """Opting in admits the canary as intimate content, at intimate's authority.
 
-        The accepted, *intended* consequence of materialising the declared
-        tier, not an oversight. Once an untiered fragment reads as
-        ``intimate`` at every reader, it also reads as ``intimate`` to
-        :func:`~creek.generate.voice.audience_authority`, whose default table
-        scores that tier ``0.0``. On this path a ``0.0`` authority only
-        **de-ranks**: :meth:`VoiceExemplarCollector.rank_exemplars` returns
-        ``scored[:max_per_register]`` whatever the scores are, so membership
-        is untouched and the operator who opted in still gets their content —
-        it simply stops outranking work they actually vouched for.
-        ``creek/generate/ai_style/fingerprint.py`` reads the same authority
-        table but loads its own frontmatter (``fingerprint.py:254``) rather
-        than going through ``_load_fragment_with_body``, so it is outside this
-        change and keeps scoring a keyless note as ``unclassified``.
+        Once an untiered fragment reads as ``intimate`` at every reader, it
+        reads as ``intimate`` to :func:`~creek.generate.voice.audience_authority`
+        too (``0.0``, which since #2161 only discounts its citation habits),
+        and to the model routes: a cloud route is never shown it, while the
+        open control is ranked.
 
         ``== 0.0`` exactly, rather than "not 0.75": ``audience_authority``
         looks the tier up as ``.get(str(fragment.privacy_tier), 1.0)``, so if
         ``PrivacyTier`` ever stopped being a ``StrEnum`` the lookup would miss
-        and **fail open** to ``1.0``. An inequality against the old value
-        would wave that straight through.
+        and **fail open** to ``1.0``.
         """
         _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
         _write_keyless_canary(vault)
-
+        model = FakeVoiceModel()
         probe = VoiceExemplarCollector(
             allow_intimate=True,
             override=PrivacyTierOverride.ALL,
+            judge=voice_judge(model, provider_name="anthropic"),
         )
         bucket = probe.collect_exemplars(vault)["confessional"]
         loaded = {f.id: f for f in bucket}
@@ -2017,10 +1890,10 @@ class TestUntieredFragmentsAreRefused:
         weighting = VoiceAudienceWeightingConfig()
         assert audience_authority(loaded[_KEYLESS_CANARY_ID], weighting) == 0.0
         assert audience_authority(loaded[_OPEN_CONTROL_ID], weighting) == 1.5
-        assert [f.id for f in probe.rank_exemplars(bucket)] == [
-            _OPEN_CONTROL_ID,
-            _KEYLESS_CANARY_ID,
-        ]
+        ranked = probe.rank_exemplars("confessional", bucket)
+        assert [f.id for f in ranked] == [_OPEN_CONTROL_ID]
+        assert len(model.ranking_prompts) == 1
+        assert "audience: intimate" not in model.ranking_prompts[0]
 
     def test_an_explicit_unclassified_file_is_still_admitted(
         self,

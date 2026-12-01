@@ -1822,16 +1822,14 @@ class TestWeightedDownstreamConsumers:
         llm_config: LLMConfig,
         fake_invoke: list[str],
     ) -> None:
-        """``generate.voice._is_fully_classified`` returns True (#1309).
+        """Every axis the voice corpus read is populated (#1309).
 
         This test passes only because the merge fixed the WAVELENGTH half as
-        well as the voice half: ``_is_fully_classified`` also requires
-        ``wavelength.mode != UNCLASSIFIED``. Silently returning False here is
-        how a fully-classified fragment was dropped from the voice-exemplar
-        corpus without any error surfacing.
+        well as the voice half. It used to call ``generate.voice.
+        _is_fully_classified``, the classification-completeness bonus of the
+        hand-weighted exemplar score #2161 deleted; the axes it checked are
+        asserted directly instead.
         """
-        from creek.generate.voice import _is_fully_classified
-
         fake_invoke[0] = _weighted_yaml_payload(
             frequencies="  - value: F6\n    weight: 0.8",
             phases="  - value: rising\n    weight: 0.7",
@@ -1840,7 +1838,11 @@ class TestWeightedDownstreamConsumers:
             confidences="  - value: conviction\n    weight: 0.9",
         )
         updated = _run_weighted(_essay_fragment(), llm_config)
-        assert _is_fully_classified(updated) is True
+        assert str(updated.frequency.primary) == "F6"
+        assert str(updated.wavelength.phase) == "rising"
+        assert str(updated.wavelength.mode) == "express"
+        assert str(updated.voice.voice_register) == "analytical"
+        assert str(updated.voice.confidence) == "conviction"
 
 
 # ---- #1208: emotional_texture on the weighted path --------------------------

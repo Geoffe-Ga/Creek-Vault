@@ -33,6 +33,8 @@ from creek.config import CONFIG_PATH_ENV_VAR
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from tests.generate.voice_model import FakeVoiceModel
+
 # Pin a wide terminal so Rich/Typer never wrap CLI output mid-word. Rich
 # defaults to 80 columns whenever stdout is not a TTY (pipes, fresh
 # containers, CI), which wraps substrings the tests assert on (GAP-013).
@@ -265,6 +267,30 @@ def _no_ambient_naming_model(monkeypatch: pytest.MonkeyPatch) -> None:
     from creek.link import cluster_names
 
     monkeypatch.setattr(cluster_names, "_configured_route", lambda _cfg, _admit: None)
+
+
+@pytest.fixture
+def voice_model(monkeypatch: pytest.MonkeyPatch) -> FakeVoiceModel:
+    """Give this test's vault a configured voice model: a deterministic fake.
+
+    The voice reports refuse without a model (#2161), and
+    :func:`_no_ambient_naming_model` gives every test none. A test of what the
+    reports write *with* a model asks for this fixture: every route the CLI,
+    MCP and ``/v1`` surfaces build from the vault config becomes the fake,
+    which keeps candidates in the order shown (by fragment id) and finds no
+    metaphor, move, coinage or borrowing unless scripted.
+
+    Args:
+        monkeypatch: Restores the route builder when the test finishes.
+
+    Returns:
+        The fake, for scripting and for asserting what it was shown.
+    """
+    from tests.generate.voice_model import FakeVoiceModel, install_configured_model
+
+    model = FakeVoiceModel()
+    install_configured_model(monkeypatch, model)
+    return model
 
 
 class ShortWriteController:

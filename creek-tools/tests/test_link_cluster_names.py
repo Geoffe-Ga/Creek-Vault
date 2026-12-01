@@ -496,7 +496,7 @@ def test_the_model_pin_admits_only_the_pinned_model(
     from creek_mcp.tools import link as link_mod
 
     monkeypatch.setattr(link_mod, "model_pin_enforced", lambda: False)
-    assert link_mod._admitted_by_pin(_FakeProvider())
+    assert link_mod.admitted_by_pin(_FakeProvider())
     monkeypatch.setattr(link_mod, "model_pin_enforced", lambda: True)
     monkeypatch.setattr(link_mod, "pinned_model_serves", lambda _p: False)
-    assert not link_mod._admitted_by_pin(_FakeProvider())
+    assert not link_mod.admitted_by_pin(_FakeProvider())

@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     )
     from creek.generate.mining import MiningRunReport
     from creek.generate.mission import MissionResult
+    from creek.generate.voice_judge import VoiceJudge, VoiceJudgmentRefusedError
     from creek.ingest.base import Ingestor
     from creek.ingest.discord_dispatch import DiscordMode
     from creek.ingest.gdrive import DownloadResult
@@ -4217,6 +4218,49 @@ def _report_unnamed(vault_path: Path, override: PrivacyTierOverride) -> None:
     )
 
 
+def _voice_judge(config: CreekConfig) -> VoiceJudge:
+    """Return the model that judges the voice reports for this vault (#2161).
+
+    The vault's ``classification`` routes, as cluster naming uses: the
+    voice judgment reads the owner's corpus, as classifying does.
+
+    Args:
+        config: The vault's own configuration.
+
+    Returns:
+        The judge; its routes, possibly none, are resolved on first use.
+    """
+    from creek.generate.voice_judge import voice_judge_from_config
+
+    return voice_judge_from_config(config)
+
+
+def _refuse_voice_judgment(
+    what: str, refusal: VoiceJudgmentRefusedError, registers: Sequence[str]
+) -> NoReturn:
+    """Say which voice judgment was refused and exit non-zero (#2161).
+
+    Args:
+        what: The report, for the message.
+        refusal: The refusal to report.
+        registers: The registers left unjudged; empty for the lexicon.
+
+    Raises:
+        typer.Exit: Always, with code 1.
+    """
+    scope = f" for {', '.join(sorted(registers))}" if registers else ""
+    remedy = (
+        "configure a reachable model for the classification stage"
+        if refusal.unavailable
+        else "run the report again"
+    )
+    console.print(
+        f"[red]{what} not judged{scope}: {refusal.reason}. "
+        f"Nothing was guessed in the model's place; {remedy}.[/red]",
+    )
+    raise typer.Exit(code=1)
+
+
 def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
     """Generate per-register voice profiles and register samples (#879).
 
@@ -4245,17 +4289,15 @@ def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
     # over — it reads ``creek_config.yaml`` from the *current directory* and
     # never looks inside the vault at all, which is precisely how this knob
     # stayed inert (#1313).
-    weighting = _load_config_for_vault(
-        vault_path,
-        warn_on_missing=False,
-    ).voice_audience_weighting
+    config = _load_config_for_vault(vault_path, warn_on_missing=False)
     # Both halves, and the prune ordering between them, live in
     # ``run_voice_pass`` so the ``/v1`` voice-profiles job runs exactly this
     # sequence too (#2153).
     summary = run_voice_pass(
         vault_path,
         override=override,
-        audience_weighting=weighting,
+        audience_weighting=config.voice_audience_weighting,
+        judge=_voice_judge(config),
     )
     profile_paths = summary.profile_paths
     pruned = summary.samples_removed
@@ -4284,6 +4326,13 @@ def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
         f"[bold green]Register samples written ({len(summaries)}): "
         f"{registers}[/bold green]",
     )
+    refusal = summary.refusal
+    if refusal is not None:
+        # The measurements above were written; the judged halves were not,
+        # and saying so is the report's job (#2161).
+        _refuse_voice_judgment(
+            "Voice samples and patterns", refusal, list(summary.unjudged)
+        )
 
 
 def _report_decisions(vault_path: Path, override: PrivacyTierOverride) -> None:
@@ -4346,12 +4395,22 @@ def _report_lexicon(vault_path: Path, override: PrivacyTierOverride) -> None:
 
     Args:
         vault_path: Vault root.
-        override: Tier ceiling for the exemplar walk (#968). Borrowed-term
-            entries record the whole surrounding sentence verbatim.
+        override: Tier ceiling for the exemplar walk (#968). Every entry
+            records a quoted sentence verbatim.
+
+    The coinages, metaphors and borrowings are a model's (#2161); with none
+    reachable, or a refused call, nothing is written and the command exits 1.
     """
     from creek.generate.lexicon import generate_lexicon
+    from creek.generate.voice_judge import VoiceJudgmentRefusedError
 
-    lexicon, written_paths = generate_lexicon(vault_path, override=override)
+    config = _load_config_for_vault(vault_path, warn_on_missing=False)
+    try:
+        lexicon, written_paths = generate_lexicon(
+            vault_path, override=override, judge=_voice_judge(config)
+        )
+    except VoiceJudgmentRefusedError as refusal:
+        _refuse_voice_judgment("Lexicon", refusal, ())
     if lexicon is None or not written_paths:
         console.print(
             "[yellow]No lexicon generated: no qualifying exemplars found.[/yellow]",
@@ -4372,27 +4431,32 @@ def _report_rhetorical_patterns(
     """Persist per-register rhetorical-pattern notes (#582).
 
     Writes the ontology's "### Rhetorical Moves" section per voice register to
-    ``07-Voice/Rhetorical-Patterns/``, reusing the voice subsystem's existing
-    move detection. Mirrors ``_report_voice``'s friendly "no qualifying
-    exemplars" message when the corpus is empty.
+    ``07-Voice/Rhetorical-Patterns/``: the moves a model found in each
+    register's ranked samples (#2161). With no model, or a refused call, the
+    register gets no note and the command says so and exits 1. Mirrors
+    ``_report_voice``'s friendly "no qualifying exemplars" message when the
+    corpus is empty.
 
     Args:
         vault_path: Vault root.
         override: Tier ceiling for the exemplar walk (#968). The notes hold
-            only integer counts, but *which* per-register files exist is
-            itself derived from who entered the corpus.
+            move names and descriptions, and *which* per-register files exist
+            is itself derived from who entered the corpus.
     """
     from creek.generate.voice import VoiceProfileGenerator
 
     # Vault-scoped, not cwd-scoped — see the comment in ``_report_voice`` (#1313).
-    weighting = _load_config_for_vault(
-        vault_path,
-        warn_on_missing=False,
-    ).voice_audience_weighting
+    config = _load_config_for_vault(vault_path, warn_on_missing=False)
+    unjudged: dict[str, VoiceJudgmentRefusedError] = {}
     written_paths = VoiceProfileGenerator(
         override=override,
-        audience_weighting=weighting,
+        audience_weighting=config.voice_audience_weighting,
+        judge=_voice_judge(config),
+        on_unjudged=unjudged.__setitem__,
     ).generate_rhetorical_patterns(vault_path)
+    if unjudged:
+        refusal = min(unjudged.values(), key=lambda found: not found.unavailable)
+        _refuse_voice_judgment("Rhetorical patterns", refusal, list(unjudged))
     if not written_paths:
         console.print(
             "[yellow]No rhetorical patterns written: "

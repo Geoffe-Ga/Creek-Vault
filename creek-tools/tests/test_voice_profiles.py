@@ -18,15 +18,20 @@ import pytest
 from creek.generate.voice import (
     VOICE_REGISTERS,
     Exemplar,
-    MetaphorFamily,
     ParagraphMetrics,
     PunctuationHabits,
-    RhetoricalMoves,
+    RegisterJudgment,
     SentenceMetrics,
-    VocabularyFingerprint,
     VoicePatterns,
     VoiceProfile,
     VoiceProfileGenerator,
+)
+from creek.generate.voice_judge import (
+    MetaphorFamily,
+    RhetoricalMove,
+    Usage,
+    VoiceExtraction,
+    VoiceJudge,
 )
 from creek.models import (
     Authorship,
@@ -43,12 +48,56 @@ from creek.models import (
     VoiceRegister,
     WavelengthClassification,
 )
+from tests.generate.voice_model import EMPTY_EXTRACTION, FakeVoiceModel, voice_judge
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
 # ---- Helpers ----
+
+
+def _judge(model: FakeVoiceModel | None = None) -> VoiceJudge:
+    """A judge over *model*, or over a fresh order-keeping fake."""
+    return voice_judge(model if model is not None else FakeVoiceModel())
+
+
+def _profile(
+    generator: VoiceProfileGenerator,
+    register: str,
+    exemplars: list[Exemplar],
+    patterns: VoicePatterns,
+    extraction: VoiceExtraction | None = None,
+) -> VoiceProfile:
+    """Compose a profile as if the model had ranked *exemplars* in this order."""
+    return generator.generate_profile(
+        register,
+        patterns,
+        RegisterJudgment(
+            samples=tuple(exemplars),
+            extraction=extraction if extraction is not None else VoiceExtraction(),
+        ),
+    )
+
+
+def _rich_extraction() -> VoiceExtraction:
+    """What a model might find: two metaphor families and one move."""
+    usage = Usage(fragment_id="f0", sentence="The creek of thought flows.")
+    return VoiceExtraction(
+        metaphor_families=(
+            MetaphorFamily(
+                domain="water", expressions=("creek", "eddy"), usages=(usage,)
+            ),
+            MetaphorFamily(domain="body", expressions=("breath",), usages=(usage,)),
+        ),
+        rhetorical_moves=(
+            RhetoricalMove(
+                name="Hedge then insight",
+                description="Doubts aloud before landing the point.",
+                usages=(usage,),
+            ),
+        ),
+    )
 
 
 def _make_fragment(
@@ -113,17 +162,6 @@ def _flat_patterns() -> VoicePatterns:
             average_sentences_per_paragraph=0.0,
         ),
         transitions=(),
-        metaphor_families=(),
-        rhetorical_moves=RhetoricalMoves(
-            self_deprecation_count=0,
-            paradox_count=0,
-            callback_count=0,
-        ),
-        vocabulary=VocabularyFingerprint(
-            distinctive_words=(),
-            coined_terms=(),
-            recurring_phrases=(),
-        ),
         punctuation=PunctuationHabits(
             em_dash_frequency=0.0,
             ellipsis_frequency=0.0,
@@ -149,34 +187,13 @@ def _rich_patterns() -> VoicePatterns:
             average_sentences_per_paragraph=3.4,
         ),
         transitions=(("however", 4), ("therefore", 2)),
-        metaphor_families=(
-            MetaphorFamily(
-                domain="water",
-                matches=("creek", "flow", "eddy"),
-                example_sentences=("The creek of thought flows into a deep eddy.",),
-            ),
-            MetaphorFamily(
-                domain="body",
-                matches=("heart", "breath"),
-                example_sentences=("I felt it in my bones.",),
-            ),
-        ),
-        rhetorical_moves=RhetoricalMoves(
-            self_deprecation_count=3,
-            paradox_count=2,
-            callback_count=1,
-        ),
-        vocabulary=VocabularyFingerprint(
-            distinctive_words=("creek", "eddy", "fragment"),
-            coined_terms=("polygnosticism",),
-            recurring_phrases=("creek of thought",),
-        ),
         punctuation=PunctuationHabits(
             em_dash_frequency=5.0,
             ellipsis_frequency=1.5,
             parenthetical_frequency=2.0,
             exclamation_frequency=0.5,
         ),
+        recurring_phrases=("creek of thought",),
     )
 
 
@@ -292,8 +309,8 @@ def _streamed_fragment_payloads(
 
 @pytest.fixture()
 def generator() -> VoiceProfileGenerator:
-    """Create a default VoiceProfileGenerator."""
-    return VoiceProfileGenerator()
+    """Create a default VoiceProfileGenerator judged by an order-keeping fake."""
+    return VoiceProfileGenerator(judge=_judge())
 
 
 @pytest.fixture()
@@ -348,12 +365,30 @@ def test_generate_rhetorical_patterns_writes_per_register_notes(vault: Path) -> 
         "I could be mistaken. Yet it is both true and false. Back to my point.",
     )
 
-    written = VoiceProfileGenerator().generate_rhetorical_patterns(vault)
+    def one_move(notes: list[str]) -> dict[str, object]:
+        """Name one move, quoting note 1's opening sentence."""
+        sentence = notes[0].split(". ")[0] + "."
+        return {
+            **EMPTY_EXTRACTION,
+            "rhetorical_moves": [
+                {
+                    "name": "Concede then rise",
+                    "description": "Admits doubt, then asserts.",
+                    "quotes": [{"note": 1, "sentence": sentence}],
+                }
+            ],
+        }
+
+    model = FakeVoiceModel(extract=one_move)
+    written = VoiceProfileGenerator(judge=_judge(model)).generate_rhetorical_patterns(
+        vault
+    )
 
     note = vault / "07-Voice" / "Rhetorical-Patterns" / "confessional.md"
     assert note in written
     text = note.read_text(encoding="utf-8")
     assert "### Rhetorical Moves" in text
+    assert "- **Concede then rise**: Admits doubt, then asserts." in text
     post = frontmatter.load(str(note))
     assert post["type"] == "rhetorical_patterns"
     assert post["register"] == "confessional"
@@ -361,7 +396,7 @@ def test_generate_rhetorical_patterns_writes_per_register_notes(vault: Path) -> 
 
 def test_generate_rhetorical_patterns_empty_vault_writes_nothing(vault: Path) -> None:
     """A vault with no qualifying exemplars writes no notes and no folder (#582)."""
-    written = VoiceProfileGenerator().generate_rhetorical_patterns(vault)
+    written = VoiceProfileGenerator(judge=_judge()).generate_rhetorical_patterns(vault)
 
     assert written == []
     assert not (vault / "07-Voice" / "Rhetorical-Patterns").exists()
@@ -414,10 +449,9 @@ def test_generate_rhetorical_patterns_excludes_non_self_authors(
     """Borrowed rhetorical moves never reach the patterns note (#1213).
 
     Same ``_stream_into`` walk as the profiles, but a separately-written
-    surface, so it is asserted separately. This note reports *counts*, not
-    quoted text, so the assertion is that the counts are the self-authored
-    body's alone: the borrowed body carries every hedge and every paradox
-    in the vault, and the self-authored one carries none.
+    surface, so it is asserted separately. Since #2161 the moves are the
+    model's, so the assertion is on what the model was shown: the borrowed
+    body never reaches a prompt.
     """
     _write_fragment_file(
         vault,
@@ -430,14 +464,30 @@ def test_generate_rhetorical_patterns_excludes_non_self_authors(
         "I'm probably wrong. And yet it holds. As I mentioned, it holds.",
     )
 
-    written = VoiceProfileGenerator().generate_rhetorical_patterns(vault)
+    model = FakeVoiceModel()
+    written = VoiceProfileGenerator(judge=_judge(model)).generate_rhetorical_patterns(
+        vault
+    )
 
     note = vault / "07-Voice" / "Rhetorical-Patterns" / "confessional.md"
     assert note in written
-    text = note.read_text(encoding="utf-8")
-    assert "- Self-deprecation before insight: 0." in text
-    assert "- Paradox constructions: 0." in text
-    assert "- Callbacks to earlier points: 0." in text
+    assert any("we rise" in prompt for prompt in model.prompts)
+    assert not any("probably wrong" in prompt for prompt in model.prompts)
+
+
+def test_rhetorical_patterns_with_no_model_write_nothing(vault: Path) -> None:
+    """The note is wholly a judgment: with no model it is not written (#2161)."""
+    _write_fragment_file(
+        vault,
+        _make_fragment("rhet-alone", "Alone"),
+        "The truth is we rise. We rise, and the rising is the whole of it.",
+    )
+    generator = VoiceProfileGenerator()
+
+    assert generator.generate_rhetorical_patterns(vault) == []
+    assert not (vault / "07-Voice" / "Rhetorical-Patterns").exists()
+    assert list(generator.unjudged) == ["confessional"]
+    assert generator.unjudged["confessional"].unavailable
 
 
 # ---- Tier materialisation on the streaming walk (Issue #1212) ----
@@ -601,7 +651,8 @@ class TestGenerateProfile:
     ) -> None:
         """generate_profile returns a VoiceProfile instance."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -614,7 +665,8 @@ class TestGenerateProfile:
     ) -> None:
         """The profile records the target register."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "analytical",
             exemplars,
             _flat_patterns(),
@@ -627,7 +679,8 @@ class TestGenerateProfile:
     ) -> None:
         """At most max_exemplars passages are retained per profile."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(25)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -644,7 +697,8 @@ class TestGenerateProfile:
             _exemplar("f1", "First body."),
             _exemplar("f2", "Second body."),
         ]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -657,7 +711,8 @@ class TestGenerateProfile:
     ) -> None:
         """A register outside the canonical seven is rejected."""
         with pytest.raises(ValueError, match="register"):
-            generator.generate_profile(
+            _profile(
+                generator,
                 "mystic",
                 [_exemplar("f1", "Body.")],
                 _flat_patterns(),
@@ -669,7 +724,8 @@ class TestGenerateProfile:
     ) -> None:
         """The voice prompt names the register so the LLM knows its tone."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -682,7 +738,8 @@ class TestGenerateProfile:
     ) -> None:
         """The voice prompt contains an explicit NEVER section."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -693,14 +750,18 @@ class TestGenerateProfile:
         self,
         generator: VoiceProfileGenerator,
     ) -> None:
-        """Detected metaphor domains are surfaced in the voice prompt."""
+        """The model's metaphor domains and moves are surfaced in the voice prompt."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _rich_patterns(),
+            _rich_extraction(),
         )
-        assert "water" in profile.voice_prompt
+        assert "Metaphors surface from: water, body." in profile.voice_prompt
+        assert "Hedge then insight (Doubts aloud" in profile.voice_prompt
+        assert "creek of thought" in profile.voice_prompt
 
     def test_anti_patterns_register_specific(
         self,
@@ -708,12 +769,14 @@ class TestGenerateProfile:
     ) -> None:
         """Each register has its own tuple of anti-patterns."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        confessional = generator.generate_profile(
+        confessional = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
         )
-        analytical = generator.generate_profile(
+        analytical = _profile(
+            generator,
             "analytical",
             exemplars,
             _flat_patterns(),
@@ -728,7 +791,8 @@ class TestGenerateProfile:
     ) -> None:
         """Confessional anti-patterns follow the issue's worked example."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -743,7 +807,8 @@ class TestGenerateProfile:
     ) -> None:
         """generated_at is timezone-aware and close to now."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -753,96 +818,28 @@ class TestGenerateProfile:
     def test_below_minimum_logs_warning(
         self,
         generator: VoiceProfileGenerator,
+        vault: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Registers with fewer than ``min_exemplars`` samples warn."""
-        exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(2)]
+        """Registers whose corpus has fewer than ``min_exemplars`` samples warn."""
+        for i in range(2):
+            _write_fragment_file(vault, _make_fragment(f"few-{i}", "Few"), "Body.")
         with caplog.at_level("WARNING", logger="creek.generate.voice"):
-            generator.generate_profile(
-                "confessional",
-                exemplars,
-                _flat_patterns(),
-            )
+            generator.generate_all_profiles(vault)
         assert any("confessional" in rec.message for rec in caplog.records)
 
-    def test_empty_exemplars_rejected(
+    def test_an_unjudged_profile_keeps_measurements_and_says_so(
         self,
         generator: VoiceProfileGenerator,
     ) -> None:
-        """A register with no exemplars cannot produce a profile."""
-        with pytest.raises(ValueError, match="exemplars"):
-            generator.generate_profile(
-                "confessional",
-                [],
-                _flat_patterns(),
-            )
+        """With no judgment there are no passages and no judged sections (#2161)."""
+        profile = generator.generate_profile("confessional", _rich_patterns(), None)
 
-
-# ---- Ranking heuristics via generate_all_profiles ----
-
-
-class TestRankingHeuristics:
-    """Exercise the scoring branches of ``_exemplar_score``."""
-
-    def test_short_body_does_not_earn_length_bonus(
-        self,
-        generator: VoiceProfileGenerator,
-        vault: Path,
-    ) -> None:
-        """Bodies outside 200-800 words skip the length bonus."""
-        short = _make_fragment(
-            "short-1",
-            "Short body",
-            register=VoiceRegister.CONFESSIONAL,
-            confidence=Confidence.CONVICTION,
-        )
-        _write_fragment_file(vault, short, "Just a few words.")
-        for i in range(4):
-            fragment = _make_fragment(
-                f"medium-{i}",
-                f"Medium {i}",
-                register=VoiceRegister.CONFESSIONAL,
-                confidence=Confidence.CONVICTION,
-            )
-            _write_fragment_file(vault, fragment, "word " * 400)
-        paths = generator.generate_all_profiles(vault)
-        assert len(paths) == 1
-
-    def test_unclassified_fragment_does_not_earn_classification_bonus(
-        self,
-        generator: VoiceProfileGenerator,
-        vault: Path,
-    ) -> None:
-        """Fragments with missing classification axes skip the bonus."""
-        unclassified = Fragment(
-            id="unclassified-1",
-            title="Unclassified",
-            source=FragmentSource(platform=SourcePlatform.JOURNAL),
-            created=datetime(2026, 1, 15, 12, 0, 0, tzinfo=UTC),
-            ingested=datetime(2026, 1, 15, 12, 0, 0, tzinfo=UTC),
-            # Defaults leave frequency/phase unclassified.
-            frequency=FrequencyClassification(),
-            wavelength=WavelengthClassification(),
-            voice=VoiceClassification(
-                voice_register=VoiceRegister.CONFESSIONAL,
-                confidence=Confidence.CONVICTION,
-            ),
-            privacy_tier=PrivacyTier.PERSONAL,
-        )
-        _write_fragment_file(vault, unclassified, "word " * 400)
-        for i in range(4):
-            fragment = _make_fragment(
-                f"classified-{i}",
-                f"Classified {i}",
-                register=VoiceRegister.CONFESSIONAL,
-                confidence=Confidence.CONVICTION,
-            )
-            _write_fragment_file(vault, fragment, "word " * 400)
-        paths = generator.generate_all_profiles(vault)
-        assert len(paths) == 1
-        # Fully classified fragments should rank above the unclassified one.
-        post = frontmatter.load(str(paths[0]))
-        assert post.get("exemplar_count") == 5
+        assert profile.exemplars == ()
+        assert not profile.judged
+        assert "Metaphors surface" not in profile.voice_prompt
+        assert "rhetorical moves" not in profile.voice_prompt
+        assert "creek of thought" in profile.voice_prompt
 
 
 # ---- write_profile ----
@@ -858,7 +855,8 @@ class TestWriteProfile:
     ) -> None:
         """The profile lives at ``07-Voice/<register>-profile.md``."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -874,7 +872,8 @@ class TestWriteProfile:
     ) -> None:
         """The 07-Voice directory is created if it does not yet exist."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -889,7 +888,8 @@ class TestWriteProfile:
     ) -> None:
         """Frontmatter ``type`` is ``voice_profile``."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -905,7 +905,8 @@ class TestWriteProfile:
     ) -> None:
         """Frontmatter includes the register name."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "analytical",
             exemplars,
             _flat_patterns(),
@@ -921,7 +922,8 @@ class TestWriteProfile:
     ) -> None:
         """Frontmatter records how many exemplar passages are present."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -937,7 +939,8 @@ class TestWriteProfile:
     ) -> None:
         """Frontmatter records the generation date as ISO 8601 string."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -968,7 +971,8 @@ class TestWriteProfile:
     ) -> None:
         """The profile body follows the Section 11.2 template headings."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _rich_patterns(),
@@ -989,7 +993,8 @@ class TestWriteProfile:
             _exemplar("f4", "Fourth unique marker four."),
             _exemplar("f5", "Fifth unique marker five."),
         ]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -1008,7 +1013,8 @@ class TestWriteProfile:
     ) -> None:
         """Anti-patterns appear in the DO NOT section."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        profile = generator.generate_profile(
+        profile = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
@@ -1023,7 +1029,8 @@ class TestWriteProfile:
         vault: Path,
     ) -> None:
         """A profile whose register is not canonical is refused (path safety)."""
-        legitimate = generator.generate_profile(
+        legitimate = _profile(
+            generator,
             "confessional",
             [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)],
             _flat_patterns(),
@@ -1047,13 +1054,15 @@ class TestWriteProfile:
     ) -> None:
         """Calling write_profile twice overwrites the previous file."""
         exemplars = [_exemplar(f"f{i}", f"Body {i}.") for i in range(5)]
-        first = generator.generate_profile(
+        first = _profile(
+            generator,
             "confessional",
             exemplars,
             _flat_patterns(),
         )
         path = generator.write_profile(first, vault)
-        second = generator.generate_profile(
+        second = _profile(
+            generator,
             "confessional",
             [_exemplar(f"g{i}", f"Updated body {i}.") for i in range(5)],
             _flat_patterns(),

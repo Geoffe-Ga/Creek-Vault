@@ -4,14 +4,17 @@ Implements Section 11.1 of the Creek Ontology.
 
 **Exemplar collection** — :class:`VoiceExemplarCollector` scans the vault
 for fragments whose ``voice.confidence`` has crystallised (``settled`` or
-``conviction``), groups them by ``voice.register``, ranks them by quality,
-and writes the top exemplars under ``07-Voice/Register-Samples/<register>/``
+``conviction``), groups them by ``voice.register``, has a model choose the
+best of each (:mod:`creek.generate.voice_judge`, #2161), and writes them
+under ``07-Voice/Register-Samples/<register>/``
 so a voice proxy can later train against curated samples.
 
-**Pattern extraction** — :class:`VoicePatternExtractor` analyses exemplar
-body texts to extract sentence structure, paragraph structure, transition
-patterns, metaphor families, rhetorical moves, vocabulary fingerprint, and
-punctuation habits.
+**Pattern measurement** — :class:`VoicePatternExtractor` measures exemplar
+body texts: sentence structure, paragraph structure, transitions,
+punctuation habits, recurring phrases and citation density. Metaphor
+families and rhetorical moves are judgments and are the model's (#2161):
+with no model a profile keeps its measurements and says its judged sections
+were not made, and no new register sample is chosen.
 
 **Voice fidelity** is guarded separately from privacy, by three additive
 gates in :func:`_eligible_register` and the walks around it. The primary
@@ -53,15 +56,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import re
 import shutil
 import tempfile
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -75,13 +76,11 @@ from creek.classify.privacy_filter import (
     within_ceiling,
 )
 from creek.config import VoiceAudienceWeightingConfig
+from creek.generate.voice_judge import VoiceJudgmentRefusedError
 from creek.models import (
     Authorship,
     Confidence,
     Fragment,
-    Frequency,
-    Mode,
-    Phase,
     PrivacyTier,
     VoiceRegister,
 )
@@ -89,7 +88,9 @@ from creek.vault.links import read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping
+
+    from creek.generate.voice_judge import VoiceExtraction, VoiceJudge
 
 logger = logging.getLogger(__name__)
 
@@ -130,24 +131,6 @@ _QUALIFYING_CONFIDENCE: frozenset[str] = frozenset(
 )
 """Confidence levels that make a fragment eligible as an exemplar."""
 
-_CONFIDENCE_SCORE: dict[str, int] = {
-    Confidence.CONVICTION.value: 3,
-    Confidence.SETTLED.value: 2,
-}
-"""Per-confidence base score contribution to the ranking."""
-
-_MEDIUM_LENGTH_MIN_WORDS: int = 200
-"""Lower bound (inclusive) of the medium-length word band."""
-
-_MEDIUM_LENGTH_MAX_WORDS: int = 800
-"""Upper bound (inclusive) of the medium-length word band."""
-
-_LENGTH_BONUS: int = 1
-"""Score bonus applied to medium-length bodies."""
-
-_CLASSIFICATION_BONUS: int = 1
-"""Score bonus applied when every classification axis is populated."""
-
 _SUMMARY_FILENAME: str = "_Summary.md"
 """Filename used for the per-register summary note."""
 
@@ -181,13 +164,13 @@ class _ExemplarRecord:
     """Cached scoring data captured during ``collect_exemplars``.
 
     Attributes:
-        word_count: Number of whitespace-delimited tokens in the body.
+        body: The fragment's body, which the model reads to rank it (#2161).
         source_path: Original markdown path of the fragment, used by
             :meth:`VoiceExemplarCollector.save_exemplars` to copy the
             file into the register samples folder.
     """
 
-    word_count: int
+    body: str
     source_path: Path
 
 
@@ -201,24 +184,6 @@ def _register_value(fragment: Fragment) -> str:
     return str(fragment.voice.voice_register) if fragment.voice.voice_register else ""
 
 
-def _is_fully_classified(fragment: Fragment) -> bool:
-    """Return whether every primary classification axis is populated."""
-    if str(fragment.frequency.primary) == Frequency.UNCLASSIFIED.value:
-        return False
-    if str(fragment.wavelength.phase) == Phase.UNCLASSIFIED.value:
-        return False
-    if str(fragment.wavelength.mode) == Mode.UNCLASSIFIED.value:
-        return False
-    if not fragment.voice.voice_register:
-        return False
-    return bool(fragment.voice.confidence)
-
-
-def _word_count(body: str) -> int:
-    """Return the whitespace-delimited token count of *body*."""
-    return len(body.split())
-
-
 def audience_authority(
     fragment: Fragment,
     weighting: VoiceAudienceWeightingConfig,
@@ -227,9 +192,10 @@ def audience_authority(
 
     Combines a per-``privacy_tier`` factor (public-facing work outranks
     private writing) with a per-``representativeness`` factor (the owner's own
-    and endorsed material outranks aspirational and borrowed material). The
-    result multiplies a fragment's ranking score so higher-authority fragments
-    win ties and dominate the exemplars that feed each voice profile.
+    and endorsed material outranks aspirational and borrowed material). Since
+    #2161 it weights only the measured ``citation_density`` of a profile, so
+    public-work citation habits dominate; which exemplars represent a register
+    is the model's judgment, not a weighted score.
 
     A fragment whose file declared no ``privacy_tier`` reaches here as
     ``intimate`` — :func:`_load_fragment_with_body` materialises the declared
@@ -237,8 +203,7 @@ def audience_authority(
     ``0.75``. That is deliberate and accepted: keyless content behaves exactly
     like declared-intimate content at every reader in this module, and on the
     ``allow_intimate=True`` path where it is still admitted a ``0.0`` only
-    de-ranks it (:meth:`VoiceExemplarCollector.rank_exemplars` truncates by
-    position, not by score). Do not carve an exception out here — a second
+    discounts its citation habits. Do not carve an exception out here — a second
     tier opinion inside one module is the bug #1079 and #1212 both were.
 
     Args:
@@ -669,12 +634,17 @@ def load_owner_voice_samples(
 class VoiceExemplarCollector:
     """Collect, rank, and persist voice exemplars from the vault.
 
-    The collector caches per-fragment word counts and source paths during
+    The collector caches per-fragment bodies and source paths during
     :meth:`collect_exemplars` so that :meth:`rank_exemplars` and
     :meth:`save_exemplars` can reuse the data without re-reading disk.
     Calling ``rank_exemplars`` or ``save_exemplars`` before
     ``collect_exemplars`` still works — fragments without cached data
-    fall back to in-memory serialisation.
+    are ranked from an empty body and fall back to in-memory serialisation.
+
+    Which exemplars are kept is the model's judgment (#2161): :attr:`judge`
+    ranks each register. With no judge, or a refused call, no new sample is
+    chosen; the register's earlier copies whose fragment is still eligible
+    stay, the rest are pruned, and the refusal is kept in :attr:`unjudged`.
 
     Attributes:
         max_per_register: Maximum exemplars retained per register after
@@ -687,6 +657,8 @@ class VoiceExemplarCollector:
         override: The caller's tier ceiling (#968). Additive to
             :attr:`allow_intimate`: a fragment is collected only when both
             admit it.
+        judge: The model that ranks each register, or ``None``.
+        unjudged: Register to refusal, for the last :meth:`save_exemplars`.
     """
 
     def __init__(
@@ -697,6 +669,7 @@ class VoiceExemplarCollector:
         allow_intimate: bool = False,
         override: PrivacyTierOverride = PrivacyTierOverride.ALL,
         audience_weighting: VoiceAudienceWeightingConfig | None = None,
+        judge: VoiceJudge | None = None,
     ) -> None:
         """Initialise the collector.
 
@@ -720,18 +693,17 @@ class VoiceExemplarCollector:
                 ``tests/test_mcp_report_tier_ceiling.py``'s
                 ``test_production_report_callers_always_state_an_override``
                 enforces structurally.
-            audience_weighting: Graduated audience-authority multipliers
-                applied during ranking. Defaults to the standard weighting,
-                which keeps a uniform-audience vault's relative ranking
-                unchanged while letting public-facing work dominate a
-                mixed-audience one. On **this** path a ``0.0`` authority
-                only de-ranks: :meth:`rank_exemplars` returns
-                ``scored[:max_per_register]`` whatever the scores are, so the
-                weighting can never admit or exclude a fragment — membership
-                belongs to :func:`within_ceiling` and :meth:`_eligible_register`
-                alone. (The fingerprint path differs: ``if weight > 0.0`` at
+            audience_weighting: Graduated audience-authority multipliers.
+                Since #2161 they no longer rank: :class:`VoiceProfileGenerator`
+                reads them off its collector to weight the measured
+                ``citation_density``. They can never admit or exclude a
+                fragment — membership belongs to :func:`within_ceiling` and
+                :meth:`_eligible_register` alone. (The fingerprint path
+                differs: ``if weight > 0.0`` at
                 ``creek/generate/ai_style/fingerprint.py`` makes a zero
                 authority a genuine membership gate there. See #1313.)
+            judge: The model that ranks each register's samples (#2161).
+                ``None`` means no model, and no sample is chosen.
 
         Raises:
             ValueError: If ``max_per_register`` or ``min_per_register``
@@ -755,6 +727,8 @@ class VoiceExemplarCollector:
         self.allow_intimate = allow_intimate
         self.override = override
         self.audience_weighting = audience_weighting or VoiceAudienceWeightingConfig()
+        self.judge = judge
+        self.unjudged: dict[str, VoiceJudgmentRefusedError] = {}
         self._records: dict[str, _ExemplarRecord] = {}
 
     # ---- Collection ----
@@ -808,7 +782,7 @@ class VoiceExemplarCollector:
                 continue
             buckets[register].append(fragment)
             self._records[fragment.id] = _ExemplarRecord(
-                word_count=_word_count(body),
+                body=body,
                 source_path=md_file,
             )
 
@@ -895,54 +869,43 @@ class VoiceExemplarCollector:
 
     # ---- Ranking ----
 
-    def rank_exemplars(self, fragments: list[Fragment]) -> list[Fragment]:
-        """Rank *fragments* by quality and return the top ``max_per_register``.
+    def rank_exemplars(
+        self, register: str, fragments: list[Fragment]
+    ) -> list[Fragment]:
+        """Return the model's best ``max_per_register`` of *fragments*, best first.
 
-        Quality base (max 5 per fragment):
-
-        - ``conviction`` confidence: 3 points; ``settled``: 2 points.
-        - Body length in ``[200, 800]`` words: +1 point (uses the cached
-          word count from :meth:`collect_exemplars`; falls back to 0
-          when the fragment was not previously collected).
-        - All classification axes populated (frequency, wavelength
-          phase / mode, voice register, voice confidence): +1 point.
-
-        The base is then multiplied by :func:`audience_authority`, so a
-        public-facing (``OPEN``) fragment outranks an otherwise-equal
-        ``PERSONAL`` one. Ties are broken by ascending ID for deterministic
-        ordering.
+        The model reads each candidate's cached body (an empty one when the
+        fragment was not collected first) and its audience, and chooses
+        (#2161). Nothing is scored here.
 
         Args:
+            register: The canonical register the fragments share.
             fragments: Fragments to rank. May be empty.
 
         Returns:
-            Up to :attr:`max_per_register` fragments, sorted by
-            descending score.
+            Up to :attr:`max_per_register` fragments, the model's order.
+
+        Raises:
+            VoiceJudgmentRefusedError: When there is no judge, no route may
+                see a candidate, or a call failed or came back unusable.
+            RequestKeyRejectedError: When the writer's relayed key was
+                refused.
         """
         if not fragments:
             return []
-        scored = sorted(
-            fragments,
-            key=lambda f: (-self._score(f), f.id),
-        )
-        return scored[: self.max_per_register]
+        if self.judge is None:
+            raise VoiceJudgmentRefusedError(unavailable=True)
+        candidates = [
+            Exemplar(fragment=fragment, body=self._body(fragment))
+            for fragment in fragments
+        ]
+        ranked = self.judge.rank(register, candidates, self.max_per_register)
+        return [exemplar.fragment for exemplar in ranked]
 
-    def _score(self, fragment: Fragment) -> float:
-        """Return the audience-weighted ranking score for *fragment*.
-
-        The quality base (confidence + length + classification bonuses) is
-        multiplied by :func:`audience_authority`, so public-facing,
-        self-representative fragments win ties and outrank private ones.
-        """
-        score = _CONFIDENCE_SCORE.get(_confidence_value(fragment), 0)
+    def _body(self, fragment: Fragment) -> str:
+        """Return *fragment*'s cached body, or an empty one."""
         record = self._records.get(fragment.id)
-        if record is not None and (
-            _MEDIUM_LENGTH_MIN_WORDS <= record.word_count <= _MEDIUM_LENGTH_MAX_WORDS
-        ):
-            score += _LENGTH_BONUS
-        if _is_fully_classified(fragment):
-            score += _CLASSIFICATION_BONUS
-        return score * audience_authority(fragment, self.audience_weighting)
+        return "" if record is None else record.body
 
     # ---- Persistence ----
 
@@ -967,7 +930,9 @@ class VoiceExemplarCollector:
 
         Fragments in each register bucket are ranked internally via
         :meth:`rank_exemplars` before being persisted — callers do not
-        need to pre-rank.
+        need to pre-rank. A register whose ranking is refused keeps only
+        its earlier copies whose fragment is still in the bucket, and is
+        recorded in :attr:`unjudged`.
 
         Args:
             exemplars: Mapping of register → fragments, typically the
@@ -994,6 +959,7 @@ class VoiceExemplarCollector:
         """
         samples_root = vault_path.joinpath(*_SAMPLES_SUBPATH)
         summaries: dict[str, Path] = {}
+        self.unjudged = {}
         for register, fragments in exemplars.items():
             if register not in VOICE_REGISTERS:
                 logger.debug("Skipping unknown voice register %r", register)
@@ -1031,7 +997,11 @@ class VoiceExemplarCollector:
             Path of the summary note describing this run's cohort, or
             ``None`` when the register had nothing to rank.
         """
-        ranked = self.rank_exemplars(fragments)
+        try:
+            ranked = self.rank_exemplars(register, fragments)
+        except VoiceJudgmentRefusedError as refusal:
+            self.unjudged[register] = refusal
+            ranked = self._retained(fragments, register_dir)
         # Above the empty-bucket branch on purpose: a register that lost
         # every exemplar is exactly the case with the most to clear.
         self._prune_stale_copies(register_dir, {f.id for f in ranked}, on_prune)
@@ -1052,6 +1022,32 @@ class VoiceExemplarCollector:
             if on_persist is not None:
                 on_persist(written)
         return self._write_summary(register, persisted, register_dir)
+
+    @staticmethod
+    def _retained(fragments: list[Fragment], register_dir: Path) -> list[Fragment]:
+        """Return the earlier copies a refused ranking keeps, by id.
+
+        Only a copy the previous summary records writing, whose fragment is
+        still eligible, stays: no new sample is chosen without a model, and a
+        fragment that left the corpus is still pruned (#879).
+
+        Args:
+            fragments: The register's eligible fragments now.
+            register_dir: Its samples folder, which may not exist.
+
+        Returns:
+            The fragments whose copies stay.
+        """
+        manifest = _read_sample_manifest(register_dir)
+        return sorted(
+            (
+                fragment
+                for fragment in fragments
+                if _sample_digest(fragment.id) in manifest
+                and (register_dir / f"{fragment.id}.md").is_file()
+            ),
+            key=lambda fragment: fragment.id,
+        )
 
     def _rewrite_emptied_summary(self, register: str, register_dir: Path) -> None:
         """Rewrite the summary of a register that has just lost every exemplar.
@@ -1250,58 +1246,6 @@ class VoiceExemplarCollector:
 # Voice pattern extraction — data models & extractor
 # ---------------------------------------------------------------------------
 
-METAPHOR_DOMAINS: dict[str, tuple[str, ...]] = {
-    "water": (
-        "creek",
-        "flow",
-        "pool",
-        "eddy",
-        "current",
-        "stream",
-        "wave",
-        "tide",
-        "ripple",
-        "flood",
-        "drown",
-        "shore",
-    ),
-    "light": (
-        "illuminate",
-        "shadow",
-        "dark",
-        "bright",
-        "glow",
-        "shine",
-        "radiant",
-        "dim",
-        "light",
-        "luminous",
-    ),
-    "fire": (
-        "burn",
-        "flame",
-        "ignite",
-        "spark",
-        "blaze",
-        "smolder",
-        "kindle",
-        "ash",
-        "ember",
-    ),
-    "body": (
-        "heart",
-        "gut",
-        "bone",
-        "muscle",
-        "breath",
-        "blood",
-        "skin",
-        "nerve",
-        "spine",
-    ),
-}
-"""Keyword lists per metaphor domain used by :class:`VoicePatternExtractor`."""
-
 _TRANSITION_WORDS: tuple[str, ...] = (
     "however",
     "therefore",
@@ -1328,29 +1272,6 @@ _TRANSITION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     for word in _TRANSITION_WORDS
 )
 """Pre-compiled case-insensitive regexes for each transition word."""
-
-_SELF_DEPRECATION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bi'?m\s+(?:probably|not\s+sure)", re.IGNORECASE),
-    re.compile(r"\bthis\s+is\s+probably\s+not", re.IGNORECASE),
-    re.compile(r"\bthis\s+might\s+be\s+silly", re.IGNORECASE),
-    re.compile(r"\bmaybe\s+i'?m\s+overthinking", re.IGNORECASE),
-)
-
-_PARADOX_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\band\s+yet\b", re.IGNORECASE),
-    re.compile(r"\bbut\s+also\b", re.IGNORECASE),
-    re.compile(r"\bat\s+the\s+same\s+time\b", re.IGNORECASE),
-    re.compile(r"\bparadox\b", re.IGNORECASE),
-)
-
-_CALLBACK_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bas\s+i\s+mentioned", re.IGNORECASE),
-    re.compile(r"\bgoing\s+back\s+to\b", re.IGNORECASE),
-    re.compile(r"\breturning\s+to\b", re.IGNORECASE),
-    re.compile(r"\bas\s+we\s+discussed\b", re.IGNORECASE),
-    re.compile(r"\bearlier\s+i\s+said\b", re.IGNORECASE),
-    re.compile(r"\brecall\s+that\b", re.IGNORECASE),
-)
 
 _SENTENCE_SPLIT_RE: re.Pattern[str] = re.compile(
     r"(?<=[.!?])\s+(?=[A-Z\"'\u201c])",
@@ -1410,9 +1331,6 @@ _FRAGMENT_MAX_WORDS: int = 3
 _PER_THOUSAND: float = 1000.0
 """Multiplier for per-1000-word frequency calculations."""
 
-_DEFAULT_TOP_DISTINCTIVE: int = 20
-"""Default number of distinctive words returned by vocabulary analysis."""
-
 _MIN_PHRASE_OCCURRENCES: int = 2
 """Minimum occurrences for a bigram to count as a recurring phrase."""
 
@@ -1454,52 +1372,6 @@ class ParagraphMetrics:
 
 
 @dataclass(frozen=True)
-class MetaphorFamily:
-    """A detected metaphor domain with matched keywords and examples.
-
-    Attributes:
-        domain: The metaphor domain name (e.g. ``"water"``).
-        matches: Keywords from the domain that were found in the text.
-        example_sentences: Representative sentences containing matches.
-    """
-
-    domain: str
-    matches: tuple[str, ...]
-    example_sentences: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class RhetoricalMoves:
-    """Counts of detected rhetorical move patterns.
-
-    Attributes:
-        self_deprecation_count: Instances of self-deprecating hedges
-            before an insight.
-        paradox_count: Paradox or contradiction constructions.
-        callback_count: Explicit references back to earlier points.
-    """
-
-    self_deprecation_count: int
-    paradox_count: int
-    callback_count: int
-
-
-@dataclass(frozen=True)
-class VocabularyFingerprint:
-    """Vocabulary fingerprint for a voice.
-
-    Attributes:
-        distinctive_words: High TF-IDF words relative to the corpus.
-        coined_terms: Words absent from the reference word set.
-        recurring_phrases: Bigrams appearing multiple times.
-    """
-
-    distinctive_words: tuple[str, ...]
-    coined_terms: tuple[str, ...]
-    recurring_phrases: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class PunctuationHabits:
     """Punctuation usage frequencies (per 1 000 words).
 
@@ -1518,17 +1390,20 @@ class PunctuationHabits:
 
 @dataclass(frozen=True)
 class VoicePatterns:
-    """All extracted voice patterns for a set of exemplar texts.
+    """The measured voice patterns of a set of exemplar texts.
+
+    Measurement only: counts, lengths and rates a reader could check by hand.
+    The judgments — which passages show a register, its metaphor families and
+    rhetorical moves — come from the model in
+    :mod:`creek.generate.voice_judge` (#2161), never from here.
 
     Attributes:
         sentence_metrics: Sentence structure analysis.
         paragraph_metrics: Paragraph structure analysis.
-        transitions: Detected transition words with counts, sorted by
+        transitions: Transition words used, with counts, sorted by
             descending frequency.
-        metaphor_families: Detected metaphor domains.
-        rhetorical_moves: Self-deprecation, paradox, and callback counts.
-        vocabulary: Vocabulary fingerprint (TF-IDF, coinages, phrases).
         punctuation: Punctuation habit frequencies.
+        recurring_phrases: Word pairs the texts repeat, most frequent first.
         citation_density: Citation / quotation / reference signals per ~1000
             words, aggregated across the corpus weighted by each text's
             audience authority. ``0.0`` when the corpus cites nothing.
@@ -1537,10 +1412,8 @@ class VoicePatterns:
     sentence_metrics: SentenceMetrics
     paragraph_metrics: ParagraphMetrics
     transitions: tuple[tuple[str, int], ...]
-    metaphor_families: tuple[MetaphorFamily, ...]
-    rhetorical_moves: RhetoricalMoves
-    vocabulary: VocabularyFingerprint
     punctuation: PunctuationHabits
+    recurring_phrases: tuple[str, ...] = ()
     citation_density: float = 0.0
 
 
@@ -1636,29 +1509,6 @@ def _count_transitions(combined: str) -> tuple[tuple[str, int], ...]:
         if count > 0:
             found.append((word, count))
     return tuple(sorted(found, key=lambda t: (-t[1], t[0])))
-
-
-# ---- Rhetorical helpers ----
-
-
-def _count_pattern_matches(
-    text: str,
-    patterns: tuple[re.Pattern[str], ...],
-) -> int:
-    """Count total matches of *patterns* in *text*."""
-    return sum(len(p.findall(text)) for p in patterns)
-
-
-def _compute_rhetorical_moves(combined: str) -> RhetoricalMoves:
-    """Detect rhetorical move patterns in *combined* text."""
-    return RhetoricalMoves(
-        self_deprecation_count=_count_pattern_matches(
-            combined,
-            _SELF_DEPRECATION_PATTERNS,
-        ),
-        paradox_count=_count_pattern_matches(combined, _PARADOX_PATTERNS),
-        callback_count=_count_pattern_matches(combined, _CALLBACK_PATTERNS),
-    )
 
 
 # ---- Punctuation helpers ----
@@ -1767,48 +1617,12 @@ def _compute_citation_density(
     return accumulated / total_weight
 
 
-# ---- TF-IDF helpers ----
+# ---- Phrase helpers ----
 
 
 def _tokenize_words(text: str) -> list[str]:
     """Lowercase and extract alphabetic tokens from *text*."""
     return [w.lower() for w in re.findall(r"[a-zA-Z]+", text)]
-
-
-def _compute_tfidf(documents: list[list[str]]) -> dict[str, float]:
-    """Compute TF-IDF scores across *documents* with smoothed IDF.
-
-    Each document is a list of lowercase tokens. Returns a mapping from
-    token to its aggregated TF-IDF score (summed across documents).
-
-    Uses the smoothed IDF formula ``log(1 + n_docs / (1 + doc_freq))`` so
-    that single-document corpora still produce non-zero, rank-preserving
-    scores. (The unsmoothed formula collapses to ``log(1) == 0`` when
-    ``n_docs == 1``.)
-
-    Args:
-        documents: Pre-tokenised document list.
-
-    Returns:
-        Token-to-score mapping, higher means more distinctive.
-    """
-    n_docs = len(documents)
-    if n_docs == 0:
-        return {}
-    doc_freq: Counter[str] = Counter()
-    for doc in documents:
-        doc_freq.update(set(doc))
-    scores: dict[str, float] = {}
-    for doc in documents:
-        tf_counts = Counter(doc)
-        doc_len = len(doc)
-        if doc_len == 0:
-            continue
-        for term, count in tf_counts.items():
-            tf = count / doc_len
-            idf = math.log(1 + n_docs / (1 + doc_freq[term]))
-            scores[term] = scores.get(term, 0.0) + tf * idf
-    return scores
 
 
 def _find_recurring_bigrams(
@@ -1831,43 +1645,13 @@ def _find_recurring_bigrams(
 
 
 class VoicePatternExtractor:
-    """Extract voice patterns from exemplar body texts.
+    """Measure the voice patterns of exemplar body texts.
 
-    Analyses sentence structure, paragraph structure, transition patterns,
-    metaphor families, rhetorical moves, vocabulary fingerprint, and
-    punctuation habits as specified in Section 11.1 of the Creek Ontology.
-
-    Attributes:
-        reference_words: Optional set of known English words. When
-            provided, words not in the set are flagged as coined terms.
-        top_n: Number of top distinctive words to include in the
-            vocabulary fingerprint.
+    Sentence structure, paragraph structure, transitions, punctuation habits,
+    recurring phrases and citation density, as Section 11.1 of the Creek
+    Ontology lists them. Metaphor families and rhetorical moves are judgments
+    and are the model's (:mod:`creek.generate.voice_judge`, #2161).
     """
-
-    def __init__(
-        self,
-        *,
-        reference_words: frozenset[str] | None = None,
-        top_n: int = _DEFAULT_TOP_DISTINCTIVE,
-    ) -> None:
-        """Initialise the pattern extractor.
-
-        Args:
-            reference_words: Optional set of known English words for
-                coined-term detection. When ``None``, coined terms
-                analysis returns an empty tuple.
-            top_n: Number of top TF-IDF words to return as distinctive.
-        """
-        self.reference_words = reference_words
-        self.top_n = top_n
-        # Pre-compute the lowercased reference set once; the English
-        # dictionary can contain hundreds of thousands of words and this
-        # avoids rebuilding it on every ``extract_vocabulary`` call.
-        self._lower_ref: frozenset[str] | None = (
-            frozenset(w.lower() for w in reference_words)
-            if reference_words is not None
-            else None
-        )
 
     def extract_patterns(
         self,
@@ -1875,7 +1659,7 @@ class VoicePatternExtractor:
         *,
         weights: list[float] | None = None,
     ) -> VoicePatterns:
-        """Extract all voice patterns from exemplar body texts.
+        """Measure every pattern of *texts*.
 
         Args:
             texts: Body texts of voice exemplar fragments.
@@ -1884,124 +1668,23 @@ class VoicePatternExtractor:
                 citation habits dominate; ``None`` weights every text equally.
 
         Returns:
-            A :class:`VoicePatterns` containing every extracted metric.
+            A :class:`VoicePatterns` containing every measurement.
         """
         combined = "\n\n".join(texts)
-        all_sentences = self._gather_sentences(texts)
+        all_sentences: list[str] = []
+        for text in texts:
+            all_sentences.extend(_split_sentences(text))
         total_words = _count_words(combined)
         return VoicePatterns(
             sentence_metrics=_compute_sentence_metrics(all_sentences),
             paragraph_metrics=_compute_paragraph_metrics(texts),
             transitions=_count_transitions(combined),
-            metaphor_families=tuple(self.extract_metaphors(texts)),
-            rhetorical_moves=_compute_rhetorical_moves(combined),
-            vocabulary=self.extract_vocabulary(texts),
             punctuation=_compute_punctuation(combined, total_words),
+            recurring_phrases=_find_recurring_bigrams(
+                [_tokenize_words(text) for text in texts]
+            ),
             citation_density=_compute_citation_density(texts, weights),
         )
-
-    def extract_metaphors(self, texts: list[str]) -> list[MetaphorFamily]:
-        """Detect recurring metaphor families in *texts*.
-
-        Uses keyword lists from :data:`METAPHOR_DOMAINS` to identify
-        metaphor domains, then collects matching keywords and example
-        sentences for each detected domain.
-
-        Args:
-            texts: Body texts to scan for metaphor keywords.
-
-        Returns:
-            List of :class:`MetaphorFamily` for domains with at least
-            one keyword match. Empty list when no matches are found.
-        """
-        if not texts:
-            return []
-        all_sentences = self._gather_sentences(texts)
-        families: list[MetaphorFamily] = []
-        for domain, keywords in METAPHOR_DOMAINS.items():
-            result = self._scan_domain(domain, keywords, all_sentences)
-            if result is not None:
-                families.append(result)
-        return families
-
-    def extract_vocabulary(self, texts: list[str]) -> VocabularyFingerprint:
-        """Generate a vocabulary fingerprint via TF-IDF analysis.
-
-        Args:
-            texts: Body texts to analyse.
-
-        Returns:
-            A :class:`VocabularyFingerprint` with distinctive words,
-            coined terms, and recurring phrases.
-        """
-        if not texts:
-            return VocabularyFingerprint(
-                distinctive_words=(),
-                coined_terms=(),
-                recurring_phrases=(),
-            )
-        documents = [_tokenize_words(t) for t in texts]
-        distinctive = self._top_distinctive(documents)
-        coined = self._detect_coined_terms(documents)
-        recurring = _find_recurring_bigrams(documents)
-        return VocabularyFingerprint(
-            distinctive_words=distinctive,
-            coined_terms=coined,
-            recurring_phrases=recurring,
-        )
-
-    # ---- Private helpers ----
-
-    @staticmethod
-    def _gather_sentences(texts: list[str]) -> list[str]:
-        """Collect all sentences across multiple texts."""
-        sentences: list[str] = []
-        for text in texts:
-            sentences.extend(_split_sentences(text))
-        return sentences
-
-    @staticmethod
-    def _scan_domain(
-        domain: str,
-        keywords: tuple[str, ...],
-        sentences: list[str],
-    ) -> MetaphorFamily | None:
-        """Scan *sentences* for *keywords* and return a family if found."""
-        matched: set[str] = set()
-        examples: list[str] = []
-        for sentence in sentences:
-            lower = sentence.lower()
-            hits = [kw for kw in keywords if re.search(rf"\b{kw}\b", lower)]
-            if hits:
-                matched.update(hits)
-                examples.append(sentence)
-        if not matched:
-            return None
-        return MetaphorFamily(
-            domain=domain,
-            matches=tuple(sorted(matched)),
-            example_sentences=tuple(examples),
-        )
-
-    def _top_distinctive(
-        self,
-        documents: list[list[str]],
-    ) -> tuple[str, ...]:
-        """Return the top distinctive words by TF-IDF score."""
-        scores = _compute_tfidf(documents)
-        ranked = sorted(scores, key=lambda w: -scores[w])
-        return tuple(ranked[: self.top_n])
-
-    def _detect_coined_terms(
-        self,
-        documents: list[list[str]],
-    ) -> tuple[str, ...]:
-        """Find words absent from the reference word set."""
-        if self._lower_ref is None:
-            return ()
-        all_words = set(chain.from_iterable(documents))
-        coined = sorted(w for w in all_words if w not in self._lower_ref)
-        return tuple(coined)
 
 
 # ---------------------------------------------------------------------------
@@ -2122,27 +1805,18 @@ class Exemplar:
     body: str
 
 
-def _exemplar_score(
-    exemplar: Exemplar,
-    weighting: VoiceAudienceWeightingConfig,
-) -> float:
-    """Return the audience-weighted ranking score for *exemplar*.
+@dataclass(frozen=True)
+class RegisterJudgment:
+    """What the model judged about one register (#2161).
 
-    Mirrors :meth:`VoiceExemplarCollector._score` but reads word count
-    from the exemplar's body rather than a cached record: confidence
-    base (3 for conviction, 2 for settled), +1 bonus for a body in the
-    medium-length band [200, 800] words, and +1 bonus when every
-    classification axis is populated. The base is then multiplied by
-    :func:`audience_authority` so public-facing exemplars dominate.
+    Attributes:
+        samples: The passages it ranked as the register's best, best first.
+        extraction: The metaphor families, rhetorical moves, coinages and
+            borrowed terms it found in those passages.
     """
-    fragment = exemplar.fragment
-    score = _CONFIDENCE_SCORE.get(_confidence_value(fragment), 0)
-    word_count = _word_count(exemplar.body)
-    if _MEDIUM_LENGTH_MIN_WORDS <= word_count <= _MEDIUM_LENGTH_MAX_WORDS:
-        score += _LENGTH_BONUS
-    if _is_fully_classified(fragment):
-        score += _CLASSIFICATION_BONUS
-    return score * audience_authority(fragment, weighting)
+
+    samples: tuple[Exemplar, ...]
+    extraction: VoiceExtraction
 
 
 @dataclass(frozen=True)
@@ -2151,13 +1825,16 @@ class VoiceProfile:
 
     Attributes:
         register: The canonical voice register this profile describes.
-        exemplars: Tuple of 5-10 sample passages that exemplify the
-            register.
-        patterns: The :class:`VoicePatterns` extracted from the passages.
+        exemplars: The sample passages the model ranked best, at most
+            ``max_exemplars``; empty when no model judged the register.
+        patterns: The :class:`VoicePatterns` measured over the register's
+            whole corpus.
         voice_prompt: A reusable LLM instruction block describing how to
             write in this register.
         anti_patterns: The register's "DO NOT" constraints.
         generated_at: Timezone-aware timestamp of profile generation.
+        extraction: What the model found in the passages, or ``None`` when no
+            model judged the register (#2161).
     """
 
     register: str
@@ -2166,11 +1843,24 @@ class VoiceProfile:
     voice_prompt: str
     anti_patterns: tuple[str, ...]
     generated_at: datetime
+    extraction: VoiceExtraction | None = None
 
     @property
     def exemplar_count(self) -> int:
         """Return the number of sample passages included in the profile."""
         return len(self.exemplars)
+
+    @property
+    def judged(self) -> bool:
+        """Whether a model judged this register's samples and patterns."""
+        return self.extraction is not None
+
+
+_NOT_JUDGED: str = "Not judged: no model could read this register's passages."
+"""What a profile section a model did not fill says instead (#2161)."""
+
+NEEDS_JUDGMENT_TAG: str = "needs-judgment"
+"""Tag on a profile whose judged sections are empty because no model ran."""
 
 
 def _format_structural_patterns(patterns: VoicePatterns) -> list[str]:
@@ -2191,37 +1881,43 @@ def _format_structural_patterns(patterns: VoicePatterns) -> list[str]:
     return lines
 
 
-def _format_metaphor_families(patterns: VoicePatterns) -> list[str]:
+def _format_metaphor_families(extraction: VoiceExtraction | None) -> list[str]:
     """Render the metaphor family section as markdown bullet lines."""
-    if not patterns.metaphor_families:
-        return ["- No recurring metaphor families detected."]
-    lines: list[str] = []
-    for family in patterns.metaphor_families:
-        matches = ", ".join(family.matches)
-        lines.append(f"- **{family.domain}**: {matches}.")
-    return lines
-
-
-def _format_rhetorical_moves(patterns: VoicePatterns) -> list[str]:
-    """Render the rhetorical moves section as markdown bullet lines."""
-    moves = patterns.rhetorical_moves
+    if extraction is None:
+        return [f"- {_NOT_JUDGED}"]
+    if not extraction.metaphor_families:
+        return ["- No recurring metaphor families found."]
     return [
-        f"- Self-deprecation before insight: {moves.self_deprecation_count}.",
-        f"- Paradox constructions: {moves.paradox_count}.",
-        f"- Callbacks to earlier points: {moves.callback_count}.",
+        f"- **{family.domain}**: {', '.join(family.expressions) or family.domain}."
+        for family in extraction.metaphor_families
+    ]
+
+
+def _format_rhetorical_moves(extraction: VoiceExtraction | None) -> list[str]:
+    """Render the rhetorical moves section as markdown bullet lines."""
+    if extraction is None:
+        return [f"- {_NOT_JUDGED}"]
+    if not extraction.rhetorical_moves:
+        return ["- No characteristic rhetorical moves found."]
+    return [
+        f"- **{move.name}**: {move.description}".rstrip(": ")
+        for move in extraction.rhetorical_moves
     ]
 
 
 def _build_voice_prompt(
     register: str,
     patterns: VoicePatterns,
+    extraction: VoiceExtraction | None,
     anti_patterns: tuple[str, ...],
 ) -> str:
     """Construct the LLM-ready voice prompt for a register.
 
     Args:
         register: Canonical register name.
-        patterns: Extracted :class:`VoicePatterns` for this register.
+        patterns: Measured :class:`VoicePatterns` for this register.
+        extraction: What the model found, or ``None`` when no model judged
+            the register; its lines are then left out, never guessed.
         anti_patterns: The register's DO NOT constraints.
 
     Returns:
@@ -2229,8 +1925,8 @@ def _build_voice_prompt(
         in this register.
     """
     lines: list[str] = [_REGISTER_VOICE_DESCRIPTIONS[register], ""]
-    if patterns.metaphor_families:
-        domains = ", ".join(f.domain for f in patterns.metaphor_families)
+    if extraction is not None and extraction.metaphor_families:
+        domains = ", ".join(f.domain for f in extraction.metaphor_families)
         lines.append(f"Metaphors surface from: {domains}.")
     if patterns.citation_density >= _CITATION_PROMPT_THRESHOLD:
         lines.append(
@@ -2238,17 +1934,14 @@ def _build_voice_prompt(
             f"{patterns.citation_density:.1f} markers per 1000 words; "
             "ground claims in attributed quotations and references.",
         )
-    moves = patterns.rhetorical_moves
-    if moves.paradox_count > 0:
-        lines.append("Use paradox constructions to hold tension without resolving it.")
-    if moves.callback_count > 0:
-        lines.append("Call back to earlier points to build narrative continuity.")
-    if moves.self_deprecation_count > 0:
-        lines.append(
-            "Allow brief self-deprecation before arriving at an insight.",
+    if extraction is not None and extraction.rhetorical_moves:
+        moves = "; ".join(
+            f"{move.name} ({move.description})" if move.description else move.name
+            for move in extraction.rhetorical_moves
         )
-    if patterns.vocabulary.recurring_phrases:
-        phrases = ", ".join(patterns.vocabulary.recurring_phrases[:3])
+        lines.append(f"Use your own rhetorical moves: {moves}.")
+    if patterns.recurring_phrases:
+        phrases = ", ".join(patterns.recurring_phrases[:3])
         lines.append(f"Lean on recurring phrases such as: {phrases}.")
     lines.extend(("", f"NEVER: {' '.join(anti_patterns)}"))
     return "\n".join(lines)
@@ -2276,6 +1969,8 @@ class VoiceProfileGenerator:
         extractor: VoicePatternExtractor | None = None,
         override: PrivacyTierOverride = PrivacyTierOverride.ALL,
         audience_weighting: VoiceAudienceWeightingConfig | None = None,
+        judge: VoiceJudge | None = None,
+        on_unjudged: Callable[[str, VoiceJudgmentRefusedError], None] | None = None,
     ) -> None:
         """Initialise the generator.
 
@@ -2308,10 +2003,11 @@ class VoiceProfileGenerator:
                 ``self._collector`` so there is exactly one storage location
                 and an injected collector cannot be contradicted.
             audience_weighting: Graduated audience-authority multipliers
-                applied during ranking, forwarded into the *default*
+                that weight each profile's measured citation density (#2161),
+                forwarded into the *default*
                 collector only (see *collector*), on the same terms as
                 *override*: the value is **not** stored on the generator.
-                :meth:`_rank_exemplars` and :meth:`_stream_into` read it back
+                :meth:`_iter_register_patterns` reads it back
                 off ``self._collector`` so there is exactly one storage
                 location and an injected collector cannot be contradicted.
                 ``None`` means "the standard weighting" —
@@ -2331,6 +2027,15 @@ class VoiceProfileGenerator:
                 :func:`~creek.generate.ai_style.fingerprint.build_fingerprint`,
                 which has a production caller still taking its default
                 (see #1410).
+            judge: The model that ranks each register's samples and reads
+                its metaphor families and rhetorical moves (#2161). ``None``
+                means no model: every profile is written with its
+                measurements only, its judged sections saying so, and the
+                register is recorded in :attr:`unjudged`.
+            on_unjudged: Also invoked once per register whose judgment was
+                refused, so a caller can keep the chained
+                ``VoiceProfileGenerator(...).generate_all_profiles(vault)``
+                shape the tier-ceiling guard reads.
 
         Raises:
             ValueError: If either bound is less than 1, or if
@@ -2354,59 +2059,48 @@ class VoiceProfileGenerator:
             audience_weighting=audience_weighting,
         )
         self._extractor = extractor or VoicePatternExtractor()
+        self._judge = judge
+        self._on_unjudged = on_unjudged
+        self.unjudged: dict[str, VoiceJudgmentRefusedError] = {}
 
     def generate_profile(
         self,
         register: str,
-        exemplars: Sequence[Exemplar],
         patterns: VoicePatterns,
+        judgment: RegisterJudgment | None,
     ) -> VoiceProfile:
-        """Compose a :class:`VoiceProfile` from exemplars and patterns.
-
-        Passages are taken from the first :attr:`max_exemplars` entries
-        of *exemplars* so callers can pre-rank before invoking. The
-        generated voice prompt is register-specific and incorporates
-        detected metaphor families and rhetorical moves. Registers with
-        fewer than :attr:`min_exemplars` samples log a warning but still
-        produce a profile.
+        """Compose a :class:`VoiceProfile` from measurements and a judgment.
 
         Args:
             register: One of the seven canonical voice registers.
-            exemplars: Ordered sequence of exemplars; the top
-                :attr:`max_exemplars` are retained.
-            patterns: :class:`VoicePatterns` extracted from the
-                exemplars' bodies.
+            patterns: :class:`VoicePatterns` measured over the register.
+            judgment: What the model judged, or ``None`` when no model did;
+                the profile then carries no sample passages and its judged
+                sections say so.
 
         Returns:
             A fully populated :class:`VoiceProfile`.
 
         Raises:
             ValueError: If *register* is not one of the seven canonical
-                voice registers, or if *exemplars* is empty.
+                voice registers.
         """
         if register not in VOICE_REGISTERS:
             msg = f"Unknown voice register: {register!r}"
             raise ValueError(msg)
-        if not exemplars:
-            msg = f"Cannot generate profile for {register!r}: exemplars is empty"
-            raise ValueError(msg)
-        selected = list(exemplars)[: self.max_exemplars]
-        if len(selected) < self.min_exemplars:
-            logger.warning(
-                "Voice register %r has only %d exemplar(s) for profile (minimum %d).",
-                register,
-                len(selected),
-                self.min_exemplars,
-            )
+        extraction = None if judgment is None else judgment.extraction
+        samples = () if judgment is None else judgment.samples[: self.max_exemplars]
         anti_patterns = _REGISTER_ANTI_PATTERNS[register]
-        voice_prompt = _build_voice_prompt(register, patterns, anti_patterns)
         return VoiceProfile(
             register=register,
-            exemplars=tuple(e.body for e in selected),
+            exemplars=tuple(e.body for e in samples),
             patterns=patterns,
-            voice_prompt=voice_prompt,
+            voice_prompt=_build_voice_prompt(
+                register, patterns, extraction, anti_patterns
+            ),
             anti_patterns=anti_patterns,
             generated_at=datetime.now(tz=UTC),
+            extraction=extraction,
         )
 
     def write_profile(
@@ -2445,8 +2139,14 @@ class VoiceProfileGenerator:
             type="voice_profile",
             register=profile.register,
             exemplar_count=profile.exemplar_count,
+            judged=profile.judged,
             generated_date=profile.generated_at.isoformat(),
-            tags=["voice", "voice-profile", profile.register],
+            tags=[
+                "voice",
+                "voice-profile",
+                profile.register,
+                *(() if profile.judged else (NEEDS_JUDGMENT_TAG,)),
+            ],
         )
         target.write_text(frontmatter.dumps(post), encoding="utf-8")
         return target
@@ -2461,59 +2161,120 @@ class VoiceProfileGenerator:
         fragment vault stays well under the 200 MB envelope mandated
         by PERF-004.
 
+        Each profile's measurements cover the register's whole corpus. Its
+        sample passages, metaphor families and rhetorical moves are the
+        model's (#2161); a register no model judged is still written, with
+        those sections saying so, and is recorded in :attr:`unjudged`.
+
         Args:
             vault_path: Path to the root of the Obsidian vault.
 
         Returns:
             List of paths written, one per register with exemplars.
+
+        Raises:
+            RequestKeyRejectedError: When the writer's relayed key was
+                refused; every later call would be too.
         """
+        self.unjudged = {}
         written: list[Path] = []
-        for register, ranked, patterns in self._iter_register_patterns(vault_path):
-            profile = self.generate_profile(register, ranked, patterns)
+        for register, exemplars, patterns in self._iter_register_patterns(vault_path):
+            judgment = self._judged(register, exemplars)
+            profile = self.generate_profile(register, patterns, judgment)
             written.append(self.write_profile(profile, vault_path))
         return written
 
     def generate_rhetorical_patterns(self, vault_path: Path) -> list[Path]:
         """Persist a per-register rhetorical-patterns note (#582).
 
-        Reuses the same streaming exemplar collection and pattern extraction as
-        :meth:`generate_all_profiles` (via :meth:`_iter_register_patterns`), but
-        writes only the ontology's "### Rhetorical Moves" section — computed by
-        :func:`_compute_rhetorical_moves` through the pattern extractor — to
-        ``07-Voice/Rhetorical-Patterns/<register>.md``. No move-detection logic
-        is duplicated.
+        Writes the ontology's "### Rhetorical Moves" section, as the model
+        found it in the register's ranked samples (#2161), to
+        ``07-Voice/Rhetorical-Patterns/<register>.md``. A register no model
+        judged gets no note and is recorded in :attr:`unjudged`: the whole
+        note is a judgment, and none is guessed.
 
         Args:
             vault_path: Path to the root of the Obsidian vault.
 
         Returns:
-            List of paths written, one per register with exemplars.
+            List of paths written, one per judged register.
+
+        Raises:
+            RequestKeyRejectedError: When the writer's relayed key was
+                refused.
         """
-        return [
-            self._write_rhetorical_note(register, patterns, vault_path)
-            for register, _ranked, patterns in self._iter_register_patterns(vault_path)
-        ]
+        self.unjudged = {}
+        written: list[Path] = []
+        for register, exemplars, _patterns in self._iter_register_patterns(vault_path):
+            judgment = self._judged(register, exemplars)
+            if judgment is not None:
+                written.append(
+                    self._write_rhetorical_note(
+                        register, judgment.extraction, vault_path
+                    )
+                )
+        return written
 
     # ---- Private helpers ----
+
+    def _judged(
+        self, register: str, exemplars: list[Exemplar]
+    ) -> RegisterJudgment | None:
+        """Ask the model about *register*, recording a refusal.
+
+        Args:
+            register: The register.
+            exemplars: Its whole eligible corpus.
+
+        Returns:
+            The judgment, or ``None`` when it was refused.
+        """
+        try:
+            samples, extraction = self._judge_one(register, exemplars)
+        except VoiceJudgmentRefusedError as exc:
+            self.unjudged[register] = exc
+            if self._on_unjudged is not None:
+                self._on_unjudged(register, exc)
+            return None
+        return RegisterJudgment(samples=tuple(samples), extraction=extraction)
+
+    def _judge_one(
+        self, register: str, exemplars: list[Exemplar]
+    ) -> tuple[list[Exemplar], VoiceExtraction]:
+        """Rank *register*'s samples and read their patterns with the model.
+
+        Args:
+            register: The register.
+            exemplars: Its whole eligible corpus.
+
+        Returns:
+            The ranked samples and what the model found in them.
+
+        Raises:
+            VoiceJudgmentRefusedError: When there is no judge, or it refused.
+        """
+        if self._judge is None:
+            raise VoiceJudgmentRefusedError(unavailable=True)
+        samples = self._judge.rank(register, exemplars, self.max_exemplars)
+        return samples, self._judge.extract(samples)
 
     def _iter_register_patterns(
         self,
         vault_path: Path,
     ) -> Iterator[tuple[str, list[Exemplar], VoicePatterns]]:
-        """Yield ``(register, ranked_exemplars, patterns)`` per non-empty register.
+        """Yield ``(register, exemplars, patterns)`` per non-empty register.
 
-        The single streaming exemplar-collection + ranking + pattern-extraction
-        path shared by :meth:`generate_all_profiles` and
-        :meth:`generate_rhetorical_patterns`. Memory peaks at the largest single
-        register: each register's working set is released before the next is
-        loaded (PERF-004).
+        The single streaming exemplar-collection + measurement path shared by
+        :meth:`generate_all_profiles` and :meth:`generate_rhetorical_patterns`.
+        Memory peaks at the largest single register: each register's working
+        set is released before the next is loaded (PERF-004).
 
         Args:
             vault_path: Path to the root of the Obsidian vault.
 
         Yields:
-            ``(register, ranked exemplars, extracted patterns)`` for every
-            register that has qualifying exemplars.
+            ``(register, its eligible exemplars, their measured patterns)``
+            for every register that has qualifying exemplars.
         """
         with self._streaming_accumulator(vault_path) as register_paths:
             for register in VOICE_REGISTERS:
@@ -2523,20 +2284,28 @@ class VoiceProfileGenerator:
                 register_exemplars = list(_iter_exemplars_from_jsonl(jsonl_path))
                 if not register_exemplars:
                     continue
-                ranked = self._rank_exemplars(register_exemplars)
-                bodies = [e.body for e in ranked]
+                if len(register_exemplars) < self.min_exemplars:
+                    logger.warning(
+                        "Voice register %r has only %d exemplar(s) for profile "
+                        "(minimum %d).",
+                        register,
+                        len(register_exemplars),
+                        self.min_exemplars,
+                    )
                 weights = [
                     audience_authority(e.fragment, self._collector.audience_weighting)
-                    for e in ranked
+                    for e in register_exemplars
                 ]
-                patterns = self._extractor.extract_patterns(bodies, weights=weights)
-                yield register, ranked, patterns
-                del register_exemplars, ranked, bodies, patterns
+                patterns = self._extractor.extract_patterns(
+                    [e.body for e in register_exemplars], weights=weights
+                )
+                yield register, register_exemplars, patterns
+                del register_exemplars, patterns
 
     def _write_rhetorical_note(
         self,
         register: str,
-        patterns: VoicePatterns,
+        extraction: VoiceExtraction,
         vault_path: Path,
     ) -> Path:
         """Write *register*'s rhetorical-moves note and return its path."""
@@ -2549,7 +2318,7 @@ class VoiceProfileGenerator:
                 "",
                 "### Rhetorical Moves",
                 "",
-                *_format_rhetorical_moves(patterns),
+                *_format_rhetorical_moves(extraction),
                 "",
             ],
         )
@@ -2649,27 +2418,6 @@ class VoiceProfileGenerator:
             # so the per-iteration peak is bounded by a single fragment.
             del body, fragment, raw, loaded
 
-    def _rank_exemplars(self, exemplars: list[Exemplar]) -> list[Exemplar]:
-        """Rank *exemplars* by the same quality heuristic as the collector.
-
-        Scoring mirrors :meth:`VoiceExemplarCollector.rank_exemplars` but
-        operates on :class:`Exemplar` values, avoiding coupling to the
-        collector's internal cache. Ties are broken by ascending
-        fragment id for deterministic ordering.
-
-        Returns:
-            Up to :attr:`max_exemplars` exemplars, sorted by descending
-            score.
-        """
-        scored = sorted(
-            exemplars,
-            key=lambda e: (
-                -_exemplar_score(e, self._collector.audience_weighting),
-                e.fragment.id,
-            ),
-        )
-        return scored[: self.max_exemplars]
-
     @staticmethod
     def _render_profile_body(profile: VoiceProfile) -> str:
         """Render the markdown body of a voice profile note."""
@@ -2686,15 +2434,17 @@ class VoiceProfileGenerator:
             "",
             "### Metaphor Families",
             "",
-            *_format_metaphor_families(profile.patterns),
+            *_format_metaphor_families(profile.extraction),
             "",
             "### Rhetorical Moves",
             "",
-            *_format_rhetorical_moves(profile.patterns),
+            *_format_rhetorical_moves(profile.extraction),
             "",
             "### Sample Passages",
             "",
         ]
+        if not profile.judged:
+            lines.extend((f"_{_NOT_JUDGED}_", ""))
         for index, passage in enumerate(profile.exemplars, start=1):
             lines.extend((f"{index}. {passage}", ""))
         lines.extend(("### Anti-Patterns (DO NOT)", ""))
@@ -2710,6 +2460,8 @@ def generate_register_samples(
     audience_weighting: VoiceAudienceWeightingConfig | None = None,
     on_prune: Callable[[Path], None] | None = None,
     on_persist: Callable[[Path], None] | None = None,
+    judge: VoiceJudge | None = None,
+    on_unjudged: Callable[[str, VoiceJudgmentRefusedError], None] | None = None,
 ) -> dict[str, Path]:
     """Collect the voice corpus and persist its register samples (#879).
 
@@ -2740,40 +2492,45 @@ def generate_register_samples(
             stays off here. The ceiling matters more on this path than on a
             rendered report: a persisted sample is a source fragment's file
             copied into the vault byte for byte.
-        audience_weighting: Graduated audience-authority multipliers for the
-            ranking, forwarded to the collector (#1313). ``None`` selects
+        audience_weighting: Graduated audience-authority multipliers,
+            forwarded to the collector (#1313). ``None`` selects
             :class:`~creek.config.VoiceAudienceWeightingConfig`'s defaults, and
             the default exists only for library callers: every production
             caller must state the vault's own config, which
             ``tests/test_mcp_report_tier_ceiling.py``'s
             ``test_production_voice_callers_always_state_an_audience_weighting``
-            enforces structurally. This knob cannot change *who* is eligible —
-            :meth:`VoiceExemplarCollector.rank_exemplars` returns
-            ``scored[:max_per_register]`` regardless of score, so unlike
-            ``fingerprint.py``'s ``if weight > 0.0`` a zero authority here only
-            de-ranks. It can still change *which* fragments survive the top-N
-            cut, and because that cut decides whose file is copied verbatim,
-            disabling the weighting can replace a self-authored sample with a
-            borrowed one. That trade is documented in ``docs/configuration.md``.
+            enforces structurally. Since #2161 it neither ranks nor gates on
+            this path: the model chooses the samples, so the knob cannot change
+            who is eligible or whose file is copied.
         on_prune: Invoked once per deleted stale copy, with its path. This
             call both writes and *deletes* vault content, and the returned
             mapping describes only the writing, so a caller that reports
             what happened needs this to see the other half (#879).
         on_persist: Invoked once per exemplar copy written, with its path,
             for a caller that reports copies rather than registers (#2153).
+        judge: The model that ranks each register's samples (#2161). ``None``
+            means no model: no new sample is chosen, copies whose fragment
+            left the corpus are still pruned, and every register with
+            candidates is reported to *on_unjudged*.
+        on_unjudged: Invoked once per register whose ranking was refused.
 
     Returns:
         Mapping of register → path of the written ``_Summary.md``, one entry
-        per register that had exemplars. Empty when the corpus is.
+        per register that kept at least one sample. Empty when the corpus is.
     """
     collector = VoiceExemplarCollector(
         override=override,
         audience_weighting=audience_weighting,
+        judge=judge,
     )
     buckets = collector.collect_exemplars(vault_path)
-    return collector.save_exemplars(
+    summaries = collector.save_exemplars(
         buckets, vault_path, on_prune=on_prune, on_persist=on_persist
     )
+    if on_unjudged is not None:
+        for register, refusal in collector.unjudged.items():
+            on_unjudged(register, refusal)
+    return summaries
 
 
 # ---------------------------------------------------------------------------
@@ -2786,10 +2543,9 @@ def generate_register_samples(
 #
 # The profile's sentence, paragraph and punctuation metrics are measurements.
 # Which fragments rank as a register's exemplars, and the metaphor families
-# and rhetorical moves a profile lists, are judgments this module still makes
-# with a hand-weighted score and keyword families; epic #2155 replaces them
-# with the model in #2161. The pass adds no heuristic of its own, and neither
-# half calls a model today, so nothing here takes a provider key.
+# and rhetorical moves a profile lists, are the model's (#2161). The samples
+# half runs first so the profiles half is served the same ranking from the
+# judge's cache instead of asking twice.
 
 
 @dataclass(frozen=True, slots=True)
@@ -2805,12 +2561,26 @@ class VoicePassSummary:
             per register that kept at least one exemplar.
         samples_written: Every exemplar copy written this pass.
         samples_removed: Every stale copy deleted this pass.
+        unjudged: Register to the refusal that left it unjudged, across both
+            halves (#2161). Empty when the model judged every register.
     """
 
     profile_paths: tuple[Path, ...]
     sample_summaries: Mapping[str, Path]
     samples_written: tuple[Path, ...]
     samples_removed: tuple[Path, ...]
+    unjudged: Mapping[str, VoiceJudgmentRefusedError] = field(default_factory=dict)
+
+    @property
+    def refusal(self) -> VoiceJudgmentRefusedError | None:
+        """The refusal to report for this pass, or ``None`` when all was judged.
+
+        An unavailable route outranks a failed call: no retry fixes the first.
+        """
+        refusals = sorted(
+            self.unjudged.values(), key=lambda refusal: not refusal.unavailable
+        )
+        return refusals[0] if refusals else None
 
 
 def run_voice_pass(
@@ -2818,6 +2588,7 @@ def run_voice_pass(
     *,
     override: PrivacyTierOverride,
     audience_weighting: VoiceAudienceWeightingConfig,
+    judge: VoiceJudge | None,
 ) -> VoicePassSummary:
     """Write the voice profiles and the register samples of *vault_path*.
 
@@ -2833,47 +2604,60 @@ def run_voice_pass(
     with the most to remove (#879). It is a second full walk of
     ``01-Fragments``, knowingly; sharing the walk is #1220.
 
+    The judgments are *judge*'s (#2161). With no model, or a refused call,
+    each profile is still written with its measurements, no new sample is
+    chosen, and the refusal is recorded in :attr:`VoicePassSummary.unjudged`
+    for the surface to report; nothing is guessed in the model's place.
+
     Args:
         vault_path: Vault root.
         override: Tier ceiling for both corpus walks.
         audience_weighting: The vault's own audience-authority weighting.
+        judge: The model, or ``None`` for none.
 
     Returns:
         What the pass wrote and removed.
+
+    Raises:
+        RequestKeyRejectedError: When the writer's relayed key was refused.
     """
-    profile_paths = VoiceProfileGenerator(
-        override=override,
-        audience_weighting=audience_weighting,
-    ).generate_all_profiles(vault_path)
     written: list[Path] = []
     removed: list[Path] = []
+    unjudged: dict[str, VoiceJudgmentRefusedError] = {}
     summaries = generate_register_samples(
         vault_path,
         override=override,
         audience_weighting=audience_weighting,
         on_prune=removed.append,
         on_persist=written.append,
+        judge=judge,
+        on_unjudged=unjudged.__setitem__,
     )
+    profile_paths = VoiceProfileGenerator(
+        override=override,
+        audience_weighting=audience_weighting,
+        judge=judge,
+        on_unjudged=unjudged.__setitem__,
+    ).generate_all_profiles(vault_path)
     return VoicePassSummary(
         profile_paths=tuple(profile_paths),
         sample_summaries=summaries,
         samples_written=tuple(written),
         samples_removed=tuple(removed),
+        unjudged=unjudged,
     )
 
 
 __all__ = [
     "DEFAULT_MAX_PER_REGISTER",
     "DEFAULT_MIN_PER_REGISTER",
-    "METAPHOR_DOMAINS",
+    "NEEDS_JUDGMENT_TAG",
     "VOICE_REGISTERS",
     "Exemplar",
-    "MetaphorFamily",
     "ParagraphMetrics",
     "PunctuationHabits",
-    "RhetoricalMoves",
+    "RegisterJudgment",
     "SentenceMetrics",
-    "VocabularyFingerprint",
     "VoiceExemplarCollector",
     "VoicePassSummary",
     "VoicePatternExtractor",

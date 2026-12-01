@@ -3,25 +3,19 @@
 Implements Section 11.3 of the Creek Ontology: build a living glossary
 under ``07-Voice/Lexicon/`` containing four cross-linked inventories:
 
-* **Coined terms** — words created by the human voice that do not appear
-  in the reference word set and recur at least
-  :attr:`LexiconGenerator.min_coinage_occurrences` times. Detection uses
-  the same reference-word-absence heuristic as
-  :class:`creek.generate.voice.VoicePatternExtractor`, so callers who
-  want NLTK-style coverage can supply their own reference frozenset.
-* **Recurring metaphors** — each metaphor family detected in
-  :class:`VoicePatterns` is rehydrated with fragment-linked usages so
-  the glossary entry points back to the original prose.
-* **Distinctive phrases** — n-grams (2- to 4-word windows by default)
-  with counts ≥ :attr:`LexiconGenerator.min_phrase_occurrences`.
-* **Borrowed terms** — tokens matching a tradition-specific glossary
-  (Buddhist, recovery, Spiral Dynamics, Jungian) with usage counts and
-  example contexts, capturing "the human's particular spin" by
-  preserving the local sentence.
+* **Coined terms**, **recurring metaphors** and **borrowed terms** are the
+  model's judgment (#2161, epic #2155): :meth:`VoiceJudge.extract
+  <creek.generate.voice_judge.VoiceJudge.extract>` reads the voice corpus and
+  names them, each with sentences it quotes from the writer's own notes, and
+  every quotation is checked verbatim against the note it cites. The
+  tradition glossaries, coinage-by-absence-from-a-word-list and keyword
+  metaphor families that used to stand in for that judgment are deleted.
+* **Distinctive phrases** stay a count: n-grams (2- to 4-word windows by
+  default) the corpus repeats at least
+  :attr:`LexiconGenerator.min_phrase_occurrences` times.
 
-The module is deliberately self-contained: it does not add heavy NLP
-dependencies (NLTK, scikit-learn). Sentence splitting, tokenization,
-and n-gram counting are implemented with ``re`` and ``collections``.
+With no model the lexicon refuses: nothing is written, and the surface says
+so (:class:`~creek.generate.voice_judge.VoiceJudgmentRefusedError`).
 """
 
 from __future__ import annotations
@@ -35,85 +29,17 @@ from typing import TYPE_CHECKING
 import frontmatter
 
 from creek.classify.privacy_filter import PrivacyTierOverride
+from creek.generate.voice_judge import VoiceJudgmentRefusedError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
-    from creek.generate.voice import Exemplar, MetaphorFamily, VoicePatterns
-    from creek.models import Fragment
+    from creek.generate.voice import Exemplar
+    from creek.generate.voice_judge import Usage, VoiceExtraction, VoiceJudge
 
 # ---------------------------------------------------------------------------
 # Module constants
 # ---------------------------------------------------------------------------
-
-
-TRADITION_GLOSSARIES: dict[str, frozenset[str]] = {
-    "buddhist": frozenset(
-        {
-            "dharma",
-            "sangha",
-            "anatta",
-            "sunyata",
-            "metta",
-            "samsara",
-            "nirvana",
-            "bodhisattva",
-            "karma",
-            "zazen",
-            "satori",
-            "koan",
-            "dukkha",
-        },
-    ),
-    "recovery": frozenset(
-        {
-            "sobriety",
-            "amends",
-            "sponsor",
-            "sponsee",
-            "resentment",
-            "surrender",
-            "powerlessness",
-            "step",
-            "steps",
-            "fellowship",
-            "meeting",
-            "serenity",
-            "higher",
-        },
-    ),
-    "spiral_dynamics": frozenset(
-        {
-            "beige",
-            "purple",
-            "meme",
-            "memes",
-            "memetic",
-            "tier",
-            "yellow",
-            "turquoise",
-            "integral",
-            "altitude",
-            "vmeme",
-        },
-    ),
-    "jungian": frozenset(
-        {
-            "shadow",
-            "anima",
-            "animus",
-            "individuation",
-            "archetype",
-            "archetypes",
-            "persona",
-            "collective",
-            "synchronicity",
-            "numinous",
-        },
-    ),
-}
-"""Default keyword sets for detecting terms borrowed from named traditions."""
 
 
 _LEXICON_SUBPATH: tuple[str, str] = ("07-Voice", "Lexicon")
@@ -125,9 +51,6 @@ _METAPHORS_SUBDIR: str = "Metaphors"
 _GLOSSARY_FILENAME: str = "glossary.md"
 """Filename for the master glossary note."""
 
-_DEFAULT_MIN_COINAGE_OCCURRENCES: int = 3
-"""Minimum occurrences for a candidate to be recorded as a coinage."""
-
 _DEFAULT_MIN_PHRASE_OCCURRENCES: int = 2
 """Minimum occurrences for an n-gram to count as a distinctive phrase."""
 
@@ -136,11 +59,6 @@ _DEFAULT_TOP_PHRASES: int = 20
 
 _DEFAULT_NGRAM_RANGE: tuple[int, int] = (2, 4)
 """Inclusive ``(min_n, max_n)`` window for distinctive-phrase extraction."""
-
-_SENTENCE_SPLIT_RE: re.Pattern[str] = re.compile(
-    r"(?<=[.!?])\s+(?=[A-Z\"'\u201c])",
-)
-"""Mirror of the voice module's heuristic split on terminal punctuation."""
 
 _WORD_RE: re.Pattern[str] = re.compile(r"[a-zA-Z]+")
 """Alphabetic token extractor; discards digits and symbols."""
@@ -157,7 +75,7 @@ class LexiconContext:
 
     Attributes:
         fragment_id: Identifier of the fragment where the usage occurs.
-        sentence: The surrounding sentence containing the term.
+        sentence: The sentence the model quoted, verbatim from the fragment.
     """
 
     fragment_id: str
@@ -166,27 +84,29 @@ class LexiconContext:
 
 @dataclass(frozen=True)
 class CoinedTermEntry:
-    """A word coined by the voice: absent from the reference set.
+    """A word or phrase the model judged the writer's own coinage.
 
     Attributes:
-        term: The coined token, lowercased.
-        count: Total occurrences across the supplied exemplars.
-        contexts: Example usages, one per distinct fragment sentence.
+        term: The coined term, lowercased.
+        gloss: What the writer means by it, as the model read it.
+        count: How many verified usages were found.
+        contexts: The verified usages.
     """
 
     term: str
+    gloss: str
     count: int
     contexts: tuple[LexiconContext, ...]
 
 
 @dataclass(frozen=True)
 class MetaphorInventory:
-    """A metaphor family rehydrated with fragment-linked usages.
+    """A metaphor family the model found, with fragment-linked usages.
 
     Attributes:
-        domain: Metaphor domain (``"water"``, ``"light"``, ``"fire"``, ...).
-        keywords: Domain keywords that matched the corpus.
-        usages: Example usages with fragment id and surrounding sentence.
+        domain: Metaphor domain slug (``"water"``, ``"craft"``, ...).
+        keywords: The figurative expressions the model named.
+        usages: Verified usages with fragment id and sentence.
     """
 
     domain: str
@@ -196,7 +116,7 @@ class MetaphorInventory:
 
 @dataclass(frozen=True)
 class DistinctivePhraseEntry:
-    """An n-gram appearing across the corpus with high relative frequency.
+    """An n-gram the corpus repeats.
 
     Attributes:
         phrase: Lowercased whitespace-joined n-gram.
@@ -209,15 +129,14 @@ class DistinctivePhraseEntry:
 
 @dataclass(frozen=True)
 class BorrowedTermEntry:
-    """A term borrowed from a specific tradition with the voice's spin.
+    """A term the model judged borrowed from a named tradition.
 
     Attributes:
-        term: The borrowed token, lowercased.
-        tradition: Name of the originating tradition glossary.
-        count: Total occurrences across the supplied exemplars.
-        contexts: Example usages, one per distinct fragment sentence,
-            preserving the surrounding prose so the voice's particular
-            spin is visible.
+        term: The borrowed term, lowercased.
+        tradition: The tradition the model named.
+        count: How many verified usages were found.
+        contexts: The verified usages, preserving the surrounding prose so
+            the voice's particular spin is visible.
     """
 
     term: str
@@ -231,8 +150,8 @@ class Lexicon:
     """The complete generated glossary for a voice.
 
     Attributes:
-        coined_terms: Coinages with counts and example contexts.
-        metaphors: Metaphor inventories, one per detected domain.
+        coined_terms: Coinages with glosses and contexts.
+        metaphors: Metaphor inventories, one per domain.
         distinctive_phrases: Recurring n-grams with counts.
         borrowed_terms: Terms borrowed from named traditions.
     """
@@ -244,17 +163,8 @@ class Lexicon:
 
 
 # ---------------------------------------------------------------------------
-# Tokenisation helpers
+# Analysis helpers
 # ---------------------------------------------------------------------------
-
-
-def _split_sentences(text: str) -> list[str]:
-    """Split *text* into sentences on terminal punctuation."""
-    stripped = text.strip()
-    if not stripped:
-        return []
-    parts = _SENTENCE_SPLIT_RE.split(stripped)
-    return [s.strip() for s in parts if s.strip()]
 
 
 def _tokenize_words(text: str) -> list[str]:
@@ -262,66 +172,12 @@ def _tokenize_words(text: str) -> list[str]:
     return [m.group(0).lower() for m in _WORD_RE.finditer(text)]
 
 
-def _fragment_id(fragment: Fragment) -> str:
-    """Return a fragment's identifier as a plain string."""
-    return fragment.id
-
-
-# ---------------------------------------------------------------------------
-# Analysis helpers
-# ---------------------------------------------------------------------------
-
-
-def _iter_exemplar_sentences(
-    exemplars: list[Exemplar],
-) -> list[tuple[str, str]]:
-    """Flatten *exemplars* into ``(fragment_id, sentence)`` pairs."""
-    pairs: list[tuple[str, str]] = []
-    for exemplar in exemplars:
-        frag_id = _fragment_id(exemplar.fragment)
-        for sentence in _split_sentences(exemplar.body):
-            pairs.append((frag_id, sentence))
-    return pairs
-
-
-def _count_word_in_sentence(sentence: str, word: str) -> int:
-    """Count case-insensitive whole-word matches of *word* in *sentence*."""
-    pattern = re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE)
-    return len(pattern.findall(sentence))
-
-
-def _gather_term_matches(
-    pairs: list[tuple[str, str]],
-    predicate: Callable[[str], bool],
-) -> dict[str, tuple[int, list[LexiconContext]]]:
-    """Collect counts and unique contexts for tokens matching *predicate*.
-
-    Args:
-        pairs: ``(fragment_id, sentence)`` pairs flattened from exemplars.
-        predicate: Called with a lowercased token; truthy values are
-            retained as lexicon candidates.
-
-    Returns:
-        Mapping of candidate token to ``(count, contexts)`` where
-        ``contexts`` preserves insertion order and is de-duplicated on
-        ``(fragment_id, sentence)``.
-    """
-    buckets: dict[str, tuple[int, list[LexiconContext]]] = {}
-    seen_contexts: dict[str, set[tuple[str, str]]] = {}
-    for frag_id, sentence in pairs:
-        for token in _tokenize_words(sentence):
-            if not predicate(token):
-                continue
-            count, contexts = buckets.get(token, (0, []))
-            seen = seen_contexts.setdefault(token, set())
-            key = (frag_id, sentence)
-            if key not in seen:
-                contexts.append(
-                    LexiconContext(fragment_id=frag_id, sentence=sentence),
-                )
-                seen.add(key)
-            buckets[token] = (count + 1, contexts)
-    return buckets
+def _contexts(usages: tuple[Usage, ...]) -> tuple[LexiconContext, ...]:
+    """Return the model's verified usages as lexicon contexts."""
+    return tuple(
+        LexiconContext(fragment_id=usage.fragment_id, sentence=usage.sentence)
+        for usage in usages
+    )
 
 
 def _extract_ngrams(tokens: list[str], n: int) -> list[str]:
@@ -345,24 +201,6 @@ def _count_phrases(
     return counts
 
 
-def _scan_domain_usages(
-    family: MetaphorFamily,
-    pairs: list[tuple[str, str]],
-) -> tuple[LexiconContext, ...]:
-    """Collect unique sentence usages for a metaphor family's keywords."""
-    usages: list[LexiconContext] = []
-    seen: set[tuple[str, str]] = set()
-    for frag_id, sentence in pairs:
-        if not any(_count_word_in_sentence(sentence, kw) for kw in family.matches):
-            continue
-        key = (frag_id, sentence)
-        if key in seen:
-            continue
-        usages.append(LexiconContext(fragment_id=frag_id, sentence=sentence))
-        seen.add(key)
-    return tuple(usages)
-
-
 # ---------------------------------------------------------------------------
 # Markdown rendering helpers
 # ---------------------------------------------------------------------------
@@ -377,13 +215,14 @@ def _render_coined_terms(entries: tuple[CoinedTermEntry, ...]) -> list[str]:
     """Render the ``## Coined Terms`` section."""
     lines: list[str] = ["## Coined Terms", ""]
     if not entries:
-        lines.extend(("_No coined terms detected._", ""))
+        lines.extend(("_No coined terms found._", ""))
         return lines
     for entry in entries:
         lines.extend(
             (
                 f"### {entry.term}",
                 "",
+                f"- **Gloss:** {entry.gloss}",
                 f"- **Usage count:** {entry.count}",
                 "- **Contexts:**",
             )
@@ -397,14 +236,14 @@ def _render_metaphors(inventories: tuple[MetaphorInventory, ...]) -> list[str]:
     """Render the ``## Metaphor Families`` section."""
     lines: list[str] = ["## Metaphor Families", ""]
     if not inventories:
-        lines.extend(("_No metaphor families detected._", ""))
+        lines.extend(("_No metaphor families found._", ""))
         return lines
     for inv in inventories:
         lines.extend(
             (
                 f"### {inv.domain.title()}",
                 "",
-                f"- **Keywords:** {', '.join(inv.keywords)}",
+                f"- **Expressions:** {', '.join(inv.keywords)}",
                 "- **Usages:**",
             )
         )
@@ -428,7 +267,7 @@ def _render_borrowed_terms(entries: tuple[BorrowedTermEntry, ...]) -> list[str]:
     """Render the ``## Borrowed Terms`` section."""
     lines: list[str] = ["## Borrowed Terms", ""]
     if not entries:
-        lines.extend(("_No borrowed terms detected._", ""))
+        lines.extend(("_No borrowed terms found._", ""))
         return lines
     for entry in entries:
         lines.extend(
@@ -450,7 +289,7 @@ def _render_metaphor_note(inv: MetaphorInventory) -> str:
     lines: list[str] = [
         f"# Metaphor Family: {inv.domain.title()}",
         "",
-        f"**Keywords:** {', '.join(inv.keywords) if inv.keywords else '_none_'}",
+        f"**Expressions:** {', '.join(inv.keywords) if inv.keywords else '_none_'}",
         "",
         "## Usages",
         "",
@@ -491,18 +330,12 @@ def _validate_ngram_range(ngram_range: tuple[int, int]) -> None:
 class LexiconGenerator:
     """Build and persist the Creek voice lexicon.
 
-    Combines exemplar bodies with extracted :class:`VoicePatterns` to
-    produce a :class:`Lexicon` containing four cross-linked inventories
-    (coined terms, metaphors, phrases, borrowed terms) and writes the
-    glossary plus per-domain metaphor notes under ``07-Voice/Lexicon/``.
+    Combines the model's :class:`~creek.generate.voice_judge.VoiceExtraction`
+    with phrase counts over the exemplar bodies to produce a :class:`Lexicon`,
+    and writes the glossary plus per-domain metaphor notes under
+    ``07-Voice/Lexicon/``.
 
     Attributes:
-        reference_words: Known-word set used for coinage detection. When
-            ``None``, no coinages are produced.
-        tradition_glossaries: Mapping of tradition name to its keyword
-            set; defaults to :data:`TRADITION_GLOSSARIES`.
-        min_coinage_occurrences: Minimum occurrences for a token to be
-            recorded as a coinage.
         min_phrase_occurrences: Minimum occurrences for an n-gram to be
             recorded as a distinctive phrase.
         top_phrases: Upper bound on phrases returned.
@@ -513,9 +346,6 @@ class LexiconGenerator:
     def __init__(
         self,
         *,
-        reference_words: frozenset[str] | None = None,
-        tradition_glossaries: dict[str, frozenset[str]] | None = None,
-        min_coinage_occurrences: int = _DEFAULT_MIN_COINAGE_OCCURRENCES,
         min_phrase_occurrences: int = _DEFAULT_MIN_PHRASE_OCCURRENCES,
         top_phrases: int = _DEFAULT_TOP_PHRASES,
         ngram_range: tuple[int, int] = _DEFAULT_NGRAM_RANGE,
@@ -523,10 +353,6 @@ class LexiconGenerator:
         """Initialise the generator.
 
         Args:
-            reference_words: Known-word set for coinage detection.
-            tradition_glossaries: Tradition → keyword set mapping.
-            min_coinage_occurrences: Coinage occurrence threshold
-                (must be ≥ 1).
             min_phrase_occurrences: Phrase occurrence threshold
                 (must be ≥ 1).
             top_phrases: Cap on distinctive phrases returned
@@ -539,56 +365,59 @@ class LexiconGenerator:
             ValueError: If any numeric parameter is below its minimum
                 or if ``min_n`` exceeds ``max_n``.
         """
-        _validate_positive("min_coinage_occurrences", min_coinage_occurrences)
         _validate_positive("min_phrase_occurrences", min_phrase_occurrences)
         _validate_positive("top_phrases", top_phrases)
         _validate_ngram_range(ngram_range)
-        self.reference_words = reference_words
-        self.tradition_glossaries = (
-            tradition_glossaries
-            if tradition_glossaries is not None
-            else TRADITION_GLOSSARIES
-        )
-        self.min_coinage_occurrences = min_coinage_occurrences
         self.min_phrase_occurrences = min_phrase_occurrences
         self.top_phrases = top_phrases
         self.ngram_range = ngram_range
-        self._lower_ref: frozenset[str] | None = (
-            frozenset(w.lower() for w in reference_words)
-            if reference_words is not None
-            else None
-        )
-        self._lower_traditions: dict[str, frozenset[str]] = {
-            name: frozenset(w.lower() for w in words)
-            for name, words in self.tradition_glossaries.items()
-        }
 
     def build_lexicon(
         self,
         exemplars: list[Exemplar],
-        patterns: VoicePatterns,
+        extraction: VoiceExtraction,
     ) -> Lexicon:
-        """Produce a :class:`Lexicon` from exemplars and voice patterns.
+        """Produce a :class:`Lexicon` from the model's findings and the corpus.
 
         Args:
-            exemplars: Fragment + body pairs. The issue spec names this
-                argument ``fragments``, but the body text is required
-                for contextual rendering, so the established
-                :class:`Exemplar` (fragment + body) pair is used here
-                to avoid re-reading the vault from disk.
-            patterns: Voice patterns extracted by
-                :class:`VoicePatternExtractor`; used for the metaphor
-                family set.
+            exemplars: Fragment + body pairs, for the phrase counts.
+            extraction: What the model found in those bodies.
 
         Returns:
             A populated :class:`Lexicon`.
         """
-        pairs = _iter_exemplar_sentences(exemplars)
+        coined = (
+            CoinedTermEntry(
+                term=coinage.term,
+                gloss=coinage.gloss,
+                count=len(coinage.usages),
+                contexts=_contexts(coinage.usages),
+            )
+            for coinage in extraction.coinages
+        )
+        borrowed = (
+            BorrowedTermEntry(
+                term=term.term,
+                tradition=term.tradition,
+                count=len(term.usages),
+                contexts=_contexts(term.usages),
+            )
+            for term in extraction.borrowed_terms
+        )
         return Lexicon(
-            coined_terms=self._build_coined_terms(pairs),
-            metaphors=self._build_metaphors(pairs, patterns),
+            coined_terms=tuple(sorted(coined, key=lambda e: (-e.count, e.term))),
+            metaphors=tuple(
+                MetaphorInventory(
+                    domain=family.domain,
+                    keywords=family.expressions,
+                    usages=_contexts(family.usages),
+                )
+                for family in extraction.metaphor_families
+            ),
             distinctive_phrases=self._build_phrases(exemplars),
-            borrowed_terms=self._build_borrowed_terms(pairs),
+            borrowed_terms=tuple(
+                sorted(borrowed, key=lambda e: (e.tradition, -e.count, e.term))
+            ),
         )
 
     def write_lexicon(self, lexicon: Lexicon, vault_path: Path) -> Path:
@@ -625,7 +454,11 @@ class LexiconGenerator:
     ) -> list[Path]:
         """Write one detailed note per metaphor domain.
 
-        Notes are written to ``07-Voice/Lexicon/Metaphors/<domain>.md``.
+        Notes are written to ``07-Voice/Lexicon/Metaphors/<domain>.md``. The
+        domain is a model's text, which
+        :func:`~creek.generate.voice_judge.domain_slug` has already reduced
+        to letters, digits and hyphens, so it names a file in this folder
+        and nowhere else.
 
         Args:
             lexicon: The lexicon whose metaphor inventories to persist.
@@ -654,53 +487,11 @@ class LexiconGenerator:
 
     # ---- Private helpers ----
 
-    def _build_coined_terms(
-        self,
-        pairs: list[tuple[str, str]],
-    ) -> tuple[CoinedTermEntry, ...]:
-        """Detect coinages: tokens absent from reference + recurring."""
-        if self._lower_ref is None:
-            return ()
-        lower_ref = self._lower_ref
-        threshold = self.min_coinage_occurrences
-        buckets = _gather_term_matches(
-            pairs,
-            lambda token: token not in lower_ref,
-        )
-        entries = [
-            CoinedTermEntry(
-                term=term,
-                count=count,
-                contexts=tuple(contexts),
-            )
-            for term, (count, contexts) in buckets.items()
-            if count >= threshold
-        ]
-        return tuple(sorted(entries, key=lambda e: (-e.count, e.term)))
-
-    def _build_metaphors(
-        self,
-        pairs: list[tuple[str, str]],
-        patterns: VoicePatterns,
-    ) -> tuple[MetaphorInventory, ...]:
-        """Rehydrate each metaphor family with fragment-linked usages."""
-        inventories: list[MetaphorInventory] = []
-        for family in patterns.metaphor_families:
-            usages = _scan_domain_usages(family, pairs)
-            inventories.append(
-                MetaphorInventory(
-                    domain=family.domain,
-                    keywords=family.matches,
-                    usages=usages,
-                ),
-            )
-        return tuple(inventories)
-
     def _build_phrases(
         self,
         exemplars: list[Exemplar],
     ) -> tuple[DistinctivePhraseEntry, ...]:
-        """Extract recurring n-grams filtered by threshold and top-n."""
+        """Count recurring n-grams, filtered by threshold and top-n."""
         if not exemplars:
             return ()
         counts = _count_phrases(exemplars, self.ngram_range)
@@ -710,29 +501,6 @@ class LexiconGenerator:
             if count >= self.min_phrase_occurrences
         ]
         return tuple(filtered[: self.top_phrases])
-
-    def _build_borrowed_terms(
-        self,
-        pairs: list[tuple[str, str]],
-    ) -> tuple[BorrowedTermEntry, ...]:
-        """Detect tokens matching any tradition glossary."""
-        entries: list[BorrowedTermEntry] = []
-        for tradition, keywords in self._lower_traditions.items():
-
-            def _is_borrowed(token: str, kws: frozenset[str] = keywords) -> bool:
-                return token in kws
-
-            buckets = _gather_term_matches(pairs, _is_borrowed)
-            entries.extend(
-                BorrowedTermEntry(
-                    term=term,
-                    tradition=tradition,
-                    count=count,
-                    contexts=tuple(contexts),
-                )
-                for term, (count, contexts) in buckets.items()
-            )
-        return tuple(sorted(entries, key=lambda e: (e.tradition, -e.count, e.term)))
 
     @staticmethod
     def _render_glossary_body(lexicon: Lexicon) -> str:
@@ -749,18 +517,16 @@ def generate_lexicon(
     vault_path: Path,
     *,
     override: PrivacyTierOverride = PrivacyTierOverride.ALL,
+    judge: VoiceJudge | None = None,
 ) -> tuple[Lexicon | None, list[Path]]:
-    """Collect the voice corpus, build the lexicon, and persist it (#580).
+    """Collect the voice corpus, have the model read it, and persist the lexicon.
 
     Reuses :meth:`creek.generate.voice.VoiceExemplarCollector.collect_all_exemplars`
     (the same eligibility gate the voice-profile report uses) so the lexicon and
-    voice reports draw on one exemplar source of truth, extracts voice patterns
-    from their bodies, builds a :class:`Lexicon`, and writes the glossary plus
-    the per-domain metaphor index under ``07-Voice/Lexicon/``.
-
-    Coinage detection is reference-corpus gated (see
-    :class:`LexiconGenerator`); with no corpus configured the glossary still
-    fills from metaphors, distinctive phrases, and borrowed terms.
+    voice reports draw on one exemplar source of truth, asks *judge* for the
+    coinages, metaphor families and borrowed terms (#2161), builds a
+    :class:`Lexicon`, and writes the glossary plus the per-domain metaphor
+    index under ``07-Voice/Lexicon/``.
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -773,57 +539,52 @@ def generate_lexicon(
             ``tests/test_mcp_report_tier_ceiling.py``'s
             ``test_production_report_callers_always_state_an_override``
             enforces structurally. This matters more here than elsewhere:
-            ``_build_borrowed_terms`` records the *whole surrounding sentence*
-            verbatim, so an admitted body lands in ``glossary.md`` byte for
-            byte.
+            every entry records a whole sentence verbatim, so an admitted body
+            lands in ``glossary.md`` byte for byte, and each body is sent to a
+            model route that :meth:`~creek.link.cluster_names.NamingRoute.admits`
+            it.
+        judge: The model, or ``None`` for none.
 
     Note:
         There is deliberately **no** ``audience_weighting`` parameter here, and
         the collector below is deliberately built without one, even though
         #1313 threaded that config into every other exemplar-path caller. Every
         artifact this function writes is provably invariant to the weighting:
-
-        1. :meth:`VoiceExemplarCollector.collect_all_exemplars` performs no
-           ranking and no capping — it returns the whole eligible corpus, so
-           the multiplier has nothing to reorder or cut.
-        2. :meth:`VoicePatternExtractor.extract_patterns` is called with no
-           ``weights=``, and ``weights`` reaches only ``citation_density``.
-        3. :meth:`LexiconGenerator.build_lexicon` consumes *patterns* solely via
-           ``_build_metaphors``, which reads only ``metaphor_families``.
-
-        Threading the kwarg — or reaching for the weighted ``weights=`` hatch —
-        would therefore be an edit no test could fail on, and an untestable
-        no-op is worse than an honest omission: it reads as working wiring.
-        ``generate_lexicon`` is consequently absent from the audience-weighting
-        structural guard while remaining in the override guard. What protects
-        this path instead is the invariance tripwire
+        :meth:`VoiceExemplarCollector.collect_all_exemplars` performs no
+        ranking and no capping — it returns the whole eligible corpus — and
+        nothing here reads a weighted metric. The invariance tripwire
         ``test_lexicon_output_is_invariant_to_the_audience_weighting`` in
-        ``tests/test_voice_audience_weighting_wiring.py``, which goes red the
-        day the lexicon starts consuming a weighted metric — something a guard
-        exclusion could never do.
+        ``tests/test_voice_audience_weighting_wiring.py`` goes red the day the
+        lexicon starts consuming one.
 
     Returns:
         ``(lexicon, written_paths)``. When the vault has no qualifying
         exemplars, returns ``(None, [])`` and writes nothing — the caller
         renders a friendly "no exemplars" message.
+
+    Raises:
+        VoiceJudgmentRefusedError: When there is no model, no route may see
+            the corpus, or a call failed. Nothing is written.
+        RequestKeyRejectedError: When the writer's relayed key was refused.
     """
-    from creek.generate.voice import VoiceExemplarCollector, VoicePatternExtractor
+    from creek.generate.voice import VoiceExemplarCollector
 
     exemplars = VoiceExemplarCollector(override=override).collect_all_exemplars(
         vault_path,
     )
     if not exemplars:
         return None, []
-    patterns = VoicePatternExtractor().extract_patterns([e.body for e in exemplars])
+    if judge is None:
+        raise VoiceJudgmentRefusedError(unavailable=True)
+    extraction = judge.extract(exemplars)
     generator = LexiconGenerator()
-    lexicon = generator.build_lexicon(exemplars, patterns)
+    lexicon = generator.build_lexicon(exemplars, extraction)
     glossary_path = generator.write_lexicon(lexicon, vault_path)
     metaphor_paths = generator.write_metaphor_index(lexicon, vault_path)
     return lexicon, [glossary_path, *metaphor_paths]
 
 
 __all__ = [
-    "TRADITION_GLOSSARIES",
     "BorrowedTermEntry",
     "CoinedTermEntry",
     "DistinctivePhraseEntry",
