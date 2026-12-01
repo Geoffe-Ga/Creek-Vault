@@ -35,9 +35,8 @@ TOPIC_KEYWORD: Final[str] = "strategy"
 """The word every topic note carries in its H1, so all of them embed alike.
 
 ``fragment_embedding_text`` embeds the title only, and the lane's encoder maps
-any title holding this word to one vector. It is also an ``F5`` keyword in
-``creek.classify.rules``, so the rules classifier gives every topic note the
-same primary frequency — the topic consistency ``ThreadDetector`` needs.
+any title holding this word to one vector. The lane's canned model gives
+every note the same primary frequency, so the topic notes stay one topic.
 """
 
 NOTES_PER_GROUP: Final[int] = 6
@@ -80,6 +79,13 @@ JOURNAL_DIR: Final[Path] = CORPUS_DIR / "journal"
 
 REMOVED_JOURNAL_PAGE: Final[str] = "removed-page.md"
 """The journal page deleted between the two directory ingests."""
+
+
+PRAXIS_DECOY_FILE: Final[str] = "groceries.md"
+"""The upload written to trip the deleted praxis regex table (#2185)."""
+
+PRAXIS_DECOY_TITLE: Final[str] = "Groceries"
+"""Its title, which the lane's canned model answers ``potential: none`` for."""
 
 
 @dataclass(frozen=True)
@@ -186,6 +192,11 @@ def uploads(today: date) -> list[Upload]:
         Upload("morning-sit.md", _dated("morning-sit.md", recent)),
         Upload("manuscript.md", _dated("manuscript.md", recent)),
         Upload("reading.md", _dated("reading.md", recent)),
+        # The praxis decoy (#2185): a task checkbox, "I will" and "from now on",
+        # every signal the deleted regex table fired on, for which the canned
+        # model answers ``praxis: {potential: none}``. No 04-Praxis page may
+        # derive from it: praxis is the model's, not the keywords'.
+        Upload(PRAXIS_DECOY_FILE, _dated(PRAXIS_DECOY_FILE, recent)),
         # 08-Decisions/Active.
         Upload("portland-decision.md", _dated("portland-decision.md", recent)),
         # 10-Liminal/Paradoxes: a contradiction phrase on the topic.

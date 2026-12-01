@@ -5,14 +5,23 @@ means "nothing matched yet", never "a stage quietly did nothing". The lane
 boots the real ``/v1`` app over a vault ``creek init`` scaffolded, uploads the
 corpus in :mod:`tests.e2e.ontology_corpus` through ``POST /v1/uploads``, runs
 classification and every linker stage over ``/v1``, then runs each remaining
-writer subsystem through the surface that reaches it (``/v1/voice-drafts``, the
-``creek`` CLI). It then fails unless:
+writer subsystem through the surface a **managed vault** has (#2185): a ``/v1``
+route, or an MCP tool on the ``/mcp`` mount the same app serves. A managed vault
+has no operator shell, so the ``creek`` CLI never credits a folder here. It
+then fails unless:
 
 * every writer named in :data:`creek.vault.folder_writers.ONTOLOGY_FOLDERS` has
-  a stage here — a new writer cannot be registered without being proven;
+  a managed stage here — a new writer cannot be registered without being
+  proven — or every folder it writes is a registered known gap;
 * every folder registered to a writer gained a note **during that writer's own
-  stage** — not merely by the end, so a folder another subsystem happens to
-  fill cannot hide a registered writer that never writes it;
+  managed stage** — not merely by the end, so a folder another subsystem
+  happens to fill cannot hide a registered writer that never writes it, and a
+  folder only a CLI stage fills is reported as "only the CLI writes it";
+* ``04-Praxis`` is the model's: every page there is stamped ``derived_by:
+  model``, and the corpus's decoy — a note written to trip the deleted regex
+  table, which the canned model calls ``potential: none`` — becomes no page;
+* ``07-Voice`` is the model's: every profile was judged, and every register
+  summary and rhetorical-pattern note is stamped ``derived_by: model``;
 * ``GET /v1/pipeline/status`` agrees: each written folder non-empty, each
   writerless folder carrying its registered reason, every count equal to an
   independent walk of the disk; and
@@ -28,13 +37,22 @@ writer behind it still runs:
   per topic (the technique of ``test_full_pipeline_linking.py``);
 * the ``tesseract`` binary, by an OCR engine that returns fixed text, so the
   real :class:`~creek.ingest.images.ImageIngestor` files the image;
-* the three LLM hops — the compile synthesis, the compost verifier's provider
-  and the draft model — by fixed completions, so prompt building, parsing and
-  the page writes are production code.
+* every model: the classifier by canned verdict YAML keyed by title, the
+  cluster namer and the voice, decision and paradox judges by
+  :class:`~tests.canned_model.CannedNamer`, and the compile synthesis, the
+  compost verifier's provider and the draft model by fixed completions, so
+  prompt building, parsing and the page writes are production code.
 
-The one asynchronous step, the ``embeddings`` link job, is not polled: the
-next synchronous link pass is ordered behind the caller's own job (#2132), so
-by the time it returns the job is terminal, and the lane asserts so.
+The ``embeddings`` link job is not polled: the next synchronous link pass is
+ordered behind the caller's own job (#2132), so by the time it returns the job
+is terminal, and the lane asserts so. The classification and voice jobs are
+read until terminal under a fixed deadline
+(:func:`tests.v1_api_support.await_job`).
+
+**Known gaps are an exact set.** :data:`_CLI_ONLY` names each folder that only
+the CLI fills today, with why; the lane prints it on every run, fails when a
+CLI stage fills a folder missing from it, and fails when a listed folder starts
+filling through ``/v1`` or ``/mcp``, so no entry outlives its fix.
 """
 
 from __future__ import annotations
@@ -43,9 +61,11 @@ import base64
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+import frontmatter
 import numpy as np
 import pytest
 from starlette.testclient import TestClient
@@ -57,6 +77,7 @@ from creek.cli import app as cli_app
 from creek.ingest.images import OcrResult
 from creek.link import embeddings as embeddings_module
 from creek.vault.folder_writers import ONTOLOGY_FOLDERS
+from creek_mcp import server as server_mod
 from creek_mcp.api.models import PipelineStage
 from tests.canned_model import (
     CannedProvider,
@@ -64,10 +85,12 @@ from tests.canned_model import (
     install_canned_provider,
 )
 from tests.e2e import ontology_corpus as corpus
+from tests.mcp_http_support import open_session, rpc
 from tests.v1_api_support import (
     LINKS_PATH,
     PIPELINE_STATUS_PATH,
     UPLOAD_PATH,
+    await_job,
     build_app,
     classify_over_v1,
     headers,
@@ -111,6 +134,56 @@ _KNOWN_UNFILLED: Final[dict[str, str]] = {
 Each entry is a real defect, recorded rather than hidden: the lane still checks
 the folder, and fails the moment it fills, so the entry cannot outlive the fix.
 """
+
+_NO_MANAGED_COMPOST: Final[str] = (
+    "only `creek compost scan` runs the compost scan; no /v1 route or MCP tool "
+    "does, so a managed vault never fills it"
+)
+
+_TIER_BLIND: Final[str] = (
+    "its generator takes no tier ceiling, so MCP creek.report serves it only "
+    "at ceiling all, which no remote caller may declare, and no /v1 route runs "
+    "it: only `creek report` fills it"
+)
+
+_CLI_ONLY: Final[dict[str, str]] = {
+    "10-Liminal/Compost": _NO_MANAGED_COMPOST,
+    "10-Liminal/Compost/Review": _NO_MANAGED_COMPOST,
+    "10-Liminal/Compost/intimate-stubs": (
+        "the save divert of an intimate body runs only at a ceiling above "
+        "personal, which no remote /v1 or /mcp caller may declare"
+    ),
+    "07-Voice/Drafts": (
+        "MCP creek.draft crashes on this corpus's first mined seed (a thread's "
+        "frequency_affinity holds plain strings; drafts._frequency_skills calls "
+        ".value), so only `creek draft --seed-topic` fills it"
+    ),
+    "10-Liminal/Paradoxes": _TIER_BLIND,
+    "10-Liminal/Synchronicities": _TIER_BLIND,
+    "10-Liminal/Unnamed/Digests": _TIER_BLIND,
+    "10-Liminal/Orphaned": (
+        "only a directory re-ingest (`creek ingest`) tombs a unit it no longer "
+        "sees; POST /v1/uploads never does, so a managed vault never fills it"
+    ),
+}
+"""Folders only a CLI stage fills today, each with why (#2185).
+
+An exact set: a CLI stage filling a folder not listed here fails the lane, and
+a listed folder filling through ``/v1`` or ``/mcp`` fails it too, until its
+entry is removed. Printed on every run.
+"""
+
+
+class _Surface(StrEnum):
+    """How a stage reaches its writer."""
+
+    V1 = "/v1"
+    MCP = "/mcp"
+    CLI = "cli"
+
+
+_MANAGED: Final[frozenset[_Surface]] = frozenset({_Surface.V1, _Surface.MCP})
+"""The surfaces a managed vault has: no operator shell, so no CLI."""
 
 
 class _TopicEncoder:
@@ -194,12 +267,13 @@ class _Run:
     """Everything one lane run shares between its stages.
 
     Attributes:
-        api: The client over the ``/v1`` app.
+        api: The client over the ``/v1`` app, ``/mcp`` mounted beside it.
         vault: The vault root.
         workdir: Scratch space outside the vault.
         today: The run's date; the corpus is dated against it.
         monkeypatch: For the per-stage model seams.
         uploaded: Fragment ids the uploads produced, by filename.
+        mcp: The open MCP session's headers, once a stage opened one.
     """
 
     api: TestClient
@@ -208,9 +282,13 @@ class _Run:
     today: date
     monkeypatch: pytest.MonkeyPatch
     uploaded: dict[str, str] = field(default_factory=dict)
+    mcp: dict[str, str] | None = None
 
     def cli(self, *args: str) -> str:
         """Run one ``creek`` command against the vault and require success.
+
+        Only a :data:`_Surface.CLI` stage calls this, and such a stage never
+        credits a folder to its writer.
 
         Args:
             *args: The command and its options, without ``--vault``.
@@ -236,6 +314,32 @@ class _Run:
         decoded: dict[str, Any] = response.json()
         return decoded
 
+    def tool(self, name: str, **arguments: Any) -> dict[str, Any]:
+        """Call MCP tool *name* over ``/mcp`` at the lane's ceiling; require ok.
+
+        Args:
+            name: The tool.
+            **arguments: Its arguments, beside ``privacy_tier_ceiling``.
+
+        Returns:
+            The tool's structured result.
+        """
+        if self.mcp is None:
+            self.mcp = open_session(self.api)["headers"]
+        arguments["privacy_tier_ceiling"] = _CEILING
+        answer = rpc(
+            self.api,
+            self.mcp,
+            "tools/call",
+            {
+                "name": name,
+                "arguments": arguments,
+            },
+        )
+        result: dict[str, Any] = answer.get("structuredContent") or {}
+        assert result.get("status") == "ok", f"{name}: {answer}"
+        return result
+
 
 # --------------------------------------------------------------------------- #
 # Stages: one per writer subsystem the registry names, in dependency order
@@ -243,12 +347,7 @@ class _Run:
 
 
 def _ingest(run: _Run) -> None:
-    """Upload the corpus over ``/v1``; tomb one journal page through the CLI.
-
-    ``10-Liminal/Orphaned`` is ingest's too, but only a directory ingest of a
-    markdown journal may tomb a unit it no longer sees, so the journal goes
-    through ``creek ingest`` twice with a page deleted in between.
-    """
+    """Upload the corpus over ``POST /v1/uploads``."""
     for index, upload in enumerate(corpus.uploads(run.today)):
         response = run.api.post(
             UPLOAD_PATH,
@@ -266,6 +365,14 @@ def _ingest(run: _Run) -> None:
         fragment_id = response.json().get("fragment_id")
         if fragment_id is not None:
             run.uploaded[upload.filename] = fragment_id
+
+
+def _ingest_journal_cli(run: _Run) -> None:
+    """Ingest a markdown journal twice through the CLI, a page deleted between.
+
+    Only a directory ingest tombs a unit it no longer sees, and only ``creek
+    ingest`` runs one, so ``10-Liminal/Orphaned`` is a :data:`_CLI_ONLY` gap.
+    """
     journal = run.workdir / "journal"
     journal.mkdir()
     corpus.write_journal(journal, run.today)
@@ -291,28 +398,38 @@ model's ``praxis.type`` (#2186), not by the bodies' wording.
 """
 
 
-def _classify(run: _Run) -> None:
-    """Classify over ``/v1``; the praxis post-pass files pages.
+def _canned_verdicts() -> dict[str, str]:
+    """Return the canned model's extra YAML per fragment title.
 
-    An ``llm`` job, the only classification method since contract 0.42
-    (#2156), on a canned model (:mod:`tests.canned_model`): the real prompt
-    and parser run. Praxis is model-only since #2158, so the three practices
-    are ``explicit``, and land in their folders, because the model says so,
-    not because of their wording.
+    The three practices are ``explicit`` and typed; the decoy, whose body
+    trips every signal the deleted regex table fired on, is ``none``.
     """
-    install_canned_provider(
+    verdicts = {
+        title: f"{_MODEL_VOICE}praxis:\n  potential: explicit\n  type: {kind}\n"
+        for title, kind in _MODEL_PRAXIS_TYPES.items()
+    }
+    verdicts[corpus.PRAXIS_DECOY_TITLE] = f"{_MODEL_VOICE}praxis:\n  potential: none\n"
+    return verdicts
+
+
+def _classify(run: _Run) -> None:
+    """Classify over ``/v1`` with ``method: llm``; the praxis post-pass files pages.
+
+    The canned model (:mod:`tests.canned_model`) stands in for the network
+    call only: the real prompt, parser, praxis merge and
+    ``write_praxis_pages`` run. Praxis is model-only since #2158, so the three
+    practices are ``explicit``, and land in their folders, because the model
+    says so, and the decoy lands nowhere because the model says it is not one.
+    """
+    provider = install_canned_provider(
         run.monkeypatch,
-        CannedProvider(
-            {
-                title: f"{_MODEL_VOICE}praxis:\n  potential: explicit\n  type: {kind}\n"
-                for title, kind in _MODEL_PRAXIS_TYPES.items()
-            },
-            default_section=_MODEL_VOICE,
-        ),
+        CannedProvider(_canned_verdicts(), default_section=_MODEL_VOICE),
     )
     terminal = classify_over_v1(run.api, request_headers=headers(ceiling=_CEILING))
     assert terminal["state"] == "succeeded", terminal
     assert terminal["result"]["complete"] is True, terminal
+    asked = f"Fragment title: {corpus.PRAXIS_DECOY_TITLE}"
+    assert any(asked in prompt for prompt in provider.prompts), "decoy never judged"
 
 
 def _link_eddies(run: _Run) -> None:
@@ -343,7 +460,19 @@ def _voice_drafts(run: _Run) -> None:
 
 
 def _report(kind: str) -> Callable[[_Run], None]:
-    """Return a stage running ``creek report --type <kind>``."""
+    """Return a stage running MCP ``creek.report`` of *kind* over ``/mcp``."""
+
+    def _stage(run: _Run) -> None:
+        run.tool("creek.report", report_type=kind)
+
+    return _stage
+
+
+def _report_cli(kind: str) -> Callable[[_Run], None]:
+    """Return a CLI stage running ``creek report --type <kind>``.
+
+    Only for the tier-blind generators no managed surface may run.
+    """
 
     def _stage(run: _Run) -> None:
         run.cli("report", "--type", kind)
@@ -352,9 +481,18 @@ def _report(kind: str) -> Callable[[_Run], None]:
 
 
 def _voice(run: _Run) -> None:
-    """Write the register profiles, samples and rhetorical-pattern notes."""
-    run.cli("report", "--type", "voice")
-    run.cli("report", "--type", "rhetorical-patterns")
+    """Rebuild the profiles and samples over ``/v1``, then the rhetoric over ``/mcp``.
+
+    ``POST /v1/voice-profiles`` is the managed voice pass (#2153); the model
+    ranks the samples and reads the profiles (#2161). Rhetorical patterns have
+    no ``/v1`` route, so they come from MCP ``creek.report``.
+    """
+    sent = headers(ceiling=_CEILING)
+    accepted = run.api.post("/v1/voice-profiles", headers=sent)
+    assert accepted.status_code == _HTTP_ACCEPTED, accepted.text
+    terminal = await_job(run.api, accepted.json()["job_id"], sent)
+    assert terminal["state"] == "succeeded", terminal
+    run.tool("creek.report", report_type="rhetorical-patterns")
 
 
 def _wavelength(run: _Run) -> None:
@@ -363,30 +501,30 @@ def _wavelength(run: _Run) -> None:
     The period is named explicitly — the ISO week of the newest topic note — so
     the map never depends on which weekday the lane happens to run.
     """
-    run.cli("report", "--type", "mode-profiles")
+    run.tool("creek.report", report_type="mode-profiles")
     active = run.today - timedelta(days=corpus.THREAD_GROUP_AGES["active"])
     year, week, _ = active.isocalendar()
-    run.cli("report", "--type", "wavelength", "--period", f"{year}-W{week:02d}")
+    run.tool("creek.report", report_type="wavelength", period=f"{year}-W{week:02d}")
 
 
 def _save(run: _Run) -> None:
-    """File an observation, an unnamed note and an intimate body back."""
-    body = str(corpus.OBSERVATION_FILE)
+    """File an observation and an unnamed note back over MCP ``creek.save``."""
+    body = corpus.OBSERVATION_FILE.read_text(encoding="utf-8")
     for target, title in (("observation", "Rising"), ("unnamed", "Nameless")):
-        run.cli(
-            *("save", "--target", target, "--body", body),
-            *("--title", title, "--tier", "open"),
-        )
-    # An intimate body never enters the vault: it is diverted to the stubs.
+        run.tool("creek.save", target=target, body=body, title=title, tier="open")
+
+
+def _save_intimate_cli(run: _Run) -> None:
+    """Divert an intimate body to the stubs; only the CLI may save above personal."""
     run.cli(
         "save",
-        *("--target", "observation", "--body", body),
+        *("--target", "observation", "--body", str(corpus.OBSERVATION_FILE)),
         *("--title", "Private", "--tier", "intimate"),
     )
 
 
-def _compost(run: _Run) -> None:
-    """Scan for compost with the verifier's provider replaced."""
+def _compost_cli(run: _Run) -> None:
+    """Scan for compost with the verifier's provider replaced; CLI only."""
     with run.monkeypatch.context() as patch:
         patch.setattr(
             "creek.classify.llm.build_provider", lambda _cfg: _VerdictProvider()
@@ -395,25 +533,24 @@ def _compost(run: _Run) -> None:
 
 
 def _compile(run: _Run) -> None:
-    """Roll a topic note up into the ``06-Frequencies`` index."""
-    source = run.uploaded["strategy-active-0.md"]
-    claims = (
-        '{"claims": [{"id": "c1", "text": "The plan holds.", '
-        f'"fragment_ids": ["{source}"]}}], "paradoxes": []}}'
+    """Roll a topic note up into the ``06-Frequencies`` index over MCP."""
+    run.tool(
+        "creek.compile",
+        fragment_ids=[run.uploaded["strategy-active-0.md"]],
+        target_kind="frequency_index",
+        target_id=_COMPILE_TARGET,
+        target_title="F5 index",
     )
-    with run.monkeypatch.context() as patch:
-        patch.setattr(
-            "creek.compile.engine.default_llm",
-            lambda _cfg: lambda _prompt: claims,
-        )
-        run.cli(
-            *("compile", source, "--target-kind", "frequency_index"),
-            *("--target-id", _COMPILE_TARGET, "--target-title", "F5 index"),
-        )
 
 
-def _draft(run: _Run) -> None:
-    """Draft on the topic with the draft model replaced."""
+def _draft_cli(run: _Run) -> None:
+    """Draft on the topic through the CLI, with the draft model replaced.
+
+    MCP ``creek.draft`` is the managed surface, but over this corpus it fails:
+    its first mined seed comes from a thread, whose ``frequency_affinity``
+    holds plain strings, and ``drafts._frequency_skills`` calls ``.value`` on
+    each. Until that is fixed, ``07-Voice/Drafts`` is a :data:`_CLI_ONLY` gap.
+    """
     with run.monkeypatch.context() as patch:
         patch.setattr(
             cli_module,
@@ -423,23 +560,50 @@ def _draft(run: _Run) -> None:
         run.cli("draft", "--seed-topic", corpus.TOPIC_KEYWORD, "--include-tier", "all")
 
 
-_STAGES: Final[tuple[tuple[str, Callable[[_Run], None]], ...]] = (
-    ("ingest", _ingest),
-    ("classify.praxis", _classify),
-    ("link.eddies", _link_eddies),
-    ("link.threads", _link_threads),
-    ("voice-drafts", _voice_drafts),
-    ("generate.decisions", _report("decisions")),
-    ("generate.voice", _voice),
-    ("generate.lexicon", _report("lexicon")),
-    ("generate.wavelength", _wavelength),
-    ("generate.paradox", _report("paradox")),
-    ("generate.synchronicity", _report("synchronicity")),
-    ("save", _save),
-    ("generate.unnamed", _report("unnamed")),
-    ("generate.compost", _compost),
-    ("compile", _compile),
-    ("draft", _draft),
+def _compile_llm(source: str) -> Callable[..., Callable[[str], str]]:
+    """Return a compile-LLM builder answering one claim citing *source*."""
+    claims = (
+        '{"claims": [{"id": "c1", "text": "The plan holds.", '
+        f'"fragment_ids": ["{source}"]}}], "paradoxes": []}}'
+    )
+    return lambda *_a, **_k: lambda _prompt: claims
+
+
+@dataclass(frozen=True)
+class _Stage:
+    """One stage of the lane.
+
+    Attributes:
+        name: The registry's writer name for a managed stage; ``cli:`` plus
+            the writer for a CLI one, so it can never credit a folder.
+        surface: How the stage reaches its writer.
+        run: The stage body.
+    """
+
+    name: str
+    surface: _Surface
+    run: Callable[[_Run], None]
+
+
+_STAGES: Final[tuple[_Stage, ...]] = (
+    _Stage("ingest", _Surface.V1, _ingest),
+    _Stage("cli:ingest", _Surface.CLI, _ingest_journal_cli),
+    _Stage("classify.praxis", _Surface.V1, _classify),
+    _Stage("link.eddies", _Surface.V1, _link_eddies),
+    _Stage("link.threads", _Surface.V1, _link_threads),
+    _Stage("voice-drafts", _Surface.V1, _voice_drafts),
+    _Stage("generate.decisions", _Surface.MCP, _report("decisions")),
+    _Stage("generate.voice", _Surface.V1, _voice),
+    _Stage("generate.lexicon", _Surface.MCP, _report("lexicon")),
+    _Stage("generate.wavelength", _Surface.MCP, _wavelength),
+    _Stage("cli:generate.paradox", _Surface.CLI, _report_cli("paradox")),
+    _Stage("cli:generate.synchronicity", _Surface.CLI, _report_cli("synchronicity")),
+    _Stage("save", _Surface.MCP, _save),
+    _Stage("cli:save", _Surface.CLI, _save_intimate_cli),
+    _Stage("cli:generate.unnamed", _Surface.CLI, _report_cli("unnamed")),
+    _Stage("cli:generate.compost", _Surface.CLI, _compost_cli),
+    _Stage("compile", _Surface.MCP, _compile),
+    _Stage("cli:draft", _Surface.CLI, _draft_cli),
 )
 """Every writer subsystem, named as the registry names it, in dependency order."""
 
@@ -500,10 +664,10 @@ def _run_stages(run: _Run) -> dict[str, dict[str, int]]:
     """
     growth: dict[str, dict[str, int]] = {}
     before = _note_counts(run.vault)
-    for name, stage in _STAGES:
-        stage(run)
+    for stage in _STAGES:
+        stage.run(run)
         after = _note_counts(run.vault)
-        growth[name] = {
+        growth[stage.name] = {
             path: after[path] - before[path]
             for path in after
             if after[path] > before[path]
@@ -513,27 +677,92 @@ def _run_stages(run: _Run) -> dict[str, dict[str, int]]:
 
 
 def _stage_problems(growth: dict[str, dict[str, int]]) -> list[str]:
-    """Name every registered writer with no stage, or whose stage wrote nothing."""
+    """Name every writer no managed stage proves, and every folder it misses.
+
+    A folder counts as filled only during its own writer's managed stage. One
+    only a CLI stage fills is a failure unless :data:`_CLI_ONLY` lists it, and a
+    listed one that fills through a managed stage is a failure too.
+    """
+    managed = {stage.name for stage in _STAGES if stage.surface in _MANAGED}
     problems = [
-        f"writer {writer!r} is registered but this lane has no stage for it"
-        for writer in sorted({f.writer for f in ONTOLOGY_FOLDERS if f.writer})
-        if writer not in growth
+        f"stage {stage.name!r} is a CLI stage named as a writer"
+        for stage in _STAGES
+        if stage.surface not in _MANAGED and not stage.name.startswith("cli:")
     ]
     for folder in ONTOLOGY_FOLDERS:
-        if folder.writer is None or folder.writer not in growth:
+        if folder.writer is None:
             continue
         filled_by = sorted(name for name, grew in growth.items() if folder.path in grew)
-        if folder.path in _KNOWN_UNFILLED:
-            if filled_by:
-                problems.append(
-                    f"{folder.path}: now fills (during {filled_by}); "
-                    "remove it from _KNOWN_UNFILLED"
-                )
-        elif folder.path not in growth[folder.writer]:
-            problems.append(
-                f"{folder.path}: registered to {folder.writer!r}, whose stage "
-                f"added no note (notes arrived during: {filled_by or 'no stage'})"
-            )
+        problem = _folder_problem(
+            folder.path, folder.writer, filled_by, managed, growth
+        )
+        if problem is not None:
+            problems.append(problem)
+    return problems
+
+
+def _folder_problem(
+    path: str,
+    writer: str,
+    filled_by: list[str],
+    managed: set[str],
+    growth: dict[str, dict[str, int]],
+) -> str | None:
+    """Return what is wrong with one written folder, or ``None``."""
+    by_managed = [name for name in filled_by if name in managed]
+    if path in _CLI_ONLY or path in _KNOWN_UNFILLED:
+        registry = "_CLI_ONLY" if path in _CLI_ONLY else "_KNOWN_UNFILLED"
+        if by_managed:
+            return f"{path}: now fills via {by_managed}; remove it from {registry}"
+        if path in _KNOWN_UNFILLED and filled_by:
+            return f"{path}: now fills (during {filled_by}); remove it from {registry}"
+        if path in _CLI_ONLY and not filled_by:
+            return f"{path}: in _CLI_ONLY but no stage filled it"
+        return None
+    if writer in managed and path in growth[writer]:
+        return None
+    if filled_by and not by_managed:
+        return f"{path}: only the CLI writes it; a managed vault never fills it"
+    if writer not in managed:
+        return f"{path}: writer {writer!r} has no managed stage in this lane"
+    return (
+        f"{path}: registered to {writer!r}, whose stage added no note "
+        f"(notes arrived during: {filled_by or 'no stage'})"
+    )
+
+
+def _praxis_problems(vault: Path, decoy_id: str | None) -> list[str]:
+    """Require every ``04-Praxis`` page to be the model's, and none the decoy's."""
+    problems = [] if decoy_id else ["the praxis decoy produced no fragment"]
+    for page in sorted((vault / "04-Praxis").rglob("*.md")):
+        meta = frontmatter.load(str(page)).metadata
+        name = page.relative_to(vault).as_posix()
+        if meta.get("derived_by") != "model":
+            problems.append(f"{name}: not stamped derived_by: model")
+        if decoy_id is not None and decoy_id in (meta.get("derived_from") or []):
+            problems.append(f"{name}: derived from the praxis decoy")
+    return problems
+
+
+def _voice_problems(vault: Path) -> list[str]:
+    """Require every ``07-Voice`` profile judged, every summary and note stamped."""
+    voice = vault / "07-Voice"
+    problems = [
+        f"{p.name}: profile not judged by a model"
+        for p in sorted(voice.glob("*-profile.md"))
+        if frontmatter.load(str(p)).metadata.get("judged") is not True
+    ]
+    stamped = [
+        *sorted((voice / "Register-Samples").glob("*/_Summary.md")),
+        *sorted((voice / "Rhetorical-Patterns").glob("*.md")),
+    ]
+    problems.extend(
+        f"{p.relative_to(vault).as_posix()}: not stamped derived_by: model"
+        for p in stamped
+        if frontmatter.load(str(p)).metadata.get("derived_by") != "model"
+    )
+    if not stamped:
+        problems.append("07-Voice: no register summary or rhetorical note written")
     return problems
 
 
@@ -612,8 +841,20 @@ def test_every_ontology_folder_is_populated_or_writerless(
     workdir = tmp_path / "work"
     workdir.mkdir()
 
+    # The compile builder is bound when the MCP server is built, so it is
+    # replaced first; its one claim cites the first active topic note, whose
+    # id is known only after upload, so the builder reads it then.
+    run_holder: list[_Run] = []
+    monkeypatch.setattr(
+        server_mod,
+        "_build_compile_llm",
+        lambda *a, **k: _compile_llm(run_holder[0].uploaded["strategy-active-0.md"])(
+            *a, **k
+        ),
+    )
     with TestClient(build_app(vault_path=vault)) as api:
         run = _Run(api, vault, workdir, datetime.now(UTC).date(), monkeypatch)
+        run_holder.append(run)
         growth = _run_stages(run)
         response = api.get(PIPELINE_STATUS_PATH, headers=headers(ceiling=_CEILING))
 
@@ -623,7 +864,14 @@ def test_every_ontology_folder_is_populated_or_writerless(
         *_stage_problems(growth),
         *_status_problems(status, _note_counts(vault)),
         *_document_problems(status["documents"], run.uploaded),
+        *_praxis_problems(vault, run.uploaded.get(corpus.PRAXIS_DECOY_FILE)),
+        *_voice_problems(vault),
     ]
+    print(  # The run names every known gap, every time (#2185).
+        "known failing on a managed vault:",
+        *(f"  {path}: {why}" for path, why in sorted(_CLI_ONLY.items())),
+        sep="\n",
+    )
     if status["documents_withheld"]:
         problems.append(f"documents_withheld is {status['documents_withheld']}")
     assert not problems, "\n  ".join(["ontology population failed:", *problems])
