@@ -74,6 +74,7 @@ if TYPE_CHECKING:
         OntologyDetector,
         SeedSpec,
     )
+    from creek.generate.liminal_judge import LiminalJudgmentRefusedError
     from creek.generate.mining import MiningRunReport
     from creek.generate.mission import MissionResult
     from creek.generate.voice_judge import VoiceJudge, VoiceJudgmentRefusedError
@@ -4048,8 +4049,9 @@ def fill(
     """Run the deterministic vault-population sequence in dependency order.
 
     An umbrella over the existing per-generator steps: it runs the link stages
-    (embeddings, eddies, thread-pages), the deterministic reports
-    (decisions, unnamed, paradox, synchronicity, mode-profiles, wavelength), and
+    (embeddings, eddies, thread-pages), the reports (decisions and paradox are
+    judged by a model, #2160; unnamed, synchronicity, mode-profiles, wavelength),
+    and
     the index regeneration — so an already-classified, already-embedded vault
     becomes prod-ready from one command. Classification and embedding are
     preconditions, not run here.
@@ -4261,6 +4263,30 @@ def _refuse_voice_judgment(
     raise typer.Exit(code=1)
 
 
+def _refuse_liminal_judgment(
+    what: str, refusal: LiminalJudgmentRefusedError
+) -> NoReturn:
+    """Say a decisions or paradox judgment was refused and exit non-zero (#2160).
+
+    Args:
+        what: ``"Decision"`` or ``"Paradox"``, for the message.
+        refusal: The refusal to report.
+
+    Raises:
+        typer.Exit: Always, with code 1.
+    """
+    remedy = (
+        "configure a reachable model for the classification stage"
+        if refusal.unavailable
+        else "run the report again"
+    )
+    console.print(
+        f"[red]No {what.lower()} notes generated: {refusal.reason}. "
+        f"Nothing was guessed in the model's place; {remedy}.[/red]",
+    )
+    raise typer.Exit(code=1)
+
+
 def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
     """Generate per-register voice profiles and register samples (#879).
 
@@ -4338,9 +4364,11 @@ def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
 def _report_decisions(vault_path: Path, override: PrivacyTierOverride) -> None:
     """Generate draft Decision notes from decision-signalling fragments (#581).
 
-    Scans the vault's fragments for decision signals and writes a draft note per
-    *new* candidate to ``08-Decisions/Active/``; re-running is idempotent (a
-    fragment already captured by a note is skipped). Prints a friendly message
+    Has a model judge which of the vault's fragments record a decision being
+    made (#2160) and writes a draft note, with the model's reason, per *new*
+    one to ``08-Decisions/Active/``; with no model it says so and exits 1.
+    Re-running is idempotent (a fragment already captured by a note is
+    skipped). Prints a friendly message
     when there are no new candidates.
 
     When the unconditional intimate screen refused anything, the withheld
@@ -4361,8 +4389,20 @@ def _report_decisions(vault_path: Path, override: PrivacyTierOverride) -> None:
             filename and ``title:`` are a source fragment's title verbatim.
     """
     from creek.generate.decisions import generate_decisions, withheld_notice
+    from creek.generate.liminal_judge import (
+        LiminalJudgmentRefusedError,
+        liminal_judge_from_config,
+    )
 
-    report = generate_decisions(vault_path, override=override)
+    config = _load_config_for_vault(vault_path, warn_on_missing=False)
+    try:
+        report = generate_decisions(
+            vault_path,
+            override=override,
+            judge=liminal_judge_from_config(config),
+        )
+    except LiminalJudgmentRefusedError as refusal:
+        _refuse_liminal_judgment("Decision", refusal)
     if report.notes:
         rels = ", ".join(str(p.relative_to(vault_path)) for p in report.notes)
         console.print(
@@ -4887,11 +4927,11 @@ def voice_authenticity(
 def _report_paradox(vault_path: Path, override: PrivacyTierOverride) -> None:
     """Write Paradox notes for contradictory fragment pairs (#711).
 
-    Wires the implemented ``ParadoxDetector`` to a runnable command: scans the
-    vault for contradictory pairs and writes one neutral note per paradox into
-    ``10-Liminal/Paradoxes/``. Deterministic (no LLM), and idempotent because
-    the generator skips pairs an existing note already records (#1320) — so a
-    re-run on a later day writes nothing rather than a second copy.
+    Candidate pairs are fragments whose cached embeddings lie close; a model
+    judges which contradict and names the tension (#2160), one neutral note
+    per paradox into ``10-Liminal/Paradoxes/``. Idempotent: the generator
+    skips pairs an existing note already records (#1320). With no cached
+    vectors or no model the command says so and exits 1, writing nothing.
 
     Any pre-#1320 duplicate copies already in the vault are reported through
     ``on_warning`` as they are detected, before the empty/success line, and are
@@ -4908,14 +4948,29 @@ def _report_paradox(vault_path: Path, override: PrivacyTierOverride) -> None:
     """
     del override  # served at ceiling=all only; see the docstring above.
 
-    from creek.generate.paradox import generate_paradoxes
+    from creek.generate.liminal_judge import (
+        LiminalJudgmentRefusedError,
+        liminal_judge_from_config,
+    )
+    from creek.generate.paradox import (
+        ParadoxEmbeddingsUnavailableError,
+        generate_paradoxes,
+    )
 
     config = _load_config_for_vault(vault_path)
-    written = generate_paradoxes(
-        vault_path,
-        config.embeddings,
-        on_warning=_print_advisory,
-    )
+    try:
+        written = generate_paradoxes(
+            vault_path,
+            config.embeddings,
+            judge=liminal_judge_from_config(config),
+            cross_level=config.lint.paradox_cross_level,
+            on_warning=_print_advisory,
+        )
+    except ParadoxEmbeddingsUnavailableError as exc:
+        console.print(f"[red]No paradox notes generated: {exc}.[/red]")
+        raise typer.Exit(code=1) from None
+    except LiminalJudgmentRefusedError as refusal:
+        _refuse_liminal_judgment("Paradox", refusal)
     if not written:
         # Deliberately covers both empty cases: no contradictory pair exists,
         # and every pair that exists is already recorded. `generate_paradoxes`

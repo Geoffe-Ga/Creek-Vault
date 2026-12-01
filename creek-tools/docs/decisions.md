@@ -32,27 +32,26 @@ The frontmatter follows `creek.models.Decision`: `id`, `title`, `status`, `opene
 
 ## Detection (DecisionDetector)
 
-`creek/generate/decisions.py:DecisionDetector` scans classified fragments using two strategies:
+A decision is a model's judgment (#2160, epic #2155). `generate_decisions`
+sends every admitted fragment not already captured by a note to the vault's
+`classification` model route (`creek/generate/liminal_judge.py`), ten to a
+prompt, each with its title and an excerpt of its body, and asks whether the
+writer is in the middle of a decision of their own. A fragment is a candidate
+only where the model says so, and the candidate carries the model's own
+one-line reason (softened by the §12.4 guard below), the model's name
+(`judged_by`) and `detection_method: model`. The title keywords, the
+`praxis_potential`/`confidence`/frequency-pair pattern and the fixed
+0.6/0.7/0.9 confidences are deleted.
 
-1. **Keyword** — case-insensitive title match against `DECISION_KEYWORDS`:
-   `should i`, `trying to decide`, `weighing options`, `not sure whether`,
-   `torn between`, `considering`, `the question is`. Score base **0.7**.
-2. **Pattern** — `praxis_potential = explicit` AND `confidence = exploring`
-   AND the primary+secondary frequencies overlap a known pair
-   (`F1+F4` agency × structure, or `F1+F5` agency × achievement).
-   Score base **0.6**.
-
-A fragment matching both strategies produces a single candidate scored **0.9**.
-
-Every input to the Pattern strategy now has a producer. `confidence` and the
-frequencies come from `creek classify`; `praxis_potential` comes from the
-model alone since #2158 — the LLM response schema's `praxis:` section
-(`explicit`, `latent` or `none`). The keyword table that used to score bodies
-for task checkboxes and first-person commitments was deleted (epic #2155), so
-with no model the field stays `none` and this strategy cannot fire. The merge
-is escalate-only, and it runs only on fragments a run actually sends to the
-model: a vault already stamped `classification_method: llm` backfills the axis
-under `creek classify --method llm --force`.
+The privacy screens run first: the tier ceiling and the unconditional
+intimate screen, so no intimate body reaches any model. A fragment the model
+judged *not* a decision is recorded in
+`00-Creek-Meta/State/decision-judgments.json` (its id and the SHA-256 of the
+body it read) and not sent again until its body changes. With fragments to
+judge and no reachable model, or a failed call, the report refuses and writes
+nothing: `creek report --type decisions` exits 1 saying so, and MCP
+`creek.report` answers `no model available to judge the report` (or `the
+report's judgment failed`).
 
 Each candidate captures `wavelength_phase_at_detection` and the active `frequency_context` so the eventual Decision note can preserve the felt-sense of when the question first surfaced.
 
@@ -65,7 +64,7 @@ Each candidate captures `wavelength_phase_at_detection` and the active `frequenc
 - `status: sensing`
 - `opened: <today, LA-tz>`
 - `wavelength_phase_at_opening` carried over from detection
-- a body skeleton with `## Source Fragments`, `## Options`, `## Criteria`
+- a body skeleton with `## Source Fragments`, `## What Is Being Decided` (the model's reason), `## Options`, `## Criteria`
 - two `_Option 1_` / `_Option 2_` placeholders the user fills in
 
 `[-N]` is a collision ordinal, and it appears only on the second and later notes
@@ -82,24 +81,9 @@ The file is human-edited from there. Status advances are operator-driven, not au
 
 ---
 
-## Context gathering (`DecisionContextGatherer`)
-
-For an active Decision, `DecisionContextGatherer` aggregates **read-only** cross-vault context:
-
-- **Related threads** — Jaccard-similar threads, by title and tag tokens.
-- **Past decisions** — same-frequency or same-theme decisions in `Archive/`. Used as precedent, not advice.
-- **Current wavelength** — the most recent wavelength observation, if any.
-- **Relevant praxis** — praxis whose frequencies overlap the decision.
-- **Frequency affinity** — top frequencies active across the related set.
-- **Interventions** — `(frequency_color, phase_value)` lookups against the §12.5 Phase × Frequency map (e.g. `(orange, rising) → Pranayama`, `(green, diminishing) → Journaling`).
-
-The aggregator returns a `DecisionContext` dataclass; rendering happens through `render_context_text(...)`, which is then passed through `apply_guardrails(...)` before being written to disk. This is where §12.4 lives.
-
----
-
 ## §12.4 anti-manipulation guardrails
 
-`DecisionContextGatherer.apply_guardrails(text)` strips directive, urgency, and scarcity framings from any rendered context block. The patterns and replacements are defined in `_DIRECTIVE_REPLACEMENTS`:
+`soften_directives(text)` strips directive, urgency, and scarcity framings from every reason a model gives before a Decision note records it (#2160; it guarded the context gatherer, deleted with its Jaccard matching because nothing called it). The patterns and replacements are defined in `_DIRECTIVE_REPLACEMENTS`:
 
 | Pattern (case-insensitive) | Replacement |
 |---|---|

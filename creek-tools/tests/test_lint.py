@@ -149,10 +149,9 @@ def _write_skill(vault: Path, *, stem: str, lines: int) -> Path:
 def _write_paradox_pair_cross_level(vault: Path) -> None:
     """Write two fragments that share a thread but sit at different levels.
 
-    The pair has the same dosage-rule trigger (medicine vs. toxic on a
-    shared primary frequency) so the detector would emit a paradox if
-    the cross-level guard were off. FEAT-025: with the default policy,
-    the pair is skipped.
+    The fixture of the deleted dosage rule (#2160): medicine vs. toxic on a
+    shared primary frequency. Lint no longer detects from labels, so it must
+    find nothing here.
     """
     when = datetime(2026, 5, 1, tzinfo=UTC)
     common: dict[str, object] = {
@@ -434,31 +433,49 @@ class TestSemanticWrappers:
         result = paradox_check.run(tmp_path)
         assert result.findings == []
 
-    def test_paradox_skips_cross_level_pairs_by_default(
+    def test_paradox_lists_the_pairs_the_report_recorded(
         self,
         tmp_path: Path,
     ) -> None:
-        """FEAT-025: cross-level paradox candidates are filtered by default."""
-        _seed_vault(tmp_path)
-        _write_paradox_pair_cross_level(tmp_path)
-        result = paradox_check.run(tmp_path)
-        # The pair is at different levels, so no paradox is recorded.
-        assert result.findings == []
+        """Since #2160 lint detects nothing: it lists the recorded notes.
 
-    def test_paradox_includes_cross_level_pairs_when_configured(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        """FEAT-025: ``lint.paradox_cross_level: true`` opts the pair back in."""
+        Detection is a model's judgment, made by ``creek report --type
+        paradox``; the cross-level fixtures that drove the deleted rules are
+        not candidates here at all, whatever ``paradox_cross_level`` says.
+        """
+        from datetime import date
+
+        from creek.generate.paradox import Paradox, ParadoxDetector
+
         _seed_vault(tmp_path)
         _write_paradox_pair_cross_level(tmp_path)
-        config_path = tmp_path / "00-Creek-Meta" / "creek_config.yaml"
-        config_path.write_text(
-            "lint:\n  paradox_cross_level: true\n",
-            encoding="utf-8",
+        assert paradox_check.run(tmp_path).findings == []
+
+        ParadoxDetector().create_paradox_note(
+            Paradox(
+                fragment_ids=["frag-b", "frag-a"],
+                tension="t",
+                detected_date=date(2026, 1, 1),
+            ),
+            tmp_path,
         )
         result = paradox_check.run(tmp_path)
-        assert len(result.findings) == 1
+
+        assert result.findings == [
+            "- `frag-a` ↔ `frag-b` (recorded in `10-Liminal/Paradoxes/`)"
+        ]
+        assert result.summary.startswith("1 paradox(es) recorded")
+
+    def test_paradox_still_reads_the_lint_config(self, tmp_path: Path) -> None:
+        """A config that cannot load still fails the check loudly."""
+        _seed_vault(tmp_path)
+        (tmp_path / "00-Creek-Meta" / "creek_config.yaml").write_text(
+            "lint: [not, a, mapping\n", encoding="utf-8"
+        )
+        from creek.config import CONFIG_LOAD_FAILURES
+
+        with pytest.raises(CONFIG_LOAD_FAILURES):
+            paradox_check.run(tmp_path)
 
     def test_unnamed_reports_zero_for_empty_vault(self, tmp_path: Path) -> None:
         """A vault with no unclassified fragments reports zero, not an error."""

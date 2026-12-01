@@ -29,7 +29,6 @@ from creek.author.models import (
 )
 from creek.classify.privacy_filter import PrivacyTierOverride, tier_within_override
 from creek.classify.weighted import WeightedDimension
-from creek.generate.paradox import OPPOSITE_CONFIDENCE_PAIRS, OPPOSITE_PHASE_PAIRS
 from creek.link.embeddings import (
     LOCAL_EMBEDDING_ROUTE,
     EmbeddingLinker,
@@ -61,6 +60,33 @@ if TYPE_CHECKING:
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
+
+OPPOSITE_PHASE_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({Phase.RISING.value, Phase.DIMINISHING.value}),
+        frozenset({Phase.RISING.value, Phase.BOTTOMING_OUT.value}),
+        frozenset({Phase.PEAKING.value, Phase.BOTTOMING_OUT.value}),
+        frozenset({Phase.PEAKING.value, Phase.DIMINISHING.value}),
+        frozenset({Phase.WITHDRAWAL.value, Phase.RESTORATION.value}),
+    },
+)
+"""Archetypal Wavelength phase pairs the ontology agent treats as opposites.
+
+Moved here from ``creek.generate.paradox`` when #2160 deleted that module's
+label rules; this desk agent is now their only reader.
+"""
+
+
+OPPOSITE_CONFIDENCE_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({Confidence.MUSING.value, Confidence.SETTLED.value}),
+        frozenset({Confidence.MUSING.value, Confidence.CONVICTION.value}),
+        frozenset({Confidence.EXPLORING.value, Confidence.SETTLED.value}),
+        frozenset({Confidence.EXPLORING.value, Confidence.CONVICTION.value}),
+    },
+)
+"""Confidence pairs the ontology agent treats as opposites (moved, #2160)."""
+
 
 _DimT = TypeVar("_DimT", bound="StrEnum")
 
@@ -1230,7 +1256,7 @@ def _detect_phase_paradoxes(
     """Surface opposite-phase contradictions across fragments.
 
     Reuses the canonical opposite-phase pairs from
-    :data:`creek.generate.paradox.OPPOSITE_PHASE_PAIRS`.
+    :data:`OPPOSITE_PHASE_PAIRS`.
 
     Args:
         signals: ``(fragment_id, signal)`` pairs for the classified corpus.
@@ -1267,10 +1293,7 @@ def _detect_confidence_paradoxes(
     """Surface opposite-confidence contradictions across fragments.
 
     Reuses the canonical opposite-confidence pairs from
-    :data:`creek.generate.paradox.OPPOSITE_CONFIDENCE_PAIRS` — the same pairs
-    the generate-side paradox engine treats as opposites (e.g. musing vs
-    conviction), so the desk and the vault agree on what a confidence
-    contradiction is.
+    :data:`OPPOSITE_CONFIDENCE_PAIRS` (e.g. musing vs conviction).
 
     Args:
         signals: ``(fragment_id, signal)`` pairs for the classified corpus.

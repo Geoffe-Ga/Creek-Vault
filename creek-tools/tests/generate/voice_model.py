@@ -1,5 +1,12 @@
 """A deterministic stand-in for the model behind the voice judgment (#2161).
 
+It also answers the decisions and paradox judgments of #2160
+(:mod:`creek.generate.liminal_judge`): a decision prompt with
+:attr:`FakeVoiceModel.decide` per note (by default, a note whose title asks
+"should I" is a decision), a contradiction prompt with
+:attr:`FakeVoiceModel.contradict` per pair (by default every pair it is shown
+contradicts).
+
 :class:`FakeVoiceModel` answers the two prompts of
 :mod:`creek.generate.voice_judge` the way a model would, from the prompt's own
 text and never from the network:
@@ -21,6 +28,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from creek.classify.llm.completion import Completion
+from creek.generate.liminal_judge import LiminalJudge
 from creek.generate.voice_judge import VoiceJudge
 from creek.link.cluster_names import NamingRoute
 
@@ -29,6 +37,13 @@ if TYPE_CHECKING:
 
 _CANDIDATE_RE = re.compile(r"^Candidate (\d+) \(audience: ([a-z]+)\)$", re.MULTILINE)
 _NOTE_RE = re.compile(r"^Note (\d+)$", re.MULTILINE)
+_PAIR_RE = re.compile(r"^Pair (\d+)$", re.MULTILINE)
+
+DecideFn = Callable[[str], str | None]
+"""Given a note's text, the reason it records a decision, or ``None``."""
+
+ContradictFn = Callable[[str, str], str | None]
+"""Given a pair's two passages, the tension between them, or ``None``."""
 
 RankFn = Callable[[list[str]], list[int]]
 """Given each candidate's excerpt in prompt order, the 1-based numbers chosen."""
@@ -63,6 +78,35 @@ def is_extraction(prompt: str) -> bool:
     return prompt.startswith("You study one person's own writing")
 
 
+def asks_should_i(note: str) -> str | None:
+    """The default decision verdict: a title that asks "should I" decides."""
+    return "Whether to choose." if "title: should i" in note.lower() else None
+
+
+def every_pair_contradicts(_first: str, _second: str) -> str | None:
+    """The default contradiction verdict: every pair shown contradicts."""
+    return "These pull in different directions."
+
+
+def is_decision(prompt: str) -> bool:
+    """Whether *prompt* is the decisions report's prompt."""
+    return prompt.startswith("You read notes from one person's private journal")
+
+
+def is_contradiction(prompt: str) -> bool:
+    """Whether *prompt* is the paradox report's prompt."""
+    return prompt.startswith("You read pairs of passages")
+
+
+def pair_texts(prompt: str) -> list[tuple[str, str]]:
+    """Return each pair's two passages in a contradiction prompt."""
+    pairs = []
+    for block in _blocks(prompt, _PAIR_RE):
+        first, _, second = block.partition("\nPassage B: ")
+        pairs.append((first.removeprefix("Passage A: "), second))
+    return pairs
+
+
 def candidate_excerpts(prompt: str) -> list[str]:
     """Return each candidate's excerpt in a ranking prompt."""
     return _blocks(prompt, _CANDIDATE_RE)
@@ -86,6 +130,8 @@ class FakeVoiceModel:
         error: Exception | None = None,
         reachable: bool = True,
         answer: str | None = None,
+        decide: DecideFn | None = None,
+        contradict: ContradictFn | None = None,
     ) -> None:
         """Script the fake.
 
@@ -95,7 +141,13 @@ class FakeVoiceModel:
             error: Raised from every call instead of answering.
             reachable: What :attr:`available` reports.
             answer: A fixed raw answer to every prompt, overriding the rest.
+            decide: The decision verdict per note; :func:`asks_should_i` by
+                default.
+            contradict: The contradiction verdict per pair;
+                :func:`every_pair_contradicts` by default.
         """
+        self.decide = decide or asks_should_i
+        self.contradict = contradict or every_pair_contradicts
         self.rank = rank
         self.extract = extract
         self._error = error
@@ -135,12 +187,50 @@ class FakeVoiceModel:
             notes = note_texts(prompt)
             payload = EMPTY_EXTRACTION if self.extract is None else self.extract(notes)
             return Completion(text=json.dumps(payload))
+        if is_decision(prompt):
+            return Completion(text=json.dumps({"verdicts": self._decisions(prompt)}))
+        if is_contradiction(prompt):
+            return Completion(text=json.dumps({"verdicts": self._tensions(prompt)}))
         return Completion(text="Fake Name")
+
+    def _decisions(self, prompt: str) -> list[dict[str, Any]]:
+        """One verdict per note of a decision prompt."""
+        verdicts = []
+        for number, note in enumerate(note_texts(prompt), start=1):
+            reason = self.decide(note)
+            verdicts.append(
+                {"note": number, "decision": reason is not None, "reason": reason or ""}
+            )
+        return verdicts
+
+    def _tensions(self, prompt: str) -> list[dict[str, Any]]:
+        """One verdict per pair of a contradiction prompt."""
+        verdicts = []
+        for number, (first, second) in enumerate(pair_texts(prompt), start=1):
+            tension = self.contradict(first, second)
+            verdicts.append(
+                {
+                    "pair": number,
+                    "contradiction": tension is not None,
+                    "tension": tension or "",
+                }
+            )
+        return verdicts
 
     @property
     def ranking_prompts(self) -> list[str]:
         """The ranking prompts this fake was sent."""
         return [prompt for prompt in self.prompts if is_ranking(prompt)]
+
+    @property
+    def decision_prompts(self) -> list[str]:
+        """The decision prompts this fake was sent."""
+        return [prompt for prompt in self.prompts if is_decision(prompt)]
+
+    @property
+    def contradiction_prompts(self) -> list[str]:
+        """The contradiction prompts this fake was sent."""
+        return [prompt for prompt in self.prompts if is_contradiction(prompt)]
 
     @property
     def extraction_prompts(self) -> list[str]:
@@ -151,6 +241,11 @@ class FakeVoiceModel:
 def voice_judge(model: FakeVoiceModel, provider_name: str = "ollama") -> VoiceJudge:
     """Return a judge over one fake route."""
     return VoiceJudge.of(NamingRoute(provider=model, provider_name=provider_name))
+
+
+def liminal_judge(model: FakeVoiceModel, provider_name: str = "ollama") -> LiminalJudge:
+    """Return a decisions/paradox judge over one fake route."""
+    return LiminalJudge.of(NamingRoute(provider=model, provider_name=provider_name))
 
 
 def install_configured_model(

@@ -1316,6 +1316,7 @@ def test_report_tags_writes_audit_entry(vault: Path) -> None:
     assert entries[-1]["tool"] == "creek.report"
 
 
+@pytest.mark.usefixtures("voice_model")
 def test_report_decisions_generates_note(vault: Path) -> None:
     """The ``decisions`` report now generates a real Decision note (#581).
 

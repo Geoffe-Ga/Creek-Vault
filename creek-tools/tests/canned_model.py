@@ -20,10 +20,15 @@ from typing import TYPE_CHECKING, Final
 from creek.classify.llm.completion import Completion
 from tests.generate.voice_model import (
     FakeVoiceModel,
+    is_contradiction,
+    is_decision,
     is_extraction,
     is_ranking,
     metaphor_from_first_sentence,
 )
+
+_JUDGMENT_PROMPTS = (is_ranking, is_extraction, is_decision, is_contradiction)
+"""The voice (#2161) and decisions/paradox (#2160) prompts the fake answers."""
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -127,11 +132,12 @@ CANNED_CLUSTER_NAME: Final[str] = "Canned Cluster"
 class CannedNamer:
     """Answers every cluster-naming prompt with one fixed name (#2159).
 
-    The vault's configured routes also judge the voice reports since #2161, so
-    a ranking or extraction prompt is answered by an order-keeping
-    :class:`~tests.generate.voice_model.FakeVoiceModel` instead (which names
-    one ``canned`` metaphor family per batch), and is not recorded among the
-    naming prompts.
+    The vault's configured routes also judge the voice reports since #2161 and
+    the decisions and paradox reports since #2160, so those prompts are
+    answered by a :class:`~tests.generate.voice_model.FakeVoiceModel` instead
+    (which keeps candidate order, names one ``canned`` metaphor family per
+    batch and keeps its defaults for decisions and contradictions), and are
+    not recorded among the naming prompts.
 
     Attributes:
         available: Always reachable.
@@ -166,7 +172,7 @@ class CannedNamer:
         Returns:
             The name, as a model following the prompt answers.
         """
-        if is_ranking(prompt) or is_extraction(prompt):
+        if any(is_voice(prompt) for is_voice in _JUDGMENT_PROMPTS):
             return self.voice.complete(prompt)
         self.prompts.append(prompt)
         return Completion(text=self._name)

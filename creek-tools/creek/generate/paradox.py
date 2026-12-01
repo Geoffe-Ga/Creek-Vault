@@ -1,25 +1,22 @@
-"""Paradox Preservation — detect contradictions without resolving them.
+"""Paradox Preservation — contradictions a model found, never resolved.
 
-Implements Section 10.2 of the Creek Ontology: when the system finds
-contradictory stances across fragments from the same person, it does
-*not* resolve the contradiction. Instead, a note is written to
-``10-Liminal/Paradoxes/`` that links both fragments, describes the
-detected tension in neutral language, and offers a reflection prompt.
+Implements Section 10.2 of the Creek Ontology: when contradictory stances
+across fragments from the same person are found, the system does *not*
+resolve the contradiction. A note is written to ``10-Liminal/Paradoxes/``
+that links both fragments, states the tension in neutral language, and
+offers a reflection prompt.
 
-Detection operates on four independent rules:
+Since #2160 (epic #2155) the finding is a model's: candidate pairs are the
+fragments whose cached embeddings lie close together, and a model reads each
+pair and says whether they contradict, in its own one neutral sentence. The
+four rules that used to stand in for that judgment (opposite phase, opposite
+confidence on a shared thread, medicine-versus-toxic dosage, a title
+contradiction keyword) are deleted. With no cached vectors, or no model, the
+report refuses (:class:`ParadoxEmbeddingsUnavailableError`,
+:class:`~creek.generate.liminal_judge.LiminalJudgmentRefusedError`).
 
-1. **Phase contradiction** — fragments with high semantic similarity that
-   sit on opposite phases of the Archetypal Wavelength cycle.
-2. **Confidence contradiction** — fragments on a shared thread carrying
-   opposite confidence levels (e.g. ``musing`` vs ``settled``).
-3. **Dosage contradiction** — fragments with the same primary frequency
-   where one marks it ``medicine`` and the other ``toxic``.
-4. **Keyword contradiction** — a fragment whose title contains an
-   explicit contradiction phrase (``but actually``, ``I used to think``,
-   ``contrary to what I said``) paired with a topically-linked fragment.
-
-Each paradox links exactly two fragments. The generated note is
-deliberately neutral: no resolution, prescription, or judgment.
+Each paradox links exactly two fragments and records the more sensitive of
+their two tiers as its own ``privacy_tier`` (#1506).
 """
 
 from __future__ import annotations
@@ -34,26 +31,21 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek.classify.privacy_filter import raw_privacy_tier
+from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.link.neighbours import cosine_neighbours
-from creek.models import Confidence, Dosage, Frequency, Phase
+from creek.models import PrivacyTier
 from creek.vault.links import read_header_meta
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
     from creek.config import EmbeddingsConfig
+    from creek.generate.liminal_judge import LiminalJudge
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
-
-
-CONTRADICTION_KEYWORDS: tuple[str, ...] = (
-    "but actually",
-    "i used to think",
-    "contrary to what i said",
-)
-"""Case-insensitive phrases that mark a fragment as self-aware of contradiction."""
 
 
 REFLECTION_PROMPT: str = (
@@ -67,71 +59,30 @@ Invites integration by sitting with the tension rather than resolving it.
 
 
 _DEFAULT_SIMILARITY_THRESHOLD: float = 0.7
-"""Minimum cosine similarity for two fragments to count as the same topic."""
+"""Minimum cosine similarity for two fragments to be judged as a pair."""
 
 
-_SIMILARITY_CANDIDATE_MARGIN: float = 1e-4
-"""Slack subtracted from the threshold when gating similarity candidates (#790).
+_FALLBACK_TENSION: str = "These pieces of your writing pull in different directions."
+"""What a note says when the model judged a contradiction but named none."""
 
-The bounded candidate pass uses vectorised float32 similarities only to *select*
-which pairs to evaluate; the actual rule decision still runs the unchanged
-:meth:`ParadoxDetector._pair_similarity` check. Widening the candidate gate by
-this margin guarantees no genuinely-matching pair is dropped due to float32
-rounding, so the bounded output is identical to the exhaustive scan.
-"""
+
+_TIERS_BY_RANK: tuple[str, ...] = (
+    PrivacyTier.OPEN.value,
+    PrivacyTier.UNCLASSIFIED.value,
+    PrivacyTier.PERSONAL.value,
+    PrivacyTier.INTIMATE.value,
+)
+"""Tiers from least to most sensitive; ``unclassified`` ranks below ``personal``."""
+
+_TIER_RANK: dict[str, int] = {tier: rank for rank, tier in enumerate(_TIERS_BY_RANK)}
+"""Each tier's sensitivity rank."""
+
+_INTIMATE_RANK: int = _TIER_RANK[PrivacyTier.INTIMATE.value]
+"""The rank a missing or unrecognised tier takes: fail closed."""
 
 
 _EXCERPT_MAX_CHARS: int = 280
 """Maximum excerpt length written into a paradox note."""
-
-
-OPPOSITE_PHASE_PAIRS: frozenset[frozenset[str]] = frozenset(
-    {
-        frozenset({Phase.RISING.value, Phase.DIMINISHING.value}),
-        frozenset({Phase.RISING.value, Phase.BOTTOMING_OUT.value}),
-        frozenset({Phase.PEAKING.value, Phase.BOTTOMING_OUT.value}),
-        frozenset({Phase.PEAKING.value, Phase.DIMINISHING.value}),
-        frozenset({Phase.WITHDRAWAL.value, Phase.RESTORATION.value}),
-    },
-)
-"""Archetypal Wavelength phase pairs treated as opposites for Rule 1."""
-
-
-OPPOSITE_CONFIDENCE_PAIRS: frozenset[frozenset[str]] = frozenset(
-    {
-        frozenset({Confidence.MUSING.value, Confidence.SETTLED.value}),
-        frozenset({Confidence.MUSING.value, Confidence.CONVICTION.value}),
-        frozenset({Confidence.EXPLORING.value, Confidence.SETTLED.value}),
-        frozenset({Confidence.EXPLORING.value, Confidence.CONVICTION.value}),
-    },
-)
-"""Confidence pairs treated as opposites for Rule 2."""
-
-
-_OPPOSITE_DOSAGE_PAIR: frozenset[str] = frozenset(
-    {Dosage.MEDICINE.value, Dosage.TOXIC.value},
-)
-"""Dosage pair treated as opposite for Rule 3."""
-
-
-_CONTRADICTION_DESCRIPTIONS: dict[str, str] = {
-    "phase": (
-        "These fragments sit on opposite phases of the Archetypal "
-        "Wavelength while sharing topic."
-    ),
-    "confidence": (
-        "These fragments travel the same thread at very different "
-        "levels of settled-ness."
-    ),
-    "dosage": (
-        "The same frequency is experienced as medicine in one fragment "
-        "and as toxic in the other."
-    ),
-    "keyword": (
-        "One fragment explicitly marks a shift from a stance held in the other."
-    ),
-}
-"""Neutral, descriptive summaries of each contradiction type."""
 
 
 _FILENAME_SANITIZER = re.compile(r"[^\w\-]+")
@@ -178,27 +129,6 @@ Liminal Watch, so naming it discloses nothing new.
 """
 
 
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    """Compute cosine similarity between two equal-length vectors.
-
-    Args:
-        a: First embedding vector.
-        b: Second embedding vector.
-
-    Returns:
-        Cosine similarity in ``[-1.0, 1.0]``; ``0.0`` if either vector
-        is empty or has zero norm.
-    """
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b, strict=False))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(y * y for y in b))
-    if 0.0 in (norm_a, norm_b):
-        return 0.0
-    return dot / (norm_a * norm_b)
-
-
 def _fragment_frequencies(fragment: Fragment) -> set[str]:
     """Collect all classified frequency codes from a fragment.
 
@@ -221,10 +151,7 @@ def _fragment_frequencies(fragment: Fragment) -> set[str]:
 
 
 def _excerpt(fragment: Fragment) -> str:
-    """Return a short, clean excerpt for a fragment.
-
-    Fragments carry only a title in the current model; the title is used
-    as the excerpt, truncated at :data:`_EXCERPT_MAX_CHARS`.
+    """Return a short, clean excerpt for a fragment: its title, truncated.
 
     Args:
         fragment: The fragment to excerpt.
@@ -238,74 +165,57 @@ def _excerpt(fragment: Fragment) -> str:
     return raw[: _EXCERPT_MAX_CHARS - 1].rstrip() + "\u2026"
 
 
-def _has_contradiction_keyword(fragment: Fragment) -> bool:
-    """Check whether a fragment title contains any contradiction keyword.
+def _sensitive_tier(a: Fragment, b: Fragment) -> str:
+    """Return the more sensitive of two fragments' tiers (#1506).
+
+    A fragment whose tier is missing or unrecognised ranks ``intimate``, so the
+    note never declares itself less sensitive than its sources.
 
     Args:
-        fragment: The fragment to inspect.
+        a: First fragment.
+        b: Second fragment.
 
     Returns:
-        ``True`` if any configured keyword appears (case-insensitive).
+        The tier value the paradox note carries.
     """
-    lowered = fragment.title.lower()
-    return any(kw in lowered for kw in CONTRADICTION_KEYWORDS)
+    ranks = [_TIER_RANK.get(str(f.privacy_tier), _INTIMATE_RANK) for f in (a, b)]
+    return _TIERS_BY_RANK[max(ranks)]
 
 
-def _ordered(a: int, b: int) -> tuple[int, int]:
-    """Return the pair ``(a, b)`` as a sorted ``(low, high)`` tuple.
-
-    Args:
-        a: First index.
-        b: Second index.
-
-    Returns:
-        ``(a, b)`` if ``a < b`` else ``(b, a)``.
-    """
-    return (a, b) if a < b else (b, a)
+class ParadoxEmbeddingsUnavailableError(RuntimeError):
+    """No fragment has a cached embedding, so no candidate pair exists (#2160)."""
 
 
-def _within_group_pairs(groups: Iterable[list[int]]) -> set[tuple[int, int]]:
-    """Return every ascending index pair drawn from within each group.
-
-    Args:
-        groups: Iterable of index lists; each list's members are paired
-            with one another (across groups they are not).
-
-    Returns:
-        The set of ``(low, high)`` index pairs co-occurring in some group.
-    """
-    pairs: set[tuple[int, int]] = set()
-    for members in groups:
-        for source, other in itertools.combinations(sorted(members), 2):
-            pairs.add((source, other))
-    return pairs
+PARADOX_EMBEDDINGS_UNAVAILABLE_REASON: str = (
+    "no embeddings cached; run `creek link --method embeddings` first"
+)
+"""Why a paradox report refused for want of vectors. Fixed text."""
 
 
 @dataclass
 class Paradox:
-    """A detected contradiction linking two (or more) fragments.
+    """A contradiction a model found between two fragments.
 
     Attributes:
-        fragment_ids: IDs of the fragments the paradox links, in stable
-            order (typically two).
-        contradiction_type: Which detection rule matched. One of
-            ``"phase"``, ``"confidence"``, ``"dosage"``, ``"keyword"``.
+        fragment_ids: IDs of the two fragments the paradox links.
+        tension: The model's own neutral one-sentence description.
+        judged_by: The model identifier that judged it.
+        privacy_tier: The more sensitive of the two fragments' tiers (#1506).
         frequencies: Frequency codes shared by the fragments, used as
             additional tags on the paradox note.
         excerpts: Short excerpts (one per fragment, matching
             :attr:`fragment_ids` order).
-        detected_date: The date the paradox was recorded. Defaults to
-            today, and :meth:`ParadoxDetector._build_paradox` leaves it at
-            that default, so it advances on every run. It is a record, not
-            an identity: the pair in :attr:`fragment_ids` is what
+        detected_date: The date the paradox was recorded. A record, not an
+            identity: the pair in :attr:`fragment_ids` is what
             :func:`generate_paradoxes` keys on (#1320).
-        similarity: Optional cosine similarity score between the
-            fragments when embeddings are available. Stored for
+        similarity: Cosine similarity of the pair's embeddings. Stored for
             diagnostics; never surfaced to the human.
     """
 
     fragment_ids: list[str]
-    contradiction_type: str
+    tension: str
+    judged_by: str = ""
+    privacy_tier: str = PrivacyTier.INTIMATE.value
     frequencies: list[str] = field(default_factory=list)
     excerpts: list[str] = field(default_factory=list)
     detected_date: date = field(default_factory=date.today)
@@ -313,11 +223,11 @@ class Paradox:
 
 
 class ParadoxDetector:
-    """Detect and record paradoxes across a collection of fragments.
+    """Find candidate pairs by embedding similarity; have a model judge them.
 
     Attributes:
-        similarity_threshold: Minimum cosine similarity required to treat
-            two fragments as sharing a topic (Rule 1 and Rule 4).
+        similarity_threshold: Minimum cosine similarity for two fragments to
+            be shown to the model as a candidate pair.
     """
 
     def __init__(
@@ -327,310 +237,123 @@ class ParadoxDetector:
         """Initialise the detector.
 
         Args:
-            similarity_threshold: Minimum cosine similarity above which
-                two fragments are considered the same topic.
+            similarity_threshold: Minimum cosine similarity for a candidate.
         """
         self.similarity_threshold = similarity_threshold
 
-    # ---- Public API ----
+    def candidate_pairs(
+        self,
+        passages: Sequence[Passage],
+        embeddings: Mapping[str, list[float]],
+        *,
+        cross_level: bool = False,
+    ) -> list[tuple[Passage, Passage, float]]:
+        """Return the pairs whose embeddings lie within the threshold.
+
+        Only embedded fragments participate. Pairs at different structural
+        levels are skipped unless *cross_level* (FEAT-025): a paragraph that
+        contradicts the section enclosing it is rhetorical structure.
+
+        Args:
+            passages: Fragments with their bodies.
+            embeddings: Fragment id to vector.
+            cross_level: Whether to keep cross-level pairs.
+
+        Returns:
+            ``(a, b, similarity)`` per candidate, ascending by index.
+        """
+        indexed = [p for p in passages if p.fragment.id in embeddings]
+        if len(indexed) < _PAIR_SIZE:
+            return []
+        vectors = [embeddings[p.fragment.id] for p in indexed]
+        pairs = _neighbour_pairs(
+            indexed, vectors, cosine_neighbours(vectors, self.similarity_threshold)
+        )
+        return [pair for pair in pairs if cross_level or _same_level(pair[0], pair[1])]
 
     def detect_paradoxes(
         self,
-        fragments: list[Fragment],
+        passages: Sequence[Passage],
         *,
-        embeddings: dict[str, list[float]] | None = None,
+        embeddings: Mapping[str, list[float]],
+        judge: LiminalJudge,
         cross_level: bool = False,
     ) -> list[Paradox]:
-        """Scan fragments for contradictory pairs.
-
-        Applies the four detection rules described in the module
-        docstring. Each fragment pair is emitted at most once; the
-        first matching rule wins in the priority order: phase, keyword,
-        confidence, dosage.
+        """Ask *judge* which candidate pairs contradict.
 
         Args:
-            fragments: Fragments to inspect. Fewer than two yields no
-                paradoxes.
-            embeddings: Optional mapping of fragment ID to embedding
-                vector. When provided, it is used to compute cosine
-                similarity for the topic-sharing rules. When absent,
-                only the thread- and frequency-based rules can match.
-            cross_level: FEAT-025 opt-in. When ``False`` (default),
-                pairs at different structural levels (e.g. a paragraph
-                vs. the section enclosing it) are skipped — that kind
-                of contradiction is rhetorical structure, not a paradox.
-                Set ``True`` to restore the pre-FEAT-025 behaviour and
-                emit cross-level pairs as paradoxes too.
+            passages: Fragments with their bodies.
+            embeddings: Fragment id to vector.
+            judge: The model.
+            cross_level: Whether to keep cross-level pairs (FEAT-025).
 
         Returns:
-            List of :class:`Paradox` instances, one per contradictory
-            pair discovered.
+            One :class:`Paradox` per pair the model judged contradictory.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see a candidate,
+                or a call failed or came back unusable.
         """
-        if len(fragments) < 2:
-            return []
-
-        embeddings = embeddings or {}
-        if self.similarity_threshold <= 0.0:
-            # Degenerate config: every pair is "high similarity", so no
-            # similarity bound applies — fall back to the exhaustive scan.
-            return self._detect_exhaustive(
-                fragments,
-                embeddings,
-                cross_level=cross_level,
-            )
-        paradoxes: list[Paradox] = []
-        for i, j in sorted(self._candidate_pairs(fragments, embeddings)):
-            paradox = self._paradox_for_indices(
-                fragments,
-                i,
-                j,
-                embeddings,
-                cross_level=cross_level,
-            )
-            if paradox is not None:
-                paradoxes.append(paradox)
-        return paradoxes
-
-    def _detect_exhaustive(
-        self,
-        fragments: list[Fragment],
-        embeddings: dict[str, list[float]],
-        *,
-        cross_level: bool,
-    ) -> list[Paradox]:
-        """All-pairs scan — the reference path, used when threshold ``<= 0``.
-
-        Retained for the degenerate ``similarity_threshold <= 0`` config, where
-        every pair counts as high-similarity so no similarity bound applies.
-        O(N²); never taken on a large vault at the default threshold. The bounded
-        :meth:`_candidate_pairs` path is validated to reproduce its output.
-
-        Args:
-            fragments: Fragments to scan.
-            embeddings: Fragment-ID to embedding-vector mapping.
-            cross_level: Whether to emit cross-structural-level pairs.
-
-        Returns:
-            One :class:`Paradox` per contradictory pair, in ascending index
-            order.
-        """
-        paradoxes: list[Paradox] = []
-        for i, j in itertools.combinations(range(len(fragments)), 2):
-            paradox = self._paradox_for_indices(
-                fragments,
-                i,
-                j,
-                embeddings,
-                cross_level=cross_level,
-            )
-            if paradox is not None:
-                paradoxes.append(paradox)
-        return paradoxes
-
-    def _paradox_for_indices(
-        self,
-        fragments: list[Fragment],
-        i: int,
-        j: int,
-        embeddings: dict[str, list[float]],
-        *,
-        cross_level: bool,
-    ) -> Paradox | None:
-        """Evaluate the fragment pair ``(i, j)`` under the four detection rules.
-
-        Args:
-            fragments: The fragment list.
-            i: Index of the first fragment.
-            j: Index of the second fragment.
-            embeddings: Fragment-ID to embedding-vector mapping.
-            cross_level: When ``False``, pairs at differing structural levels
-                are skipped (FEAT-025).
-
-        Returns:
-            A :class:`Paradox` for the first matching rule, or ``None``.
-        """
-        a, b = fragments[i], fragments[j]
-        if not cross_level and str(a.level) != str(b.level):
-            return None
-        similarity = self._pair_similarity(a, b, embeddings)
-        return self._detect_pair(a, b, similarity)
-
-    # ---- Bounded candidate generation (issue #790) ----
-
-    def _candidate_pairs(
-        self,
-        fragments: list[Fragment],
-        embeddings: dict[str, list[float]],
-    ) -> set[tuple[int, int]]:
-        """Return every index pair ``(i < j)`` that could match a rule.
-
-        The union of four bounded families — one per rule — so it is a superset
-        of the matching pairs while avoiding the O(N²) all-pairs enumeration.
-        Each family is bounded: similarity by the k neighbours above threshold,
-        thread/dosage/keyword by their (small) grouping cardinalities.
-
-        Args:
-            fragments: The fragment list.
-            embeddings: Fragment-ID to embedding-vector mapping.
-
-        Returns:
-            The set of candidate ``(low, high)`` index pairs.
-        """
-        pairs = self._similarity_candidates(fragments, embeddings)
-        pairs |= self._thread_candidates(fragments)
-        pairs |= self._dosage_candidates(fragments)
-        pairs |= self._keyword_frequency_candidates(fragments)
-        return pairs
-
-    def _similarity_candidates(
-        self,
-        fragments: list[Fragment],
-        embeddings: dict[str, list[float]],
-    ) -> set[tuple[int, int]]:
-        """Pairs whose cosine similarity clears the threshold (phase/keyword rules).
-
-        Only embedded fragments participate — a missing embedding scores ``0.0``
-        similarity and so can never be "high similarity". The gate uses a small
-        negative margin (:data:`_SIMILARITY_CANDIDATE_MARGIN`) so float32
-        rounding never drops a pair the exact per-pair check would keep.
-
-        Args:
-            fragments: The fragment list.
-            embeddings: Fragment-ID to embedding-vector mapping.
-
-        Returns:
-            The set of high-similarity ``(low, high)`` index pairs.
-        """
-        indexed = [
-            (idx, embeddings[frag.id])
-            for idx, frag in enumerate(fragments)
-            if frag.id in embeddings
-        ]
-        if not indexed:
-            return set()
-        global_indices = [idx for idx, _ in indexed]
-        neighbours = cosine_neighbours(
-            [vec for _, vec in indexed],
-            self.similarity_threshold - _SIMILARITY_CANDIDATE_MARGIN,
+        return self.judge_pairs(
+            self.candidate_pairs(passages, embeddings, cross_level=cross_level),
+            judge,
         )
-        pairs: set[tuple[int, int]] = set()
-        for local_index, local_neighbours in enumerate(neighbours):
-            source = global_indices[local_index]
-            pairs.update(
-                _ordered(source, global_indices[local_other])
-                for local_other in local_neighbours
-            )
-        return pairs
 
     @staticmethod
-    def _thread_candidates(fragments: list[Fragment]) -> set[tuple[int, int]]:
-        """Pairs sharing at least one thread (confidence and keyword rules).
+    def judge_pairs(
+        candidates: Sequence[tuple[Passage, Passage, float]],
+        judge: LiminalJudge,
+    ) -> list[Paradox]:
+        """Ask *judge* which of *candidates* contradict.
 
         Args:
-            fragments: The fragment list.
+            candidates: ``(a, b, similarity)`` pairs.
+            judge: The model.
 
         Returns:
-            The set of shared-thread ``(low, high)`` index pairs.
+            One :class:`Paradox` per pair the model judged contradictory.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see a candidate,
+                or a call failed or came back unusable.
         """
-        by_thread: dict[str, list[int]] = {}
-        for idx, frag in enumerate(fragments):
-            for thread in set(frag.threads):
-                by_thread.setdefault(thread, []).append(idx)
-        return _within_group_pairs(by_thread.values())
-
-    @staticmethod
-    def _dosage_candidates(fragments: list[Fragment]) -> set[tuple[int, int]]:
-        """Same-primary-frequency medicine/toxic pairs (dosage rule).
-
-        Only the cross product of the (typically small) medicine and toxic sets
-        within each primary frequency is emitted — never the whole frequency
-        group, which can hold thousands of fragments.
-
-        Args:
-            fragments: The fragment list.
-
-        Returns:
-            The set of medicine/toxic ``(low, high)`` index pairs.
-        """
-        medicine: dict[str, list[int]] = {}
-        toxic: dict[str, list[int]] = {}
-        for idx, frag in enumerate(fragments):
-            primary = str(frag.frequency.primary)
-            if primary == Frequency.UNCLASSIFIED.value:
-                continue
-            dosage = str(frag.wavelength.dosage)
-            if dosage == Dosage.MEDICINE.value:
-                medicine.setdefault(primary, []).append(idx)
-            elif dosage == Dosage.TOXIC.value:
-                toxic.setdefault(primary, []).append(idx)
-        pairs: set[tuple[int, int]] = set()
-        for primary, med_indices in medicine.items():
-            for source in med_indices:
-                pairs.update(
-                    _ordered(source, other) for other in toxic.get(primary, [])
+        by_pair = {
+            (a.fragment.id, b.fragment.id): (a.fragment, b.fragment, similarity)
+            for a, b, similarity in candidates
+        }
+        verdicts = judge.contradictions([(a, b) for a, b, _ in candidates])
+        paradoxes: list[Paradox] = []
+        for verdict in verdicts:
+            a, b, similarity = by_pair[
+                (verdict.fragment_ids[0], verdict.fragment_ids[1])
+            ]
+            paradoxes.append(
+                Paradox(
+                    fragment_ids=[a.id, b.id],
+                    tension=verdict.reason or _FALLBACK_TENSION,
+                    judged_by=verdict.model,
+                    privacy_tier=_sensitive_tier(a, b),
+                    frequencies=sorted(
+                        _fragment_frequencies(a) & _fragment_frequencies(b)
+                    ),
+                    excerpts=[_excerpt(a), _excerpt(b)],
+                    similarity=similarity,
                 )
-        return pairs
-
-    @staticmethod
-    def _keyword_frequency_candidates(
-        fragments: list[Fragment],
-    ) -> set[tuple[int, int]]:
-        """Keyword-bearing fragment x same-primary-frequency fragment (keyword rule).
-
-        The keyword rule also fires via high similarity or a shared thread, but
-        those pairs are already covered by the similarity and thread families —
-        so only the shared-primary-frequency arm is added here. Bounded by the
-        (rare) count of keyword-bearing fragments.
-
-        Args:
-            fragments: The fragment list.
-
-        Returns:
-            The set of keyword x same-frequency ``(low, high)`` index pairs.
-        """
-        keyword_indices = [
-            idx
-            for idx, frag in enumerate(fragments)
-            if _has_contradiction_keyword(frag)
-        ]
-        if not keyword_indices:
-            return set()
-        by_primary: dict[str, list[int]] = {}
-        for idx, frag in enumerate(fragments):
-            primary = str(frag.frequency.primary)
-            if primary != Frequency.UNCLASSIFIED.value:
-                by_primary.setdefault(primary, []).append(idx)
-        pairs: set[tuple[int, int]] = set()
-        for source in keyword_indices:
-            primary = str(fragments[source].frequency.primary)
-            for other in by_primary.get(primary, []):
-                if other != source:
-                    pairs.add(_ordered(source, other))
-        return pairs
+            )
+        return paradoxes
 
     def create_paradox_note(self, paradox: Paradox, vault_path: Path) -> Path:
         """Write a paradox to ``<vault>/10-Liminal/Paradoxes/`` as Markdown.
 
-        Writes a YAML-frontmatter note that:
+        The note carries ``type: paradox``, the linked fragment IDs, the
+        overlapping frequencies, the detected date, the model that judged it
+        and the pair's more sensitive ``privacy_tier`` (#1506); its body links
+        each fragment with its excerpt, states the model's tension and the
+        :data:`REFLECTION_PROMPT`.
 
-        * carries ``type: paradox``, the linked fragment IDs, the
-          overlapping frequencies, and the detected date in frontmatter;
-        * tags the note with ``paradox`` plus a lowercase tag per shared
-          frequency;
-        * renders each fragment as a wikilink with its excerpt;
-        * states the detected tension in neutral, descriptive language;
-        * includes the :data:`REFLECTION_PROMPT`.
-
-        **This method clobbers.** The path it writes to embeds
-        ``paradox.detected_date``, so it is stable for one
-        :class:`Paradox` value — pass the same object twice and the second
-        call overwrites the first note in place. It is *not* stable for one
-        paradox across runs, because :attr:`Paradox.detected_date` defaults
-        to the day the object was built. Idempotency across runs is not this
-        method's job and never was: it belongs to
-        :func:`generate_paradoxes`, which reads the folder back and does not
-        call this method for a pair already recorded (#1320). Callers that
-        write notes themselves inherit the clobber.
+        **This method clobbers.** The path embeds ``paradox.detected_date``,
+        so it is stable for one :class:`Paradox` value only. Idempotency
+        across runs belongs to :func:`generate_paradoxes` (#1320).
 
         Args:
             paradox: The paradox to record.
@@ -641,192 +364,36 @@ class ParadoxDetector:
         """
         target_dir = vault_path.joinpath(*_PARADOX_SUBPATH)
         target_dir.mkdir(parents=True, exist_ok=True)
-
-        tags = ["paradox"]
-        tags.extend(freq.lower() for freq in paradox.frequencies)
-
-        body = self._render_body(paradox)
+        tags = ["paradox", *(freq.lower() for freq in paradox.frequencies)]
         post = frontmatter.Post(
-            content=body,
+            content=self._render_body(paradox),
             type="paradox",
             fragments=paradox.fragment_ids.copy(),
             frequencies=paradox.frequencies.copy(),
             detected_date=paradox.detected_date.isoformat(),
+            detection_method="model",
+            judged_by=paradox.judged_by,
+            privacy_tier=paradox.privacy_tier,
             tags=tags,
         )
-
         note_path = target_dir / self._filename(paradox)
         note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
         return note_path
 
-    # ---- Pair detection ----
-
-    def _detect_pair(
-        self,
-        a: Fragment,
-        b: Fragment,
-        similarity: float,
-    ) -> Paradox | None:
-        """Apply the four rules to a single fragment pair.
-
-        Rules are evaluated in priority order: phase, keyword,
-        confidence, dosage. The first match wins and short-circuits.
-
-        Args:
-            a: First fragment.
-            b: Second fragment.
-            similarity: Cosine similarity between their embeddings, or
-                ``0.0`` when embeddings are unavailable.
-
-        Returns:
-            A Paradox for the first matching rule, or ``None``.
-        """
-        kind = self._match_rule(a, b, similarity)
-        if kind is None:
-            return None
-        return self._build_paradox(a, b, kind, similarity)
-
-    def _match_rule(
-        self,
-        a: Fragment,
-        b: Fragment,
-        similarity: float,
-    ) -> str | None:
-        """Return the label of the first matching detection rule."""
-        high_similarity = similarity >= self.similarity_threshold
-        if high_similarity and self._opposite_phases(a, b):
-            return "phase"
-        if self._matches_keyword_rule(a, b, high_similarity=high_similarity):
-            return "keyword"
-        if self._share_thread(a, b) and self._opposite_confidences(a, b):
-            return "confidence"
-        if self._share_primary_frequency(a, b) and self._opposite_dosages(a, b):
-            return "dosage"
-        return None
-
-    def _matches_keyword_rule(
-        self,
-        a: Fragment,
-        b: Fragment,
-        *,
-        high_similarity: bool,
-    ) -> bool:
-        """Check whether the explicit-keyword rule fires for the pair."""
-        if not (_has_contradiction_keyword(a) or _has_contradiction_keyword(b)):
-            return False
-        return (
-            high_similarity
-            or self._share_thread(a, b)
-            or self._share_primary_frequency(a, b)
-        )
-
-    def _pair_similarity(
-        self,
-        a: Fragment,
-        b: Fragment,
-        embeddings: dict[str, list[float]],
-    ) -> float:
-        """Return cosine similarity for a pair, or ``0.0`` if missing."""
-        vec_a = embeddings.get(a.id)
-        vec_b = embeddings.get(b.id)
-        if vec_a is None or vec_b is None:
-            return 0.0
-        return _cosine_similarity(vec_a, vec_b)
-
     @staticmethod
-    def _opposite_phases(a: Fragment, b: Fragment) -> bool:
-        """Check whether two fragments occupy opposite wavelength phases."""
-        phase_a = str(a.wavelength.phase)
-        phase_b = str(b.wavelength.phase)
-        if not phase_a or not phase_b:
-            return False
-        return frozenset({phase_a, phase_b}) in OPPOSITE_PHASE_PAIRS
-
-    @staticmethod
-    def _opposite_confidences(a: Fragment, b: Fragment) -> bool:
-        """Check whether two fragments carry opposite confidence levels."""
-        conf_a = a.voice.confidence
-        conf_b = b.voice.confidence
-        if conf_a is None or conf_b is None:
-            return False
-        pair = frozenset({str(conf_a), str(conf_b)})
-        return pair in OPPOSITE_CONFIDENCE_PAIRS
-
-    @staticmethod
-    def _opposite_dosages(a: Fragment, b: Fragment) -> bool:
-        """Check whether two fragments mark the same frequency medicine vs toxic."""
-        dos_a = str(a.wavelength.dosage)
-        dos_b = str(b.wavelength.dosage)
-        return frozenset({dos_a, dos_b}) == _OPPOSITE_DOSAGE_PAIR
-
-    @staticmethod
-    def _share_thread(a: Fragment, b: Fragment) -> bool:
-        """Check whether two fragments belong to at least one common thread."""
-        return bool(set(a.threads) & set(b.threads))
-
-    @staticmethod
-    def _share_primary_frequency(a: Fragment, b: Fragment) -> bool:
-        """Check whether two fragments share a classified primary frequency."""
-        primary_a = str(a.frequency.primary)
-        primary_b = str(b.frequency.primary)
-        if "unclassified" in (primary_a, primary_b):
-            return False
-        return primary_a == primary_b
-
-    # ---- Paradox construction ----
-
-    @staticmethod
-    def _build_paradox(
-        a: Fragment,
-        b: Fragment,
-        kind: str,
-        similarity: float,
-    ) -> Paradox:
-        """Assemble a :class:`Paradox` for a matched pair.
-
-        Args:
-            a: First fragment.
-            b: Second fragment.
-            kind: The contradiction type label.
-            similarity: Similarity score (0 when embeddings absent).
-
-        Returns:
-            A populated Paradox.
-        """
-        shared_freqs = sorted(
-            _fragment_frequencies(a) & _fragment_frequencies(b),
-        )
-        return Paradox(
-            fragment_ids=[a.id, b.id],
-            contradiction_type=kind,
-            frequencies=shared_freqs,
-            excerpts=[_excerpt(a), _excerpt(b)],
-            similarity=similarity,
-        )
-
-    # ---- Note rendering ----
-
-    def _render_body(self, paradox: Paradox) -> str:
+    def _render_body(paradox: Paradox) -> str:
         """Render the Markdown body for a paradox note."""
         lines: list[str] = []
         for idx, (fid, excerpt) in enumerate(
             zip(paradox.fragment_ids, paradox.excerpts, strict=False),
             start=1,
         ):
-            lines.extend(
-                (
-                    f"## Fragment {idx}: [[{fid}]]",
-                    "",
-                    f"> {excerpt}",
-                    "",
-                )
-            )
-
+            lines.extend((f"## Fragment {idx}: [[{fid}]]", "", f"> {excerpt}", ""))
         lines.extend(
             (
                 "## Observed Tension",
                 "",
-                self._describe_contradiction(paradox),
+                paradox.tension,
                 "",
                 "## Reflection Prompt",
                 "",
@@ -836,37 +403,43 @@ class ParadoxDetector:
         return "\n".join(lines)
 
     @staticmethod
-    def _describe_contradiction(paradox: Paradox) -> str:
-        """Describe the detected tension in neutral language.
-
-        Args:
-            paradox: The paradox to describe.
-
-        Returns:
-            A one-sentence neutral description.
-        """
-        return _CONTRADICTION_DESCRIPTIONS.get(
-            paradox.contradiction_type,
-            "These pieces of your writing pull in different directions.",
-        )
-
-    @staticmethod
     def _filename(paradox: Paradox) -> str:
         """Build the filename for a paradox note.
 
         Deterministic per :class:`Paradox` *value*, not per paradox: the
         ``detected_date`` prefix means the same contradiction detected on two
-        days yields two names. That prefix is deliberately kept — it is the
-        operator-facing label the state report's Liminal Watch renders
-        verbatim (``creek/generate/state.py``), and paradox notes carry no
-        ``title:`` or ``aliases:``, so the stem is the only handle a
-        hand-written ``[[wikilink]]`` can use. :func:`generate_paradoxes`
+        days yields two names. The prefix is the operator-facing label the
+        state report's Liminal Watch renders; :func:`generate_paradoxes`
         supplies the cross-run identity instead (#1320).
         """
         iso = paradox.detected_date.isoformat()
         stem = "-".join(paradox.fragment_ids[:_PAIR_SIZE]) or "paradox"
         sanitized = _FILENAME_SANITIZER.sub("-", stem).strip("-")
         return f"{iso}-{sanitized}.md"
+
+
+def _neighbour_pairs(
+    indexed: list[Passage], vectors: list[list[float]], neighbours: list[list[int]]
+) -> list[tuple[Passage, Passage, float]]:
+    """Return each neighbour pair once, ``i < j``, with its similarity."""
+    return [
+        (indexed[i], indexed[j], _cosine(vectors[i], vectors[j]))
+        for i, others in enumerate(neighbours)
+        for j in others
+        if j > i
+    ]
+
+
+def _same_level(a: Passage, b: Passage) -> bool:
+    """Whether two passages sit at the same structural level (FEAT-025)."""
+    return str(a.fragment.level) == str(b.fragment.level)
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    """Return the cosine similarity of two equal-length vectors (0 when degenerate)."""
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norm if norm else 0.0
 
 
 def _recorded_pair(note: Path) -> frozenset[str] | None:
@@ -963,6 +536,23 @@ def _advisory_for(
     )
 
 
+def recorded_paradox_pairs(vault_path: Path) -> list[tuple[str, str]]:
+    """Return every fragment pair a paradox note on disk records, sorted.
+
+    Header-only, through the same reader :func:`generate_paradoxes` keys its
+    idempotency on, so the lint check and the report agree about what is
+    recorded.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+
+    Returns:
+        One ``(id, id)`` pair per distinct recorded pair, each sorted.
+    """
+    ordered = (sorted(pair) for pair in _paradox_notes_by_pair(vault_path))
+    return sorted((ids[0], ids[1]) for ids in ordered if len(ids) == _PAIR_SIZE)
+
+
 def duplicate_paradox_warning(vault_path: Path) -> str | None:
     """Return the pre-#1320 duplicate-note advisory, or ``None`` (#1320).
 
@@ -999,50 +589,52 @@ def generate_paradoxes(
     vault_path: Path,
     embeddings_config: EmbeddingsConfig,
     *,
+    judge: LiminalJudge | None = None,
+    cross_level: bool = False,
     on_warning: Callable[[str], None] | None = None,
 ) -> list[Path]:
-    """Detect contradictory fragment pairs and write paradox notes (#711).
+    """Have a model judge close fragment pairs and write paradox notes (#711).
 
     The runnable wiring for ``creek report --type paradox``: loads the vault's
-    fragments and their cached embeddings, runs :class:`ParadoxDetector`, and
-    writes one note per paradox into ``10-Liminal/Paradoxes/``. Embeddings
-    sharpen the topic-sharing rules; when the cache is empty only the
-    thread/frequency rules can match (still useful, no crash).
+    fragments and their cached embeddings, takes the pairs whose vectors lie
+    within :data:`_DEFAULT_SIMILARITY_THRESHOLD` as candidates, and asks
+    *judge* which of them contradict (#2160). One note per contradiction is
+    written into ``10-Liminal/Paradoxes/``. A pair already recorded is not
+    sent again.
 
     **Idempotent**: a fragment pair already captured by an existing note is
-    skipped, so re-running never duplicates and never rewrites — necessary
-    because the note's filename embeds the detection date, which advances on
-    its own, so the filename alone is not stable across runs (#1320). The key
-    is the note's ``fragments:`` frontmatter, read back from the folder, which
-    is how a note written on any earlier day is still recognised. Skipping
-    rather than overwriting is also what preserves a reflection the operator
-    wrote into an existing note. This mirrors
-    :func:`~creek.generate.synchronicity.generate_synchronicities` and
-    :func:`~creek.generate.decisions.generate_decisions`, which key their own
-    read-back scans on the pair set and the source fragment id respectively.
+    skipped, so re-running never duplicates and never rewrites — the key is
+    the note's ``fragments:`` frontmatter, read back from the folder (#1320).
+    Skipping rather than overwriting is also what preserves a reflection the
+    operator wrote into an existing note.
 
     Args:
         vault_path: Root of the Obsidian vault.
         embeddings_config: Embeddings config (model + cache) used to load the
-            per-vault vector cache for the topic-similarity rules.
+            per-vault vector cache.
+        judge: The model, or ``None`` for none.
+        cross_level: FEAT-025's ``lint.paradox_cross_level``: whether pairs at
+            different structural levels are candidates.
         on_warning: Called with each operator advisory at the moment it is
-            detected — today only :func:`duplicate_paradox_warning`'s. Optional
-            so callers that predate the channel (the MCP report tool) are
-            unchanged; the advisory still reaches the log either way.
+            detected — today only :func:`duplicate_paradox_warning`'s.
 
     Returns:
-        Paths of the paradox notes written this run. Empty when no
-        contradictory pair was found *or* when every pair found is already
-        recorded — the caller cannot tell those apart from the return value
-        alone, which is why ``creek report`` phrases its empty-result line to
-        cover both.
+        Paths of the paradox notes written this run. Empty when no pair was
+        judged a contradiction *or* every one found is already recorded.
+
+    Raises:
+        ParadoxEmbeddingsUnavailableError: When the vault has fragments and
+            none has a cached vector: there is no candidate to judge, and an
+            empty result would read as "no paradox". Nothing is written.
+        LiminalJudgmentRefusedError: When candidates await judgment and there
+            is no model, no route may see one, or a call failed.
     """
     from creek.link.embeddings import EmbeddingLinker, embeddings_cache_path
     from creek.vault.reader import iter_vault_fragments
 
-    fragments = [
-        fragment
-        for _path, fragment, _body, _raw in iter_vault_fragments(
+    passages = [
+        Passage(fragment=_tier_from_front_matter(fragment, raw), body=body)
+        for _path, fragment, body, raw in iter_vault_fragments(
             vault_path / "01-Fragments",
         )
     ]
@@ -1050,20 +642,72 @@ def generate_paradoxes(
         embeddings_cache_path(vault_path),
     )
     embeddings = {fid: cached.vector for fid, cached in cache.items()}
+    _require_vectors(passages, embeddings)
     detector = ParadoxDetector()
     already = _paradox_notes_by_pair(vault_path)
     _warn(_advisory_for(vault_path, already), on_warning)
+    candidates = [
+        candidate
+        for candidate in detector.candidate_pairs(
+            passages, embeddings, cross_level=cross_level
+        )
+        if frozenset({candidate[0].fragment.id, candidate[1].fragment.id})
+        not in already
+    ]
     written: list[Path] = []
-    for paradox in detector.detect_paradoxes(fragments, embeddings=embeddings):
+    for paradox in _judged(detector, candidates, judge):
         pair = frozenset(paradox.fragment_ids[:_PAIR_SIZE])
         if pair in already:
             continue
         note = detector.create_paradox_note(paradox, vault_path)
         written.append(note)
-        # Recording it here also stops a pair the detector emits twice in one
-        # run from being written twice, exactly as the sibling loops do.
         already[pair] = [note]
     return written
+
+
+def _judged(
+    detector: ParadoxDetector,
+    candidates: list[tuple[Passage, Passage, float]],
+    judge: LiminalJudge | None,
+) -> list[Paradox]:
+    """Ask *judge* about *candidates*; refuse when there are some and no judge.
+
+    Args:
+        detector: The detector.
+        candidates: The unrecorded candidate pairs.
+        judge: The model, or ``None``.
+
+    Returns:
+        The model's paradoxes; empty when there was nothing to ask.
+
+    Raises:
+        LiminalJudgmentRefusedError: When there are candidates and no model,
+            or the model refused.
+    """
+    if not candidates:
+        return []
+    if judge is None:
+        raise LiminalJudgmentRefusedError(unavailable=True)
+    return detector.judge_pairs(candidates, judge)
+
+
+def _require_vectors(
+    passages: Sequence[Passage], embeddings: Mapping[str, list[float]]
+) -> None:
+    """Refuse a vault with fragments to pair and no cached vector at all.
+
+    Args:
+        passages: The vault's fragments.
+        embeddings: Fragment id to cached vector.
+
+    Raises:
+        ParadoxEmbeddingsUnavailableError: When there are two or more
+            fragments and none has a vector.
+    """
+    if len(passages) >= _PAIR_SIZE and not any(
+        p.fragment.id in embeddings for p in passages
+    ):
+        raise ParadoxEmbeddingsUnavailableError(PARADOX_EMBEDDINGS_UNAVAILABLE_REASON)
 
 
 def _warn(advisory: str | None, on_warning: Callable[[str], None] | None) -> None:
@@ -1083,3 +727,23 @@ def _warn(advisory: str | None, on_warning: Callable[[str], None] | None) -> Non
     logger.warning("%s", advisory)
     if on_warning is not None:
         on_warning(advisory)
+
+
+def _tier_from_front_matter(fragment: Fragment, raw: Mapping[str, object]) -> Fragment:
+    """Return *fragment* carrying the tier its raw front matter states.
+
+    The model reader defaults a missing or unreadable ``privacy_tier:`` to
+    ``unclassified``, a tier a cloud route admits. Each body here may go to a
+    model, so the route gate must see the tier
+    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads, which fails
+    closed to ``intimate`` -- the same screen decisions applies (#1431). The
+    note written for a pair then carries that tier too.
+
+    Args:
+        fragment: The fragment as the vault reader validated it.
+        raw: Its raw front matter.
+
+    Returns:
+        The fragment with its tier taken from *raw*.
+    """
+    return fragment.model_copy(update={"privacy_tier": raw_privacy_tier(raw)})

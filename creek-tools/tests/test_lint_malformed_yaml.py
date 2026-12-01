@@ -155,16 +155,16 @@ class TestParadoxCheckSkipsMalformedYaml:
         assert result.name == "paradox"
         assert result.findings == []
 
-    def test_malformed_liminal_note_is_skipped(self, tmp_path: Path) -> None:
-        """The ``10-Liminal`` half of the fragment sweep is guarded too."""
+    def test_malformed_paradox_note_is_skipped(self, tmp_path: Path) -> None:
+        """A malformed recorded note is skipped (#2160: lint lists, never detects)."""
         _seed_vault(tmp_path)
-        _write_malformed(tmp_path, "10-Liminal/Unnamed/broken.md")
+        _write_malformed(tmp_path, "10-Liminal/Paradoxes/broken.md")
 
         result = paradox_check.run(tmp_path)
 
         assert result.name == "paradox"
         assert result.findings == []
-        assert result.summary.startswith("0 paradox(es) detected")
+        assert result.summary.startswith("0 paradox(es) recorded")
 
 
 class TestLintCliSurvivesMalformedYaml:

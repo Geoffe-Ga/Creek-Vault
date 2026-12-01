@@ -1,14 +1,15 @@
-"""Semantic check: wrap :class:`creek.generate.paradox.ParadoxDetector`.
+"""Semantic check: report the paradoxes a model has recorded.
 
-Lint **never** resolves paradoxes. Detected pairs are routed to
-``10-Liminal/Paradoxes/`` via the existing
-:meth:`~creek.generate.paradox.ParadoxDetector.create_paradox_note`
-helper — the wrapper here only counts and summarises.
+Lint **never** resolves paradoxes, and since #2160 it does not detect them
+either: a contradiction is a model's judgment, made by ``creek report --type
+paradox`` (:func:`creek.generate.paradox.generate_paradoxes`) over the cached
+embeddings. Lint used to run the four keyword and label rules that judgment
+replaced; it now lists the pairs recorded in ``10-Liminal/Paradoxes/``, read
+header-only, so it costs no model call and guesses nothing.
 
-FEAT-025: by default the wrapped detector skips cross-level pairs (a
-paragraph contradicting the section it sits inside is rhetorical
-structure). Set ``lint.paradox_cross_level: true`` in
-``creek_config.yaml`` to restore the pre-FEAT-025 behaviour.
+FEAT-025's ``lint.paradox_cross_level`` knob still lives in the lint config
+section and is read here, so a config that cannot load still fails this
+check loudly; the report applies it when it picks candidate pairs.
 """
 
 from __future__ import annotations
@@ -16,53 +17,9 @@ from __future__ import annotations
 from datetime import datetime  # noqa: TC003  # used at runtime as a parameter type
 from pathlib import Path  # noqa: TC003  # plain stdlib import; no lazy benefit
 
-from pydantic import ValidationError
-
 from creek.config import load_config
-from creek.generate.paradox import ParadoxDetector
+from creek.generate.paradox import recorded_paradox_pairs
 from creek.lint._result import CheckResult
-from creek.models import Fragment
-from creek.vault.links import read_header_meta
-
-_FRAGMENT_DIRS: tuple[str, ...] = ("01-Fragments", "10-Liminal")
-
-
-def _load_fragments(vault_path: Path) -> list[Fragment]:
-    """Best-effort load of every parseable Fragment in the fragment dirs.
-
-    Reads each header with :func:`~creek.vault.links.read_header_meta` rather
-    than ``frontmatter.load``. Two reasons, both load-bearing:
-
-    * this check only ever validates the *header*, and a header-only read does
-      not pull 35k bodies through memory to count paradox candidates; and
-    * ``frontmatter.load`` ends in ``Post(content, handler, **metadata)``, so a
-      note with a non-string frontmatter key (``2024-05-01:``) raised a bare
-      ``TypeError`` that aborted the whole check (#1475). ``read_header_meta``
-      parses with ``yaml.safe_load`` and never splats, so the crash is
-      structurally impossible here rather than caught.
-
-    Validation is now its own ``try``. Sharing one with the load would put a
-    guard tuple around ``model_validate``, where a ``TypeError`` means a real
-    bug in :class:`~creek.models.Fragment` and must not be swallowed.
-
-    Header-only reading carries the same three deliberate consequences #1416
-    accepted and documents in full at
-    :func:`creek.generate.synchronicity._existing_synchronicity_pairs`: the
-    ``---`` fence must open line 1, the 200-line / 64 KB header caps apply, and
-    a note carrying a stray non-string key is tolerated rather than rejected.
-    """
-    fragments: list[Fragment] = []
-    for sub in _FRAGMENT_DIRS:
-        root = vault_path / sub
-        if not root.is_dir():
-            continue
-        for md_file in root.rglob("*.md"):
-            meta = read_header_meta(md_file)
-            try:
-                fragments.append(Fragment.model_validate(meta))
-            except ValidationError:
-                continue
-    return fragments
 
 
 def resolve_cross_level(vault_path: Path) -> bool:
@@ -84,26 +41,20 @@ def resolve_cross_level(vault_path: Path) -> bool:
 
 
 def run(vault_path: Path, *, since: datetime | None = None) -> CheckResult:
-    """Detect contradiction pairs without resolving any of them.
+    """List the contradiction pairs recorded, without resolving any of them.
 
-    FEAT-025 honours ``lint.paradox_cross_level`` from the vault's
-    ``creek_config.yaml`` (defaults to ``False``).
+    Reads ``lint.paradox_cross_level`` from the vault's ``creek_config.yaml``
+    first, so a broken config fails here as it always has.
     """
-    del since  # ParadoxDetector does not support incremental scans today
-    fragments = _load_fragments(vault_path)
-    cross_level = resolve_cross_level(vault_path)
-    paradoxes = ParadoxDetector().detect_paradoxes(
-        fragments,
-        cross_level=cross_level,
-    )
+    del since  # the recorded notes carry no incremental cursor
+    resolve_cross_level(vault_path)
+    pairs = recorded_paradox_pairs(vault_path)
     findings = [
-        f"- {pair.contradiction_type}: "
-        f"`{pair.fragment_ids[0]}` ↔ `{pair.fragment_ids[1]}` "
-        f"(routed to `10-Liminal/Paradoxes/`)"
-        for pair in paradoxes
+        f"- `{first}` ↔ `{second}` (recorded in `10-Liminal/Paradoxes/`)"
+        for first, second in pairs
     ]
     summary = (
-        f"{len(paradoxes)} paradox(es) detected; "
-        f"all routed to `10-Liminal/Paradoxes/` (never resolved)"
+        f"{len(pairs)} paradox(es) recorded in `10-Liminal/Paradoxes/` "
+        "by `creek report --type paradox` (never resolved)"
     )
     return CheckResult(name="paradox", summary=summary, findings=findings)

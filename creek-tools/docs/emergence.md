@@ -37,14 +37,9 @@ History persists to `00-Creek-Meta/Processing-Log/unnamed-history.json` so each 
 
 `ParadoxDetector` finds contradictory stances *across* fragments from the same person without resolving them. A paradox is **always** kept and **never** flattened — it is a data point about polygnostic experience, not an error.
 
-Four detection rules; a fragment pair matching any one becomes a paradox:
+A paradox is a model's judgment (#2160, epic #2155). Candidate pairs are fragments whose cached embeddings have cosine similarity of at least 0.7 (pairs at different structural levels only when `lint.paradox_cross_level` is on); the vault's `classification` model route reads each pair and says whether they take contradictory stances, naming the tension in one neutral sentence. Each passage's own tier is asked of the router before a prompt is built, so an intimate body only reaches an intimate-eligible route. The four label rules (opposite phase, opposite confidence on a shared thread, medicine-versus-toxic dosage, title contradiction keywords) are deleted.
 
-1. **Phase contradiction** — high semantic similarity between fragments sitting on opposite phases of the Archetypal Wavelength cycle.
-2. **Confidence contradiction** — fragments on a shared thread carrying opposite confidence levels (e.g. `musing` vs `settled`).
-3. **Dosage contradiction** — same primary frequency where one fragment marks it `medicine` and the other `toxic`.
-4. **Keyword contradiction** — explicit contradiction phrases (`but actually`, `I used to think`, `contrary to what I said`) paired with a topically-linked fragment.
-
-Output: a note in `10-Liminal/Paradoxes/` linking both fragments, a neutral description of the tension, and the `#paradox` tag plus relevant frequency tags. CLI: `creek report --type paradox`.
+Output: a note in `10-Liminal/Paradoxes/` linking both fragments, the model's tension, the model's name (`judged_by`), the more sensitive of the two fragments' `privacy_tier`s (#1506), and the `#paradox` tag plus shared frequency tags. CLI: `creek report --type paradox`. With no cached vectors it exits 1 (`no embeddings cached`); with candidates and no model it exits 1 too, writing nothing. `creek lint`'s paradox check now lists the recorded pairs rather than detecting any.
 
 Re-running is idempotent (#1320) — a fragment pair already captured by an existing note is skipped, never rewritten, so a note you have annotated survives every later run. The key is the note's `fragments:` frontmatter, not its filename: the filename embeds the detection date, so before #1320 a weekly run left one copy of every paradox per calendar day. Vaults that already hold those copies are told so, by count and by path, on the next run — and nothing is deleted for you, because which copy carries your reflection is not a judgement the generator gets to make.
 
@@ -52,16 +47,15 @@ Re-running is idempotent (#1320) — a fragment pair already captured by an exis
 
 ## §10.3 — Synchronicity Detection
 
-`SynchronicityDetector` filters resonance pairs already discovered by the linking pass and surfaces only those that meet **all four** §10.3 criteria. The strictness is deliberate — synchronicities are reflective prompts, not knowledge links.
+`SynchronicityDetector` filters resonance pairs already discovered by the linking pass and surfaces only those that meet **all three** criteria below. The strictness is deliberate — synchronicities are reflective prompts, not knowledge links.
 
 | Criterion (§10.3) | Pinned threshold |
 |---|---|
 | Semantic similarity strictly **>** 0.9 | `DEFAULT_SIMILARITY_THRESHOLD = 0.9` |
 | Source types are **different** | `fragment_a.source.platform != fragment_b.source.platform` |
 | Created **>** 30 days apart | `DEFAULT_MIN_TIME_GAP_DAYS = 30` |
-| Not obviously about the same project / task — filter out "still working on X" noise | `_STATUS_UPDATE_PHRASES = ("still working on", "progress on", "update on")`, plus shared proper-noun project-name detection |
 
-The pinned values live in [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py); the regression tests in [`tests/test_synchronicity.py`](../tests/test_synchronicity.py) cover each criterion. A regression PR that loosens any threshold without updating both tests and this doc fails the build.
+§10.3's fourth criterion, "not obviously about the same project", was approximated by a regex status-phrase and proper-noun filter; #2160 deleted it rather than guess meaning from keywords. The pinned values live in [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py); the regression tests in [`tests/test_synchronicity.py`](../tests/test_synchronicity.py) cover each criterion. A regression PR that loosens any threshold without updating both tests and this doc fails the build.
 
 Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score, the time gap in days, and a reflection prompt. CLI: `creek report --type synchronicity`.
 
