@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar, runtime_checkable
@@ -71,9 +72,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.classify.llm.base import LLMProvider
-    from creek.config import CreekConfig
+    from creek.config import CreekConfig, EmbeddingsConfig
     from creek.link.embeddings import TextEmbedder
-    from creek.link.vector_matrix import CachedVectors
+    from creek.link.vector_matrix import CachedVectors, EmbeddingMatrix
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,9 @@ The ontology analysis is corpus-wide and runs on every draft, so it shows the
 model only the pairs whose cached vectors lie closest together, two
 contradiction prompts' worth (:data:`~creek.generate.liminal_judge.PAIR_BATCH`).
 """
+
+_MIN_PAIR_PASSAGES: Final[int] = 2
+"""Fewest passages that make a candidate pair; below it no vector is read."""
 
 
 _DimT = TypeVar("_DimT", bound="StrEnum")
@@ -1314,8 +1318,16 @@ def _load_passages(vault: Path, override: PrivacyTierOverride | None) -> list[Pa
     ]
 
 
-def _cached_vectors(vault: Path, config: CreekConfig) -> dict[str, list[float]]:
-    """Return the vault's cached fragment vectors.
+def _cached_vectors(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
+    """Return the vault's cached fragment vectors as one float32 matrix.
+
+    Read through :meth:`EmbeddingLinker.load_cache_vectors` (#2190): the same
+    rows :meth:`EmbeddingLinker.load_cache` admits — this config's vector
+    space only, the later row winning for a repeated id — and the same
+    floats, held as matrix rows rather than a ``list[float]`` per fragment,
+    because :class:`_SharedVectors` keeps them for the specialist's lifetime.
+    A lookup still returns the row as a ``list[float]``, so the paradox
+    candidates are exactly the ones the list map gave.
 
     Args:
         vault: The vault whose embeddings cache is read.
@@ -1329,28 +1341,104 @@ def _cached_vectors(vault: Path, config: CreekConfig) -> dict[str, list[float]]:
             cache (the ``[embeddings]`` extra is not installed).
     """
     try:
-        cache = EmbeddingLinker(config.embeddings).load_cache(
+        cache = EmbeddingLinker(config.embeddings).load_cache_vectors(
             embeddings_cache_path(vault)
         )
     except ImportError as exc:
         raise ParadoxEmbeddingsUnavailableError(
             PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
         ) from exc
-    return {fid: cached.vector for fid, cached in cache.items()}
+    return cache.vectors
+
+
+_CacheSignature = tuple[int, int] | None
+"""A cache file's ``(mtime_ns, size)``, or ``None`` when there is no file."""
+
+
+def _cache_signature(path: Path) -> _CacheSignature:
+    """Return what tells one written cache file from the next.
+
+    Args:
+        path: The embeddings cache path.
+
+    Returns:
+        Its ``(mtime_ns, size)``, or ``None`` when the file does not exist.
+    """
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+class _SharedVectors:
+    """The ontology agent's cached-vector map, read once per cache file (#2251).
+
+    :class:`RetrievalSpecialist` memoises its parquet read for the same reason:
+    ``/v1`` can run several ``gather()`` calls for one vault at once (#1034),
+    and paradox judgment runs on every draft and dry run (#2235). The read
+    happens under a lock, so concurrent callers wait for one read and share it
+    rather than each reading the parquet.
+
+    **What is shared changes when the parquet is read, never what is read.**
+    These vectors are used without a ``content_hash`` check, so unlike the
+    retrieval memo a stale map is not harmless here. The memo is therefore
+    keyed on the vault, the embeddings config (which decides the admitted
+    vector space) and the cache file's ``(mtime_ns, size)``: a rewrite by
+    ``creek link`` is read on the next call, exactly as before. The map is
+    unfiltered by any caller's ceiling, so sharing it admits nothing.
+
+    The map is an :class:`~creek.link.vector_matrix.EmbeddingMatrix` (#2190):
+    about one float32 row per fragment for as long as it is shared, not a
+    ``list[float]`` per fragment (~8x that).
+    """
+
+    def __init__(self) -> None:
+        """Start empty."""
+        self._lock = threading.Lock()
+        self._key: tuple[Path, EmbeddingsConfig, _CacheSignature] | None = None
+        self._vectors: EmbeddingMatrix | None = None
+
+    def get(self, vault: Path, config: CreekConfig) -> EmbeddingMatrix:
+        """Return the vault's cached vectors, reading the parquet only on a change.
+
+        Args:
+            vault: The vault whose embeddings cache is read.
+            config: The vault's configuration.
+
+        Returns:
+            Fragment id to vector; empty with no cache. Callers only read it.
+
+        Raises:
+            ParadoxEmbeddingsUnavailableError: When this host cannot read the
+                cache. A failed read is not remembered.
+        """
+        signature = _cache_signature(embeddings_cache_path(vault))
+        key = (vault, config.embeddings, signature)
+        with self._lock:
+            if self._vectors is None or self._key != key:
+                self._vectors = _cached_vectors(vault, config)
+                self._key = key
+            return self._vectors
 
 
 def _closest_pairs(
-    vault: Path, config: CreekConfig, passages: list[Passage]
+    vault: Path,
+    config: CreekConfig,
+    passages: list[Passage],
+    vectors: _SharedVectors,
 ) -> list[tuple[Passage, Passage, float]]:
     """Return the :data:`DESK_PARADOX_PAIRS` closest candidate pairs.
 
     Candidates are the paradox report's: pairs whose cached vectors clear
-    :class:`~creek.generate.paradox.ParadoxDetector`'s threshold.
+    :class:`~creek.generate.paradox.ParadoxDetector`'s threshold. Fewer than
+    two passages make no pair, so the cache is not read at all (#2251).
 
     Args:
         vault: The vault whose embeddings cache is read.
         config: The vault's configuration.
         passages: The admitted corpus.
+        vectors: The specialist's shared cached-vector map.
 
     Returns:
         The closest pairs, most similar first.
@@ -1359,8 +1447,10 @@ def _closest_pairs(
         ParadoxEmbeddingsUnavailableError: When there are pairs to make and no
             fragment has a cached vector, or this host cannot read vectors.
     """
-    embeddings = _cached_vectors(vault, config)
-    if len(passages) > 1 and not any(p.fragment.id in embeddings for p in passages):
+    if len(passages) < _MIN_PAIR_PASSAGES:
+        return []
+    embeddings = vectors.get(vault, config)
+    if not any(p.fragment.id in embeddings for p in passages):
         raise ParadoxEmbeddingsUnavailableError(PARADOX_EMBEDDINGS_UNAVAILABLE_REASON)
     candidates = ParadoxDetector().candidate_pairs(
         passages, embeddings, cross_level=config.lint.paradox_cross_level
@@ -1373,6 +1463,7 @@ def _judge_paradoxes(
     vault: Path,
     passages: list[Passage],
     admit: Callable[[LLMProvider], bool] | None,
+    vectors: _SharedVectors,
 ) -> _ParadoxJudgment:
     """Ask the vault's model which of the closest pairs contradict (#2235).
 
@@ -1385,13 +1476,14 @@ def _judge_paradoxes(
         vault: The vault.
         passages: The admitted corpus.
         admit: An extra test a configured provider must pass, or ``None``.
+        vectors: The specialist's shared cached-vector map.
 
     Returns:
         The model's paradoxes, or the refusal.
     """
     config = _load_config(vault)
     try:
-        closest = _closest_pairs(vault, config, passages)
+        closest = _closest_pairs(vault, config, passages, vectors)
         found = ParadoxDetector.judge_pairs(
             closest, liminal_judge_from_config(config, admit=admit)
         )
@@ -1439,6 +1531,7 @@ class OntologySpecialist:
             admit: An extra test a configured provider must pass, or ``None``.
         """
         self.admit = admit
+        self._vectors = _SharedVectors()
 
     def gather(
         self,
@@ -1479,7 +1572,7 @@ class OntologySpecialist:
         # frequency I keep coming back to"), which put the whole corpus's ids
         # into the voice prompt and the saved draft's ``source_fragments``,
         # and which the model then voiced as the essay's subject.
-        judgment = _judge_paradoxes(vault, passages, self.admit)
+        judgment = _judge_paradoxes(vault, passages, self.admit, self._vectors)
         return EvidenceBundle(ontology=_build_analysis(signals, judgment))
 
 
