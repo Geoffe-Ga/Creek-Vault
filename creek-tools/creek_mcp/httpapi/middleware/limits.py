@@ -531,9 +531,14 @@ class DeclaredBodySizeLimitMiddleware(BodySizeLimitMiddleware):
             receive: The ASGI receive channel, never called here.
             send: The ASGI send channel.
         """
-        if scope["type"] == HTTP_SCOPE:
-            declared = _declared_length(scope)
-            if declared is not None and declared > self._cap_for(scope):
-                await _refuse_oversize(scope, receive, send)
-                return
+        if scope["type"] != HTTP_SCOPE:
+            # The shared allowlist, as every sibling defers to (#2258): relaying
+            # a ``websocket`` here would rely on the layers above refusing it
+            # first, which a reordered stack or a reused class would not do.
+            await pass_through(self.app, scope, receive, send)
+            return
+        declared = _declared_length(scope)
+        if declared is not None and declared > self._cap_for(scope):
+            await _refuse_oversize(scope, receive, send)
+            return
         await self.app(scope, receive, send)
