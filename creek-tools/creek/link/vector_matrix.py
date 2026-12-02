@@ -143,6 +143,53 @@ def stack_rows(
     return np.array([vectors[key] for key in keys], dtype=np.float32)
 
 
+@dataclass(frozen=True, eq=False)
+class CachedVectors:
+    """A loaded cache's vectors and each row's freshness key (#2190).
+
+    What the grounding path keeps for the life of a process: one float32
+    matrix plus a fragment ID to ``content_hash`` table, in place of a
+    :class:`~creek.link.embeddings.CachedEmbedding` holding a Python
+    ``list[float]`` per row. Only rows of the reader's own vector space are
+    loaded, so the hash is the one fact left to check per lookup.
+
+    Attributes:
+        vectors: The admitted rows' vectors.
+        content_hashes: Fragment ID to the hash of the text its row embeds.
+    """
+
+    vectors: EmbeddingMatrix
+    content_hashes: Mapping[str, str]
+
+    @classmethod
+    def empty(cls) -> CachedVectors:
+        """Return a cache holding no rows."""
+        return cls(vectors=EmbeddingMatrix.empty(), content_hashes={})
+
+    def __len__(self) -> int:
+        """Return the number of cached rows."""
+        return len(self.vectors)
+
+    def __contains__(self, fragment_id: object) -> bool:
+        """Return whether *fragment_id* has a cached row, fresh or not."""
+        return fragment_id in self.content_hashes
+
+    def fresh_vector(self, fragment_id: str, content_hash: str) -> list[float] | None:
+        """Return *fragment_id*'s vector when its row embeds *content_hash*.
+
+        Args:
+            fragment_id: The fragment whose vector is wanted.
+            content_hash: The hash of the fragment's current embedding text.
+
+        Returns:
+            The row as a fresh ``list[float]`` — the same floats the list
+            reader held — or ``None`` on a miss or a stale row.
+        """
+        if self.content_hashes.get(fragment_id) != content_hash:
+            return None
+        return self.vectors[fragment_id]
+
+
 @dataclass(frozen=True)
 class CacheRowMeta:
     """Everything one cache row records except its vector.

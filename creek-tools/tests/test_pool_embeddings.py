@@ -702,6 +702,9 @@ class TestVectorSpaces:
         assert pooled.load_cache(path) == {}
         with pytest.raises(ImportError):
             EmbeddingLinker(EmbeddingsConfig()).load_cache(path)
+        assert len(pooled.load_cache_vectors(path)) == 0
+        with pytest.raises(ImportError):
+            EmbeddingLinker(EmbeddingsConfig()).load_cache_vectors(path)
 
 
 _BULK_FRAGMENTS: Final[int] = 3

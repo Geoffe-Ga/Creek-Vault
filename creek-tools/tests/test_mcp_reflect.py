@@ -2867,23 +2867,23 @@ def _count_specialist_builds(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
 
 def _count_cache_reads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Count ``EmbeddingLinker.load_cache`` parquet reads, still performing them.
+    """Count ``EmbeddingLinker.load_cache_vectors`` reads, still performing them.
 
     Args:
-        monkeypatch: The builtin fixture; restores the real ``load_cache``.
+        monkeypatch: The builtin fixture; restores the real ``load_cache_vectors``.
 
     Returns:
         A list that gains one entry per parquet read.
     """
     reads: list[object] = []
-    real_load = EmbeddingLinker.load_cache
+    real_load = EmbeddingLinker.load_cache_vectors
 
     def _counting_load(self: Any, path: Path) -> Any:
         """Record the read, then perform the real one."""
         reads.append(path)
         return real_load(self, path)
 
-    monkeypatch.setattr(EmbeddingLinker, "load_cache", _counting_load)
+    monkeypatch.setattr(EmbeddingLinker, "load_cache_vectors", _counting_load)
     return reads
 
 

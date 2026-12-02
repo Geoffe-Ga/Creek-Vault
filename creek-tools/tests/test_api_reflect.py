@@ -1068,7 +1068,7 @@ def test_one_app_reuses_one_retrieval_specialist_across_reflection_posts(
         real_init(self, **kwargs)
 
     reads: list[object] = []
-    real_load = EmbeddingLinker.load_cache
+    real_load = EmbeddingLinker.load_cache_vectors
 
     def _counting_load(self: Any, path: Path) -> Any:
         """Record the parquet read, then perform the real one."""
@@ -1076,7 +1076,7 @@ def test_one_app_reuses_one_retrieval_specialist_across_reflection_posts(
         return real_load(self, path)
 
     monkeypatch.setattr(RetrievalSpecialist, "__init__", _counting_init)
-    monkeypatch.setattr(EmbeddingLinker, "load_cache", _counting_load)
+    monkeypatch.setattr(EmbeddingLinker, "load_cache_vectors", _counting_load)
 
     spy = _FactorySpy(_GOOD_TURN)
     app = build_app(vault_path=vault, reflect_llm_factory=lambda: spy)

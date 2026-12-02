@@ -35,6 +35,7 @@ from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
 from creek.link.vector_matrix import (
     CACHE_ROW_GROUP_ROWS,
+    CachedVectors,
     CacheRowMeta,
     EmbeddingMatrix,
     GrowingMatrix,
@@ -1466,21 +1467,71 @@ class EmbeddingLinker:
             ValueError: When the cache is malformed (a row with no vector, or
                 rows of unequal length) — read by the caller as unreadable.
         """
-        if not path.exists():
+        if not self._cache_readable(path):
             return {}
+        metas = [_cache_row_meta(row) for row in read_cache_meta(path)]
+        wanted = set(self._admitted_rows(metas, keep).values())
+        taken = self._stream_rows(path, metas, wanted, store)
+        logger.info("Loaded %d embedding cache row(s) from %s", len(taken), path)
+        return taken
+
+    def load_cache_vectors(self, path: Path) -> CachedVectors:
+        """Load the admitted cache rows as one float32 matrix (#2190).
+
+        The compact twin of :meth:`load_cache` for a reader that keeps the
+        cache (the grounding path): the same rows admitted — this linker's
+        space only, the later row winning for a repeated id — and the same
+        floats, held as matrix rows beside an id to ``content_hash`` table
+        rather than one ``list[float]`` per row. Streamed through
+        :meth:`load_cache_into`'s reader, so the whole column is never
+        decoded at once either.
+
+        Args:
+            path: The cache parquet.
+
+        Returns:
+            The admitted rows. Empty when the file is missing, or on a
+            non-local route whose host has no parquet reader.
+
+        Raises:
+            ValueError: When the cache is malformed (a row with no vector, or
+                rows of unequal length).
+        """
+        if not self._cache_readable(path):
+            return CachedVectors.empty()
+        metas = [_cache_row_meta(row) for row in read_cache_meta(path)]
+        wanted = set(self._admitted_rows(metas, None).values())
+        store = GrowingMatrix(len(wanted))
+        taken = self._stream_rows(path, metas, wanted, store)
+        logger.info("Loaded %d embedding cache row(s) from %s", len(taken), path)
+        return CachedVectors(
+            vectors=store.view(),
+            content_hashes={fid: meta.content_hash for fid, meta in taken.items()},
+        )
+
+    def _cache_readable(self, path: Path) -> bool:
+        """Return whether *path* exists and this host can read parquet.
+
+        Args:
+            path: The cache parquet.
+
+        Returns:
+            ``False`` when the file is missing, or on a non-local route whose
+            host has no parquet reader — that route can still embed live.
+
+        Raises:
+            ImportError: When the local route has no parquet reader.
+        """
+        if not path.exists():
+            return False
         try:
             importlib.import_module("pyarrow.parquet")
         except ImportError:
             if self._embedder is None:
                 raise
             logger.warning("No parquet reader on this host; embedding live only")
-            return {}
-
-        metas = [_cache_row_meta(row) for row in read_cache_meta(path)]
-        wanted = set(self._admitted_rows(metas, keep).values())
-        taken = self._stream_rows(path, metas, wanted, store)
-        logger.info("Loaded %d embedding cache row(s) from %s", len(taken), path)
-        return taken
+            return False
+        return True
 
     def _stream_rows(
         self,
