@@ -30,6 +30,7 @@ from creek.classify.llm.pool_boundary import declared_pool_request
 from creek.classify.llm.request_key import InvalidRequestKeyError
 from creek.config import CONFIG_PATH_ENV_VAR, load_config, load_vault_config
 from creek.models import VoiceRegister
+from creek_mcp.access_log import OperatorGrant, bound_operator_grant
 from creek_mcp.agent_tokens import JwtAgentTokenVerifier, mcp_token_verifier
 from creek_mcp.audit import AUDIT_OUTCOME_REFUSED, MCPAuditLog
 from creek_mcp.auth import ELEVATED_TOKEN_ENV
@@ -60,6 +61,7 @@ from creek_mcp.oauth_resource import (
     ResourceChallengeMiddleware,
     load_resource_server_config,
 )
+from creek_mcp.operator_grants import OPERATOR_REASON_CLAIM, claims_operator_grant
 from creek_mcp.policy import (
     Admission,
     CallerIdentity,
@@ -191,6 +193,25 @@ def _current_access_token() -> AccessToken | None:
     boundary without standing up a transport.
     """
     return get_access_token()
+
+
+def _operator_grant_in_flight() -> OperatorGrant | None:
+    """Return the operator grant the call in flight arrived under, if any.
+
+    Only :class:`~creek_mcp.agent_tokens.JwtAgentTokenVerifier` puts a reason
+    on an access token, and only after verifying a complete grant; a static
+    consumer cannot carry the reserved prefix at all (#2213).
+
+    Returns:
+        The grant's client id and reason, or ``None``.
+    """
+    token = _current_access_token()
+    if token is None or not claims_operator_grant(token.client_id):
+        return None
+    reason = (token.claims or {}).get(OPERATOR_REASON_CLAIM)
+    if not isinstance(reason, str):
+        return None
+    return OperatorGrant(consumer=token.client_id, reason=reason)
 
 
 def _caller_identity() -> CallerIdentity:
@@ -354,6 +375,25 @@ class _BoundedFastMCP(FastMCP):
         ]
 
     async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        """Run :meth:`_admit_and_dispatch` attributed to an operator grant, if any.
+
+        A call arriving under an operator grant (#2213) has every access-log
+        row it writes — admitted or refused — stamped with the grant's reason,
+        so the owner sees it as operator access and never as an agent's.
+
+        Args:
+            name: The tool the caller asked for.
+            arguments: Its arguments.
+
+        Returns:
+            Whatever :meth:`_admit_and_dispatch` answers.
+        """
+        with bound_operator_grant(_operator_grant_in_flight()):
+            return await self._admit_and_dispatch(name, arguments)
+
+    async def _admit_and_dispatch(
         self, name: str, arguments: dict[str, Any]
     ) -> Sequence[ContentBlock] | dict[str, Any]:
         """Refuse out-of-profile and over-ceiling remote calls, else dispatch.

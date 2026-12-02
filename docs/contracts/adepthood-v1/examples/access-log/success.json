@@ -1,7 +1,7 @@
 {
   "head": {
-    "hash": "bb0411cdb7efaca6051694854be9bdadfc6982141d9d14fde42b34c2b635d212",
-    "seq": 3
+    "hash": "708c4719563c1cdfbefc745850c26ab64bba33d8b05a08ddee435a0941dd7c59",
+    "seq": 4
   },
   "rows": [
     {
@@ -33,6 +33,17 @@
       "returns_content": false,
       "seq": 3,
       "tool": "creek.purge.vault"
+    },
+    {
+      "at": "2026-11-30T14:40:09Z",
+      "consumer": "operator-grant:g_41c9e2",
+      "on_behalf_of": null,
+      "operator_reason": "owner_requested_support",
+      "outcome": "admitted",
+      "prev": "bb0411cdb7efaca6051694854be9bdadfc6982141d9d14fde42b34c2b635d212",
+      "returns_content": true,
+      "seq": 4,
+      "tool": "creek.wheel"
     }
   ],
   "status": "ok"

@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from creek.audit.log import GENESIS_PREV_HASH, fcntl
 from creek_mcp.api.routes import ROUTES
+from creek_mcp.operator_grants import OperatorGrantReason
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -87,7 +88,15 @@ ACCESS_ROW_FIELDS: Final[tuple[str, ...]] = (
     "on_behalf_of",
     "prev",
 )
-"""Every field a row carries, and nothing else ever."""
+"""Every field every row carries."""
+
+OPERATOR_REASON_FIELD: Final[str] = "operator_reason"
+"""The one extra field a row written under an operator grant carries (#2213)."""
+
+_OPERATOR_REASONS: Final[frozenset[str]] = frozenset(
+    reason.value for reason in OperatorGrantReason
+)
+"""The values ``operator_reason`` may take."""
 
 OUTCOME_ADMITTED: Final[str] = "admitted"
 """A call that reached its tool."""
@@ -195,6 +204,42 @@ class _BoundRequest:
 
     operation_id: str
     on_behalf_of: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorGrant:
+    """The operator grant a call arrived under (#2213).
+
+    Attributes:
+        consumer: The grant's ``client_id``, ``operator-grant:<id>``.
+        reason: Why the grant was opened, from the closed set.
+    """
+
+    consumer: str
+    reason: str
+
+
+_OPERATOR_GRANT: ContextVar[OperatorGrant | None] = ContextVar(
+    "creek_access_operator_grant", default=None
+)
+"""The operator grant in flight, if any; stamps its reason on its rows."""
+
+
+@contextmanager
+def bound_operator_grant(grant: OperatorGrant | None) -> Iterator[None]:
+    """Attribute the rows written inside the block to *grant*, if any.
+
+    Args:
+        grant: The verified grant the call arrived under, or ``None``.
+
+    Yields:
+        Nothing; the binding holds for the block.
+    """
+    token = _OPERATOR_GRANT.set(grant)
+    try:
+        yield
+    finally:
+        _OPERATOR_GRANT.reset(token)
 
 
 _REQUEST: ContextVar[_BoundRequest | None] = ContextVar(
@@ -406,6 +451,24 @@ def _write_anchor(vault: Path, head: AccessHead) -> None:
     staged.replace(anchor)
 
 
+def _operator_fields(consumer: str) -> dict[str, str]:
+    """Return the ``operator_reason`` field for a row written under a grant.
+
+    Present only on a row whose consumer is the grant in flight, so every
+    other row is byte-identical to a 0.53 row.
+
+    Args:
+        consumer: The row's audit stamp.
+
+    Returns:
+        ``{"operator_reason": reason}``, or ``{}``.
+    """
+    grant = _OPERATOR_GRANT.get()
+    if grant is None or grant.consumer != consumer:
+        return {}
+    return {OPERATOR_REASON_FIELD: grant.reason}
+
+
 class AccessLog:
     """The access log of one vault.
 
@@ -462,7 +525,7 @@ class AccessLog:
                     ),
                     "on_behalf_of": None if bound is None else bound.on_behalf_of,
                     "prev": base.hash,
-                }
+                } | _operator_fields(consumer)
                 line = canonical_line(row)
                 handle.write(line + "\n")
                 handle.flush()
@@ -558,9 +621,19 @@ class AccessLogVerdict:
     problems: dict[IntegrityProblem, int]
 
 
+def _has_published_keys(row: Mapping[str, Any]) -> bool:
+    """Return whether *row* has every row field, plus at most a valid reason."""
+    if set(row) - {OPERATOR_REASON_FIELD} != set(ACCESS_ROW_FIELDS):
+        return False
+    return (
+        OPERATOR_REASON_FIELD not in row
+        or row[OPERATOR_REASON_FIELD] in _OPERATOR_REASONS
+    )
+
+
 def _as_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     """Return *row* when it is exactly the published shape, else ``None``."""
-    if row is None or set(row) != set(ACCESS_ROW_FIELDS):
+    if row is None or not _has_published_keys(row):
         return None
     seq = _int_field(row, "seq")
     prev = _str_field(row, "prev")

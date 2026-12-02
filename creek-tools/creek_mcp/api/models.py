@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.53",
     "0.52",
     "0.51",
     "0.50",
@@ -4056,6 +4057,28 @@ class AccessLogOutcome(StrEnum):
     COMPLETED = "completed"
 
 
+class AccessLogOperatorReason(StrEnum):
+    """Why an operator grant was opened (#2213): a closed set.
+
+    Attributes:
+        OWNER_REQUESTED_SUPPORT: The owner asked for help that needs a read.
+        SECURITY_INCIDENT: An incident response needs a read.
+        OWNER_DATA_RECOVERY: The owner asked to recover their own data.
+    """
+
+    OWNER_REQUESTED_SUPPORT = "owner_requested_support"
+    SECURITY_INCIDENT = "security_incident"
+    OWNER_DATA_RECOVERY = "owner_data_recovery"
+
+
+ACCESS_LOG_OPERATOR_REASON_SINCE_MINOR: Final[str] = "0.54"
+"""First minor whose access rows may carry ``operator_reason`` (#2213).
+
+Present only on a row written under an operator grant, which only a 0.54
+issuer can mint; every other row is byte-identical to a 0.53 row.
+"""
+
+
 class AccessLogRow(_WireModel):
     """One audited request, in the published fields and no others.
 
@@ -4073,6 +4096,10 @@ class AccessLogRow(_WireModel):
             prose derived from it.
         on_behalf_of: The session id the ``/v1`` caller asserted, or null.
         prev: SHA-256 of the previous row's line; zeroes for the first.
+        operator_reason: Present only on a row written under an operator
+            grant (``consumer`` is ``operator-grant:<id>``): why it was
+            opened. Absent, never null, on every other row, and part of the
+            hashed line when present. Since contract 0.54 (#2213).
     """
 
     seq: int = Field(ge=1, description="Position in the log, from 1.")
@@ -4101,6 +4128,10 @@ class AccessLogRow(_WireModel):
     prev: str = Field(
         pattern=ACCESS_LOG_HASH_PATTERN,
         description="SHA-256 of the previous row's canonical line.",
+    )
+    operator_reason: AccessLogOperatorReason | None = Field(
+        default=None,
+        description="Why the operator grant was opened; only on grant rows.",
     )
 
 

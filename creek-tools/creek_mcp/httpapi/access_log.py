@@ -14,6 +14,9 @@ seen has not changed.
   name cannot cross however the line on disk is shaped, and a line that does
   not validate is not served. A reader re-checking the chain then sees the
   break, which is the point.
+* **Byte-faithful.** A row is served with exactly the keys its line holds —
+  ``operator_reason`` only on a row written under an operator grant (#2213) —
+  so re-serialising it canonically reproduces the hashed line.
 * **Read, never written.** The route appends nothing, so polling it cannot
   grow the log it reads. One linear pass per request, off the event loop.
 """
@@ -24,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from creek_mcp.access_log import ACCESS_ROW_FIELDS, read_rows
+from creek_mcp.access_log import ACCESS_ROW_FIELDS, OPERATOR_REASON_FIELD, read_rows
 from creek_mcp.api.models import (
     ACCESS_LOG_MAX_LIMIT,
     OK_STATUS,
@@ -73,10 +76,11 @@ def _projected(row: dict[str, Any]) -> AccessLogRow | None:
     Returns:
         The validated row, or ``None`` when it is not of the published shape.
     """
+    named = {name: row.get(name) for name in ACCESS_ROW_FIELDS}
+    if OPERATOR_REASON_FIELD in row:
+        named[OPERATOR_REASON_FIELD] = row[OPERATOR_REASON_FIELD]
     try:
-        return AccessLogRow.model_validate(
-            {name: row.get(name) for name in ACCESS_ROW_FIELDS}
-        )
+        return AccessLogRow.model_validate(named)
     except ValidationError:
         return None
 
@@ -128,4 +132,6 @@ async def handle_access_log(request: Request) -> Response:
     payload = await read_off_loop(_page, request, query)
     if payload is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
-    return json_response(payload.model_dump(mode="json"), HTTP_OK)
+    # exclude_unset: a row carries operator_reason only when the stored line
+    # does, so every served row re-hashes to exactly the line on disk (#2213).
+    return json_response(payload.model_dump(mode="json", exclude_unset=True), HTTP_OK)

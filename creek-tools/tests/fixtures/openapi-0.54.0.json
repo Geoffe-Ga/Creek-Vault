@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.53.0",
+    "version": "0.54.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -4140,6 +4140,16 @@
         "title": "AccessLogHead",
         "type": "object"
       },
+      "AccessLogOperatorReason": {
+        "description": "Why an operator grant was opened (#2213): a closed set.\n\nAttributes:\n    OWNER_REQUESTED_SUPPORT: The owner asked for help that needs a read.\n    SECURITY_INCIDENT: An incident response needs a read.\n    OWNER_DATA_RECOVERY: The owner asked to recover their own data.",
+        "enum": [
+          "owner_requested_support",
+          "security_incident",
+          "owner_data_recovery"
+        ],
+        "title": "AccessLogOperatorReason",
+        "type": "string"
+      },
       "AccessLogOutcome": {
         "description": "How the audited call ended, as far as the vault records it.\n\nAttributes:\n    ADMITTED: The call reached its tool.\n    REFUSED: The call was refused before any tool ran.\n    ACCEPTED: A composition became a background job.\n    COMPLETED: A background job finished.",
         "enum": [
@@ -4153,7 +4163,7 @@
       },
       "AccessLogRow": {
         "additionalProperties": false,
-        "description": "One audited request, in the published fields and no others.\n\nThe chain covers exactly these fields: ``prev`` is the SHA-256 of the\nprevious row's canonical JSON (sorted keys, no whitespace, ASCII escapes),\nso a reader holding the rows can re-check it without anything else.\n\nAttributes:\n    seq: Position in the log, from 1, contiguous.\n    at: When the call was audited.\n    consumer: The audit stamp of the caller.\n    tool: The tool the call reached or asked for.\n    outcome: How the call ended.\n    returns_content: Whether the answer may carry the owner's writing or\n        prose derived from it.\n    on_behalf_of: The session id the ``/v1`` caller asserted, or null.\n    prev: SHA-256 of the previous row's line; zeroes for the first.",
+        "description": "One audited request, in the published fields and no others.\n\nThe chain covers exactly these fields: ``prev`` is the SHA-256 of the\nprevious row's canonical JSON (sorted keys, no whitespace, ASCII escapes),\nso a reader holding the rows can re-check it without anything else.\n\nAttributes:\n    seq: Position in the log, from 1, contiguous.\n    at: When the call was audited.\n    consumer: The audit stamp of the caller.\n    tool: The tool the call reached or asked for.\n    outcome: How the call ended.\n    returns_content: Whether the answer may carry the owner's writing or\n        prose derived from it.\n    on_behalf_of: The session id the ``/v1`` caller asserted, or null.\n    prev: SHA-256 of the previous row's line; zeroes for the first.\n    operator_reason: Present only on a row written under an operator\n        grant (``consumer`` is ``operator-grant:<id>``): why it was\n        opened. Absent, never null, on every other row, and part of the\n        hashed line when present. Since contract 0.54 (#2213).",
         "properties": {
           "seq": {
             "description": "Position in the log, from 1.",
@@ -4209,6 +4219,18 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Prev",
             "type": "string"
+          },
+          "operator_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccessLogOperatorReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Why the operator grant was opened; only on grant rows."
           }
         },
         "required": [

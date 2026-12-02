@@ -1120,9 +1120,19 @@ _ACCESS_LOG_ROWS: Final[list[dict[str, Any]]] = _chained_rows(
             "returns_content": False,
             "on_behalf_of": None,
         },
+        {
+            "at": "2026-11-30T14:40:09Z",
+            "consumer": "operator-grant:g_41c9e2",
+            "tool": "creek.wheel",
+            "outcome": "admitted",
+            "returns_content": True,
+            "on_behalf_of": None,
+            "operator_reason": "owner_requested_support",
+        },
     ]
 )
-"""Three rows: the app's own read and write, and an agent refused (#2210)."""
+"""The app's own read and write, an agent refused (#2210), and a read under an
+operator grant, which alone carries ``operator_reason`` (#2213)."""
 
 _ACCESS_LOG_SUCCESS: Final[dict[str, Any]] = {
     "status": OK_STATUS,

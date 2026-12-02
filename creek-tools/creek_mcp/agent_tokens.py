@@ -94,6 +94,11 @@ from creek_mcp.api.models import (
     AGENT_ACTIVITY_MAX_CONSUMER_CHARS,
 )
 from creek_mcp.oauth_resource import load_resource_server_config
+from creek_mcp.operator_grants import (
+    OPERATOR_REASON_CLAIM,
+    claims_operator_grant,
+    operator_grant_reason,
+)
 from creek_mcp.policy import Grant
 from creek_mcp.remote_auth import REMOTE_SCOPE, names_a_consumer
 
@@ -785,6 +790,9 @@ class JwtAgentTokenVerifier(TokenVerifier):
         expires_at = _accepted_until(claims.get(_EXPIRY_CLAIM))
         if expires_at is None:
             return _refused("expiry")
+        carried = self._carried_claims(client_id, claims)
+        if carried is None:
+            return _refused("operator grant")
         return AccessToken(
             token=token,
             client_id=client_id,
@@ -792,8 +800,34 @@ class JwtAgentTokenVerifier(TokenVerifier):
             expires_at=expires_at,
             resource=self._config.resource_url,
             subject=subject,
-            claims={_ISSUER_CLAIM: self._config.authorization_server},
+            claims=carried,
         )
+
+    def _carried_claims(
+        self, client_id: str, claims: Mapping[str, object]
+    ) -> dict[str, str] | None:
+        """Return the claims the access token carries on, or ``None`` to refuse.
+
+        An agent token carries its issuer. A token whose ``client_id`` claims
+        the reserved operator-grant prefix (#2213) is accepted only as a
+        complete grant — a closed ``reason``, a lifetime of at most a day, the
+        read scope alone — and only where revocation is enforced, so the owner
+        can always end it; it carries its reason on, for the access log.
+
+        Args:
+            client_id: The verified client id.
+            claims: The verified claims.
+
+        Returns:
+            The claims to carry, or ``None`` for a refused grant.
+        """
+        carried = {_ISSUER_CLAIM: self._config.authorization_server}
+        if not claims_operator_grant(client_id):
+            return carried
+        reason = operator_grant_reason(client_id, claims)
+        if reason is None or self._revocation is None:
+            return None
+        return carried | {OPERATOR_REASON_CLAIM: reason.value}
 
 
 class ComposedTokenVerifier(TokenVerifier):

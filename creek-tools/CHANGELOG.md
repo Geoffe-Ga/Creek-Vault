@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Operator grants: the one sanctioned way an operator reads a vault
+  (contract 0.54, #2213, epic adepthood#3885).** An agent token whose
+  `client_id` is `operator-grant:<id>` is accepted only with a closed
+  `reason` claim (`owner_requested_support`, `security_incident`,
+  `owner_data_recovery`), a lifetime of at most 24 hours, a `scope` of exactly
+  `vault:read`, and a revocation check configured on the vault
+  (`creek_mcp/operator_grants.py`, checked in `JwtAgentTokenVerifier`). No
+  static consumer may be configured under the prefix. Every call under a grant
+  is audited under its `client_id`, and its access-log rows carry
+  `operator_reason`, present only on such rows. Contract 0.54.0, additive.
+
 - **A content-free, separately chained access log the owner can copy off the
   vault (contract 0.53, #2210, epic adepthood#3885).** Every `mcp.jsonl` entry
   is mirrored, in the same locked section, by one row of
