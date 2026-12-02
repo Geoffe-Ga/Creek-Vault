@@ -445,11 +445,14 @@ converge batch above after the image roll.
 
 #### Run
 
-Open Actions → **Deploy Managed-Vault Pilot** → *Run workflow*:
+Open Actions → **Deploy Managed-Vault Pilot** → *Run workflow*, and leave
+"Use workflow from" on `main`. A dispatch from any other branch fails in its
+`main-only` job before approval is requested, and a `ref` whose commit is not
+on `main` is refused before anything is built.
 
 | Input | Default | Meaning |
 |-------|---------|---------|
-| `ref` | `main` | Commit to deploy. Its latest `CI/CD Pipeline` run on that exact SHA must have concluded `success`, or the run refuses. |
+| `ref` | `main` | Commit to deploy. It must already be on `main`, and its latest `CI/CD Pipeline` run on that exact SHA must have concluded `success`, or the run refuses. |
 | `deploy_vault` | `true` | Build `Dockerfile` as `vault-<sha8>`, roll each vault Machine (`--skip-start`), then repin the controller's `CREEK_PILOT_VAULT_IMAGE`. |
 | `deploy_controller_image` | `false` | **Opt-in.** Build `Dockerfile.control-plane` as `control-<sha8>`, take an on-demand snapshot of the controller's `/data` volume, then set the controller's image and `CREEK_PILOT_CONTROL_IMAGE`. A controller built from main has not been rolled out yet. |
 | `dry_run` | `true` | Build, push, smoke and snapshot, then print every mutating command without running it. |

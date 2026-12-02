@@ -380,25 +380,108 @@ def test_the_workflow_is_dispatch_only_and_gated_by_its_environment() -> None:
     assert inputs["deploy_controller_image"]["default"] is False
     assert document["permissions"] == {"contents": "read", "actions": "read"}
     assert document["concurrency"]["cancel-in-progress"] is False
-    (job,) = document["jobs"].values()
+    job = document["jobs"]["deploy"]
     assert job["environment"] == "managed-vault-pilot"
 
 
 def test_no_input_is_interpolated_into_a_shell() -> None:
     """Inputs reach ``run:`` only through ``env:`` (script injection)."""
-    (job,) = load_yaml(_WORKFLOW)["jobs"].values()
-    runs = [step["run"] for step in job["steps"] if "run" in step]
+    jobs = load_yaml(_WORKFLOW)["jobs"].values()
+    runs = [step["run"] for job in jobs for step in job["steps"] if "run" in step]
     assert runs, "no run steps parsed; this check would be vacuous"
     assert not [run for run in runs if "${{" in run]
 
 
 def test_the_controller_is_never_fly_deployed() -> None:
     """``fly deploy`` replaces the controller from a stale release config."""
-    (job,) = load_yaml(_WORKFLOW)["jobs"].values()
+    jobs = load_yaml(_WORKFLOW)["jobs"].values()
     lines = [
-        line for step in job["steps"] for line in str(step.get("run", "")).splitlines()
+        line
+        for job in jobs
+        for step in job["steps"]
+        for line in str(step.get("run", "")).splitlines()
     ]
     lines += non_comment_lines(_SCRIPT)
     deploy = re.compile(r"""(\bfly|\bflyctl|"\$FLYCTL")\s+deploy\b""")
     assert len(lines) > 50
     assert not [line for line in lines if deploy.search(line)]
+
+
+def test_the_deploy_job_runs_only_after_a_dispatch_from_main() -> None:
+    """A dispatch from another branch fails before approval is requested."""
+    jobs = load_yaml(_WORKFLOW)["jobs"]
+    guard = jobs["main-only"]
+    assert "environment" not in guard, "the guard must fail before approval"
+    (step,) = guard["steps"]
+    assert step["env"] == {"DISPATCH_REF": "${{ github.ref }}"}
+    assert '"$DISPATCH_REF" != "refs/heads/main"' in step["run"]
+    assert "exit 1" in step["run"]
+    deploy = jobs["deploy"]
+    assert deploy["needs"] == "main-only"
+    assert deploy["if"] == "github.ref == 'refs/heads/main'"
+    steps = deploy["steps"]
+    (checkout,) = [s for s in steps if "actions/checkout" in s.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 0
+    source = next(s for s in deploy["steps"] if s.get("id") == "source")
+    lines = source["run"].splitlines()
+    on_main = next(i for i, line in enumerate(lines) if "verify-on-main" in line)
+    verify_ci = next(i for i, line in enumerate(lines) if "verify-ci" in line)
+    assert on_main < verify_ci
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        },
+    ).stdout.strip()
+
+
+def _commit(cwd: Path, name: str) -> str:
+    (cwd / name).write_text(name, encoding="utf-8")
+    _git(cwd, "add", name)
+    _git(cwd, "-c", "commit.gpgsign=false", "commit", "-q", "-m", name)
+    return _git(cwd, "rev-parse", "HEAD")
+
+
+def _verify_on_main(clone: Path, sha: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(_SCRIPT), "verify-on-main", sha],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def test_only_a_commit_on_main_may_deploy(tmp_path: Path) -> None:
+    """Main's tip and an older main commit pass; a branch-only commit is refused."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    older = _commit(origin, "one")
+    tip = _commit(origin, "two")
+    _git(origin, "checkout", "-q", "-b", "feature")
+    branch_only = _commit(origin, "three")
+    _git(origin, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--branch", "feature", str(origin), str(clone))
+
+    for sha in (tip, older):
+        accepted = _verify_on_main(clone, sha)
+        assert accepted.returncode == 0, accepted.stderr
+        assert f"{sha} is on main" in accepted.stderr
+    refused = _verify_on_main(clone, branch_only)
+    assert refused.returncode == 1
+    assert f"{branch_only} is not on main" in refused.stderr
+    assert _verify_on_main(clone, "main").returncode == 1

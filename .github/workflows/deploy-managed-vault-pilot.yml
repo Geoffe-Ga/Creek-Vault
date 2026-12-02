@@ -14,6 +14,11 @@ name: Deploy Managed-Vault Pilot
 # `fly machine update` is used; tests/test_fly_pilot_deploy_workflow.py fails
 # the build if `fly deploy` appears in this workflow or its script.
 #
+# MAIN ONLY. The workflow must be dispatched from main (so the workflow file
+# itself is main's), and the commit it deploys must already be on main. The
+# `main-only` job fails a dispatch from any other branch before the
+# environment's approval is even requested.
+#
 # INPUTS ARE UNTRUSTED. Each one reaches a `run:` block only through `env:`,
 # never as an interpolated expression, so a crafted ref cannot become shell.
 #
@@ -26,7 +31,10 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Git ref to deploy. Its exact commit must have a successful CI/CD Pipeline run.
+        description: >-
+          Commit or ref to deploy (default main). Its commit must already be on
+          main and have a successful CI/CD Pipeline run; an older main commit
+          redeploys it.
         type: string
         default: main
       deploy_vault:
@@ -69,8 +77,24 @@ env:
   FLYCTL_VERSION: '0.5.19'
 
 jobs:
+  main-only:
+    name: Require dispatch from main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse a dispatch from any branch but main
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          if [[ "$DISPATCH_REF" != "refs/heads/main" ]]; then
+            echo "::error::dispatched from $DISPATCH_REF; the pilot deploys only from main"
+            exit 1
+          fi
+
   deploy:
     name: Deploy pilot
+    needs: main-only
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: managed-vault-pilot
     timeout-minutes: 60
@@ -87,6 +111,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          # The full history, so the commit can be proven to be on main.
+          fetch-depth: 0
 
       - name: Refuse an empty or unauthenticated deploy
         run: |
@@ -101,12 +127,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pilot-deploy"
           echo "WORK=$RUNNER_TEMP/pilot-deploy" >>"$GITHUB_ENV"
 
-      - name: Require a successful CI/CD Pipeline run on this exact commit
+      - name: Require a commit on main with a successful CI/CD Pipeline run
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha="$(git rev-parse HEAD)"
+          "$SCRIPT" verify-on-main "$sha"
           "$SCRIPT" verify-ci "$sha" "$GITHUB_REPOSITORY"
           contract="$("$SCRIPT" source-contract .)"
           {

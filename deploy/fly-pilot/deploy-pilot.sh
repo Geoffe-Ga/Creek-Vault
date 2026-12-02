@@ -7,7 +7,8 @@
 # offline by creek-tools/tests/test_fly_pilot_deploy_workflow.py.
 #
 # It reproduces the operator's manual upgrade exactly:
-#   1. build each image from a clean checkout of a CI-green commit and push it;
+#   1. build each image from a clean checkout of a CI-green commit on main and
+#      push it;
 #   2. smoke the pushed image's contract version against the source tree;
 #   3. snapshot every vault Machine and the controller Machine;
 #   4. `fly machine update --image <digest> --skip-start` each vault Machine;
@@ -120,6 +121,19 @@ cmd_verify_ci() {
     die "the latest CI/CD Pipeline run for $sha is not a success: $latest"
   fi
   log "CI/CD Pipeline concluded success for $sha (run $(jq -r .databaseId <<<"$latest"))"
+}
+
+# Only a commit already on main may deploy: a feature branch, a tag off a
+# branch, or a fork's commit is refused even when its CI is green. An older
+# main commit is allowed (it rebuilds under a new digest; it is not a rollback).
+cmd_verify_on_main() {
+  local sha="$1" remote="${2:-origin}"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "not a full commit sha: '$sha'"
+  git fetch --no-tags --quiet "$remote" "+refs/heads/main:refs/remotes/$remote/main" \
+    || die "could not fetch main from $remote"
+  git merge-base --is-ancestor "$sha" "refs/remotes/$remote/main" \
+    || die "$sha is not on main; only a commit on main may deploy"
+  log "$sha is on main"
 }
 
 cmd_source_contract() {
@@ -397,6 +411,7 @@ main() {
   shift
   case "$command" in
     verify-ci) cmd_verify_ci "$@" ;;
+    verify-on-main) cmd_verify_on_main "$@" ;;
     source-contract) cmd_source_contract "$@" ;;
     build) cmd_build "$@" ;;
     smoke) cmd_smoke "$@" ;;
