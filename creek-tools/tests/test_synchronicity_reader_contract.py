@@ -31,6 +31,7 @@ from typer.testing import CliRunner
 
 from creek.cli import app
 from creek.generate.synchronicity import generate_synchronicities
+from tests.generate.voice_model import FakeVoiceModel, liminal_judge
 from tests.synchronicity_support import (
     HOSTILE_CASES,
     LEADING_BLANK_LINE,
@@ -314,8 +315,12 @@ def test_dedup_still_suppresses_the_second_run(tmp_path: Path) -> None:
     """
     vault, config = seed_synchronicity_vault(tmp_path)
 
-    first = generate_synchronicities(vault, config)
-    second = generate_synchronicities(vault, config)
+    first = generate_synchronicities(
+        vault, config, judge=liminal_judge(FakeVoiceModel())
+    )
+    second = generate_synchronicities(
+        vault, config, judge=liminal_judge(FakeVoiceModel())
+    )
 
     assert len(first) == 1
     assert second == []
@@ -352,7 +357,9 @@ def test_a_note_fenced_below_a_blank_line_carries_no_frontmatter(
     blank_first = vault / "10-Liminal" / "Synchronicities" / "blank-first-line.md"
     blank_first.write_text(LEADING_BLANK_LINE, encoding="utf-8")
 
-    written = generate_synchronicities(vault, config)
+    written = generate_synchronicities(
+        vault, config, judge=liminal_judge(FakeVoiceModel())
+    )
 
     assert len(written) == 1
     assert written[0].name != "blank-first-line.md"

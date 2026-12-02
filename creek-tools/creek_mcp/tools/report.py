@@ -453,7 +453,10 @@ def _generate_paradox(request: _ReportRequest) -> list[Path]:
 
 
 def _generate_synchronicity(request: _ReportRequest) -> list[Path]:
-    """Write Synchronicity notes for surprising cross-source resonances (#711).
+    """Write Synchronicity notes for pairs a model calls coincidences (#2238).
+
+    The model is the vault's ``classification`` route under the model pin,
+    as for the paradox report; a refusal surfaces as the tool's refusal.
 
     Args:
         request: The resolved report request.
@@ -461,8 +464,11 @@ def _generate_synchronicity(request: _ReportRequest) -> list[Path]:
     Returns:
         One path per written note; empty when no pair qualifies.
     """
+    config = _vault_config(request)
     return generate_synchronicities(
-        request.vault_path, _vault_config(request).embeddings
+        request.vault_path,
+        config.embeddings,
+        judge=liminal_judge_from_config(config, admit=admitted_by_pin),
     )
 
 

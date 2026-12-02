@@ -137,15 +137,17 @@ class TestGenerateSynchronicities:
     def test_writes_note_for_cross_source_resonance(self, tmp_path: Path) -> None:
         """Cross-source, >30-day, identical-embedding pair → a synchronicity note."""
         vault, config = seed_synchronicity_vault(tmp_path)
-        written = generate_synchronicities(vault, config)
+        written = generate_synchronicities(
+            vault, config, judge=liminal_judge(FakeVoiceModel())
+        )
         assert len(written) == 1
         assert len(sync_notes(vault)) == 1
 
     def test_idempotent(self, tmp_path: Path) -> None:
         """Re-running writes the same {sync.id}.md in place (no duplicate)."""
         vault, config = seed_synchronicity_vault(tmp_path)
-        generate_synchronicities(vault, config)
-        generate_synchronicities(vault, config)
+        generate_synchronicities(vault, config, judge=liminal_judge(FakeVoiceModel()))
+        generate_synchronicities(vault, config, judge=liminal_judge(FakeVoiceModel()))
         assert len(sync_notes(vault)) == 1  # stable path → overwrite
 
     def test_no_embeddings_cache_no_notes(self, tmp_path: Path) -> None:
@@ -222,7 +224,9 @@ class TestSynchronicityReadBackScanRobustness:
         vault, config = seed_synchronicity_vault(tmp_path)
         plant_hostile_entry(vault, case)
 
-        written = generate_synchronicities(vault, config)
+        written = generate_synchronicities(
+            vault, config, judge=liminal_judge(FakeVoiceModel())
+        )
 
         assert len(written) == 1
         assert written[0].is_file()

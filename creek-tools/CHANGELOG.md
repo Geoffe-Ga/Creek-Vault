@@ -9,6 +9,19 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The synchronicity report writes only what a model calls a coincidence
+  (#2238, epic #2155).** Since #2160 deleted its regex filter a pair
+  qualified on cosine > 0.9, different platforms and a 30-day gap alone,
+  with no way to stop the report filling `10-Liminal/Synchronicities/`.
+  Those criteria now select candidates and `LiminalJudge.coincidences` (the
+  paradox report's routes, raw-tier admission and strict-JSON verdicts)
+  decides; notes carry the model's `meaning` and `judged_by`. With no model,
+  no admitting route or an unusable answer `generate_synchronicities`
+  raises `LiminalJudgmentRefusedError`: `creek report --type synchronicity`
+  exits 1, `creek fill` reports the step failed, and MCP `creek.report`
+  answers the fixed refusal (judging under the model pin). The regex filter
+  is not restored.
+
 - **The writing desk's `paradox_preservation` check is judged by the model
   (#2250, epic #2155).** `creek/author/checks.py` no longer calls a paradox
   preserved on a contrast word (`but`, `yet`, `however` ...) plus a shared
