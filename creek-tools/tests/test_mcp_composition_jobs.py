@@ -579,9 +579,17 @@ def test_a_refused_composition_is_a_failed_job_with_no_result(vault: Path) -> No
 def test_a_second_long_call_while_one_runs_is_refused_unavailable(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The #1605 rule: one active composition per consumer, across both verbs."""
+    """The #1605 rule: one active composition per consumer, across both verbs.
+
+    The call made once the slot is free is held open by a second gate, so it
+    is admitted and then detaches on the short deadline every time. It used to
+    run ungated and assert ``ok``, which asked a whole composition to beat the
+    50 ms deadline: on a loaded machine it did not, and the call came back
+    ``accepted`` though the slot had been freed exactly as required.
+    """
     monkeypatch.setenv(SYNC_DEADLINE_ENV, _SHORT_DEADLINE)
     gate = _Gate()
+    later_gate = _Gate()
 
     async def _scenario() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """Detach one, try two more, release, then try again."""
@@ -594,7 +602,15 @@ def test_a_second_long_call_while_one_runs_is_refused_unavailable(
         await _settled(server, accepted["job_id"])
         await _idle(runtime)
         assert second_author == {**second_draft, "tool": "creek.author"}
-        return accepted, second_draft, await _call(server, "creek.draft")
+        # Same runtime, so the same admission slot; a closed gate, so the call
+        # is still running when the deadline fires, whatever the machine load.
+        later_server = _server(vault, gate=later_gate, runtime=runtime)
+        after = await _call(later_server, "creek.draft")
+        assert await asyncio.to_thread(later_gate.entered.wait, _WAIT_SECONDS)
+        later_gate.release()
+        await _settled(later_server, after["job_id"])
+        await _idle(runtime)
+        return accepted, second_draft, after
 
     accepted, refused, after = asyncio.run(_scenario())
     assert accepted["status"] == "accepted"
@@ -605,7 +621,7 @@ def test_a_second_long_call_while_one_runs_is_refused_unavailable(
         "reason": UNAVAILABLE_REASON,
         "code": "unavailable",
     }
-    assert after["status"] == "ok"
+    assert after["status"] == "accepted"
 
 
 def test_the_admission_slot_is_shared_with_the_v1_runtime(
