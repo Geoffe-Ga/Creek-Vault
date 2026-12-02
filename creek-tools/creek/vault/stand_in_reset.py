@@ -39,6 +39,21 @@ reading the prose:
   ever **listed**: a named page not tagged ``needs-name`` is counted as
   unverified and left alone.
 
+Unreadable notes
+----------------
+
+A note that cannot be read or parsed (no frontmatter fence, malformed YAML, a
+header that is not a mapping, or bytes that are not UTF-8) is counted as
+``unverified`` and never touched in ``praxis-pages``, ``decisions``,
+``paradoxes``, ``voice-lexicon``, ``rhetorical-patterns`` and
+``register-samples`` (its ``_Summary.md``): those folders are narrowly scoped
+to what the stand-ins wrote, so a file there that cannot be checked is worth
+telling the owner about. ``classifications`` is the exception: an unreadable
+fragment is skipped uncounted, because ``01-Fragments`` is the whole corpus,
+where a malformed note is ingestion's and lint's concern, not evidence of a
+stand-in. ``cluster-names`` reads only to list, and skips what it cannot
+read.
+
 ``10-Liminal/Synchronicities`` is not a category: the regex filter #2160
 deleted only ever *withheld* notes, so every note on disk also meets the
 cosine, platform and time criteria that stand.
@@ -345,8 +360,11 @@ class _Pass:
         """Remove keyword-detected decision notes the owner has not moved on."""
         category = StandInCategory.DECISIONS
         for path, note in self._notes("08-Decisions", "Active"):
-            method = None if note is None else note.meta.get("detection_method")
-            if note is None or method is None or method == DERIVED_BY_MODEL:
+            if note is None:
+                self._count(category).unverified += 1
+                continue
+            method = note.meta.get("detection_method")
+            if method is None or method == DERIVED_BY_MODEL:
                 continue
             if note.meta.get("status") == _SENSING:
                 self._remove(category, path)
@@ -357,7 +375,10 @@ class _Pass:
         """Remove the rule detector's paradox notes."""
         category = StandInCategory.PARADOXES
         for path, note in self._notes("10-Liminal", "Paradoxes"):
-            if note is None or note.meta.get("type") != "paradox":
+            if note is None:
+                self._count(category).unverified += 1
+                continue
+            if note.meta.get("type") != "paradox":
                 continue
             meta = note.meta
             if "detection_method" in meta:
@@ -388,7 +409,10 @@ class _Pass:
     ) -> None:
         """Remove generator-typed notes under *parts* lacking the model stamp."""
         for path, note in self._notes(*parts):
-            if note is None or _is_model(note.meta):
+            if note is None:
+                self._count(category).unverified += 1
+                continue
+            if _is_model(note.meta):
                 continue
             if note.meta.get("type") in types:
                 self._remove(category, path)
@@ -411,6 +435,8 @@ class _Pass:
             return
         if _is_model(note.meta) or note.meta.get("type") != "voice-register-summary":
             return
+        # The guards above have returned for an unreadable, model-stamped or
+        # owner-typed summary, so only a stand-in's summary is removed below.
         recorded = _manifest(note.meta)
         for path in sorted(summary.parent.glob("*.md")):
             if _contained_file(path, self.resolved) and (
