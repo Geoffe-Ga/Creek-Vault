@@ -376,7 +376,7 @@ def test_paradox_bare_conjunction_off_topic_is_flattened() -> None:
         ontology=OntologyAnalysis(
             paradoxes=(
                 OntologyParadox(
-                    kind="dosage",
+                    kind="contradiction",
                     fragment_ids=("frag-a",),
                     description="solitude nourishes while crowds drain",
                 ),
@@ -398,7 +398,7 @@ def test_resolved_paradox_revises_with_paradox_finding() -> None:
         ontology=OntologyAnalysis(
             paradoxes=(
                 OntologyParadox(
-                    kind="dosage",
+                    kind="contradiction",
                     fragment_ids=("frag-a", "frag-b"),
                     description="solitude nourishes while crowds drain",
                 ),
@@ -421,7 +421,7 @@ def test_preserved_paradox_passes_on_contrast_cue() -> None:
         ontology=OntologyAnalysis(
             paradoxes=(
                 OntologyParadox(
-                    kind="dosage",
+                    kind="contradiction",
                     fragment_ids=("frag-a",),
                     description="solitude nourishes while crowds drain",
                 ),

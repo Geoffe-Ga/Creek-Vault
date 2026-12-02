@@ -19,7 +19,13 @@ The desk is a `Conductor` that orchestrates four kinds of collaborator:
   does. `retrieval` ranks by embedding similarity (computed from fragment
   titles) fused with a keyword (BM25) score over each fragment's title and
   body, so fragments sharing a generic title such as `messages` are told apart
-  by what they say.
+  by what they say. `ontology` aggregates the classification `creek classify`
+  wrote and surfaces paradoxes a model found: the vault's `classification`
+  route reads the closest cached-vector pairs (at most twelve per run) under
+  the paradox report's routes, per-tier admission and strict-JSON verdicts.
+  With no cached vectors, no model, or an unusable answer it finds none and
+  records why (`paradox_refusal`); no phase or confidence label stands in
+  (#2235).
 - **Synthesis** — merges every specialist's bundle into one grounded bundle.
   Any claim that does not trace to a source fragment is dropped (and logged),
   never fabricated.

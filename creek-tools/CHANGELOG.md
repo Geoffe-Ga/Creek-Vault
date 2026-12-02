@@ -9,6 +9,20 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The writing desk's ontology agent finds paradoxes by the model (#2235,
+  epic #2155).** `creek/author/agents.py` no longer flags a paradox from
+  opposite phases, opposite confidence labels or one frequency held as
+  medicine and toxic; `OPPOSITE_PHASE_PAIRS`, `OPPOSITE_CONFIDENCE_PAIRS` and
+  the three detectors are deleted. The agent asks
+  `creek.generate.liminal_judge` which of the `DESK_PARADOX_PAIRS` (12)
+  closest cached-vector pairs contradict, on the paradox report's routes,
+  raw-tier admission and strict-JSON verdicts. With no vectors, no model or an
+  unusable answer it finds nothing and says why in the new
+  `OntologyAnalysis.paradox_refusal`. `OntologyParadox.kind` is now always
+  `contradiction`. The MCP `creek.author` verb passes the model pin as the
+  judgment's admission test (`paradox_admit`, threaded through `run_author`,
+  `plan_author`, `build_default_conductor` and `default_specialists`).
+
 - **A late journal write cannot outrun a later withdrawal (contract 0.52,
   #2233).** `PUT /v1/journal-entries/{external_id}` takes an optional body
   `revision` and `DELETE` an optional `?revision=N`. A revisioned withdrawal

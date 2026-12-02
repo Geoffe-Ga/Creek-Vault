@@ -3,12 +3,13 @@
 The Graph, Retrieval, and Ontology specialists are real: Graph walks a
 bounded backlink graph over the vault; Retrieval ranks fragments by semantic
 similarity to the query, reusing :mod:`creek.link.embeddings`, fused with a
-lexical score over each fragment's text (:mod:`creek.author.lexical`); Ontology runs
-the deterministic rule classifier over the corpus and aggregates canonical
-APTITUDE frequencies / phases / modes / dosages, surfacing — never resolving —
-the paradoxes it finds. Every specialist returns structured,
-provenance-tracked :class:`~creek.author.models.EvidenceBundle`s — claims paired
-with their ``source_fragments`` (and an ``author_slug`` for borrowed evidence).
+lexical score over each fragment's text (:mod:`creek.author.lexical`); Ontology
+aggregates the canonical APTITUDE frequencies / phases / modes / dosages the
+model's classification wrote, and surfaces — never resolves — the paradoxes a
+model finds among the closest cached-vector pairs (#2235). Every specialist
+returns structured, provenance-tracked
+:class:`~creek.author.models.EvidenceBundle`s — claims paired with their
+``source_fragments`` (and an ``author_slug`` for borrowed evidence).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import logging
 import math
 import re
 from collections import Counter
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar, runtime_checkable
 
 from creek.author.lexical import bm25_scores, fuse_rankings
@@ -27,8 +29,22 @@ from creek.author.models import (
     OntologyParadox,
     WalkStats,
 )
-from creek.classify.privacy_filter import PrivacyTierOverride, tier_within_override
+from creek.classify.privacy_filter import (
+    PrivacyTierOverride,
+    raw_privacy_tier,
+    tier_within_override,
+)
 from creek.classify.weighted import WeightedDimension
+from creek.generate.liminal_judge import (
+    LiminalJudgmentRefusedError,
+    Passage,
+    liminal_judge_from_config,
+)
+from creek.generate.paradox import (
+    PARADOX_EMBEDDINGS_UNAVAILABLE_REASON,
+    ParadoxDetector,
+    ParadoxEmbeddingsUnavailableError,
+)
 from creek.link.embeddings import (
     LOCAL_EMBEDDING_ROUTE,
     EmbeddingLinker,
@@ -40,7 +56,6 @@ from creek.link.embeddings import (
 )
 from creek.link.naming import STOPWORDS
 from creek.models import (
-    Confidence,
     Dosage,
     Frequency,
     Mode,
@@ -51,41 +66,24 @@ from creek.models import (
 from creek.vault.reader import CORPUS_SUBDIRS, iter_vault_fragments
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from enum import StrEnum
     from pathlib import Path
 
+    from creek.classify.llm.base import LLMProvider
     from creek.config import CreekConfig
     from creek.link.embeddings import CachedEmbedding, TextEmbedder
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
 
-OPPOSITE_PHASE_PAIRS: frozenset[frozenset[str]] = frozenset(
-    {
-        frozenset({Phase.RISING.value, Phase.DIMINISHING.value}),
-        frozenset({Phase.RISING.value, Phase.BOTTOMING_OUT.value}),
-        frozenset({Phase.PEAKING.value, Phase.BOTTOMING_OUT.value}),
-        frozenset({Phase.PEAKING.value, Phase.DIMINISHING.value}),
-        frozenset({Phase.WITHDRAWAL.value, Phase.RESTORATION.value}),
-    },
-)
-"""Archetypal Wavelength phase pairs the ontology agent treats as opposites.
+DESK_PARADOX_PAIRS: Final[int] = 12
+"""Most candidate pairs one desk run asks the model about: the closest ones.
 
-Moved here from ``creek.generate.paradox`` when #2160 deleted that module's
-label rules; this desk agent is now their only reader.
+The ontology analysis is corpus-wide and runs on every draft, so it shows the
+model only the pairs whose cached vectors lie closest together, two
+contradiction prompts' worth (:data:`~creek.generate.liminal_judge.PAIR_BATCH`).
 """
-
-
-OPPOSITE_CONFIDENCE_PAIRS: frozenset[frozenset[str]] = frozenset(
-    {
-        frozenset({Confidence.MUSING.value, Confidence.SETTLED.value}),
-        frozenset({Confidence.MUSING.value, Confidence.CONVICTION.value}),
-        frozenset({Confidence.EXPLORING.value, Confidence.SETTLED.value}),
-        frozenset({Confidence.EXPLORING.value, Confidence.CONVICTION.value}),
-    },
-)
-"""Confidence pairs the ontology agent treats as opposites (moved, #2160)."""
 
 
 _DimT = TypeVar("_DimT", bound="StrEnum")
@@ -1162,7 +1160,7 @@ def _aggregate_optional(
 class _FragmentSignal:
     """The canonical ontology signal a single corpus fragment carries."""
 
-    __slots__ = ("confidence", "dosage", "frequency", "mode", "phase", "voice_register")
+    __slots__ = ("dosage", "frequency", "mode", "phase", "voice_register")
 
     def __init__(self, fragment: Fragment) -> None:
         """Read *fragment*'s own classification, the model's verdict on disk.
@@ -1171,8 +1169,8 @@ class _FragmentSignal:
         ``unclassified`` where there is none (#2157). The specialist used to
         re-classify every fragment with the keyword ``RuleClassifier`` on the
         fly, which put keyword output into the ontology analysis whatever the
-        model had said. ``voice_register`` and ``confidence`` are ``None`` when
-        the fragment carries none.
+        model had said. ``voice_register`` is ``None`` when the fragment
+        carries none.
 
         Args:
             fragment: The corpus fragment to read.
@@ -1188,140 +1186,6 @@ class _FragmentSignal:
         self.voice_register: VoiceRegister | None = (
             VoiceRegister(register) if register is not None else None
         )
-        # Confidence is likewise surfaced as a plain ``str`` (or ``None``);
-        # rewrap it so the confidence-paradox detector can compare enum members.
-        confidence = fragment.voice.confidence
-        self.confidence: Confidence | None = (
-            Confidence(confidence) if confidence is not None else None
-        )
-
-
-def _detect_dosage_paradoxes(
-    signals: list[tuple[str, _FragmentSignal]],
-) -> list[OntologyParadox]:
-    """Surface same-frequency medicine-vs-toxic contradictions across fragments.
-
-    Args:
-        signals: ``(fragment_id, signal)`` pairs for the classified corpus.
-
-    Returns:
-        One :class:`OntologyParadox` per frequency held as both medicine and
-        toxic; the contradiction is named, never resolved.
-    """
-    by_freq: dict[Frequency, dict[Dosage, str]] = {}
-    for fid, sig in signals:
-        if sig.frequency is Frequency.UNCLASSIFIED or sig.dosage not in (
-            Dosage.MEDICINE,
-            Dosage.TOXIC,
-        ):
-            continue
-        by_freq.setdefault(sig.frequency, {}).setdefault(sig.dosage, fid)
-    paradoxes: list[OntologyParadox] = []
-    for freq, seen in sorted(by_freq.items(), key=lambda item: item[0].value):
-        if Dosage.MEDICINE in seen and Dosage.TOXIC in seen:
-            ids = (seen[Dosage.MEDICINE], seen[Dosage.TOXIC])
-            paradoxes.append(
-                OntologyParadox(
-                    kind="dosage",
-                    fragment_ids=ids,
-                    description=(
-                        f"{freq.value} is held as medicine in one fragment "
-                        "and as toxic in another."
-                    ),
-                )
-            )
-    return paradoxes
-
-
-def _pair_sort_key(pair: frozenset[str]) -> list[str]:
-    """Deterministic sort key for an opposite-pair ``frozenset``.
-
-    Frozensets have no inherent order, so paradox detection iterates the
-    opposite pairs in a stable order keyed on each pair's sorted member list.
-    A named key spells out that intent (the equivalent bare ``key=sorted``
-    reads as a puzzle at the call site).
-
-    Args:
-        pair: One opposite pair (e.g. ``{"rising", "diminishing"}``).
-
-    Returns:
-        The pair's members sorted into a list, used purely as a sort key.
-    """
-    return sorted(pair)
-
-
-def _detect_phase_paradoxes(
-    signals: list[tuple[str, _FragmentSignal]],
-) -> list[OntologyParadox]:
-    """Surface opposite-phase contradictions across fragments.
-
-    Reuses the canonical opposite-phase pairs from
-    :data:`OPPOSITE_PHASE_PAIRS`.
-
-    Args:
-        signals: ``(fragment_id, signal)`` pairs for the classified corpus.
-
-    Returns:
-        One :class:`OntologyParadox` per opposite-phase pair present in the
-        corpus; the contradiction is named, never resolved.
-    """
-    first_for_phase: dict[Phase, str] = {}
-    for fid, sig in signals:
-        if sig.phase is not Phase.UNCLASSIFIED:
-            first_for_phase.setdefault(sig.phase, fid)
-    paradoxes: list[OntologyParadox] = []
-    for pair in sorted(OPPOSITE_PHASE_PAIRS, key=_pair_sort_key):
-        phases = [Phase(value) for value in pair]
-        if all(phase in first_for_phase for phase in phases):
-            lo, hi = sorted(phases, key=lambda p: p.value)
-            paradoxes.append(
-                OntologyParadox(
-                    kind="phase",
-                    fragment_ids=(first_for_phase[lo], first_for_phase[hi]),
-                    description=(
-                        f"The topic sits on opposite phases — {lo.value} in one "
-                        f"fragment and {hi.value} in another."
-                    ),
-                )
-            )
-    return paradoxes
-
-
-def _detect_confidence_paradoxes(
-    signals: list[tuple[str, _FragmentSignal]],
-) -> list[OntologyParadox]:
-    """Surface opposite-confidence contradictions across fragments.
-
-    Reuses the canonical opposite-confidence pairs from
-    :data:`OPPOSITE_CONFIDENCE_PAIRS` (e.g. musing vs conviction).
-
-    Args:
-        signals: ``(fragment_id, signal)`` pairs for the classified corpus.
-
-    Returns:
-        One :class:`OntologyParadox` per opposite-confidence pair present in the
-        corpus; the contradiction is named, never resolved.
-    """
-    first_for_confidence: dict[Confidence, str] = {}
-    for fid, sig in signals:
-        if sig.confidence is not None:
-            first_for_confidence.setdefault(sig.confidence, fid)
-    paradoxes: list[OntologyParadox] = []
-    for pair in sorted(OPPOSITE_CONFIDENCE_PAIRS, key=_pair_sort_key):
-        levels = [Confidence(value) for value in pair]
-        if all(level in first_for_confidence for level in levels):
-            lo, hi = sorted(levels, key=lambda c: c.value)
-            paradoxes.append(
-                OntologyParadox(
-                    kind="confidence",
-                    fragment_ids=(first_for_confidence[lo], first_for_confidence[hi]),
-                    description=(
-                        f"The topic is held at opposite confidence levels — "
-                        f"{lo.value} in one fragment and {hi.value} in another."
-                    ),
-                )
-            )
-    return paradoxes
 
 
 _CONFIDENCE_SENTINELS: tuple[tuple[str, object], ...] = (
@@ -1367,18 +1231,20 @@ def _overall_confidence(signals: list[tuple[str, _FragmentSignal]]) -> float:
 
 def _build_analysis(
     signals: list[tuple[str, _FragmentSignal]],
+    judgment: _ParadoxJudgment,
 ) -> OntologyAnalysis:
     """Aggregate classified *signals* into a canonical :class:`OntologyAnalysis`.
 
     Each axis is aggregated independently: frequency / phase / mode / dosage
     drop their ``UNCLASSIFIED`` sentinel, while voice register (no such
-    sentinel) drops the ``None`` picks via :func:`_aggregate_optional`. Dosage,
-    phase, and confidence contradictions are surfaced — never resolved — and
+    sentinel) drops the ``None`` picks via :func:`_aggregate_optional`. The
+    paradoxes are the model's (*judgment*), surfaced and never resolved, and
     ``overall_confidence`` reflects the corpus-wide classification coverage
     (see :func:`_overall_confidence`).
 
     Args:
         signals: ``(fragment_id, signal)`` pairs for the classified corpus.
+        judgment: The model's paradoxes, or why it could not judge.
 
     Returns:
         The aggregated analysis with confidence scaled to axis coverage.
@@ -1399,27 +1265,179 @@ def _build_analysis(
         voice_registers=_aggregate_optional(
             [sig.voice_register for _id, sig in signals]
         ),
-        paradoxes=tuple(
-            _detect_dosage_paradoxes(signals)
-            + _detect_phase_paradoxes(signals)
-            + _detect_confidence_paradoxes(signals)
-        ),
+        paradoxes=judgment.paradoxes,
+        paradox_refusal=judgment.refusal,
         overall_confidence=_overall_confidence(signals),
     )
 
 
+@dataclass(frozen=True)
+class _ParadoxJudgment:
+    """The model's paradoxes for one desk run, or why there are none.
+
+    Attributes:
+        paradoxes: The contradictions the model found.
+        refusal: The fixed reason no judgment was made, or ``None`` when the
+            model was asked (or there was no pair to ask about).
+    """
+
+    paradoxes: tuple[OntologyParadox, ...] = ()
+    refusal: str | None = None
+
+
+def _load_passages(vault: Path, override: PrivacyTierOverride | None) -> list[Passage]:
+    """Return the admitted corpus as passages carrying their raw tier.
+
+    Admission (#660) reads the validated tier, as every desk specialist does.
+    The passage then carries the tier its raw front matter states
+    (:func:`~creek.classify.privacy_filter.raw_privacy_tier`, failing closed
+    to ``intimate``), because its body may be shown to a model and the route
+    gate must not read a missing tier as a cloud-admissible ``unclassified``
+    -- the screen the paradox report applies (#1431).
+
+    Args:
+        vault: The vault to read.
+        override: The privacy admission ceiling; ``None`` defaults to OPEN.
+
+    Returns:
+        One passage per admitted fragment.
+    """
+    return [
+        Passage(
+            fragment=fragment.model_copy(
+                update={"privacy_tier": raw_privacy_tier(meta)}
+            ),
+            body=body,
+        )
+        for sub in CORPUS_SUBDIRS
+        for _path, fragment, body, meta in iter_vault_fragments(vault / sub)
+        if tier_within_override(fragment.privacy_tier, override)
+    ]
+
+
+def _cached_vectors(vault: Path, config: CreekConfig) -> dict[str, list[float]]:
+    """Return the vault's cached fragment vectors.
+
+    Args:
+        vault: The vault whose embeddings cache is read.
+        config: The vault's configuration.
+
+    Returns:
+        Fragment id to vector; empty with no cache.
+
+    Raises:
+        ParadoxEmbeddingsUnavailableError: When this host cannot read the
+            cache (the ``[embeddings]`` extra is not installed).
+    """
+    try:
+        cache = EmbeddingLinker(config.embeddings).load_cache(
+            embeddings_cache_path(vault)
+        )
+    except ImportError as exc:
+        raise ParadoxEmbeddingsUnavailableError(
+            PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
+        ) from exc
+    return {fid: cached.vector for fid, cached in cache.items()}
+
+
+def _closest_pairs(
+    vault: Path, config: CreekConfig, passages: list[Passage]
+) -> list[tuple[Passage, Passage, float]]:
+    """Return the :data:`DESK_PARADOX_PAIRS` closest candidate pairs.
+
+    Candidates are the paradox report's: pairs whose cached vectors clear
+    :class:`~creek.generate.paradox.ParadoxDetector`'s threshold.
+
+    Args:
+        vault: The vault whose embeddings cache is read.
+        config: The vault's configuration.
+        passages: The admitted corpus.
+
+    Returns:
+        The closest pairs, most similar first.
+
+    Raises:
+        ParadoxEmbeddingsUnavailableError: When there are pairs to make and no
+            fragment has a cached vector, or this host cannot read vectors.
+    """
+    embeddings = _cached_vectors(vault, config)
+    if len(passages) > 1 and not any(p.fragment.id in embeddings for p in passages):
+        raise ParadoxEmbeddingsUnavailableError(PARADOX_EMBEDDINGS_UNAVAILABLE_REASON)
+    candidates = ParadoxDetector().candidate_pairs(
+        passages, embeddings, cross_level=config.lint.paradox_cross_level
+    )
+    candidates.sort(key=lambda c: (-c[2], c[0].fragment.id, c[1].fragment.id))
+    return candidates[:DESK_PARADOX_PAIRS]
+
+
+def _judge_paradoxes(
+    vault: Path,
+    passages: list[Passage],
+    admit: Callable[[LLMProvider], bool] | None,
+) -> _ParadoxJudgment:
+    """Ask the vault's model which of the closest pairs contradict (#2235).
+
+    The judgment is :mod:`creek.generate.liminal_judge`'s, on the paradox
+    report's routes, per-tier admission and strict-JSON verdicts. Nothing
+    stands in for it: no vector, no model or an unusable answer yields no
+    paradox and the fixed reason why.
+
+    Args:
+        vault: The vault.
+        passages: The admitted corpus.
+        admit: An extra test a configured provider must pass, or ``None``.
+
+    Returns:
+        The model's paradoxes, or the refusal.
+    """
+    config = _load_config(vault)
+    try:
+        closest = _closest_pairs(vault, config, passages)
+        found = ParadoxDetector.judge_pairs(
+            closest, liminal_judge_from_config(config, admit=admit)
+        )
+    except ParadoxEmbeddingsUnavailableError as exc:
+        logger.warning("The ontology agent cannot judge paradoxes: %s", exc)
+        return _ParadoxJudgment(refusal=PARADOX_EMBEDDINGS_UNAVAILABLE_REASON)
+    except LiminalJudgmentRefusedError as exc:
+        logger.warning("The ontology agent cannot judge paradoxes: %s", exc.reason)
+        return _ParadoxJudgment(refusal=exc.reason)
+    return _ParadoxJudgment(
+        paradoxes=tuple(
+            OntologyParadox(
+                fragment_ids=tuple(paradox.fragment_ids),
+                description=paradox.tension,
+            )
+            for paradox in found
+        )
+    )
+
+
 class OntologySpecialist:
-    """Ontology specialist — deterministic APTITUDE analytics over the corpus.
+    """Ontology specialist — APTITUDE analytics and model-found paradoxes.
 
     Reads every corpus fragment's own classification — the model's verdict
     ``creek classify`` wrote, never a keyword re-classification (#2157) — and
     aggregates canonical frequencies / phases / modes / dosages / voice
-    registers into weighted dimensions, and surfaces — never resolves — the
-    dosage and phase contradictions it finds (Ontology §10.2; INC-019 canonical
-    taxonomy only).
+    registers into weighted dimensions. Its paradoxes are a model's judgment
+    over the closest cached-vector pairs (#2235), surfaced and never resolved
+    (Ontology §10.2; INC-019 canonical taxonomy only); without a model it
+    reports that it could not judge rather than guess from labels.
+
+    Attributes:
+        admit: An extra test a configured provider must pass before it may
+            judge, or ``None``. A pinned surface passes its model pin.
     """
 
     name = "ontology"
+
+    def __init__(self, *, admit: Callable[[LLMProvider], bool] | None = None) -> None:
+        """Record the provider admission test.
+
+        Args:
+            admit: An extra test a configured provider must pass, or ``None``.
+        """
+        self.admit = admit
 
     def gather(
         self,
@@ -1435,7 +1453,7 @@ class OntologySpecialist:
         corpus-wide statistic is not evidence for the query, and voicing it
         made the draft describe the owner's classification system instead of
         the subject. Fragments above *override* are excluded from the corpus
-        (#660).
+        (#660), and so from what the model is shown.
 
         Args:
             query: The user query (unused — analysis is corpus-wide).
@@ -1446,11 +1464,12 @@ class OntologySpecialist:
             An :class:`EvidenceBundle` carrying only the analysis, or an empty
             bundle for an empty corpus.
         """
-        corpus = _load_corpus(vault, override)
-        if not corpus:
+        passages = _load_passages(vault, override)
+        if not passages:
             return EvidenceBundle()
         signals = [
-            (fragment.id, _FragmentSignal(fragment)) for fragment, _body in corpus
+            (passage.fragment.id, _FragmentSignal(passage.fragment))
+            for passage in passages
         ]
         # Analysis only, never a claim. The analysis steers which phase and
         # register skills condition the voice; it is not evidence about the
@@ -1459,9 +1478,24 @@ class OntologySpecialist:
         # frequency I keep coming back to"), which put the whole corpus's ids
         # into the voice prompt and the saved draft's ``source_fragments``,
         # and which the model then voiced as the essay's subject.
-        return EvidenceBundle(ontology=_build_analysis(signals))
+        judgment = _judge_paradoxes(vault, passages, self.admit)
+        return EvidenceBundle(ontology=_build_analysis(signals, judgment))
 
 
-def default_specialists() -> list[Specialist]:
-    """Return the ordered default specialist roster (graph, retrieval, ontology)."""
-    return [GraphSpecialist(), RetrievalSpecialist(), OntologySpecialist()]
+def default_specialists(
+    *, paradox_admit: Callable[[LLMProvider], bool] | None = None
+) -> list[Specialist]:
+    """Return the ordered default specialist roster (graph, retrieval, ontology).
+
+    Args:
+        paradox_admit: The ontology agent's provider admission test (a pinned
+            surface's model pin), or ``None``.
+
+    Returns:
+        The three specialists, in order.
+    """
+    return [
+        GraphSpecialist(),
+        RetrievalSpecialist(),
+        OntologySpecialist(admit=paradox_admit),
+    ]
