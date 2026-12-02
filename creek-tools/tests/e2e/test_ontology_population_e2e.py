@@ -71,7 +71,6 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-import creek.cli as cli_module
 import creek.ingest.images as images_module
 from creek.cli import app as cli_app
 from creek.ingest.images import OcrResult
@@ -152,11 +151,6 @@ _CLI_ONLY: Final[dict[str, str]] = {
     "10-Liminal/Compost/intimate-stubs": (
         "the save divert of an intimate body runs only at a ceiling above "
         "personal, which no remote /v1 or /mcp caller may declare"
-    ),
-    "07-Voice/Drafts": (
-        "MCP creek.draft crashes on this corpus's first mined seed (a thread's "
-        "frequency_affinity holds plain strings; drafts._frequency_skills calls "
-        ".value), so only `creek draft --seed-topic` fills it"
     ),
     "10-Liminal/Paradoxes": _TIER_BLIND,
     "10-Liminal/Synchronicities": _TIER_BLIND,
@@ -543,21 +537,21 @@ def _compile(run: _Run) -> None:
     )
 
 
-def _draft_cli(run: _Run) -> None:
-    """Draft on the topic through the CLI, with the draft model replaced.
+def _draft(run: _Run) -> None:
+    """Draft the top mined seed over MCP ``creek.draft``, its model replaced.
 
-    MCP ``creek.draft`` is the managed surface, but over this corpus it fails:
-    its first mined seed comes from a thread, whose ``frequency_affinity``
-    holds plain strings, and ``drafts._frequency_skills`` calls ``.value`` on
-    each. Until that is fixed, ``07-Voice/Drafts`` is a :data:`_CLI_ONLY` gap.
+    The corpus's first mined seed comes from a thread, so this is also the
+    lane's proof that a thread-first seed drafts through ``/mcp`` (#2240).
+    The draft builder is resolved per call, so it is replaced here rather
+    than when the server is built.
     """
     with run.monkeypatch.context() as patch:
         patch.setattr(
-            cli_module,
-            "_build_draft_llm_factory",
-            lambda *_a, **_k: lambda _tier: lambda _prompt: "The plan has flow.",
+            server_mod,
+            "_build_draft_llm",
+            lambda *_a, **_k: lambda _prompt: "The plan has flow.",
         )
-        run.cli("draft", "--seed-topic", corpus.TOPIC_KEYWORD, "--include-tier", "all")
+        run.tool("creek.draft")
 
 
 def _compile_llm(source: str) -> Callable[..., Callable[[str], str]]:
@@ -603,7 +597,7 @@ _STAGES: Final[tuple[_Stage, ...]] = (
     _Stage("cli:generate.unnamed", _Surface.CLI, _report_cli("unnamed")),
     _Stage("cli:generate.compost", _Surface.CLI, _compost_cli),
     _Stage("compile", _Surface.MCP, _compile),
-    _Stage("cli:draft", _Surface.CLI, _draft_cli),
+    _Stage("draft", _Surface.MCP, _draft),
 )
 """Every writer subsystem, named as the registry names it, in dependency order."""
 

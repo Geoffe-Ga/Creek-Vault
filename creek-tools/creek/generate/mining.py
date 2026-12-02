@@ -825,7 +825,11 @@ class IdeaMiner:
             source_fragments=linked,
             threads=(thread.id,),
             eddies=(),
-            frequency_affinity=tuple(thread.frequency_affinity),
+            # ``Thread`` keeps enum values, so a loaded thread's affinity is
+            # bare strings; the seed declares ``Frequency`` members (#2240).
+            frequency_affinity=tuple(
+                Frequency(freq) for freq in thread.frequency_affinity
+            ),
             brief_description=description,
             score=score,
         )
