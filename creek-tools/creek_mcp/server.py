@@ -89,6 +89,7 @@ from creek_mcp.remote_auth import (
 )
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 from creek_mcp.token_policy import require_min_length
+from creek_mcp.tool_errors import call_content_free
 from creek_mcp.tools import (
     author_tool,
     classify_tool,
@@ -465,6 +466,11 @@ class _BoundedFastMCP(FastMCP):
         answer. A well-formed key — or none — is bound for this one dispatch
         and unbound when it returns.
 
+        Every dispatch runs under :func:`creek_mcp.tool_errors.call_content_free`
+        (#2255), so an exception inside a tool reaches the client as its tool
+        and type name only, never as the SDK's ``Error executing tool`` text
+        quoting the exception's message.
+
         Args:
             name: The admitted tool's name.
             arguments: Its arguments.
@@ -473,8 +479,9 @@ class _BoundedFastMCP(FastMCP):
         Returns:
             The tool's answer, or the ``invalid_request`` refusal.
         """
+        dispatch = partial(super().call_tool, name, arguments)
         if not self._reads_request_keys or name not in REQUEST_KEY_TOOLS:
-            return await super().call_tool(name, arguments)
+            return await call_content_free(name, dispatch)
         try:
             request_key = mcp_request_key.request_key_in_flight()
         except InvalidRequestKeyError:
@@ -482,7 +489,7 @@ class _BoundedFastMCP(FastMCP):
                 name, identity, INVALID_REQUEST_KEY_REASON
             )
         with bound_for_call(request_key):
-            return await super().call_tool(name, arguments)
+            return await call_content_free(name, dispatch)
 
     async def _refuse_audited(
         self, name: str, identity: CallerIdentity, reason: str

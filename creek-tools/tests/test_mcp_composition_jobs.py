@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Final
 import frontmatter
 import pytest
 from mcp.server.auth.provider import AccessToken
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from creek.generate.mining import IdeaSeed, MiningStrategy
@@ -543,7 +544,7 @@ def test_a_detached_failure_finishes_the_job_failed(
 
 
 def test_a_synchronous_failure_still_raises_and_records_failed(vault: Path) -> None:
-    """Within the deadline an uncaught fault surfaces exactly as it always has."""
+    """Within the deadline an uncaught fault surfaces, by type name only (#2255)."""
 
     def _exploding(tier: object) -> Callable[[str], str]:
         """Raise something the tool does not catch."""
@@ -554,7 +555,7 @@ def test_a_synchronous_failure_still_raises_and_records_failed(vault: Path) -> N
     server = build_server(
         transport=Transport.STDIO, vault_path=vault, draft_llm_factory=_exploding
     )
-    with pytest.raises(Exception, match="provider fault"):
+    with pytest.raises(ToolError, match=r"^creek\.draft failed \(LookupError\)$"):
         asyncio.run(_call(server, "creek.draft"))
     (record_path,) = (vault / "00-Creek-Meta" / "State" / "jobs").glob("*.json")
     assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "failed"

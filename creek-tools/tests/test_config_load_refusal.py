@@ -499,7 +499,7 @@ def test_an_unrelated_link_engine_value_error_still_escapes(
     monkeypatch.setattr(link_mod, "run_link", _raising(ValueError("engine bug")))
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="engine bug"):
+    with pytest.raises(ToolError, match=r"^creek\.link failed \(ValueError\)$"):
         asyncio.run(server.call_tool("creek.link", {"method": "eddies"}))
 
 
@@ -510,7 +510,7 @@ def test_an_unrelated_classify_engine_os_error_still_escapes(
     monkeypatch.setattr(classify_mod, "run_classify", _raising(OSError("disk bug")))
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="disk bug"):
+    with pytest.raises(ToolError, match=r"^creek\.classify failed \(OSError\)$"):
         asyncio.run(server.call_tool("creek.classify", {"method": "llm"}))
 
 
@@ -545,7 +545,9 @@ def test_a_report_generator_os_error_after_a_good_config_still_escapes(
     monkeypatch.setattr(report_mod, "VoiceProfileGenerator", _BrokenVoice)
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="write bug"):
+    with pytest.raises(
+        ToolError, match=rf"^creek\.report failed \({type(failure).__name__}\)$"
+    ):
         asyncio.run(
             server.call_tool(
                 "creek.report",
@@ -569,7 +571,9 @@ def test_a_redact_scan_os_error_after_a_good_config_still_escapes(
     )
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="scan bug"):
+    with pytest.raises(
+        ToolError, match=r"^creek\.redact\.scan failed \(PermissionError\)$"
+    ):
         asyncio.run(
             server.call_tool(
                 "creek.redact.scan",
@@ -589,7 +593,7 @@ def test_a_lint_write_os_error_after_a_good_config_still_escapes(
     monkeypatch.setattr(LintRunner, "write", _raising(OSError("disk full")))
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="disk full"):
+    with pytest.raises(ToolError, match=r"^creek\.lint failed \(OSError\)$"):
         asyncio.run(server.call_tool("creek.lint", {"checks": ["paradox"]}))
 
 
@@ -681,7 +685,7 @@ def test_a_draft_provider_build_value_error_is_not_relabelled_as_config(
     )
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="provider bug"):
+    with pytest.raises(ToolError, match=r"^creek\.draft failed \(ValueError\)$"):
         asyncio.run(server.call_tool("creek.draft", {}))
 
 
@@ -769,7 +773,7 @@ def test_mcp_lint_still_raises_on_an_unknown_check(vault: Path) -> None:
     _vault_file_config("yaml-syntax-invalid", vault)
     server = build_server(transport=Transport.STDIO, vault_path=vault)
 
-    with pytest.raises(ToolError, match="unknown check"):
+    with pytest.raises(ToolError, match=r"^creek\.lint failed \(ValueError\)$"):
         asyncio.run(server.call_tool("creek.lint", {"checks": ["no-such-check"]}))
 
 

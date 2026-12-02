@@ -9,6 +9,16 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **An MCP tool's unexpected exception reaches the client content-free
+  (#2255).** The pinned SDK served any exception a tool raised as
+  `Error executing tool <name>: <message>`, so a message quoting a
+  fragment's title or body, a journal entry or an upload reached the MCP
+  client verbatim, past the tier gating. Every dispatch through
+  `_BoundedFastMCP` now runs under `creek_mcp.tool_errors.call_content_free`,
+  which answers `<tool> failed (<TypeName>)` instead, on every transport and
+  vault with no opt-out. Deliberate refusals (#2091) are returned, not
+  raised, and keep their fixed text; `Unknown tool: <name>` is unchanged.
+
 - **Operator grants: the one sanctioned way an operator reads a vault
   (contract 0.54, #2213, epic adepthood#3885).** An agent token whose
   `client_id` is `operator-grant:<id>` is accepted only with a closed
