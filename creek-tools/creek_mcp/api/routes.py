@@ -49,6 +49,7 @@ from creek_mcp.api.models import (
     JobStatusResponse,
     JournalUpsertRequest,
     JournalUpsertResponse,
+    JournalWithdrawQuery,
     JournalWithdrawResponse,
     LetterRequest,
     LetterResponse,
@@ -506,6 +507,8 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=JournalWithdrawResponse,
         requires_contract_version=True,
         summary="Withdraw one consumer-owned journal entry, idempotently.",
+        # From 0.52 an optional per-entry revision records a tombstone (#2233).
+        query_model=JournalWithdrawQuery,
     ),
     RouteSpec(
         path="/v1/reflections",

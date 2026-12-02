@@ -118,9 +118,15 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.51.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.52.0.json"
 )
-"""The published document at contract 0.51.0.
+"""The published document at contract 0.52.0.
+
+0.52.0 (#2233) adds the optional ``revision`` to ``JournalUpsertRequest``, the
+``revision`` query parameter (``JournalWithdrawQuery``) to ``DELETE
+/v1/journal-entries/{external_id}``, ``stale_revision`` to ``ErrorCode`` and
+``journal_revisions`` to ``CapabilitiesResponse``. The new code shares ``409``,
+so no status moves.
 
 0.51.0 (#2163) adds ``POST /v1/stand-ins/reset`` (``resetStandIns``), the
 ``stand-in-reset`` capability and the three ``StandIn*`` wire models.

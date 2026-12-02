@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.51",
     "0.50",
     "0.49",
     "0.48",
@@ -561,6 +562,33 @@ _STAND_IN_RESET_MINOR: Final[str] = "0.51"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.51.
+"""
+
+JOURNAL_REVISION_SINCE_MINOR: Final[str] = "0.52"
+"""First minor whose journal writes and withdrawals take a ``revision`` (#2233).
+
+From it, ``PUT /v1/journal-entries/{external_id}`` accepts an optional
+``revision`` in its body and ``DELETE`` the same as a ``revision`` query
+parameter; a revisioned write at or below the entry's tombstone or last applied
+revision is refused ``409 stale_revision``; and the handshake carries
+``journal_revisions``. A caller declaring an earlier minor that sends a
+revision is refused ``invalid_request``, because its vendored schema has no
+such key, and is never served the code or the flag. It is a literal for the
+reason :data:`_UPLOAD_MINOR` is.
+"""
+
+MAX_JOURNAL_REVISION: Final[int] = 2**53 - 1
+"""The largest journal ``revision`` accepted: the largest exact JSON integer.
+
+A bound so every consumer language reads the same number back, including a
+JavaScript one, whose numbers lose integer precision above it.
+"""
+
+JOURNAL_REVISION_PATTERN: Final[str] = r"^[1-9][0-9]{0,15}$"
+"""The canonical decimal a ``DELETE`` ``revision`` query parameter must spell.
+
+No sign, no padding, no leading zero and no whitespace, so one revision has
+one spelling; the numeric bound is :data:`MAX_JOURNAL_REVISION`.
 """
 
 PRAXIS_MAX_LISTED: Final[int] = 100
@@ -1099,7 +1127,7 @@ class ThreadLifecycle(StrEnum):
 
 
 class ErrorCode(StrEnum):
-    """The thirteen wire error codes: nine from 0.2, one each at 0.8, 0.19, 0.28, 0.41.
+    """The fourteen wire error codes: nine from 0.2, five added since 0.8.
 
     There is deliberately **no** ``care_escalation`` member: an escalation is a
     successful, 200-shaped :class:`CareEscalationResponse`, because a person in
@@ -1177,6 +1205,14 @@ class ErrorCode(StrEnum):
             has always received for the same refusal. Reachable on the
             synchronous ``POST /v1/links`` stages; a durable job reports the
             same fact as :attr:`JobFailureCode.INFERENCE_UNAVAILABLE`.
+        STALE_REVISION: A revisioned journal write was refused because the
+            entry has already been written or withdrawn at that revision or a
+            later one (#2233). Nothing was written. Content-free: it names
+            neither the entry nor which of the two marks it met. **Do not
+            resubmit** the same revision; it fails the same way. Added at
+            contract 0.52 and reachable only by a caller that sent a
+            ``revision``, which only a caller declaring
+            :data:`JOURNAL_REVISION_SINCE_MINOR` or later may do.
         INTERNAL_ERROR: An unexpected server fault.
     """
 
@@ -1192,6 +1228,7 @@ class ErrorCode(StrEnum):
     RATE_LIMITED = "rate_limited"
     REQUEST_KEY_REJECTED = "request_key_rejected"
     INFERENCE_UNAVAILABLE = "inference_unavailable"
+    STALE_REVISION = "stale_revision"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -1228,6 +1265,7 @@ ERROR_STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.RATE_LIMITED: 429,
     ErrorCode.REQUEST_KEY_REJECTED: 424,
     ErrorCode.INFERENCE_UNAVAILABLE: 503,
+    ErrorCode.STALE_REVISION: 409,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 """HTTP status for each wire error code.
@@ -1244,6 +1282,10 @@ Internal Server Error.
 deliberately not a status of its own: it is ``UNAVAILABLE`` said more
 precisely, with the same disposition, and the caller below 0.41 that is served
 ``unavailable`` for it must receive the same status line it always did.
+
+``STALE_REVISION`` (contract 0.52, #2233) is a second ``409``: the request
+conflicts with the entry's revision state, as ``INCOMPATIBLE_VERSION`` conflicts
+with the server's version window. Sharing the status adds none to the document.
 
 ``415`` is the one status contract 0.8 added to the published set, and it is a
 status of its own rather than a second ``422`` on purpose: the OpenAPI document
@@ -1318,6 +1360,11 @@ ERROR_MESSAGES: Final[dict[ErrorCode, str]] = {
     ErrorCode.INFERENCE_UNAVAILABLE: (
         "this vault has no model available to run this request"
     ),
+    # About the revision and nothing else: not the entry, not whether it was
+    # written or withdrawn, not the revision the vault holds.
+    ErrorCode.STALE_REVISION: (
+        "this entry has already been written or withdrawn at this revision or later"
+    ),
     ErrorCode.INTERNAL_ERROR: "the server failed to complete this request",
 }
 """The one message per error code, and the only text an envelope may carry.
@@ -1347,6 +1394,7 @@ RETRY_POLICY: Final[dict[ErrorCode, RetryDisposition]] = {
     ErrorCode.RATE_LIMITED: RetryDisposition.RETRY_WITH_BACKOFF,
     ErrorCode.REQUEST_KEY_REJECTED: RetryDisposition.TERMINAL,
     ErrorCode.INFERENCE_UNAVAILABLE: RetryDisposition.RETRY_AFTER_OPERATOR_ACTION,
+    ErrorCode.STALE_REVISION: RetryDisposition.TERMINAL,
     ErrorCode.INTERNAL_ERROR: RetryDisposition.RETRY_WITH_BACKOFF,
 }
 """Retryability, keyed on the code alone — the #1082 answer.
@@ -1736,6 +1784,10 @@ class CapabilitiesResponse(_WireModel):
             (Anthropic publishes no embeddings API), empty on a self-connected
             vault. Since contract 0.46, and omitted for a caller declaring an
             earlier minor.
+        journal_revisions: ``True``: journal writes and withdrawals honour a
+            per-entry ``revision`` and refuse a stale write
+            ``stale_revision`` (#2233). Since contract 0.52, and omitted for a
+            caller declaring an earlier minor.
     """
 
     status: CapabilitiesStatus = Field(description="Overall server readiness.")
@@ -1790,6 +1842,13 @@ class CapabilitiesResponse(_WireModel):
             "allocation, or null when unavailable. Since contract 0.24."
         ),
     )
+    journal_revisions: bool | None = Field(
+        default=None,
+        description=(
+            "True: journal writes and withdrawals honour a per-entry revision "
+            "and refuse a stale write. Since contract 0.52."
+        ),
+    )
 
 
 class JournalUpsertRequest(_WireModel):
@@ -1806,6 +1865,13 @@ class JournalUpsertRequest(_WireModel):
         tier: The tier to create the entry at. Typed
             :class:`WireTierCeiling`, so ``intimate`` is not expressible — a
             remote consumer cannot even *ask* for an intimate write.
+        revision: The entry's per-entry revision, rising with every write
+            and withdrawal the consumer makes of it, or absent (#2233). A
+            revisioned write at or below the revision the entry was last
+            written or withdrawn at is refused ``409 stale_revision`` and
+            writes nothing; an absent one is served as before. A JSON integer
+            from 1 to :data:`MAX_JOURNAL_REVISION`, never a string or a
+            boolean. Served from :data:`JOURNAL_REVISION_SINCE_MINOR`.
     """
 
     content: str = Field(description="Entry body; must not be blank.")
@@ -1814,6 +1880,16 @@ class JournalUpsertRequest(_WireModel):
         description="Optional client-supplied entry time.",
     )
     tier: WireTierCeiling = Field(description="Tier to create the entry at.")
+    revision: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        le=MAX_JOURNAL_REVISION,
+        description=(
+            "Per-entry revision; a write at or below the entry's last written "
+            "or withdrawn revision is refused stale_revision. Since 0.52."
+        ),
+    )
 
     @field_validator("content")
     @classmethod
@@ -1884,6 +1960,30 @@ class JournalWithdrawResponse(_WireModel):
     status: Literal["ok"] = Field(description="Always ok; failure is an error.")
     tier_ceiling: WireTierCeiling = Field(description="Ceiling the call ran at.")
     action: Literal["withdrawn"] = Field(description="Always withdrawn.")
+
+
+class JournalWithdrawQuery(_WireModel):
+    """The query string ``DELETE /v1/journal-entries/{external_id}`` accepts.
+
+    Attributes:
+        revision: The entry's revision at withdrawal, or absent (#2233). A
+            revisioned withdrawal records a durable tombstone, per consumer
+            and entry, that refuses any later write at or below it; it erases
+            the entry whatever its value. Spelled as
+            :data:`JOURNAL_REVISION_PATTERN`, at most
+            :data:`MAX_JOURNAL_REVISION`, and given once. Served from
+            :data:`JOURNAL_REVISION_SINCE_MINOR`.
+    """
+
+    revision: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_JOURNAL_REVISION,
+        description=(
+            "Per-entry revision; records a tombstone refusing any later write "
+            "at or below it. Since 0.52."
+        ),
+    )
 
 
 class VoiceDraftAttribution(_WireModel):
@@ -4502,6 +4602,7 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "ExportResponse": ExportResponse,
     "JournalUpsertRequest": JournalUpsertRequest,
     "JournalUpsertResponse": JournalUpsertResponse,
+    "JournalWithdrawQuery": JournalWithdrawQuery,
     "JournalWithdrawResponse": JournalWithdrawResponse,
     "JobAcceptedResponse": JobAcceptedResponse,
     "JobStatusResponse": JobStatusResponse,

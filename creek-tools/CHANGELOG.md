@@ -9,6 +9,24 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A late journal write cannot outrun a later withdrawal (contract 0.52,
+  #2233).** `PUT /v1/journal-entries/{external_id}` takes an optional body
+  `revision` and `DELETE` an optional `?revision=N`. A revisioned withdrawal
+  records a durable, content-free tombstone per consumer and entry
+  (`00-Creek-Meta/adepthood/journal-revisions/<digest>.json`, new
+  `creek_mcp/journal_revisions.py`) under the journal mutation lock before it
+  purges; a revisioned write at or below the tombstone or the last applied
+  revision is refused under the same lock with the new `409 stale_revision`
+  (terminal), nothing staged or written, audited without text or id. An
+  untrustworthy record refuses a revisioned write (`internal_error`) and is
+  replaced by a withdrawal. No revision: served exactly as before.
+  - Contract 0.52.0, additive: `JournalUpsertRequest.revision`,
+    `JournalWithdrawQuery`, `ErrorCode.STALE_REVISION`, handshake
+    `journal_revisions`; `0.51` stays served. Version constant, supported
+    minors, `JOURNAL_REVISION_SINCE_MINOR`, OpenAPI golden
+    (`openapi-0.52.0.json`), adepthood-v1 bundle, both contract ADR change
+    logs, api.md, the bundle README.
+
 - **An owner-triggered reset clears what the removed stand-ins wrote
   (contract 0.51, #2163, epic #2155).** `creek reset-stand-ins` (previews,
   then asks; `--dry-run` previews only, `--yes` skips the question) and `POST

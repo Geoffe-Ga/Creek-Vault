@@ -21,12 +21,13 @@
     "praxis",
     "stand-in-reset"
   ],
-  "contract_minor": "0.51",
-  "contract_version": "0.51.0",
+  "contract_minor": "0.52",
+  "contract_version": "0.52.0",
   "embedding_request_key_providers": [
     "openai"
   ],
   "inference_pool": true,
+  "journal_revisions": true,
   "keyless_inference": true,
   "ontology_version": "aptitude-wavelength/2026-05-23",
   "request_key_providers": [
@@ -35,6 +36,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.52",
     "0.51",
     "0.50",
     "0.49",

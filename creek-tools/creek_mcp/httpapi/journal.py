@@ -35,6 +35,7 @@ constant message per code, so nothing of it reaches the wire.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -57,30 +58,36 @@ from creek.purge.engine import PurgeEngine
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek.vault.writer import INDEX_FILENAME, PROVENANCE_FILENAME, VaultWriter
 from creek_mcp.api.models import (
-    # Re-exported: the one bound both keyed write surfaces share (#1575),
-    # applied here through :func:`addressable_journal_id`.
-    MAX_EXTERNAL_ID_CHARS as MAX_EXTERNAL_ID_CHARS,
-)
-from creek_mcp.api.models import (
+    JOURNAL_REVISION_PATTERN,
+    JOURNAL_REVISION_SINCE_MINOR,
     OK_STATUS,
     ErrorCode,
     JournalAction,
     JournalUpsertRequest,
     JournalUpsertResponse,
+    JournalWithdrawQuery,
     JournalWithdrawResponse,
     WireTierCeiling,
     addressable_journal_id,
+)
+from creek_mcp.api.models import (
+    # Re-exported: the one bound both keyed write surfaces share (#1575),
+    # applied here through :func:`addressable_journal_id`.
+    MAX_EXTERNAL_ID_CHARS as MAX_EXTERNAL_ID_CHARS,
 )
 from creek_mcp.api.routes import CEILING_HEADER
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.deadline import write_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
+from creek_mcp.httpapi.generation import declared_minor_at_least
 from creek_mcp.httpapi.vault import configured_vault
+from creek_mcp.journal_revisions import record_tombstone, revision_record_path
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
 from creek_mcp.reading_recommendations import RECOMMENDATION_CACHE
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
 from creek_mcp.tools.journal import (
+    STALE_REVISION_REASON,
     journal_ingest_tool,
     journal_mutation_lock_path,
     journal_staged_path,
@@ -124,6 +131,12 @@ _WITHDRAW_PENDING_RELDIR: Final[Path] = Path(
 
 _SOURCE_TYPE: Final[str] = "markdown"
 """The ingest ledger journal entries use."""
+
+_REVISION_PARAM: Final[str] = "revision"
+"""The one query parameter a withdrawal reads (#2233)."""
+
+_REVISION_SPELLING: Final[re.Pattern[str]] = re.compile(JOURNAL_REVISION_PATTERN)
+"""The canonical decimal a withdrawal's revision must be spelled as."""
 
 
 def journal_refusal_code(reason: str) -> ErrorCode:
@@ -179,6 +192,8 @@ def journal_refusal_code(reason: str) -> ErrorCode:
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     if reason == _MUTATION_BUSY_REASON:
         return ErrorCode.TEMPORARILY_UNAVAILABLE
+    if reason == STALE_REVISION_REASON:
+        return ErrorCode.STALE_REVISION
     return ErrorCode.INTERNAL_ERROR
 
 
@@ -268,6 +283,7 @@ def _upsert(
             consumer=context.consumer,
             storage_scope=context.consumer,
             allow_legacy=len(request.app.state.consumer_ids) == 1,
+            revision=parsed.revision,
         )
 
 
@@ -358,12 +374,61 @@ async def handle_journal_upsert(request: Request) -> Response:
     if not admissible_external_id(external_id):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     parsed = await _parsed_body(request)
-    if parsed is None:
+    if parsed is None or not _revision_admitted(request, parsed.revision):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     result = await write_off_loop(_upsert, request, external_id, parsed, context)
     if result is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
     return _render(result, context)
+
+
+def _revision_admitted(request: Request, revision: int | None) -> bool:
+    """Return whether this caller's minor published the revision it sent.
+
+    An absent revision is served at every minor. A present one only from
+    :data:`~creek_mcp.api.models.JOURNAL_REVISION_SINCE_MINOR` (#2233): an
+    earlier caller's vendored schema has no such field, so honouring it would
+    serve a request that contract never described.
+
+    Args:
+        request: The request in flight.
+        revision: The revision the caller sent, or ``None``.
+
+    Returns:
+        ``True`` when the request may proceed.
+    """
+    return revision is None or declared_minor_at_least(
+        request, JOURNAL_REVISION_SINCE_MINOR
+    )
+
+
+def _withdraw_revision(request: Request) -> tuple[bool, int | None]:
+    """Return whether the withdrawal's query is admissible, and its revision.
+
+    A query that names no ``revision`` is ignored entirely, as every query was
+    before 0.52, so an existing caller is served exactly as before. A
+    ``revision`` must be given once, spelled as
+    :data:`~creek_mcp.api.models.JOURNAL_REVISION_PATTERN`, within
+    :class:`~creek_mcp.api.models.JournalWithdrawQuery`'s bounds, and sent by a
+    caller declaring at least
+    :data:`~creek_mcp.api.models.JOURNAL_REVISION_SINCE_MINOR`.
+
+    Args:
+        request: The request in flight.
+
+    Returns:
+        ``(admissible, revision)``; *revision* is ``None`` when none was sent.
+    """
+    values = request.query_params.getlist(_REVISION_PARAM)
+    if not values:
+        return True, None
+    if len(values) != 1 or not _REVISION_SPELLING.match(values[0]):
+        return False, None
+    try:
+        query = JournalWithdrawQuery.model_validate({_REVISION_PARAM: values[0]})
+    except ValidationError:
+        return False, None
+    return _revision_admitted(request, query.revision), query.revision
 
 
 def _pending_path(vault: Path, consumer: str, external_id: str) -> Path:
@@ -590,11 +655,20 @@ def _selected_withdrawal_source(
     return scoped, False
 
 
-def _audit_withdrawal(vault: Path, context: RequestContext) -> None:
-    """Persist one bounded attempt without the concrete external identity."""
+def _audit_withdrawal(
+    vault: Path, context: RequestContext, revision: int | None = None
+) -> None:
+    """Persist one bounded attempt without the concrete external identity.
+
+    A revision, when sent, is recorded beside the flag: a number the caller
+    chose, carrying neither the entry's text nor its id (#2233).
+    """
+    args: dict[str, object] = {"has_external_id": True}
+    if revision is not None:
+        args["revision"] = revision
     MCPAuditLog(vault).append(
         tool=_WITHDRAW_AUDIT_TOOL,
-        args={"has_external_id": True},
+        args=args,
         tier_ceiling=context.ceiling,
         consumer=context.consumer,
     )
@@ -641,16 +715,28 @@ def _withdraw(
     request: Request,
     external_id: str,
     context: RequestContext,
+    revision: int | None = None,
 ) -> bool | ErrorCode | None:
-    """Resolve and erase one consumer-owned journal identity off-loop."""
+    """Resolve and erase one consumer-owned journal identity off-loop.
+
+    A *revision* is recorded as the entry's durable tombstone first thing
+    under the lock (#2233), before anything is read or purged, so a write
+    that takes the lock after this one is refused even when the entry was
+    never written, and a withdrawal that fails part-way still leaves it.
+    """
     vault = configured_vault(request)
     if vault is None:
         return None
     with RECOMMENDATION_CACHE.mutating(vault):
-        _audit_withdrawal(vault, context)
+        _audit_withdrawal(vault, context, revision)
         marker = _pending_path(vault, context.consumer, external_id)
         try:
             with vault_lock(journal_mutation_lock_path(vault)):
+                if revision is not None:
+                    record_tombstone(
+                        revision_record_path(vault, context.consumer, external_id),
+                        revision,
+                    )
                 pending = _read_pending(marker)
                 staged, legacy = _selected_withdrawal_source(
                     request,
@@ -694,7 +780,10 @@ async def handle_journal_withdraw(request: Request) -> Response:
         return error_response(ErrorCode.INVALID_REQUEST, context)
     if request.headers.get(CEILING_HEADER) is None or await request.body():
         return error_response(ErrorCode.INVALID_REQUEST, context)
-    result = await write_off_loop(_withdraw, request, external_id, context)
+    admissible, revision = _withdraw_revision(request)
+    if not admissible:
+        return error_response(ErrorCode.INVALID_REQUEST, context)
+    result = await write_off_loop(_withdraw, request, external_id, context, revision)
     if result is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
     if isinstance(result, ErrorCode):

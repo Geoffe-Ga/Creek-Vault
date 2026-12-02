@@ -690,6 +690,7 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     "ExportDocument": EXPORT_DOCUMENT_PAYLOAD,
     "ExportFragment": EXPORT_FRAGMENT_PAYLOAD,
     "ExportQuery": {"cursor": "d-" + "0" * 64, "limit": 50},
+    "JournalWithdrawQuery": {"revision": 7},
     "ExportResponse": EXPORT_RESPONSE_PAYLOAD,
     "VoiceProfilesResponse": {
         "status": "ok",
@@ -792,6 +793,7 @@ EXPECTED_ERROR_CODES: frozenset[str] = frozenset(
         "rate_limited",
         "request_key_rejected",
         "inference_unavailable",
+        "stale_revision",
         "internal_error",
     }
 )
@@ -809,6 +811,7 @@ EXPECTED_ERROR_STATUS: tuple[tuple[str, int], ...] = (
     ("rate_limited", 429),
     ("request_key_rejected", 424),
     ("inference_unavailable", 503),
+    ("stale_revision", 409),
     ("internal_error", 500),
 )
 
@@ -829,6 +832,7 @@ EXPECTED_RETRY_POLICY: tuple[tuple[str, str], ...] = (
     ("rate_limited", "retry_with_backoff"),
     ("request_key_rejected", "terminal"),
     ("inference_unavailable", "retry_after_operator_action"),
+    ("stale_revision", "terminal"),
     ("internal_error", "retry_with_backoff"),
 )
 
@@ -1075,17 +1079,18 @@ def test_contract_model_rejects_an_unknown_key(model_name: str) -> None:
 
 
 def test_error_code_membership_is_frozen() -> None:
-    """``ErrorCode`` carries exactly the thirteen agreed wire codes.
+    """``ErrorCode`` carries exactly the fourteen agreed wire codes.
 
     Nine since contract 0.2; ``unsupported_source`` joined at 0.8 (#1524),
     which is also what brought ``415`` into the published status set,
     ``rate_limited`` joined at 0.19 (#1894, ADR-0016), which brought ``429``,
     ``request_key_rejected`` joined at 0.28 (ADR-0015), which brought
     ``424``, and ``inference_unavailable`` joined at 0.41 (#2152) as a third
-    ``503``, so it brought no status.
+    ``503``, so it brought no status, and ``stale_revision`` joined at 0.52
+    (#2233) as a second ``409``, so it brought none either.
     """
     assert {code.value for code in ErrorCode} == EXPECTED_ERROR_CODES
-    assert len(ErrorCode) == 13
+    assert len(ErrorCode) == 14
 
 
 def test_error_code_has_no_care_escalation_member() -> None:

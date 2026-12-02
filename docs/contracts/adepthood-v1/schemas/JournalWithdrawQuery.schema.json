@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "description": "The query string ``DELETE /v1/journal-entries/{external_id}`` accepts.\n\nAttributes:\n    revision: The entry's revision at withdrawal, or absent (#2233). A\n        revisioned withdrawal records a durable tombstone, per consumer\n        and entry, that refuses any later write at or below it; it erases\n        the entry whatever its value. Spelled as\n        :data:`JOURNAL_REVISION_PATTERN`, at most\n        :data:`MAX_JOURNAL_REVISION`, and given once. Served from\n        :data:`JOURNAL_REVISION_SINCE_MINOR`.",
+  "properties": {
+    "revision": {
+      "anyOf": [
+        {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Per-entry revision; records a tombstone refusing any later write at or below it. Since 0.52.",
+      "title": "Revision"
+    }
+  },
+  "title": "JournalWithdrawQuery",
+  "type": "object"
+}
