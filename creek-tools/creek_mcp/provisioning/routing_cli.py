@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import math
+import os
 import ssl
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -49,7 +50,7 @@ from creek_mcp.provisioning.store import ProvisioningStore
 from creek_mcp.transport_posture import require_transport_confidentiality
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from creek_mcp.httpapi.routing import RoutingApplication
     from creek_mcp.provisioning.models import RoutableAllocation
@@ -61,6 +62,19 @@ if TYPE_CHECKING:
     )
 
 _DEFAULT_FLY_API: Final[str] = "https://api.machines.dev"
+PILOT_SETTINGS_PREFIX: Final[str] = "CREEK_PILOT_"
+"""The prefix of every managed-vault pilot setting (``creek-managed-vault-pilot``)."""
+
+BYTE_RELAY_REFUSED_REASON: Final[str] = (
+    "the byte-relay router cannot start where managed-vault pilot settings are "
+    "present; managed vaults are routed by Fly-Replay only"
+)
+"""The fixed startup refusal when the relay meets the managed deployment (#2212).
+
+The relay streams every request and response body through this process; the
+managed deployment's replay router reads none. Naming no setting and no value,
+so the refusal says what is wrong without echoing configuration.
+"""
 _DEFAULT_PROVIDER_TIMEOUT_SECONDS: Final[float] = 30.0
 _DEFAULT_READINESS_TIMEOUT_SECONDS: Final[int] = 20
 # Owner decision R2-2: org tokens live at most 90 days; the scheduled report
@@ -398,8 +412,15 @@ def compose(
     clock: Callable[[], datetime] | None = None,
     provider_transport: httpx.BaseTransport | None = None,
     private_transport: httpx.AsyncBaseTransport | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> RoutingBundle:
-    """Build the real verifier, Fly driver, TLS client, and routing app."""
+    """Build the real verifier, Fly driver, TLS client, and routing app.
+
+    Refuses, before reading any secret file, when *environ* carries a
+    managed-vault pilot setting: the byte relay is never the managed route.
+    """
+    if _pilot_settings_present(os.environ if environ is None else environ):
+        parser.error(BYTE_RELAY_REFUSED_REASON)
     observe = clock or _utc_now
     expires_at = _token_expiry(args.fly_token_expires_at, parser)
     minimum_validity = _minimum_route_validity(args)
@@ -572,6 +593,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         serve(bundle.app, args)
     finally:
         asyncio.run(bundle.aclose())
+
+
+def _pilot_settings_present(environ: Mapping[str, str]) -> bool:
+    """Report whether any managed-vault pilot setting is in *environ*."""
+    return any(name.startswith(PILOT_SETTINGS_PREFIX) for name in environ)
 
 
 def _token_expiry(value: str, parser: argparse.ArgumentParser) -> datetime:

@@ -507,3 +507,33 @@ class BodySizeLimitMiddleware:
             await _refuse_oversize(scope, receive, send)
             return
         await self.app(scope, _replay(buffered), send)
+
+
+class DeclaredBodySizeLimitMiddleware(BodySizeLimitMiddleware):
+    """Refuse an over-cap body from its declared length, and never read one.
+
+    For an app that answers without ever needing the body — the Fly-Replay
+    router (#2212), which answers ``307`` and lets Fly's proxy replay the
+    original request to the owner's vault. Buffering the body there to count
+    it would hold the owner's writing in the control plane's memory for no
+    purpose, so this cap is the header alone: a declared ``Content-Length``
+    over the cap is refused, and every other request is handed downstream with
+    the original, unread ``receive``. A body that declares no length is
+    therefore not counted here; it is never read here either, and the vault
+    that does read it enforces :class:`BodySizeLimitMiddleware` on the stream.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Refuse a declared over-cap body; otherwise pass the request through.
+
+        Args:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel, never called here.
+            send: The ASGI send channel.
+        """
+        if scope["type"] == HTTP_SCOPE:
+            declared = _declared_length(scope)
+            if declared is not None and declared > self._cap_for(scope):
+                await _refuse_oversize(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
