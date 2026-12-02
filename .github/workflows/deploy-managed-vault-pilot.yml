@@ -1,0 +1,208 @@
+name: Deploy Managed-Vault Pilot
+
+# Deploys the managed-vault Fly pilot by immutable image digest, reproducing
+# the operator's manual upgrade (creek-tools/docs/managed-vault-fly-pilot.md,
+# "Deploy from GitHub Actions"). Every non-trivial step lives in
+# deploy/fly-pilot/deploy-pilot.sh so it can be read and tested on its own.
+#
+# DISPATCH ONLY. Nothing here runs on push, schedule, or pull request: a deploy
+# is a deliberate act, and the `managed-vault-pilot` environment is where the
+# operator requires a reviewer to approve it before any secret is released.
+#
+# NEVER `fly deploy` THE CONTROLLER. It replaces the controller Machine from a
+# stale saved release config, which has caused an outage. Only
+# `fly machine update` is used; tests/test_fly_pilot_deploy_workflow.py fails
+# the build if `fly deploy` appears in this workflow or its script.
+#
+# INPUTS ARE UNTRUSTED. Each one reaches a `run:` block only through `env:`,
+# never as an interpolated expression, so a crafted ref cannot become shell.
+#
+# THIS REPOSITORY IS PUBLIC. The job log, summary and artifact are readable by
+# anyone. Snapshots hash every Machine file `raw_value` (vault Machines carry
+# per-allocation secrets inline) before they touch disk, and a failing
+# `fly machine update` has its output masked the same way.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to deploy. Its exact commit must have a successful CI/CD Pipeline run.
+        type: string
+        default: main
+      deploy_vault:
+        description: Roll every vault Machine to the new vault image and repin the controller's CREEK_PILOT_VAULT_IMAGE.
+        type: boolean
+        default: true
+      deploy_controller_image:
+        description: >-
+          OPT-IN, NEVER ROLLED OUT YET: replace the controller's own image with
+          one built from Dockerfile.control-plane. Snapshots the controller's
+          /data volume first. Leave off unless you mean to upgrade the controller.
+        type: boolean
+        default: false
+      dry_run:
+        description: Build, push, smoke and snapshot, then print the plan. Changes no Machine.
+        type: boolean
+        default: true
+
+# Least privilege: read the code, and read Actions to prove the commit's CI run
+# concluded success. Fly access comes only from the environment secret.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  # Two deploys interleaving vault updates and controller repins could leave a
+  # vault's image different from the pin, which is a policy 503. Queue, never
+  # cancel: a half-finished deploy is worse than a slow one.
+  group: deploy-managed-vault-pilot
+  cancel-in-progress: false
+
+env:
+  FLY_ORG: adepthood-managed-vault-pilot
+  CONTROLLER_APP: adepthood-creek-pilot-1946695
+  VAULT_APP_PREFIX: creek-vault-
+  REGISTRY_REPO: registry.fly.io/adepthood-creek-images-1946695
+  HEALTH_URL: https://adepthood-creek-pilot-1946695.fly.dev/__fly/health
+  # Pinned so a flyctl release cannot change `machine update` semantics under
+  # a deploy; 0.5.19 is the release the manual upgrades ran on. Bump deliberately.
+  FLYCTL_VERSION: '0.5.19'
+
+jobs:
+  deploy:
+    name: Deploy pilot
+    runs-on: ubuntu-latest
+    environment: managed-vault-pilot
+    timeout-minutes: 60
+    env:
+      SCRIPT: deploy/fly-pilot/deploy-pilot.sh
+      DRY_RUN: ${{ inputs.dry_run }}
+      DEPLOY_VAULT: ${{ inputs.deploy_vault }}
+      DEPLOY_CONTROLLER_IMAGE: ${{ inputs.deploy_controller_image }}
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+    steps:
+      - name: Checkout the requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Refuse an empty or unauthenticated deploy
+        run: |
+          if [[ "$DEPLOY_VAULT" != "true" && "$DEPLOY_CONTROLLER_IMAGE" != "true" ]]; then
+            echo "::error::neither deploy_vault nor deploy_controller_image is set; nothing to deploy"
+            exit 1
+          fi
+          if [[ -z "$FLY_API_TOKEN" ]]; then
+            echo "::error::the managed-vault-pilot environment has no FLY_API_TOKEN secret"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/pilot-deploy"
+          echo "WORK=$RUNNER_TEMP/pilot-deploy" >>"$GITHUB_ENV"
+
+      - name: Require a successful CI/CD Pipeline run on this exact commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          "$SCRIPT" verify-ci "$sha" "$GITHUB_REPOSITORY"
+          contract="$("$SCRIPT" source-contract .)"
+          {
+            echo "sha=$sha"
+            echo "short=${sha:0:8}"
+            echo "contract=$contract"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be  # v1.5
+        with:
+          version: ${{ env.FLYCTL_VERSION }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Authenticate Docker to the Fly registry
+        run: flyctl auth docker
+
+      - name: Build, push and smoke the vault image
+        id: vault
+        if: inputs.deploy_vault
+        env:
+          SHORT: ${{ steps.source.outputs.short }}
+          CONTRACT: ${{ steps.source.outputs.contract }}
+        run: |
+          image="$("$SCRIPT" build Dockerfile "vault-$SHORT")"
+          "$SCRIPT" smoke "$image" "$CONTRACT"
+          echo "image=$image" >>"$GITHUB_OUTPUT"
+
+      - name: Build, push and smoke the controller image
+        id: control
+        if: inputs.deploy_controller_image
+        env:
+          SHORT: ${{ steps.source.outputs.short }}
+          CONTRACT: ${{ steps.source.outputs.contract }}
+        run: |
+          image="$("$SCRIPT" build Dockerfile.control-plane "control-$SHORT")"
+          "$SCRIPT" smoke "$image" "$CONTRACT"
+          echo "image=$image" >>"$GITHUB_OUTPUT"
+
+      - name: Snapshot every Machine before
+        run: |
+          "$SCRIPT" snapshot "$WORK/before.json"
+          "$SCRIPT" verify-pins "$WORK/before.json" \
+            || echo "::warning::vault images already differed from the controller pin before this deploy"
+
+      - name: Roll vault Machines, then repin the controller
+        if: inputs.deploy_vault
+        env:
+          VAULT_IMAGE: ${{ steps.vault.outputs.image }}
+        run: |
+          "$SCRIPT" update-vaults "$WORK/before.json" "$VAULT_IMAGE"
+          "$SCRIPT" repin-controller "$WORK/before.json" "$VAULT_IMAGE"
+          if [[ "$DRY_RUN" != "true" ]]; then
+            "$SCRIPT" health "$HEALTH_URL"
+          fi
+
+      - name: Roll the controller image (opt-in)
+        if: inputs.deploy_controller_image
+        env:
+          CONTROL_IMAGE: ${{ steps.control.outputs.image }}
+        run: |
+          "$SCRIPT" snapshot-controller-volume "$WORK/before.json"
+          "$SCRIPT" update-controller-image "$WORK/before.json" "$CONTROL_IMAGE"
+          if [[ "$DRY_RUN" != "true" ]]; then
+            "$SCRIPT" health "$HEALTH_URL"
+          fi
+
+      - name: Snapshot after, diff, and verify every pin
+        if: ${{ !inputs.dry_run }}
+        env:
+          VAULT_IMAGE: ${{ steps.vault.outputs.image }}
+          CONTROL_IMAGE: ${{ steps.control.outputs.image }}
+        run: |
+          "$SCRIPT" snapshot "$WORK/after.json"
+          "$SCRIPT" check-diff "$WORK/before.json" "$WORK/after.json" \
+            "$DEPLOY_VAULT" "$DEPLOY_CONTROLLER_IMAGE"
+          "$SCRIPT" verify-pins "$WORK/after.json" "$VAULT_IMAGE" "$CONTROL_IMAGE"
+          "$SCRIPT" health "$HEALTH_URL"
+
+      - name: Write the deploy record and rollback commands
+        if: always()
+        env:
+          VAULT_IMAGE: ${{ steps.vault.outputs.image }}
+          CONTROL_IMAGE: ${{ steps.control.outputs.image }}
+        run: |
+          "$SCRIPT" summary "${WORK:-$RUNNER_TEMP/pilot-deploy}/before.json" \
+            "${WORK:-$RUNNER_TEMP/pilot-deploy}/after.json" \
+            "$VAULT_IMAGE" "$CONTROL_IMAGE" "$DEPLOY_CONTROLLER_IMAGE"
+
+      - name: Upload the redacted snapshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: managed-vault-pilot-snapshots
+          path: ${{ runner.temp }}/pilot-deploy/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -407,6 +407,87 @@ Machine or a retryable provider failure) and `2` refused (identity, an
 unusable journal, or a non-retryable failure). The full outcome table is in
 [provisioning-control-plane.md](provisioning-control-plane.md#converging-vault-machines-after-an-upgrade-1869).
 
+### Deploy from GitHub Actions
+
+`.github/workflows/deploy-managed-vault-pilot.yml` replaces the hand-run image
+upgrade. It runs `deploy/fly-pilot/deploy-pilot.sh`, which issues the same
+commands the operator ran by hand. It only ever uses `fly machine update`.
+Never run `fly deploy` against the controller app: that replaces the
+controller Machine from a stale saved release config and has caused an outage.
+
+The workflow rolls images only. A release that changes the runtime config a
+vault Machine is created with (env, guest, services, files) still needs the
+converge batch above after the image roll.
+
+#### One-time setup
+
+1. **Environment.** In the repository's Settings → Environments, create
+   `managed-vault-pilot`. Add the operator as a required reviewer, enable
+   "Prevent self-review" if a second reviewer exists, and restrict deployment
+   branches to `main` (or to protected branches). Until a reviewer approves,
+   the job does not start and the secret is not released.
+2. **Token.** Create a dedicated org-scoped token. Do not reuse the
+   controller's runtime token, so this one can be revoked on its own:
+
+   ```console
+   fly tokens create org --org adepthood-managed-vault-pilot \
+     --name github-actions-pilot-deploy --expiry 2160h
+   ```
+
+   A per-app deploy token (`fly tokens create deploy -a <app>`) is not
+   enough. One run touches the image-carrier app, the controller app and
+   every `creek-vault-*` app. The 90-day ceiling from section 1 applies.
+   Record the token ID and expiry beside the controller's, and rotate it
+   before it expires.
+3. **Secret.** Store the whole printed token, including the `FlyV1 ` prefix,
+   as the environment secret `FLY_API_TOKEN` on `managed-vault-pilot`. Do not
+   store it as a repository secret. It is the workflow's only secret.
+
+#### Run
+
+Open Actions → **Deploy Managed-Vault Pilot** → *Run workflow*:
+
+| Input | Default | Meaning |
+|-------|---------|---------|
+| `ref` | `main` | Commit to deploy. Its latest `CI/CD Pipeline` run on that exact SHA must have concluded `success`, or the run refuses. |
+| `deploy_vault` | `true` | Build `Dockerfile` as `vault-<sha8>`, roll each vault Machine (`--skip-start`), then repin the controller's `CREEK_PILOT_VAULT_IMAGE`. |
+| `deploy_controller_image` | `false` | **Opt-in.** Build `Dockerfile.control-plane` as `control-<sha8>`, take an on-demand snapshot of the controller's `/data` volume, then set the controller's image and `CREEK_PILOT_CONTROL_IMAGE`. A controller built from main has not been rolled out yet. |
+| `dry_run` | `true` | Build, push, smoke and snapshot, then print every mutating command without running it. |
+
+Start with a dry run. Read the printed plan, then dispatch again with
+`dry_run` off. Each run does the following:
+
+- Pushes each image and deploys it only by its `@sha256:` digest.
+- Smokes each image's `creek_mcp.contract.CONTRACT_VERSION` against the
+  source tree.
+- Snapshots every Machine before and after the deploy, and fails if any
+  config field moved other than the intended `image` and pin.
+- Checks that every vault image equals the controller's pin, because a
+  mismatch is a policy `503`.
+- Checks that `/__fly/health` returns `204`.
+
+The concurrency group queues a second dispatch behind a running one and never
+cancels a deploy that is in progress.
+
+The repository is public, so job logs, the summary and the artifact are
+readable by anyone. The snapshots replace every Machine file `raw_value`
+(vault Machines carry per-allocation secrets inline) with its SHA-256 before
+anything is written. When a `fly machine update` fails, its output is masked
+the same way before it is printed. The snapshots still name app and Machine
+IDs.
+
+#### Roll back
+
+The job summary lists the old and new digests and the exact rollback
+commands. These are the same `fly machine update` calls with the old
+digests: each vault Machine first, then the controller repin. Run them from a
+laptop with an org token. The redacted before/after snapshots are uploaded as
+the `managed-vault-pilot-snapshots` artifact for 30 days. If an opt-in
+controller roll migrated the state store, restore `/data` from the volume
+snapshot the run took first (`fly volumes snapshots list <vol-id> -a <app>`).
+Re-dispatching an older `ref` is not a rollback: it rebuilds the image under a
+new digest.
+
 ## 4. Configure reporting and alert delivery
 
 The pilot policy file uses `currency = "USD"` and
