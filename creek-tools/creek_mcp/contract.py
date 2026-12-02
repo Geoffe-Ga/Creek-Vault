@@ -20,8 +20,20 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.53.0"
+CONTRACT_VERSION: Final[str] = "0.54.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.54.0 (#2213), additive: operator grants. An agent access token whose
+``client_id`` is ``operator-grant:<id>`` (the id ``[A-Za-z0-9_-]{1,64}``) is
+accepted only with a ``reason`` claim from a closed set
+(``owner_requested_support``, ``security_incident``, ``owner_data_recovery``),
+a lifetime ``exp - iat`` of at most 24 hours, a ``scope`` of exactly
+``vault:read``, and a revocation check configured on the vault; anything less
+is refused like any bad token, and no static consumer may be configured under
+the prefix. Every call under a grant is audited under its ``client_id``, and
+its access-log rows carry ``operator_reason`` (``AccessLogOperatorReason``),
+a key present only on such rows, so every other row is byte-identical to
+0.53. ``0.53`` stays served.
 
 0.53.0 (#2210), additive: a seventeenth capability, ``access-log``, publishes
 ``GET /v1/access-log?after=&limit=`` (``AccessLogQuery``; ``AccessLogResponse``:

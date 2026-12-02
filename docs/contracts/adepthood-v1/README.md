@@ -76,6 +76,13 @@ From `0.53` every route that requires a minor also accepts an optional
 `X-Creek-On-Behalf-Of` (`^[A-Za-z0-9_-]{1,128}$`, else `422
 invalid_request`), recorded on that request's rows as `on_behalf_of`.
 
+From `0.54` a row written under an operator grant — `consumer` is
+`operator-grant:<id>` — also carries `operator_reason`
+(`owner_requested_support`, `security_incident` or `owner_data_recovery`).
+The key is absent, never null, on every other row, and is part of the hashed
+line when present: re-serialise each row with exactly the keys it was served
+with.
+
 ## Pipeline status (`pipeline`, contract `0.34`; `totals` at `0.37`)
 
 `GET /v1/pipeline/status?limit=` answers "what has Creek done with my

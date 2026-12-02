@@ -78,6 +78,7 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from pydantic import AnyHttpUrl
 
+from creek_mcp.operator_grants import OPERATOR_GRANT_PREFIX, claims_operator_grant
 from creek_mcp.policy import DEFAULT_GRANTS, UNGATED_SCOPE, Grant
 from creek_mcp.token_policy import require_min_length
 
@@ -488,6 +489,27 @@ def access_has_expired(access: AccessToken) -> bool:
     return access.expires_at is not None and access.expires_at < int(_now())
 
 
+def _refuse_reserved_consumer(consumer: str) -> NoReturn:
+    """Refuse a static consumer named with the operator-grant prefix (#2213).
+
+    An operator grant is the only credential that may carry
+    :data:`~creek_mcp.operator_grants.OPERATOR_GRANT_PREFIX`, so its rows in
+    the access log can never be impersonated by, or mistaken for, a standing
+    token's.
+
+    Args:
+        consumer: The offending key, as configured.
+
+    Raises:
+        ValueError: Always. The message names the key and never a token.
+    """
+    msg = (
+        f"a configured consumer ({consumer!r}) uses the reserved "
+        f"{OPERATOR_GRANT_PREFIX!r} prefix, which only an operator grant may carry"
+    )
+    raise ValueError(msg)
+
+
 def _refuse_unnamed_consumer(consumer: str) -> NoReturn:
     """Refuse a configured consumer whose name identifies nobody (#1100).
 
@@ -563,6 +585,8 @@ def _normalized_token_sets(
     for consumer in tokens:
         if not names_a_consumer(consumer):
             _refuse_unnamed_consumer(consumer)
+        if claims_operator_grant(consumer):
+            _refuse_reserved_consumer(consumer)
     normalized = {
         consumer: _token_set(consumer, configured)
         for consumer, configured in tokens.items()

@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.53.0",
+  "contract_version": "0.54.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "729186b1864d91d5a97314941978deeb67336c1e14aab5fa28ee2f426e23235e",
+      "sha256": "aef462d0453faf8ab9427cf5dc3ad9e127b22df196b03d4960903901859acacc",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "992dba4329cb9557574774727acc057a4ebd5ad39e7e9d2ec022987b6eeeaa60",
+      "sha256": "5960da1bb0ff9f82a444aeb9637cc4983e0aae705b576dec68047bde71a31b5e",
       "state": null
     },
     {
@@ -55,7 +55,7 @@
       "capability": "access-log",
       "model": "AccessLogResponse",
       "path": "examples/access-log/success.json",
-      "sha256": "0cca536cf73bd39852af360e627ef370d00608e225f7c586fbb64aec8fb778f2",
+      "sha256": "49cdaa15b0dbbed17f42e7005b0c068d9756dcf6f5d65c76183009bba0938cf5",
       "state": "success"
     },
     {
@@ -125,7 +125,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "7377f3bbcbba7a0be52aa8e391440de31a4562e7c17b272baadfa4cc8765a046",
+      "sha256": "23ba2804ff6e407898a06aaec0009aa586277f579af1a07338b8dc79b3f3bf09",
       "state": "empty"
     },
     {
@@ -153,7 +153,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "729186b1864d91d5a97314941978deeb67336c1e14aab5fa28ee2f426e23235e",
+      "sha256": "aef462d0453faf8ab9427cf5dc3ad9e127b22df196b03d4960903901859acacc",
       "state": "success"
     },
     {
@@ -888,14 +888,14 @@
       "capability": null,
       "model": "AccessLogResponse",
       "path": "schemas/AccessLogResponse.schema.json",
-      "sha256": "cc69a29f8bc913bfc99f9c4c5dffb3945ec448b47d92f2075326edccf91123cb",
+      "sha256": "74fed12975980a723ef01cba467ac428c8f4499913acbfa8cb0213b5bf149384",
       "state": null
     },
     {
       "capability": null,
       "model": "AccessLogRow",
       "path": "schemas/AccessLogRow.schema.json",
-      "sha256": "28efb7f1ea7a61f8bf3db91bfd5182ebdb427205e4fa4a305a96e92744e515fb",
+      "sha256": "6dead786dd3241c063fb27b5de182e50693fab5088951c2779105c781eec5da2",
       "state": null
     },
     {
