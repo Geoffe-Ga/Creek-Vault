@@ -52,8 +52,9 @@ from typing import TYPE_CHECKING
 from creek.config import LinkingConfig
 from creek.link import naming
 from creek.link.cluster_limits import SplitPolicy, Tightening, split_oversized
-from creek.link.neighbours import cosine_neighbours
+from creek.link.neighbours import cosine_neighbour_graph
 from creek.link.segments import partition
+from creek.link.vector_matrix import stack_rows
 from creek.models import Eddy
 from creek.time import effective_authored_at, effective_authored_date
 
@@ -61,6 +62,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from datetime import date
 
+    import numpy as np
+    from numpy.typing import NDArray
+
+    from creek.link.neighbours import NeighbourGraph
     from creek.link.segments import SegmentationConfig
     from creek.models import Fragment
 
@@ -514,53 +519,60 @@ class EddyDetector:
             A list of clusters, each a list of fragment IDs. Noise
             points are excluded.
         """
+        import numpy as np  # lazy: numpy lives in the [embeddings] extra
+
         radius = self.eps if eps is None else eps
-        n = len(ids)
-        labels = [_UNVISITED] * n
-        # Vectorised neighbour discovery (issue #790): a fragment's neighbours
-        # are those with cosine similarity >= 1 - eps (i.e. cosine distance
-        # <= eps), computed in memory-bounded blocks rather than an O(N²)
-        # pure-Python loop. Clusters are identical to the exhaustive path.
-        vectors = [self.embeddings[fid] for fid in ids]
-        neighbour_cache = cosine_neighbours(vectors, 1.0 - radius)
+        # Vectorised neighbour discovery (issue #790) over one gathered
+        # float32 block, normalised in place and packed as a sparse graph
+        # (#2189): no row becomes a Python list, so the stage holds about
+        # one float32 copy of the vectors plus four bytes per neighbour.
+        graph = cosine_neighbour_graph(stack_rows(self.embeddings, ids), 1.0 - radius)
+        core = graph.degrees() + 1 >= self.min_samples
+        labels = np.full(len(ids), _UNVISITED, dtype=np.int64)
         cluster_id = 0
-        for i in range(n):
+        for i in range(len(ids)):
             if labels[i] != _UNVISITED:
                 continue
-            if len(neighbour_cache[i]) + 1 < self.min_samples:
+            if not core[i]:
                 labels[i] = _NOISE
                 continue
-            self._expand_cluster(labels, neighbour_cache, i, cluster_id)
+            self._expand_cluster(labels, graph, core, i, cluster_id)
             cluster_id += 1
-        return self._group_clusters(labels, ids)
+        return self._group_clusters(labels.tolist(), ids)
 
+    @staticmethod
     def _expand_cluster(
-        self,
-        labels: list[int],
-        neighbour_cache: list[list[int]],
+        labels: NDArray[np.int64],
+        graph: NeighbourGraph,
+        core: NDArray[np.bool_],
         seed: int,
         cluster_id: int,
     ) -> None:
         """Grow *cluster_id* from *seed*, mutating *labels* in place.
 
+        Labels every point density-reachable from *seed* that no earlier
+        cluster claimed: the seed's neighbours, and transitively the
+        neighbours of each core point reached. A point is labelled when it
+        is first reached and a core point is queued once, so the queue never
+        holds more than the cluster. Which points a cluster claims does not
+        depend on visiting order (neighbourhoods are symmetric, and only
+        border points of earlier clusters are already claimed), so this is
+        the same labelling the pre-#2189 walk produced.
+
         Args:
             labels: Per-index cluster labels; mutated to record growth.
-            neighbour_cache: Precomputed neighbour indices per point.
+            graph: Precomputed neighbour indices per point.
+            core: Whether each point has enough neighbours to be a core.
             seed: Index of the seed core point.
             cluster_id: Label to assign to reachable points.
         """
         labels[seed] = cluster_id
-        queue = neighbour_cache[seed].copy()
+        queue = [seed]
         while queue:
-            current = queue.pop()
-            if labels[current] == _NOISE:
-                labels[current] = cluster_id
-                continue
-            if labels[current] != _UNVISITED:
-                continue
-            labels[current] = cluster_id
-            if len(neighbour_cache[current]) + 1 >= self.min_samples:
-                queue.extend(neighbour_cache[current])
+            neighbours = graph.row(queue.pop())
+            reached = neighbours[labels[neighbours] < 0]
+            labels[reached] = cluster_id
+            queue.extend(reached[core[reached]].tolist())
 
     @staticmethod
     def _group_clusters(labels: list[int], ids: list[str]) -> list[list[str]]:
