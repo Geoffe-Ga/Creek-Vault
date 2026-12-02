@@ -10,6 +10,7 @@ import os
 import signal
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import Enum
 from ipaddress import IPv4Address
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -34,7 +35,10 @@ from creek_mcp.provisioning.pilot_supervisor import (
     SupervisedComponent,
 )
 from creek_mcp.provisioning.production_secrets import ReadOnlyFlySecretManager
-from creek_mcp.provisioning.provider_auth import ProviderAuthState
+from creek_mcp.provisioning.provider_auth import (
+    ProviderAuthState,
+    ProviderAvailability,
+)
 from creek_mcp.provisioning.store import ProvisioningStore
 from creek_mcp.provisioning.vault_alert_pull import (
     DeferredSecretReader,
@@ -61,6 +65,17 @@ _FLY_KILL_TIMEOUT_SECONDS: Final[float] = 300.0
 _FLEET_CLEAN: Final[int] = 0
 _FLEET_ALERTS: Final[int] = 3
 _FLEET_PROVIDER_AUTH_FAILED: Final[int] = fleet_cli.EXIT_PROVIDER_AUTH_FAILED
+_FLEET_PROVIDER_UNAVAILABLE: Final[int] = fleet_cli.EXIT_PROVIDER_UNAVAILABLE
+
+
+class _PassOutcome(Enum):
+    """How one scheduled fleet pass ended, short of raising."""
+
+    COMPLETED = "completed"
+    # The provider refused the credential (#1866): skip repair, health fails.
+    DEGRADED = "degraded"
+    # A transient provider failure (#2195): skip repair, retry next interval.
+    UNAVAILABLE = "unavailable"
 
 
 class _HealthBinding:
@@ -85,10 +100,20 @@ class _HealthBinding:
 
 
 class _FleetFreshness:
-    """Require a first completed report and reject a stale scheduler."""
+    """Require a first completed report and reject a stale scheduler.
 
-    def __init__(self, maximum_age_seconds: float) -> None:
+    With *availability*, a report is also stale once that many fleet passes
+    in a row found the provider unavailable (#2195), however recent the last
+    completed one.
+    """
+
+    def __init__(
+        self,
+        maximum_age_seconds: float,
+        availability: Callable[[], bool] | None = None,
+    ) -> None:
         self._maximum_age_seconds = maximum_age_seconds
+        self._availability = availability
         self._lock = Lock()
         self._last_success: float | None = None
 
@@ -99,6 +124,8 @@ class _FleetFreshness:
 
     def __call__(self) -> bool:
         """Return whether a report completed within the bounded cadence."""
+        if self._availability is not None and not self._availability():
+            return False
         with self._lock:
             observed = self._last_success
         return (
@@ -118,6 +145,7 @@ class PilotBundle:
     relay: AlertRelay = field(repr=False)
     provider_auth: ProviderAuthState = field(repr=False)
     vault_alerts: HttpVaultAlertEndpoint | None = field(default=None, repr=False)
+    provider_availability: ProviderAvailability | None = field(default=None, repr=False)
 
     def close(self) -> None:
         """Release provider, callback, and credential-state resources."""
@@ -338,6 +366,9 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
     # #1866 extends R2-4 to a provider 401/403: while the provider refuses the
     # credential, new activations and worker claims stop and health fails.
     provider_auth = ProviderAuthState()
+    # #2195: a transient provider failure in a fleet pass is retried, never
+    # fatal; only a run of them fails health, and admission is untouched.
+    provider_availability = ProviderAvailability()
     activation_gate = _all_admit(admission_gate, provider_auth)
     control = control_cli.compose(args, parser, admission_gate=activation_gate)
     # #2019: reconcile resumes a failed create only through this same fence.
@@ -370,7 +401,9 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
             parser.error("pilot shutdown budget does not fit Fly's kill timeout")
         health = _HealthBinding()
         worker_ready = Event()
-        fleet_fresh = _FleetFreshness(args.fleet_interval_seconds * 2)
+        fleet_fresh = _FleetFreshness(
+            args.fleet_interval_seconds * 2, provider_availability
+        )
         edge = build_edge_application(
             control,
             router.app,
@@ -415,6 +448,7 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
                         provider_auth,
                         admission=admission,
                         vaults=vault_alerts,
+                        availability=provider_availability,
                     ),
                     ready=_all_admit(fleet_fresh, provider_auth),
                 ),
@@ -430,6 +464,7 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
             relay,
             provider_auth,
             vault_endpoint,
+            provider_availability,
         )
     except BaseException:
         if vault_endpoint is not None:
@@ -513,11 +548,15 @@ def _run_scheduler(
     *,
     admission: ActivationAdmissionPolicy | None = None,
     vaults: VaultAlertCollector | None = None,
+    availability: ProviderAvailability | None = None,
 ) -> None:
     """Serialize reports and optional repairs on explicit bounded cadences.
 
     A report the provider refused for its credential is not fresh: it skips
     the repair and leaves health failed, but the loop keeps running (#1866).
+    A report that found the provider unavailable skips the repair the same
+    way and is retried at the next interval; *availability* counts the run
+    and alerts on entering it (#2195).
     Only the reconcile pass repairs, so only it receives *admission* (#2019).
     Only the report pass pulls owed vault alerts, so only it receives
     *vaults* (#2049).
@@ -528,9 +567,17 @@ def _run_scheduler(
         else None
     )
     while not stop.is_set():
-        if _run_fleet_pass(args, "report", alerts, provider, vaults=vaults):
+        report = _run_fleet_pass(
+            args, "report", alerts, provider, vaults=vaults, availability=availability
+        )
+        if report is _PassOutcome.COMPLETED:
             next_reconcile = _reconcile_when_due(
-                args, next_reconcile, alerts, provider, admission
+                args,
+                next_reconcile,
+                alerts,
+                provider,
+                admission,
+                availability=availability,
             )
             if freshness is not None:
                 freshness.mark()
@@ -543,16 +590,26 @@ def _reconcile_when_due(
     alerts: AlertRelay | None,
     provider: ProviderAuthState | None,
     admission: ActivationAdmissionPolicy | None = None,
+    *,
+    availability: ProviderAvailability | None = None,
 ) -> float | None:
-    """Run one repair pass when its cadence is due; return the next due time."""
+    """Run one repair pass when its cadence is due; return the next due time.
+
+    A repair that found the provider unavailable stays due, so it runs again
+    after the next completed report rather than a whole cadence later (#2195).
+    """
     now = monotonic()
     if next_reconcile is None or now < next_reconcile:
         return next_reconcile
     started = monotonic()
-    _run_fleet_pass(args, "reconcile", alerts, provider, admission)
+    outcome = _run_fleet_pass(
+        args, "reconcile", alerts, provider, admission, availability=availability
+    )
     elapsed = monotonic() - started
     if elapsed > args.reconcile_interruption_window_seconds:
         raise RuntimeError("scheduled reconcile exceeded its accepted window")
+    if outcome is _PassOutcome.UNAVAILABLE:
+        return next_reconcile
     return float(now + args.reconcile_interval_seconds)
 
 
@@ -564,15 +621,19 @@ def _run_fleet_pass(
     admission: ActivationAdmissionPolicy | None = None,
     *,
     vaults: VaultAlertCollector | None = None,
-) -> bool:
+    availability: ProviderAvailability | None = None,
+) -> _PassOutcome:
     """Run one provider pass and hand its alerts to the retaining relay.
 
     The relay contains a failed delivery (R2-4): it retries with backoff and
     refuses new activations instead of stopping the scheduler, so the pass
     still counts as a completed provider-authoritative report.  A provider
     credential refusal degrades the same way when both the relay and the
-    *provider* state are composed (#1866), and returns false; without them it
-    stays a scheduler failure.
+    *provider* state are composed (#1866); without them it stays a scheduler
+    failure.  A provider-unavailable exit (a timeout, ``429`` or ``5xx``)
+    is contained the same way when the relay and *availability* are composed
+    (#2195): counted, alerted on entry, and retried next interval.  Any other
+    exit — a misconfiguration among them — still fails the scheduler.
 
     With *vaults*, a completed pass also pulls every running vault's owed
     alerts into the relay before its flush, and acknowledges them to the
@@ -594,16 +655,19 @@ def _run_fleet_pass(
             emit_output=False,
             alert_sink=alerts.collect,
         )
-        degraded = _record_provider_auth(exit_code, alerts, provider)
-        observed = not degraded and exit_code in {_FLEET_CLEAN, _FLEET_ALERTS}
+        outcome = _record_provider_outcome(exit_code, alerts, provider, availability)
+        observed = outcome is _PassOutcome.COMPLETED and exit_code in {
+            _FLEET_CLEAN,
+            _FLEET_ALERTS,
+        }
         _flush(alerts, vaults if observed else None)
-        if degraded:
-            return False
+        if outcome is not _PassOutcome.COMPLETED:
+            return outcome
     if exit_code == _FLEET_ALERTS and alerts is None:
         raise RuntimeError("scheduled fleet alerts had no delivery transport")
     if exit_code not in {_FLEET_CLEAN, _FLEET_ALERTS}:
         raise RuntimeError(f"scheduled fleet {command} was not clean")
-    return True
+    return _PassOutcome.COMPLETED
 
 
 def _flush(alerts: AlertRelay, vaults: VaultAlertCollector | None) -> None:
@@ -617,6 +681,29 @@ def _flush(alerts: AlertRelay, vaults: VaultAlertCollector | None) -> None:
     alerts.flush()
     if vaults is not None:
         vaults.commit()
+
+
+def _record_provider_outcome(
+    exit_code: int,
+    alerts: AlertRelay,
+    provider: ProviderAuthState | None,
+    availability: ProviderAvailability | None,
+) -> _PassOutcome:
+    """Update the provider states from one pass; return how it ended.
+
+    ``COMPLETED`` here means only "neither degraded nor unavailable": the
+    caller still fails any exit that is not clean.
+    """
+    if _record_provider_auth(exit_code, alerts, provider):
+        return _PassOutcome.DEGRADED
+    if availability is None:
+        return _PassOutcome.COMPLETED
+    if exit_code == _FLEET_PROVIDER_UNAVAILABLE:
+        availability.record_unavailable(alerts.collect)
+        return _PassOutcome.UNAVAILABLE
+    if exit_code in {_FLEET_CLEAN, _FLEET_ALERTS}:
+        availability.record_available()
+    return _PassOutcome.COMPLETED
 
 
 def _record_provider_auth(
@@ -654,6 +741,9 @@ def _fleet_arguments(args: argparse.Namespace, command: str = "report") -> list[
         str(args.fleet_policy_file),
         "--fly-token-warning-hours",
         str(args.fly_token_warning_hours),
+        # #2195: the fleet pass's Fly calls are bounded by the router's flag.
+        "--provider-timeout-seconds",
+        str(args.provider_timeout_seconds),
         *(() if args.fly_token_id is None else ("--fly-token-id", args.fly_token_id)),
     ]
 
