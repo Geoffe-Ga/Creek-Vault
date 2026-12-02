@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The ontology agent reads the embeddings cache once and shares it as a
+  float32 matrix (#2251).** `OntologySpecialist` re-read `embeddings.parquet`
+  on every `gather()`. It now keeps a lock-guarded memo, keyed on the vault,
+  the embeddings config and the cache file's `(mtime_ns, size)`, so
+  concurrent gathers share one read and a cache rewritten by `creek link` is
+  read again on the next call; a failed read is not remembered, and a corpus
+  with fewer than two passages does not read the cache. The memo holds the
+  `EmbeddingMatrix` from `load_cache_vectors` (#2190), not a
+  `dict[str, list[float]]`: traced heap kept per fragment at 1,024 dimensions
+  fell from ~31 KB to ~2.3 KB. Paradox candidates and scores are unchanged.
+
 - **Reflection grounding keeps the embeddings cache as one float32 matrix
   (#2190, epic #2188).** `RetrievalSpecialist`, behind `POST /v1/reflections`
   and letters, read `embeddings.parquet` into a dict of `CachedEmbedding`

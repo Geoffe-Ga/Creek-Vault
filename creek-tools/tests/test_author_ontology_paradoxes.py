@@ -13,10 +13,14 @@ unusable answer it reports that it could not judge, and finds nothing.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 
+from creek.author import agents as agents_module
 from creek.author.agents import (
     DESK_PARADOX_PAIRS,
     OntologySpecialist,
@@ -30,6 +34,7 @@ from creek.generate.liminal_judge import (
 )
 from creek.generate.paradox import PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
 from creek.link import cluster_names
+from creek.link.embeddings import EmbeddingLinker, embeddings_cache_path
 from tests.generate.voice_model import FakeVoiceModel, install_configured_model
 from tests.helpers import write_raw_fragment_file
 from tests.synchronicity_support import seed_vector_cache
@@ -40,8 +45,21 @@ if TYPE_CHECKING:
 
     from creek.author.models import OntologyAnalysis
     from creek.classify.llm.base import LLMProvider
+    from creek.link.vector_matrix import CachedVectors
 
 _NOTES = "01-Fragments/Notes"
+
+_CONCURRENT_GATHERS: Final[int] = 2
+"""How many ``gather()`` calls share one specialist in the concurrency test."""
+
+_OVERLAP_TIMEOUT_SECONDS: Final[float] = 5.0
+"""How long the first cache read waits for the second ``gather()`` to start."""
+
+_TWO_READS: Final[int] = 2
+"""One read for the first cache file, one for its rewrite."""
+
+_ONE_SECOND_NS: Final[int] = 1_000_000_000
+"""Pushes a rewritten cache's mtime unambiguously past the first one's."""
 
 _REAL_CONFIGURED_ROUTE = cluster_names._configured_route
 """The route builder, captured before the suite-wide fixture stubs it out."""
@@ -305,9 +323,132 @@ def test_a_host_without_the_vector_reader_reports_it_cannot_judge(
     def no_reader(_self: object, _path: Path) -> dict[str, object]:
         raise ImportError
 
-    monkeypatch.setattr(EmbeddingLinker, "load_cache", no_reader)
+    monkeypatch.setattr(EmbeddingLinker, "load_cache_vectors", no_reader)
 
     analysis = _analysis(tmp_path)
 
     assert analysis.paradoxes == ()
     assert analysis.paradox_refusal == PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
+
+
+class _CountingCache:
+    """Count :meth:`EmbeddingLinker.load_cache_vectors` calls, delegating to it.
+
+    Attributes:
+        calls: How many times the parquet cache was read.
+    """
+
+    def __init__(self, hold: threading.Event | None = None) -> None:
+        """Wrap the real reader.
+
+        Args:
+            hold: When set, the first read waits for it (bounded), so a second
+                concurrent ``gather()`` is certainly in flight while it reads.
+        """
+        self.calls = 0
+        self._hold = hold
+        self._real = EmbeddingLinker.load_cache_vectors
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Replace the reader for this test."""
+        counter = self
+
+        def counted(linker: EmbeddingLinker, path: Path) -> CachedVectors:
+            counter.calls += 1
+            if counter._hold is not None:
+                counter._hold.wait(timeout=_OVERLAP_TIMEOUT_SECONDS)
+            return counter._real(linker, path)
+
+        monkeypatch.setattr(EmbeddingLinker, "load_cache_vectors", counted)
+
+
+def test_two_concurrent_gathers_read_the_cache_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One specialist shared by two concurrent ``gather()``s reads once (#2251).
+
+    The first read is held until the second ``gather()`` has started, so the
+    two really overlap; the second must wait for the first's read and reuse
+    it rather than reading the parquet itself.
+    """
+    _seed_pair(tmp_path)
+    install_configured_model(monkeypatch, FakeVoiceModel(contradict=_tension))
+    second_started = threading.Event()
+    counter = _CountingCache(hold=second_started)
+    counter.install(monkeypatch)
+    real_load_passages = agents_module._load_passages
+    entered: list[int] = []
+    entered_lock = threading.Lock()
+
+    def load_passages(vault: Path, override: PrivacyTierOverride | None) -> Any:
+        with entered_lock:
+            entered.append(1)
+            if len(entered) == _CONCURRENT_GATHERS:
+                second_started.set()
+        return real_load_passages(vault, override)
+
+    monkeypatch.setattr(agents_module, "_load_passages", load_passages)
+    specialist = OntologySpecialist()
+
+    with ThreadPoolExecutor(max_workers=_CONCURRENT_GATHERS) as pool:
+        bundles = list(
+            pool.map(
+                lambda _i: specialist.gather("q", tmp_path),
+                range(_CONCURRENT_GATHERS),
+            )
+        )
+
+    assert counter.calls == 1
+    for bundle in bundles:
+        assert bundle.ontology is not None
+        assert len(bundle.ontology.paradoxes) == 1
+
+
+def test_a_rewritten_cache_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sharing changes when the parquet is read, never what is read.
+
+    An unchanged cache is read once across calls; once ``creek link`` rewrites
+    it, the next ``gather()`` sees the new vectors, exactly as before.
+    """
+    _seed_pair(tmp_path)
+    install_configured_model(monkeypatch, FakeVoiceModel(contradict=_tension))
+    counter = _CountingCache()
+    counter.install(monkeypatch)
+    specialist = OntologySpecialist()
+
+    first = specialist.gather("q", tmp_path)
+    second = specialist.gather("q", tmp_path)
+    assert counter.calls == 1
+
+    seed_vector_cache(tmp_path, {"frag-yes": [1.0, 0.0], "frag-no": [0.0, 1.0]})
+    cache_path = embeddings_cache_path(tmp_path)
+    stat = cache_path.stat()
+    os.utime(cache_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + _ONE_SECOND_NS))
+    third = specialist.gather("q", tmp_path)
+
+    assert counter.calls == _TWO_READS
+    assert first.ontology is not None
+    assert second.ontology is not None
+    assert third.ontology is not None
+    assert len(first.ontology.paradoxes) == 1
+    assert second.ontology.paradoxes == first.ontology.paradoxes
+    assert third.ontology.paradoxes == ()
+
+
+def test_a_single_passage_corpus_never_reads_the_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One passage has no pair, so the parquet is not read at all (#2251)."""
+    _write(tmp_path, "frag-solo", "Alone.")
+    seed_vector_cache(tmp_path, {"frag-solo": [1.0, 0.0]})
+    install_configured_model(monkeypatch, FakeVoiceModel())
+    counter = _CountingCache()
+    counter.install(monkeypatch)
+
+    analysis = _analysis(tmp_path)
+
+    assert counter.calls == 0
+    assert analysis.paradoxes == ()
+    assert analysis.paradox_refusal is None
