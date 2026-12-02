@@ -867,7 +867,8 @@ def _execute_pipeline_job(
         # The detached worker has no response boundary. Collapse every tool or
         # projection failure to the public terminal state and retain the
         # diagnostic only in the operator's log. The record keeps the type
-        # name alone: an exception's message can carry fragment text.
+        # name alone: an exception's message can carry fragment text, and on
+        # a managed vault the log's traceback drops it too (#2211).
         logger.exception("pipeline job %s failed", claimed.job_id)
         result, reason = None, f"exception: {type(exc).__name__}"
     if reason is not None:

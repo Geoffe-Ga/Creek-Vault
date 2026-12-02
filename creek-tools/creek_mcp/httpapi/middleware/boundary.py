@@ -24,6 +24,10 @@ and hold the other. The record carries the ``request_id`` and nothing else
 about the request — route and consumer are already on the access line, joined
 by that id, and a second copy is a second thing to keep true.
 
+On a managed vault the traceback itself is content-free (#2211): the process's
+record factory renders it as frames and exception types, never messages
+(:mod:`creek_mcp.content_free_logs`).
+
 It sits second from the top: below the access log, so the ``500`` it produces is
 still counted, and above everything else, so a fault in any other middleware is
 enveloped too.

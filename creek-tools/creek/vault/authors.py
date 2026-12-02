@@ -83,6 +83,6 @@ def load_author_manifest_or_default(vault_path: Path, slug: str) -> AuthorManife
             "failing closed to voice_weight=0.0 / human_source.",
             slug,
             path,
-            exc,
+            type(exc).__name__,
         )
     return AuthorManifest(author_slug=slug)

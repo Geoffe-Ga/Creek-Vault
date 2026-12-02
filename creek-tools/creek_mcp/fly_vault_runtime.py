@@ -35,6 +35,7 @@ from creek_mcp.container_runtime import (
     prepare_vault,
     require_local_only,
 )
+from creek_mcp.content_free_logs import content_free_logging
 from creek_mcp.httpapi.app import create_app
 from creek_mcp.httpapi.cli import serve
 from creek_mcp.httpapi.vault_alerts import build_vault_alerts_app
@@ -169,7 +170,17 @@ def private_alert_listener(
 
 
 def run(settings: FlyVaultSettings) -> None:
-    """Serve plaintext only behind Fly Proxy with replay state plus bearer auth."""
+    """Serve plaintext only behind Fly Proxy with replay state plus bearer auth.
+
+    Every vault this entry point serves is managed, so its logs are
+    content-free throughout, whatever the environment says (#2211).
+    """
+    with content_free_logging(enabled=True):
+        _run(settings)
+
+
+def _run(settings: FlyVaultSettings) -> None:
+    """Run :func:`run`'s startup and serve, inside its logging context."""
     prepared = prepare_vault(settings.container)
     secret = load_consumer_secret(settings.container.consumer_tokens_file)
     replay_state = _load_replay_state(settings.replay_state_file)

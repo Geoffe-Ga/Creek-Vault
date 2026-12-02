@@ -179,7 +179,7 @@ class LLMClassifier:
         try:
             provider = self._provider()
         except RuntimeError as exc:
-            logger.warning("LLM provider not available: %s", exc)
+            logger.warning("LLM provider not available: %s", type(exc).__name__)
             return False
         return provider.available
 

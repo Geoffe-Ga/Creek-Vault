@@ -812,13 +812,14 @@ def _materialise_link_models(
         try:
             write(writer, model)
         except OSError as exc:
+            # The id, never the title: a thread or eddy title is derived from
+            # the fragments it gathers (#2211).
             logger.warning(
-                "Failed to write %s %s (%s) under %s: %s",
+                "Failed to write %s %s under %s: %s",
                 kind,
                 model.id,
-                model.title,
                 vault_path,
-                exc,
+                type(exc).__name__,
             )
             continue
         written.append(model)
@@ -885,7 +886,7 @@ def _persist_fragment_link_updates(
                 "Failed to rewrite fragment %s at %s: %s",
                 after.id,
                 md_path,
-                exc,
+                type(exc).__name__,
             )
             continue
         written += 1
@@ -1206,7 +1207,7 @@ def _persist_cache(
         logger.warning(
             "Failed to persist embeddings cache to %s: %s",
             cache_path,
-            exc,
+            type(exc).__name__,
         )
         return 0
 

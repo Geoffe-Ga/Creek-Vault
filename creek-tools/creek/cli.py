@@ -3743,7 +3743,7 @@ def _scan_fill_gaps_quietly(vault_path: Path) -> _FillGapCounts | None:
     try:
         return _scan_fill_gaps(vault_path)
     except Exception as exc:
-        logger.warning("fill: shared fragment-gap scan failed: %s", exc)
+        logger.warning("fill: shared fragment-gap scan failed: %s", type(exc).__name__)
         return None
 
 
@@ -3868,7 +3868,7 @@ def _hint_untiered_fragments(
     try:
         untiered = _count_untiered_fragments(vault_path, scan)
     except Exception as exc:
-        logger.warning("fill: skipping untiered-fragment hint: %s", exc)
+        logger.warning("fill: skipping untiered-fragment hint: %s", type(exc).__name__)
         return
     if untiered == 0:
         return
@@ -3913,7 +3913,7 @@ def _hint_tags_backfill(
     try:
         backfillable = _count_tags_backfillable_fragments(vault_path, scan)
     except Exception as exc:
-        logger.warning("fill: skipping tags-backfill hint: %s", exc)
+        logger.warning("fill: skipping tags-backfill hint: %s", type(exc).__name__)
         return
     if backfillable == 0:
         return
@@ -3962,7 +3962,7 @@ def _hint_retier(
     try:
         retierable = _count_retierable_fragments(vault_path, scan)
     except Exception as exc:
-        logger.warning("fill: skipping retier hint: %s", exc)
+        logger.warning("fill: skipping retier hint: %s", type(exc).__name__)
         return
     if retierable == 0:
         return
@@ -4006,7 +4006,7 @@ def _hint_unearned_llm(
     try:
         mis_stamped = _count_unearned_llm_fragments(vault_path, scan)
     except Exception as exc:
-        logger.warning("fill: skipping unearned-llm hint: %s", exc)
+        logger.warning("fill: skipping unearned-llm hint: %s", type(exc).__name__)
         return
     if mis_stamped == 0:
         return
@@ -4089,7 +4089,7 @@ def fill(
             # model, empty dimension, I/O error) must not abort the remaining
             # steps. Catch broadly, log, and carry on; the final summary shows
             # what actually populated.
-            logger.warning("fill step %s failed: %s", label, exc)
+            logger.warning("fill step %s failed: %s", label, type(exc).__name__)
             console.print(f"[yellow][fill] {label} failed: {exc}[/yellow]")
 
     console.print(_format_fill_summary(vault_path))

@@ -51,6 +51,7 @@ import uvicorn
 
 from creek.config import CONFIG_PATH_ENV_VAR
 from creek_mcp.api.openapi import build_openapi
+from creek_mcp.content_free_logs import content_free_logging, content_free_logs_enabled
 from creek_mcp.httpapi import SERVER_NAME
 from creek_mcp.httpapi.app import create_app
 from creek_mcp.httpapi.auth import build_verifier
@@ -301,4 +302,6 @@ def main(argv: list[str] | None = None) -> None:
     # This app serves /mcp too (#1962), so an ungated consumer is named at start
     # exactly as creek-tools-mcp --transport network names it (#1964).
     announce_ungated_consumers(verifier)
-    serve(create_app(verifier=verifier, agent_verifier=agent_verifier), args)
+    # Content-free on a managed vault, or where the operator opted in (#2211).
+    with content_free_logging(content_free_logs_enabled()):
+        serve(create_app(verifier=verifier, agent_verifier=agent_verifier), args)

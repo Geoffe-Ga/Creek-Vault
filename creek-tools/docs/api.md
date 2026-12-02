@@ -1204,6 +1204,22 @@ be safe to ship. A traceback carries whatever the exception's own message
 carried, which can include vault content — so it wants its own handler,
 destination and retention rather than inheriting the access log's.
 
+### Content-free logs
+
+On a managed vault (`CREEK_MANAGED_VAULT` set) every log record the process
+makes is **content-free**: an attached traceback keeps its frames, as
+`file:line function`, and each exception in its chain becomes its type name
+alone — no message, no `args`, no chained message, no locals. An exception
+passed as a log argument becomes its type name too, and the payload-logging
+third-party trees (`mcp`, `sse_starlette`) keep their templates but not their
+arguments. Uncaught exceptions in any thread are written to stderr the same
+way. A managed vault cannot turn this off.
+
+A self-hosted vault keeps full tracebacks by default, since its operator is the
+owner. Set `CREEK_CONTENT_FREE_LOGS=1` (or `true`/`yes`) to opt in. The rule
+lives in `creek_mcp/content_free_logs.py`; `tests/test_log_content_canary.py`
+proves it against every `/v1` failure path and an MCP tool failure.
+
 ### ASGI scopes
 
 The server answers `http` and relays `lifespan`. Any other scope type — a

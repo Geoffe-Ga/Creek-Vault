@@ -364,7 +364,7 @@ def detect_ontology(prompt: str, config: LLMConfig) -> PromptOntology:
         # decide whether to proceed without ontology guidance.
         logger.warning(
             "Prompt ontology detection failed (%s); returning empty result",
-            exc,
+            type(exc).__name__,
         )
         return PromptOntology(prompt=prompt)
     return parsed

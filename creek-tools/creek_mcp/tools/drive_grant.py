@@ -431,7 +431,7 @@ def drive_authorize_tool(
         # The state stays in the store and ages out on its own. Unwinding it
         # here would be a second write for no gain: an unissued URL means no
         # code can ever be presented against it.
-        logger.warning("Drive authorisation could not be begun: %s", exc)
+        logger.warning("Drive authorisation could not be begun: %s", type(exc).__name__)
         return _unavailable(AUTHORIZE_TOOL_NAME, privacy_tier_ceiling)
     _audit(
         tool=AUTHORIZE_TOOL_NAME,
@@ -552,5 +552,5 @@ def _exchanged_credential(
         )
         return exchange_code(flow, code=code)
     except (DriveGrantError, GoogleApiUnavailableError) as exc:
-        logger.warning("Drive authorisation exchange failed: %s", exc)
+        logger.warning("Drive authorisation exchange failed: %s", type(exc).__name__)
         return None
