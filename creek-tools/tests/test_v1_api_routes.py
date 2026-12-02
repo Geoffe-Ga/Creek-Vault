@@ -69,6 +69,8 @@ from creek_mcp.api.models import (
     ReadingRecommendationResponse,
     ReflectionRequest,
     ReflectionResponse,
+    StandInResetRequest,
+    StandInResetResponse,
     UploadManifestResponse,
     UploadRequest,
     UploadResponse,
@@ -327,6 +329,15 @@ _EXPECTED: Final[
         True,
     ),
     (
+        "/v1/stand-ins/reset",
+        "POST",
+        "resetStandIns",
+        Capability.STAND_IN_RESET,
+        StandInResetRequest,
+        StandInResetResponse,
+        True,
+    ),
+    (
         "/v1/health",
         "GET",
         "getHealth",
@@ -363,10 +374,11 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "voice-profiles",
     "praxis-list",
     "praxis-read",
+    "stand-in-reset",
     "health",
 )
 
-_EXPECTED_ROUTE_COUNT: Final[int] = 26
+_EXPECTED_ROUTE_COUNT: Final[int] = 27
 
 
 def _by_operation(operation_id: str) -> RouteSpec:
@@ -735,6 +747,7 @@ def test_implemented_capabilities_is_exactly_the_published_eleven() -> None:
                 Capability.EXPORT,
                 Capability.VOICE_PROFILES,
                 Capability.PRAXIS,
+                Capability.STAND_IN_RESET,
             }
         )
         == IMPLEMENTED_CAPABILITIES

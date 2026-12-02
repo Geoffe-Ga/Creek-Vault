@@ -18,7 +18,7 @@ Classification is the model's verdict or no verdict at all ([#2157](https://gith
 creek classify --vault ~/Obsidian/Creek-Vault --method llm
 ```
 
-A vault classified before #2157 may still carry `classification_method: rules`. Nothing writes it any more; such a fragment is re-classified by the next `creek classify` (it is not preserved the way `llm` and `manual` are), and the owner-triggered reset ([#2163](https://github.com/Geoffe-Ga/Creek-Vault/issues/2163)) clears it.
+A vault classified before #2157 may still carry `classification_method: rules`. Nothing writes it any more; such a fragment is re-classified by the next `creek classify` (it is not preserved the way `llm` and `manual` are), and the owner-triggered reset (`creek reset-stand-ins`, or `POST /v1/stand-ins/reset`; [#2163](https://github.com/Geoffe-Ga/Creek-Vault/issues/2163)) clears it now, with the keyword praxis pages, decisions, paradoxes and voice notes the removed stand-ins wrote. Preview with `--dry-run` first.
 
 ## What gets written
 

@@ -1,0 +1,46 @@
+{
+  "categories": [
+    {
+      "category": "classifications",
+      "cleared": 412,
+      "unverified": 0
+    },
+    {
+      "category": "praxis-pages",
+      "cleared": 9,
+      "unverified": 1
+    },
+    {
+      "category": "decisions",
+      "cleared": 6,
+      "unverified": 2
+    },
+    {
+      "category": "paradoxes",
+      "cleared": 3,
+      "unverified": 0
+    },
+    {
+      "category": "voice-lexicon",
+      "cleared": 0,
+      "unverified": 0
+    },
+    {
+      "category": "rhetorical-patterns",
+      "cleared": 0,
+      "unverified": 0
+    },
+    {
+      "category": "register-samples",
+      "cleared": 0,
+      "unverified": 0
+    },
+    {
+      "category": "cluster-names",
+      "cleared": 0,
+      "unverified": 14
+    }
+  ],
+  "dry_run": true,
+  "status": "ok"
+}

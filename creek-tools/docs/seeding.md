@@ -372,11 +372,12 @@ filesystem with. It publishes exactly twenty-two routes:
 | `POST` | `/v1/voice-profiles` |
 | `GET` | `/v1/praxis` |
 | `GET` | `/v1/praxis/{praxis_id}` |
+| `POST` | `/v1/stand-ins/reset` |
 | `GET` | `/v1/health` |
 
 <!-- /capability-set -->
 
-Two of those twenty-six were observed writing a fragment into `01-Fragments/`
+Two of those twenty-seven were observed writing a fragment into `01-Fragments/`
 here — `POST /v1/uploads` and `PUT /v1/journal-entries/{external_id}`:
 
 ```console

@@ -352,6 +352,11 @@ class TestWriteLexicon:
         assert target == tmp_path / "07-Voice" / "Lexicon" / "glossary.md"
         assert target.is_file()
 
+    def test_glossary_is_stamped_model_derived(self, tmp_path: Path) -> None:
+        """The reset (#2163) tells a model's glossary by ``derived_by: model``."""
+        target = LexiconGenerator().write_lexicon(self._sample_lexicon(), tmp_path)
+        assert frontmatter.load(str(target))["derived_by"] == "model"
+
     def test_glossary_contains_all_sections(self, tmp_path: Path) -> None:
         """Output markdown includes the four required sections."""
         gen = LexiconGenerator()
@@ -504,3 +509,11 @@ class TestWriteMetaphorIndex:
         assert "creek" in text
         assert "[[frag-001]]" in text
         assert "The creek flows." in text
+
+
+def test_metaphor_notes_are_stamped_model_derived(tmp_path: Path) -> None:
+    """Every metaphor-family note carries ``derived_by: model`` (#2163)."""
+    lexicon = TestWriteMetaphorIndex()._multi_domain_lexicon()
+    paths = LexiconGenerator().write_metaphor_index(lexicon, tmp_path)
+    assert paths
+    assert all(frontmatter.load(str(p))["derived_by"] == "model" for p in paths)

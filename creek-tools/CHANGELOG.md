@@ -9,6 +9,36 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **An owner-triggered reset clears what the removed stand-ins wrote
+  (contract 0.51, #2163, epic #2155).** `creek reset-stand-ins` (previews,
+  then asks; `--dry-run` previews only, `--yes` skips the question) and `POST
+  /v1/stand-ins/reset` (`{dry_run}` required; sole consumer only) run one body,
+  `creek/vault/stand_in_reset.py`, under the content-mutation lock. Counts per
+  category, never a path or title.
+  - Cleared, each by provenance on disk: `classification_method: rules`
+    fragments (reset to `none`; frequency, wavelength and voice unclassified,
+    `praxis_potential: none`, `praxis_type`, `audience` and `classified_at`
+    removed; body, `privacy_tier`, tags and every other key kept); unstamped
+    `04-Praxis` pages still in the old writer's shape and `proposed`;
+    `08-Decisions/Active` notes with a keyword `detection_method` still
+    `sensing`; rule `10-Liminal/Paradoxes` notes (no `detection_method`);
+    unstamped `07-Voice/Lexicon`, `07-Voice/Rhetorical-Patterns` notes and
+    register-sample summaries with the copies their manifest records.
+  - Listed as `unverified`, never touched: an owner-edited praxis page or
+    decision, an unreadable note, and every named thread or eddy page (the
+    TF-IDF namer left no stamp). `llm` and `manual` fragments, the owner's own
+    notes, model output and `10-Liminal/Synchronicities` are not touched.
+  - The voice writers now stamp `derived_by: model` (new `creek/derivation.py`)
+    on the lexicon glossary, metaphor notes, rhetorical-pattern notes and a
+    register summary whose samples a model chose (kept across a refused pass
+    only when the earlier summary had it), so the reset can tell them apart.
+  - Nothing calls it automatically: no migration, converge, sync or startup.
+  - Contract 0.51.0, additive: capability `stand-in-reset`, three `StandIn*`
+    wire models; `0.50` stays served. Version constant, supported minors,
+    `CAPABILITY_SINCE_MINOR`, OpenAPI golden (`openapi-0.51.0.json`),
+    adepthood-v1 bundle, both contract ADR change logs and the HTTP ADR
+    capability table, api.md, seeding.md, the bundle README.
+
 - **Decisions and paradoxes are found by a model; synchronicities lose the
   regex filter (#2160, epic #2155).** New `creek/generate/liminal_judge.py`
   asks the vault's `classification` model route, each passage's own tier

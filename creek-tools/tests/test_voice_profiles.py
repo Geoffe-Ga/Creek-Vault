@@ -392,6 +392,7 @@ def test_generate_rhetorical_patterns_writes_per_register_notes(vault: Path) -> 
     post = frontmatter.load(str(note))
     assert post["type"] == "rhetorical_patterns"
     assert post["register"] == "confessional"
+    assert post["derived_by"] == "model"
 
 
 def test_generate_rhetorical_patterns_empty_vault_writes_nothing(vault: Path) -> None:

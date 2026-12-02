@@ -2686,6 +2686,7 @@ _WRITE_DISPATCH_MODULES: Final[frozenset[str]] = frozenset(
         "letters",
         "pipeline",
         "provisioning",
+        "stand_ins",
         "upload",
         "vault_alerts",
         "voice_drafts",

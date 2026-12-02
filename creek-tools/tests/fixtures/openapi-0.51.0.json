@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.50.0",
+    "version": "0.51.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -3396,6 +3396,134 @@
         }
       }
     },
+    "/v1/stand-ins/reset": {
+      "post": {
+        "operationId": "resetStandIns",
+        "summary": "Preview or apply the owner's reset of keyword stand-in output.",
+        "parameters": [
+          {
+            "name": "X-Creek-Contract-Version",
+            "in": "header",
+            "required": true,
+            "description": "Contract major.minor; matched by strict membership.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Tier-Ceiling",
+            "in": "header",
+            "required": false,
+            "description": "Declared tier ceiling; absent reads as 'open'.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Preview or apply the owner's reset of keyword stand-in output.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandInResetResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "the request carried no valid consumer credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "resolved content exceeds the declared tier ceiling",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such endpoint on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the requested contract minor is not served here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the request does not satisfy the published schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "the server failed to complete this request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the service is briefly unable to answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Advisory wait before retrying, as integer delta-seconds (RFC 9110 §10.2.3). Sent to callers declaring contract 0.31 or later, and always the constant 30: the commonest cause is the vault's content-mutation lock, held for the whole of a classify or link pass, and a wait derived from that pass's progress would tell a prober how much work the vault holds. Deliberately outside retry-policy.json, which says whether to retry and is contract; this says when and is a hint.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "example": 30
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StandInResetRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/health": {
       "get": {
         "operationId": "getHealth",
@@ -3699,7 +3827,7 @@
         "type": "string"
       },
       "Capability": {
-        "description": "The capabilities ``/v1`` publishes.\n\nThe list was identical for every minor in\n:data:`SUPPORTED_CONTRACT_MINORS` up to and including 0.7: contract 0.3\ngrew the *MCP* tool surface (``creek.upload``, #1023) and added no ``/v1``\nroute, so a ``0.2`` client and a ``0.7`` client were answered from the same\nfour names. Contract 0.8 (#1524) ends that by publishing ``UPLOAD``, and\nthe list is therefore **no longer minor-independent**: what a caller is\ntold, and what it is served, are both keyed on\n:data:`CAPABILITY_SINCE_MINOR`.\n\nThe values are also the directory names of the example matrix in\n:mod:`creek_mcp.api.bundle`, so the advertised capability list and the\ndocumented fixtures cannot name different things.\n\nAttributes:\n    CAPABILITIES: Version and feature handshake; safe before any read.\n    JOURNAL_UPSERT: Idempotent journal entry create/update.\n    REFLECTIONS: Margin notes on an entry, care-guarded.\n    WHEEL: Aggregate APTITUDE frequency distribution.\n    UPLOAD: Idempotent document upload — base64 bytes plus a filename,\n        dispatched to an ingestor by extension. Since contract 0.8.\n    DRIVE_CONNECTOR: The read-only Google Drive connector's *state* and\n        its two verbs — one incremental sync, and disconnection. Since\n        contract 0.9 (#1527). Three routes rather than one, and one\n        capability rather than three, because a client cannot usefully\n        negotiate \"may I read the connector's state\" separately from \"may\n        I sync it\": they are one feature, and splitting them would let a\n        server advertise half a connector.\n\n        **It does not include authorisation.** No route begins, completes\n        or carries an OAuth flow; the credential is minted locally by\n        ``creek gdrive --download`` and never leaves the host.\n    PIPELINE: Whole-vault classification and linking — the two passes that\n        turn ingested bytes into a *usable* corpus. Since contract 0.10\n        (#1570). Two routes and one capability, for the\n        ``drive-connector`` reason: a consumer cannot usefully negotiate\n        \"may I classify\" apart from \"may I link\", because a classified\n        corpus with no resonances is as inert as an unclassified one, and\n        a server advertising half the pipeline would be advertising a\n        vault it cannot finish.\n\n        **It is the tightening half of the surface, not a widening one.**\n        :data:`creek_mcp.tier_ceiling._TIER_RANK` admits ``unclassified``\n        at ceiling ``personal``, so a network-seeded corpus is *already*\n        readable by a remote consumer; classification is what can move a\n        fragment up to ``intimate`` and out of that reach. Neither\n        response carries a fragment id, a path or a byte of prose, which\n        is what makes running the whole vault under a remote ceiling\n        disclose nothing.\n    VOICE_DRAFTS: AI-attributed draft upsert, recall, and retraction by a\n        caller-owned external id. Since contract 0.15 (#1727).\n    JOURNAL_WITHDRAW: Consumer-scoped, idempotent journal erasure. Since\n        contract 0.16 (#1799).\n    LETTERS: The vault writes one margin note's Voice Draft letter and\n        stores it at a caller-owned external id. Since contract 0.17\n        (#1862).\n    AGENT_ACTIVITY: A content-free projection of the MCP audit chain —\n        who asked the vault for what, when, and whether it was admitted.\n        Since contract 0.22 (#1968).\n    READING_RECOMMENDATIONS: A grounded reading suggestion. Since 0.25.\n    EXPORT: The owner's own vault-held content — staged documents and\n        every fragment, at every tier — paged by an opaque cursor. Since\n        contract 0.27 (#2033). Served only to the vault's sole configured\n        consumer, because uploads are not consumer-scoped on disk and\n        nothing else can prove the caller owns them.\n    VOICE_PROFILES: The owner's voice profiles and register samples,\n        built from the corpus by a durable job whose result is counts\n        only. Since contract 0.45 (#2153).\n    PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each\n        with its sources and how it was derived: a listing and a read by\n        page id. Since contract 0.49 (#2184).",
+        "description": "The capabilities ``/v1`` publishes.\n\nThe list was identical for every minor in\n:data:`SUPPORTED_CONTRACT_MINORS` up to and including 0.7: contract 0.3\ngrew the *MCP* tool surface (``creek.upload``, #1023) and added no ``/v1``\nroute, so a ``0.2`` client and a ``0.7`` client were answered from the same\nfour names. Contract 0.8 (#1524) ends that by publishing ``UPLOAD``, and\nthe list is therefore **no longer minor-independent**: what a caller is\ntold, and what it is served, are both keyed on\n:data:`CAPABILITY_SINCE_MINOR`.\n\nThe values are also the directory names of the example matrix in\n:mod:`creek_mcp.api.bundle`, so the advertised capability list and the\ndocumented fixtures cannot name different things.\n\nAttributes:\n    CAPABILITIES: Version and feature handshake; safe before any read.\n    JOURNAL_UPSERT: Idempotent journal entry create/update.\n    REFLECTIONS: Margin notes on an entry, care-guarded.\n    WHEEL: Aggregate APTITUDE frequency distribution.\n    UPLOAD: Idempotent document upload — base64 bytes plus a filename,\n        dispatched to an ingestor by extension. Since contract 0.8.\n    DRIVE_CONNECTOR: The read-only Google Drive connector's *state* and\n        its two verbs — one incremental sync, and disconnection. Since\n        contract 0.9 (#1527). Three routes rather than one, and one\n        capability rather than three, because a client cannot usefully\n        negotiate \"may I read the connector's state\" separately from \"may\n        I sync it\": they are one feature, and splitting them would let a\n        server advertise half a connector.\n\n        **It does not include authorisation.** No route begins, completes\n        or carries an OAuth flow; the credential is minted locally by\n        ``creek gdrive --download`` and never leaves the host.\n    PIPELINE: Whole-vault classification and linking — the two passes that\n        turn ingested bytes into a *usable* corpus. Since contract 0.10\n        (#1570). Two routes and one capability, for the\n        ``drive-connector`` reason: a consumer cannot usefully negotiate\n        \"may I classify\" apart from \"may I link\", because a classified\n        corpus with no resonances is as inert as an unclassified one, and\n        a server advertising half the pipeline would be advertising a\n        vault it cannot finish.\n\n        **It is the tightening half of the surface, not a widening one.**\n        :data:`creek_mcp.tier_ceiling._TIER_RANK` admits ``unclassified``\n        at ceiling ``personal``, so a network-seeded corpus is *already*\n        readable by a remote consumer; classification is what can move a\n        fragment up to ``intimate`` and out of that reach. Neither\n        response carries a fragment id, a path or a byte of prose, which\n        is what makes running the whole vault under a remote ceiling\n        disclose nothing.\n    VOICE_DRAFTS: AI-attributed draft upsert, recall, and retraction by a\n        caller-owned external id. Since contract 0.15 (#1727).\n    JOURNAL_WITHDRAW: Consumer-scoped, idempotent journal erasure. Since\n        contract 0.16 (#1799).\n    LETTERS: The vault writes one margin note's Voice Draft letter and\n        stores it at a caller-owned external id. Since contract 0.17\n        (#1862).\n    AGENT_ACTIVITY: A content-free projection of the MCP audit chain —\n        who asked the vault for what, when, and whether it was admitted.\n        Since contract 0.22 (#1968).\n    READING_RECOMMENDATIONS: A grounded reading suggestion. Since 0.25.\n    EXPORT: The owner's own vault-held content — staged documents and\n        every fragment, at every tier — paged by an opaque cursor. Since\n        contract 0.27 (#2033). Served only to the vault's sole configured\n        consumer, because uploads are not consumer-scoped on disk and\n        nothing else can prove the caller owns them.\n    VOICE_PROFILES: The owner's voice profiles and register samples,\n        built from the corpus by a durable job whose result is counts\n        only. Since contract 0.45 (#2153).\n    PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each\n        with its sources and how it was derived: a listing and a read by\n        page id. Since contract 0.49 (#2184).\n    STAND_IN_RESET: The owner's reset of what the removed keyword and\n        rules stand-ins wrote, dry run first, counts only. Since contract\n        0.51 (#2163). Served only to the vault's sole configured consumer.",
         "enum": [
           "capabilities",
           "journal-upsert",
@@ -3715,7 +3843,8 @@
           "reading-recommendations",
           "export",
           "voice-profiles",
-          "praxis"
+          "praxis",
+          "stand-in-reset"
         ],
         "title": "Capability",
         "type": "string"
@@ -4971,6 +5100,50 @@
           "note"
         ],
         "title": "ReflectionNote",
+        "type": "object"
+      },
+      "StandInCategoryName": {
+        "description": "The categories a stand-in reset reports on, in its fixed order (#2163).",
+        "enum": [
+          "classifications",
+          "praxis-pages",
+          "decisions",
+          "paradoxes",
+          "voice-lexicon",
+          "rhetorical-patterns",
+          "register-samples",
+          "cluster-names"
+        ],
+        "title": "StandInCategoryName",
+        "type": "string"
+      },
+      "StandInCategoryCount": {
+        "additionalProperties": false,
+        "description": "One category of the reset, in counts alone.\n\nAttributes:\n    category: Which stand-in output this counts.\n    cleared: Items reset or removed (or, on a dry run, that would be).\n    unverified: Items whose origin cannot be shown: listed, never touched.",
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/StandInCategoryName",
+            "description": "The category counted."
+          },
+          "cleared": {
+            "description": "Items cleared, or that would be.",
+            "minimum": 0,
+            "title": "Cleared",
+            "type": "integer"
+          },
+          "unverified": {
+            "description": "Items of unknown origin, left untouched.",
+            "minimum": 0,
+            "title": "Unverified",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "cleared",
+          "unverified"
+        ],
+        "title": "StandInCategoryCount",
         "type": "object"
       },
       "WheelFrequency": {
@@ -6511,6 +6684,54 @@
           "essay_grounded"
         ],
         "title": "ReflectionResponse",
+        "type": "object"
+      },
+      "StandInResetRequest": {
+        "additionalProperties": false,
+        "description": "``POST /v1/stand-ins/reset``: preview or apply the reset (#2163).\n\n``dry_run`` is required and has no default: removing what the stand-ins\nwrote cannot be undone, so the caller must say which it means.\n\nAttributes:\n    dry_run: Count only and change nothing when ``true``.",
+        "properties": {
+          "dry_run": {
+            "description": "Count only; change nothing when true.",
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dry_run"
+        ],
+        "title": "StandInResetRequest",
+        "type": "object"
+      },
+      "StandInResetResponse": {
+        "additionalProperties": false,
+        "description": "What one stand-in reset did or would do (#2163). Counts only.\n\nNo path, id, title or prose crosses: every count is over the owner's own\nvault, at every tier.\n\nAttributes:\n    status: Always ``\"ok\"``.\n    dry_run: Whether the vault was left untouched.\n    categories: One count per category, in a fixed order.",
+        "properties": {
+          "status": {
+            "const": "ok",
+            "description": "The reset ran.",
+            "title": "Status",
+            "type": "string"
+          },
+          "dry_run": {
+            "description": "Whether the vault was left untouched.",
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "categories": {
+            "description": "One count per category, in a fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/StandInCategoryCount"
+            },
+            "title": "Categories",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "dry_run",
+          "categories"
+        ],
+        "title": "StandInResetResponse",
         "type": "object"
       },
       "UploadManifestResponse": {

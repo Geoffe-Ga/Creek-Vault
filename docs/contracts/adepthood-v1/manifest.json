@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.50.0",
+  "contract_version": "0.51.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "4b15cd661c9e08e26360c4faccd7f04b59e896966bf547d24963d7557ae51c27",
+      "sha256": "009d6ddc5244fc52ef449b3d802b659de83bdcb8e07ca9dc40f878e39a8e2c4a",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "2996c617b75ca148a0b2ceaf7b40042f439b0204df0d64d9932dfa842180da07",
+      "sha256": "8638bf6ac437930e2685710b0d125a85671c993f3eb61cb0f8e81ae87f6f558f",
       "state": null
     },
     {
@@ -76,7 +76,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "a18476ecbb844be73bf7aed5ec3d79f50b366575bf1a3f6a84168dcdc10f7c14",
+      "sha256": "64acd4c1c034e6d799b6b87f924ebb3e4407d2e37767e9e5c225d7758feecb1f",
       "state": "empty"
     },
     {
@@ -104,7 +104,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "4b15cd661c9e08e26360c4faccd7f04b59e896966bf547d24963d7557ae51c27",
+      "sha256": "009d6ddc5244fc52ef449b3d802b659de83bdcb8e07ca9dc40f878e39a8e2c4a",
       "state": "success"
     },
     {
@@ -556,6 +556,55 @@
       "state": "unavailable-service"
     },
     {
+      "capability": "stand-in-reset",
+      "model": "NotApplicableExample",
+      "path": "examples/stand-in-reset/care-escalation.json",
+      "sha256": "a284f5f1745565cb2e8d7c7537c298ad82b6c06d638f69c02e41ae8251030c06",
+      "state": "care-escalation"
+    },
+    {
+      "capability": "stand-in-reset",
+      "model": "StandInResetResponse",
+      "path": "examples/stand-in-reset/empty.json",
+      "sha256": "56ac69d557aa799c28458178ce82d073b75b994f022426a6a6d53a178cd40581",
+      "state": "empty"
+    },
+    {
+      "capability": "stand-in-reset",
+      "model": "ErrorEnvelope",
+      "path": "examples/stand-in-reset/incompatible-version.json",
+      "sha256": "7601a08a8bd408838baeaec15009f8d38ea98d1dad77a698b1d5ae1f9d5cbe4b",
+      "state": "incompatible-version"
+    },
+    {
+      "capability": "stand-in-reset",
+      "model": "ErrorEnvelope",
+      "path": "examples/stand-in-reset/malformed-input.json",
+      "sha256": "82285bb935d37d1ffa3b8c5febe79b343878cd6358f0b0525b8a330882cca793",
+      "state": "malformed-input"
+    },
+    {
+      "capability": "stand-in-reset",
+      "model": "ErrorEnvelope",
+      "path": "examples/stand-in-reset/refusal.json",
+      "sha256": "30d52b033e36770e82761348b03e7eb5f2294be771713289dbc98f7ad1903fc9",
+      "state": "refusal"
+    },
+    {
+      "capability": "stand-in-reset",
+      "model": "StandInResetResponse",
+      "path": "examples/stand-in-reset/success.json",
+      "sha256": "104ffe1f982a52465b9ffee2bea7d2a58c84e55029c4a176a856c5af5793db14",
+      "state": "success"
+    },
+    {
+      "capability": "stand-in-reset",
+      "model": "ErrorEnvelope",
+      "path": "examples/stand-in-reset/unavailable-service.json",
+      "sha256": "b98b9e0e9dbf18b5efe5a949b8c6d083f2788ee764a31bb172cc67212956de7b",
+      "state": "unavailable-service"
+    },
+    {
       "capability": "upload",
       "model": "NotApplicableExample",
       "path": "examples/upload/care-escalation.json",
@@ -804,7 +853,7 @@
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "schemas/CapabilitiesResponse.schema.json",
-      "sha256": "f7b0616fa8bef7df2afaaf9e42857c98598f0b123b23af6fb7aeac772156c189",
+      "sha256": "52ec67afbad1564924aa9efe34d78beb20afbfe09aadec0b80238f7d4aeadfe7",
       "state": null
     },
     {
@@ -1162,6 +1211,27 @@
       "model": "RelatedThread",
       "path": "schemas/RelatedThread.schema.json",
       "sha256": "3a4d76e161dda07eca85525017c8074b8baadc5ad62fb74b9200c9bebc8ffd88",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "StandInCategoryCount",
+      "path": "schemas/StandInCategoryCount.schema.json",
+      "sha256": "686ca41ecbbc3e4be5cb8f736c59d1911f2a317de2b680676c3495935e72fc6a",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "StandInResetRequest",
+      "path": "schemas/StandInResetRequest.schema.json",
+      "sha256": "7ed23c8ae823a2cb15ada5146ba71b81f5e105f51a176cb97741571640abf03d",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "StandInResetResponse",
+      "path": "schemas/StandInResetResponse.schema.json",
+      "sha256": "b6d0bcaeb2fc2baf65f8a6aedf2265471ceedfd5f7ef83e8b2203430918dc6ab",
       "state": null
     },
     {

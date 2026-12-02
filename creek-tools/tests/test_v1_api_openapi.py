@@ -118,9 +118,12 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.50.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.51.0.json"
 )
-"""The published document at contract 0.50.0.
+"""The published document at contract 0.51.0.
+
+0.51.0 (#2163) adds ``POST /v1/stand-ins/reset`` (``resetStandIns``), the
+``stand-in-reset`` capability and the three ``StandIn*`` wire models.
 
 0.50.0 (#2161) publishes the two request-key headers on ``POST
 /v1/voice-profiles``: a model judges the voice pass, on the writer's key first.
@@ -531,6 +534,7 @@ def test_every_published_route_is_documented() -> None:
         "/v1/voice-profiles",
         "/v1/praxis",
         "/v1/praxis/{praxis_id}",
+        "/v1/stand-ins/reset",
     }
 
 

@@ -60,6 +60,8 @@ from creek_mcp.api.models import (
     PraxisPageResponse,
     ReflectionRequest,
     ReflectionResponse,
+    StandInResetRequest,
+    StandInResetResponse,
     UploadManifestResponse,
     UploadRequest,
     UploadResponse,
@@ -205,6 +207,9 @@ OP_PRAXIS_LIST: Final[str] = "listPraxis"
 
 OP_PRAXIS_READ: Final[str] = "getPraxis"
 """``operation_id`` of ``GET /v1/praxis/{praxis_id}``."""
+
+OP_STAND_IN_RESET: Final[str] = "resetStandIns"
+"""``operation_id`` of ``POST /v1/stand-ins/reset``."""
 
 OP_HEALTH: Final[str] = "getHealth"
 """``operation_id`` of ``GET /v1/health``.
@@ -746,6 +751,16 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=PraxisPageResponse,
         requires_contract_version=True,
         summary="Read one admitted 04-Praxis page by its id.",
+    ),
+    RouteSpec(
+        path="/v1/stand-ins/reset",
+        method="POST",
+        operation_id=OP_STAND_IN_RESET,
+        capability=Capability.STAND_IN_RESET,
+        request_model=StandInResetRequest,
+        response_model=StandInResetResponse,
+        requires_contract_version=True,
+        summary="Preview or apply the owner's reset of keyword stand-in output.",
     ),
     RouteSpec(
         path="/v1/health",

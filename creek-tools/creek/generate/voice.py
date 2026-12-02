@@ -76,6 +76,7 @@ from creek.classify.privacy_filter import (
     within_ceiling,
 )
 from creek.config import VoiceAudienceWeightingConfig
+from creek.derivation import DERIVED_BY_KEY, DERIVED_BY_MODEL
 from creek.generate.voice_judge import VoiceJudgmentRefusedError
 from creek.models import (
     Authorship,
@@ -567,6 +568,21 @@ def _read_sample_manifest(register_dir: Path) -> frozenset[str]:
     return frozenset(str(entry) for entry in recorded)
 
 
+def _summary_judged(register_dir: Path) -> bool:
+    """Return whether *register_dir*'s summary says a model chose its copies.
+
+    Args:
+        register_dir: The register's samples folder, which may not exist.
+
+    Returns:
+        ``True`` only when the summary carries ``derived_by: model``.
+    """
+    summary_path = register_dir / _SUMMARY_FILENAME
+    if not summary_path.is_file():
+        return False
+    return read_header_meta(summary_path).get(DERIVED_BY_KEY) == DERIVED_BY_MODEL
+
+
 @dataclass(frozen=True)
 class OwnerVoiceSample:
     """One owner-authored register sample admitted for revoice grounding.
@@ -999,9 +1015,13 @@ class VoiceExemplarCollector:
         """
         try:
             ranked = self.rank_exemplars(register, fragments)
+            judged = True
         except VoiceJudgmentRefusedError as refusal:
             self.unjudged[register] = refusal
             ranked = self._retained(fragments, register_dir)
+            # The copies kept are the earlier run's; they stay the model's
+            # only if that run's summary said so (#2163).
+            judged = _summary_judged(register_dir)
         # Above the empty-bucket branch on purpose: a register that lost
         # every exemplar is exactly the case with the most to clear.
         self._prune_stale_copies(register_dir, {f.id for f in ranked}, on_prune)
@@ -1021,7 +1041,7 @@ class VoiceExemplarCollector:
             persisted.append(fragment)
             if on_persist is not None:
                 on_persist(written)
-        return self._write_summary(register, persisted, register_dir)
+        return self._write_summary(register, persisted, register_dir, judged=judged)
 
     @staticmethod
     def _retained(fragments: list[Fragment], register_dir: Path) -> list[Fragment]:
@@ -1161,6 +1181,8 @@ class VoiceExemplarCollector:
         register: str,
         persisted: list[Fragment],
         register_dir: Path,
+        *,
+        judged: bool = False,
     ) -> Path:
         """Write the per-register summary note and return its path.
 
@@ -1184,6 +1206,10 @@ class VoiceExemplarCollector:
             persisted: The exemplars written alongside this note. Empty
                 when the register has just lost its last one.
             register_dir: The register's samples folder.
+            judged: Whether a model chose *persisted*. Only then is the note
+                stamped ``derived_by: model``, which is how the
+                owner-triggered reset (#2163) tells these copies from the
+                ones the deleted hand-weighted ranking chose.
 
         Returns:
             Path of the written summary note.
@@ -1209,6 +1235,8 @@ class VoiceExemplarCollector:
         # Assigned rather than passed as a keyword so the key stays the
         # single constant the prune's reader looks it up by.
         post.metadata[_MANIFEST_KEY] = [_sample_digest(f.id) for f in persisted]
+        if judged:
+            post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
         summary_path = register_dir / _SUMMARY_FILENAME
         summary_path.write_text(frontmatter.dumps(post), encoding="utf-8")
         return summary_path
@@ -2329,6 +2357,7 @@ class VoiceProfileGenerator:
             generated_date=datetime.now(tz=UTC).isoformat(),
             tags=["voice", "rhetorical-patterns", register],
         )
+        post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
         target.write_text(frontmatter.dumps(post), encoding="utf-8")
         return target
 

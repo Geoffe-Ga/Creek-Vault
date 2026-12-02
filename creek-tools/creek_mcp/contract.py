@@ -20,8 +20,20 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.50.0"
+CONTRACT_VERSION: Final[str] = "0.51.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.51.0 (#2163), additive: a sixteenth capability, ``stand-in-reset``,
+publishes ``POST /v1/stand-ins/reset`` (``StandInResetRequest`` with a
+required ``dry_run``; ``StandInResetResponse``: one ``{category, cleared,
+unverified}`` count per category, nothing else). It clears what the removed
+keyword and rules stand-ins wrote (epic #2155) — ``rules`` classifications,
+keyword praxis pages, decisions and paradoxes, unstamped voice notes and
+register samples — and only lists what it cannot prove a stand-in wrote. It
+holds the content-mutation lock (``temporarily_unavailable`` when another
+writer holds it) and answers only the vault's sole configured consumer
+(``privacy_refused`` otherwise). ``0.50`` stays served; a caller below
+``0.51`` is neither told about nor served the route.
 
 0.50.0 (#2161), additive: the voice pass is judged by a model (epic #2155).
 Which passages a register keeps under ``07-Voice/Register-Samples/``, and the

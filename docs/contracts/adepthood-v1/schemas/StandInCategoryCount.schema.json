@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "StandInCategoryName": {
+      "description": "The categories a stand-in reset reports on, in its fixed order (#2163).",
+      "enum": [
+        "classifications",
+        "praxis-pages",
+        "decisions",
+        "paradoxes",
+        "voice-lexicon",
+        "rhetorical-patterns",
+        "register-samples",
+        "cluster-names"
+      ],
+      "title": "StandInCategoryName",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One category of the reset, in counts alone.\n\nAttributes:\n    category: Which stand-in output this counts.\n    cleared: Items reset or removed (or, on a dry run, that would be).\n    unverified: Items whose origin cannot be shown: listed, never touched.",
+  "properties": {
+    "category": {
+      "$ref": "#/$defs/StandInCategoryName",
+      "description": "The category counted."
+    },
+    "cleared": {
+      "description": "Items cleared, or that would be.",
+      "minimum": 0,
+      "title": "Cleared",
+      "type": "integer"
+    },
+    "unverified": {
+      "description": "Items of unknown origin, left untouched.",
+      "minimum": 0,
+      "title": "Unverified",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "category",
+    "cleared",
+    "unverified"
+  ],
+  "title": "StandInCategoryCount",
+  "type": "object"
+}
