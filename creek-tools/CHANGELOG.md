@@ -9,6 +9,16 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The `eddies` stage clusters straight from the float32 matrix (#2189, epic
+  #2188).** DBSCAN gathers the rows it clusters into one float32 block
+  (`stack_rows`), normalises it in place and packs neighbours as one `int32`
+  sparse graph (`cosine_neighbour_graph`), instead of boxing every row into a
+  Python `list[float]` and keeping a `list[int]` per fragment. Clusters, ids
+  and order are unchanged. In a 1,024-dimension harness the stage's peak RSS
+  at 13,000 fragments fell from 822 MB to 301 MB, and at 50,000 from 2,926 MB
+  to 884 MB (both including about 200 MB and 490 MB of setup).
+  `tests/test_eddies_matrix_memory.py` holds the per-fragment slope.
+
 - **A managed vault fills Paradoxes, Synchronicities and the Unnamed digests
   (#2241).** `generate_paradoxes`, `generate_synchronicities`,
   `UnnamedDigestGenerator` and `build_fingerprint` take a

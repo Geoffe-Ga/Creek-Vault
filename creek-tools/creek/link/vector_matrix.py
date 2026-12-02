@@ -18,9 +18,11 @@ writes — ``embedding`` stays ``list<float32>`` — so an existing cache, and a
 cache checkpointed part-way by #2173, loads unchanged in both directions.
 
 :class:`EmbeddingMatrix` is a ``Mapping[str, list[float]]`` so the consumers
-that read single vectors (the eddy and thread detectors) keep their exact
-float64 arithmetic: a lookup returns that row as a fresh ``list[float]``,
-allocated per lookup and dropped by the caller, never retained.
+that read single vectors (the thread detector, the eddy detector's temporal
+filter) keep their exact float64 arithmetic: a lookup returns that row as a
+fresh ``list[float]``, allocated per lookup and dropped by the caller, never
+retained. Eddy clustering takes its rows as one block through
+:func:`stack_rows` instead (#2189).
 """
 
 from __future__ import annotations
@@ -88,6 +90,23 @@ class EmbeddingMatrix(Mapping[str, list[float]]):
         vector: list[float] = self.matrix[self._index[key]].tolist()
         return vector
 
+    def rows(self, keys: Sequence[str]) -> NDArray[np.float32]:
+        """Return *keys*' rows as one fresh ``(len(keys), d)`` float32 array.
+
+        One gather, no per-row ``list[float]`` (#2189): the copy is the
+        caller's to normalise in place.
+
+        Raises:
+            KeyError: When a key has no row.
+        """
+        import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
+
+        index = np.fromiter(
+            (self._index[key] for key in keys), dtype=np.intp, count=len(keys)
+        )
+        gathered: NDArray[np.float32] = self.matrix[index]
+        return gathered
+
     def __iter__(self) -> Iterator[str]:
         """Iterate over the ids in row order."""
         return iter(self.ids)
@@ -99,6 +118,29 @@ class EmbeddingMatrix(Mapping[str, list[float]]):
     def __contains__(self, key: object) -> bool:
         """Return whether *key* has a row, without building its vector."""
         return key in self._index
+
+
+def stack_rows(
+    vectors: Mapping[str, list[float]], keys: Sequence[str]
+) -> NDArray[np.float32]:
+    """Return *keys*' vectors as one fresh float32 matrix, in *keys* order.
+
+    An :class:`EmbeddingMatrix` gathers its rows directly; any other mapping
+    (a caller's plain dict of lists) is stacked from its lists. Either way
+    the result is a copy the caller owns and may modify.
+
+    Args:
+        vectors: Fragment ID to vector.
+        keys: The IDs to stack; every one must be in *vectors*.
+
+    Returns:
+        A ``(len(keys), d)`` float32 array.
+    """
+    import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
+
+    if isinstance(vectors, EmbeddingMatrix):
+        return vectors.rows(keys)
+    return np.array([vectors[key] for key in keys], dtype=np.float32)
 
 
 @dataclass(frozen=True)
