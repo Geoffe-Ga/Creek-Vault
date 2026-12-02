@@ -1,0 +1,39 @@
+{
+  "head": {
+    "hash": "bb0411cdb7efaca6051694854be9bdadfc6982141d9d14fde42b34c2b635d212",
+    "seq": 3
+  },
+  "rows": [
+    {
+      "at": "2026-11-30T09:14:03Z",
+      "consumer": "adepthood",
+      "on_behalf_of": "s_7f3a9c",
+      "outcome": "admitted",
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "returns_content": true,
+      "seq": 1,
+      "tool": "creek.reflect"
+    },
+    {
+      "at": "2026-11-30T09:20:41Z",
+      "consumer": "adepthood",
+      "on_behalf_of": "s_7f3a9c",
+      "outcome": "admitted",
+      "prev": "507fa1e24946b82129aa28d63666f30ca032c1473a3ce28beb00ab951852e7bf",
+      "returns_content": false,
+      "seq": 2,
+      "tool": "creek.journal"
+    },
+    {
+      "at": "2026-11-30T11:02:17Z",
+      "consumer": "claude-desktop",
+      "on_behalf_of": null,
+      "outcome": "refused",
+      "prev": "b3772a53504a4660430c6594d8faff33679281c48b518dfa47ab212c1c0f2c48",
+      "returns_content": false,
+      "seq": 3,
+      "tool": "creek.purge.vault"
+    }
+  ],
+  "status": "ok"
+}

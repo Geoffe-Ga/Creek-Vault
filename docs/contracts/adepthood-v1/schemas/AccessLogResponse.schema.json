@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "AccessLogHead": {
+      "additionalProperties": false,
+      "description": "The head of the whole log, whatever page was asked for.\n\nAttributes:\n    seq: The last row's ``seq``; 0 when the log is empty.\n    hash: SHA-256 of the last row's canonical line; zeroes when empty.",
+      "properties": {
+        "hash": {
+          "description": "SHA-256 of the last row's canonical line.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Hash",
+          "type": "string"
+        },
+        "seq": {
+          "description": "The last row's seq; 0 when empty.",
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "hash"
+      ],
+      "title": "AccessLogHead",
+      "type": "object"
+    },
+    "AccessLogOutcome": {
+      "description": "How the audited call ended, as far as the vault records it.\n\nAttributes:\n    ADMITTED: The call reached its tool.\n    REFUSED: The call was refused before any tool ran.\n    ACCEPTED: A composition became a background job.\n    COMPLETED: A background job finished.",
+      "enum": [
+        "admitted",
+        "refused",
+        "accepted",
+        "completed"
+      ],
+      "title": "AccessLogOutcome",
+      "type": "string"
+    },
+    "AccessLogRow": {
+      "additionalProperties": false,
+      "description": "One audited request, in the published fields and no others.\n\nThe chain covers exactly these fields: ``prev`` is the SHA-256 of the\nprevious row's canonical JSON (sorted keys, no whitespace, ASCII escapes),\nso a reader holding the rows can re-check it without anything else.\n\nAttributes:\n    seq: Position in the log, from 1, contiguous.\n    at: When the call was audited.\n    consumer: The audit stamp of the caller.\n    tool: The tool the call reached or asked for.\n    outcome: How the call ended.\n    returns_content: Whether the answer may carry the owner's writing or\n        prose derived from it.\n    on_behalf_of: The session id the ``/v1`` caller asserted, or null.\n    prev: SHA-256 of the previous row's line; zeroes for the first.",
+      "properties": {
+        "at": {
+          "description": "When the call was audited, UTC.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "title": "At",
+          "type": "string"
+        },
+        "consumer": {
+          "description": "The audit stamp of the caller.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\u0000-\u001f\u007f]+$",
+          "title": "Consumer",
+          "type": "string"
+        },
+        "on_behalf_of": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session id the caller asserted, or null.",
+          "title": "On Behalf Of"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AccessLogOutcome",
+          "description": "How the call ended."
+        },
+        "prev": {
+          "description": "SHA-256 of the previous row's canonical line.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Prev",
+          "type": "string"
+        },
+        "returns_content": {
+          "description": "Whether the answer may carry the owner's writing.",
+          "title": "Returns Content",
+          "type": "boolean"
+        },
+        "seq": {
+          "description": "Position in the log, from 1.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "tool": {
+          "description": "The tool the call reached or asked for.",
+          "maxLength": 128,
+          "pattern": "^(?:[a-z][a-z0-9_-]*(?:\\.[a-z0-9_-]+)*|<unregistered>)$",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "consumer",
+        "tool",
+        "outcome",
+        "returns_content",
+        "on_behalf_of",
+        "prev"
+      ],
+      "title": "AccessLogRow",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One page of the access log, in ``seq`` order, and its head.\n\nAttributes:\n    status: Always ``\"ok\"``.\n    rows: At most :data:`ACCESS_LOG_MAX_LIMIT` rows after ``after``.\n    head: The head of the whole log.",
+  "properties": {
+    "head": {
+      "$ref": "#/$defs/AccessLogHead",
+      "description": "The head of the whole log."
+    },
+    "rows": {
+      "description": "Rows after the cursor, by seq.",
+      "items": {
+        "$ref": "#/$defs/AccessLogRow"
+      },
+      "maxItems": 500,
+      "title": "Rows",
+      "type": "array"
+    },
+    "status": {
+      "const": "ok",
+      "description": "Always ok; failure is an error.",
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "rows",
+    "head"
+  ],
+  "title": "AccessLogResponse",
+  "type": "object"
+}

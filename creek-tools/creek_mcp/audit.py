@@ -66,6 +66,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from creek.audit import AuditLog
 from creek.audit.log import GENESIS_PREV_HASH
+from creek_mcp.access_log import AccessLog, format_at
 
 if TYPE_CHECKING:
     from creek_mcp.tier_ceiling import TierCeiling
@@ -214,6 +215,7 @@ class MCPAuditLog:
         self.vault_path = vault_path
         self.log_path = vault_path / MCP_AUDIT_RELPATH
         self._audit = _shared_audit_log(self.log_path.resolve(strict=False))
+        self._access = AccessLog(vault_path)
 
     def append(
         self,
@@ -250,12 +252,13 @@ class MCPAuditLog:
                 (#1964). Omitted from the entry when ``None``, so entries the
                 tools write are byte-identical to before.
         """
+        now = datetime.now(tz=UTC)
         entry: dict[str, Any] = {
             "tool": tool,
             "args_summary": summarise_args(args),
             "tier_ceiling": tier_ceiling.value,
             "consumer": consumer,
-            "timestamp": datetime.now(tz=UTC).isoformat(),
+            "timestamp": now.isoformat(),
         }
         if created_path is not None:
             entry["created_path"] = created_path
@@ -270,7 +273,15 @@ class MCPAuditLog:
         # so a verifier that recomputes entry_hash on read sees an
         # entry whose content matches the chain link of its successor.
         entry[ENTRY_HASH_FIELD] = _content_hash(entry)
-        self._audit.append(entry)
+        # The access row (#2210) is written in the same locked section, after
+        # the entry it mirrors and only if that entry was written.
+        self._access.record(
+            tool=tool,
+            consumer=consumer,
+            outcome=outcome,
+            at=format_at(now),
+            alongside=lambda: self._audit.append(entry),
+        )
 
 
 def verify_mcp_audit_chain(vault_path: Path) -> None:

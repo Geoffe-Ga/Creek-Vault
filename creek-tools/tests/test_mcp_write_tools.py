@@ -40,6 +40,7 @@ from creek.vault.mutations import (
     content_mutation_lock_path,
 )
 from creek.vault.reader import iter_vault_fragments
+from creek_mcp.access_log import ACCESS_HEAD_RELPATH, ACCESS_LOG_RELPATH
 from creek_mcp.audit import (
     MCP_AUDIT_RELPATH,
     MCPAuditLog,
@@ -2875,7 +2876,12 @@ def test_compile_refusal_walks_the_vault_exactly_once(
     entries = [e for e in _read_audit(vault) if e["tool"] == "creek.compile"]
     assert len(entries) == 1
     created = _vault_files(vault) - before
-    assert created <= {MCP_AUDIT_RELPATH, CONTENT_MUTATION_LOCK_RELPATH}
+    assert created <= {
+        MCP_AUDIT_RELPATH,
+        ACCESS_LOG_RELPATH,
+        ACCESS_HEAD_RELPATH,
+        CONTENT_MUTATION_LOCK_RELPATH,
+    }
     lock_file = vault / CONTENT_MUTATION_LOCK_RELPATH
     assert not lock_file.exists() or lock_file.stat().st_size == 0
 

@@ -9,6 +9,27 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A content-free, separately chained access log the owner can copy off the
+  vault (contract 0.53, #2210, epic adepthood#3885).** Every `mcp.jsonl` entry
+  is mirrored, in the same locked section, by one row of
+  `00-Creek-Meta/audit/access.jsonl` holding only `seq`, `at`, `consumer`,
+  `tool`, `outcome`, `returns_content`, `on_behalf_of` and `prev` (SHA-256 of
+  the previous row's canonical JSON). `GET /v1/access-log?after=&limit=`
+  serves the rows by `seq` with the chain head, to the sole configured
+  consumer only. Every route that requires a minor reads an optional
+  `X-Creek-On-Behalf-Of` header and records it, never interpreting it.
+  - `returns_content` comes from two closed tables: a required
+    `RouteSpec.returns_content` on every `/v1` route and a per-tool table over
+    every registered MCP tool, each pinned by a test that walks the routes
+    and `list_tools()`.
+  - An anchor (`access.head.json`) holds the last head; the next row chains
+    from it, so a truncated file keeps its gap. A verifier at start logs
+    `access log integrity alert type=<type> count=<n>` and nothing else.
+  - Contract 0.53.0, additive; `0.52` stays served. New wire models
+    `AccessLogQuery`, `AccessLogRow`, `AccessLogHead`, `AccessLogResponse`;
+    OpenAPI golden `openapi-0.53.0.json`, adepthood-v1 bundle, both contract
+    ADRs, api.md, seeding.md and the bundle README updated.
+
 - **The synchronicity report writes only what a model calls a coincidence
   (#2238, epic #2155).** Since #2160 deleted its regex filter a pair
   qualified on cosine > 0.9, different platforms and a 30-day gap alone,

@@ -60,6 +60,22 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## The access log (`access-log`, contract `0.53`)
+
+`GET /v1/access-log?after=&limit=` pages through the vault's content-free
+access record: one row per audited request, exactly `{seq, at, consumer, tool,
+outcome, returns_content, on_behalf_of, prev}`, in `seq` order, plus `head:
+{seq, hash}` of the whole log. `prev` is the SHA-256 of the previous row's
+canonical JSON (sorted keys, `(",", ":")` separators, ASCII escapes; 64 zeroes
+for the first row) and `head.hash` is the last row's, so a consumer that
+stores the rows can re-derive the chain and a device that remembers the last
+head it saw can tell if history it already saw has changed. Follow it with
+`after=<last seq>`; `limit` defaults to 100 and is clamped to 500. Only the
+vault's sole configured consumer is served (`403 privacy_refused` otherwise).
+From `0.53` every route that requires a minor also accepts an optional
+`X-Creek-On-Behalf-Of` (`^[A-Za-z0-9_-]{1,128}$`, else `422
+invalid_request`), recorded on that request's rows as `on_behalf_of`.
+
 ## Pipeline status (`pipeline`, contract `0.34`; `totals` at `0.37`)
 
 `GET /v1/pipeline/status?limit=` answers "what has Creek done with my

@@ -625,6 +625,17 @@ _PIPELINE_TOTALS_PAYLOAD: dict[str, Any] = {
     ],
 }
 
+_ACCESS_LOG_ROW_PAYLOAD: Final[dict[str, Any]] = {
+    "seq": 1,
+    "at": "2026-11-30T09:14:03Z",
+    "consumer": "adepthood",
+    "tool": "creek.reflect",
+    "outcome": "admitted",
+    "returns_content": True,
+    "on_behalf_of": "s_7f3a9c",
+    "prev": "0" * 64,
+}
+
 _STAND_IN_COUNT_PAYLOAD: Final[dict[str, Any]] = {
     "category": "praxis-pages",
     "cleared": 9,
@@ -709,6 +720,14 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     "PraxisSourceRef": _PRAXIS_SOURCE_PAYLOAD,
     "PraxisSummary": _PRAXIS_SUMMARY_PAYLOAD,
     "PraxisWireDerivation": {"potential": "model", "cadence": "keyword"},
+    "AccessLogHead": {"seq": 1, "hash": "a" * 64},
+    "AccessLogQuery": {"after": 0, "limit": 100},
+    "AccessLogResponse": {
+        "status": "ok",
+        "rows": [_ACCESS_LOG_ROW_PAYLOAD],
+        "head": {"seq": 1, "hash": "a" * 64},
+    },
+    "AccessLogRow": _ACCESS_LOG_ROW_PAYLOAD,
     "StandInCategoryCount": _STAND_IN_COUNT_PAYLOAD,
     "StandInResetRequest": {"dry_run": True},
     "StandInResetResponse": {
@@ -873,6 +892,7 @@ EXPECTED_UNREACHABLE_CELLS: frozenset[tuple[str, str]] = frozenset(
         ("voice-profiles", "care-escalation"),
         ("praxis", "care-escalation"),
         ("stand-in-reset", "care-escalation"),
+        ("access-log", "care-escalation"),
     }
 )
 
@@ -1341,7 +1361,7 @@ def test_bundle_root_name_matches_the_declared_dir_name() -> None:
 
 
 def test_capability_and_state_axes_are_pinned() -> None:
-    """The fixture matrix is 16 capabilities x 7 states = 112 cells."""
+    """The fixture matrix is 17 capabilities x 7 states = 119 cells."""
     assert CAPABILITIES == (
         "capabilities",
         "journal-upsert",
@@ -1359,6 +1379,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "voice-profiles",
         "praxis",
         "stand-in-reset",
+        "access-log",
     )
     assert EXAMPLE_STATES == (
         "success",
@@ -1369,7 +1390,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "incompatible-version",
         "unavailable-service",
     )
-    assert len(_matrix()) == 112
+    assert len(_matrix()) == 119
 
 
 @pytest.mark.parametrize(("capability", "state"), _matrix())

@@ -83,6 +83,7 @@ construction site to :func:`_routing_miss`.
 
 from __future__ import annotations
 
+import re
 from functools import update_wrapper
 from typing import TYPE_CHECKING, Final, NoReturn
 from urllib.parse import urlsplit
@@ -92,14 +93,22 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.routing import Route
 
+from creek_mcp.access_log import alert_on_tampering, bound_request
 from creek_mcp.api.models import (
+    ACCESS_LOG_SINCE_MINOR,
     CAPABILITY_SINCE_MINOR,
     ERROR_STATUS,
+    ON_BEHALF_OF_PATTERN,
     SUPPORTED_CONTRACT_MINORS,
     ErrorCode,
     minor_at_least,
 )
-from creek_mcp.api.routes import CONTRACT_VERSION_HEADER, ROUTE_BODY_CAPS, ROUTES
+from creek_mcp.api.routes import (
+    CONTRACT_VERSION_HEADER,
+    ON_BEHALF_OF_HEADER,
+    ROUTE_BODY_CAPS,
+    ROUTES,
+)
 from creek_mcp.httpapi import handlers
 from creek_mcp.httpapi.agent_mcp import mounted_agent_mcp
 from creek_mcp.httpapi.auth import BearerAuthMiddleware, build_verifier
@@ -269,6 +278,39 @@ def _predates_the_capability(request: Request, spec: RouteSpec) -> bool:
     return not minor_at_least(declared, CAPABILITY_SINCE_MINOR[spec.capability])
 
 
+_ON_BEHALF_OF: Final[re.Pattern[str]] = re.compile(ON_BEHALF_OF_PATTERN)
+"""The compiled :data:`~creek_mcp.api.models.ON_BEHALF_OF_PATTERN`."""
+
+
+def _asserted_session(request: Request, spec: RouteSpec) -> tuple[bool, str | None]:
+    """Return whether the on-behalf-of header is admissible, and its value.
+
+    Read only on a route that declares a contract minor, and only from a
+    caller declaring :data:`~creek_mcp.api.models.ACCESS_LOG_SINCE_MINOR` or
+    later; anyone else has the header ignored, as the request-key headers are
+    below their minor. The value is matched, never parsed or interpreted.
+
+    Args:
+        request: The request in flight, already past the version gates.
+        spec: The route being dispatched to.
+
+    Returns:
+        ``(True, value)`` for a well-formed header, ``(True, None)`` for an
+        absent or ignored one, ``(False, None)`` for a malformed one.
+    """
+    if not spec.requires_contract_version:
+        return True, None
+    declared = request.headers.get(CONTRACT_VERSION_HEADER)
+    if declared is None or not minor_at_least(declared, ACCESS_LOG_SINCE_MINOR):
+        return True, None
+    asserted = request.headers.get(ON_BEHALF_OF_HEADER)
+    if asserted is None:
+        return True, None
+    if _ON_BEHALF_OF.fullmatch(asserted) is None:
+        return False, None
+    return True, asserted
+
+
 def _endpoint_for(spec: RouteSpec, handler: Handler) -> Handler:
     """Wrap *handler* with the two things every ``/v1`` endpoint owes.
 
@@ -307,7 +349,13 @@ def _endpoint_for(spec: RouteSpec, handler: Handler) -> Handler:
             or _predates_the_capability(request, spec)
         ):
             return error_response(ErrorCode.INCOMPATIBLE_VERSION, context)
-        return await handler(request)
+        admissible, on_behalf_of = _asserted_session(request, spec)
+        if not admissible:
+            return error_response(ErrorCode.INVALID_REQUEST, context)
+        # Every MCP audit entry this request writes is mirrored by an access
+        # row attributed to this route and session (#2210).
+        with bound_request(operation_id=spec.operation_id, on_behalf_of=on_behalf_of):
+            return await handler(request)
 
     update_wrapper(endpoint, handler)
     return endpoint
@@ -603,6 +651,9 @@ def _mcp_server_for(
     if served is None:
         warn_not_mounted()
         return None
+    # The access log is verified once, at start, against its chain and anchor;
+    # what it finds is logged by type and count only (#2210).
+    alert_on_tampering(served)
     return build_mcp_server(
         vault_path=served,
         verifier=verifier,

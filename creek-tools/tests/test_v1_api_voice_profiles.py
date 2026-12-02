@@ -29,6 +29,7 @@ from creek.classify.llm.providers import RequestKeyRejectedError
 from creek.link import cluster_names
 from creek.link.cluster_names import NamingRoute
 from creek.vault.mutations import content_mutation_lock_path
+from creek_mcp.access_log import ACCESS_LOG_RELPATH
 from creek_mcp.api.models import (
     CAPABILITY_SINCE_MINOR,
     CONTRACT_MINOR,
@@ -283,7 +284,7 @@ def test_the_pass_is_audited_without_naming_a_fragment(
     entries = [
         json.loads(line)
         for path in (vault / "00-Creek-Meta" / "audit").rglob("*")
-        if path.is_file()
+        if path.is_file() and path.name != ACCESS_LOG_RELPATH.name
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip().startswith("{")
     ]

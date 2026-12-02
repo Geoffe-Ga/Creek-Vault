@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "The query string ``GET /v1/access-log`` accepts, and nothing else.\n\nAttributes:\n    after: Return rows whose ``seq`` is greater than this; 0 from the start.\n    limit: The most rows wanted; values above\n        :data:`ACCESS_LOG_MAX_LIMIT` are clamped to it.",
+  "properties": {
+    "after": {
+      "default": 0,
+      "description": "Return rows whose seq is greater than this.",
+      "minimum": 0,
+      "title": "After",
+      "type": "integer"
+    },
+    "limit": {
+      "default": 100,
+      "description": "Most rows to return; values above 500 are clamped to 500.",
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+    }
+  },
+  "title": "AccessLogQuery",
+  "type": "object"
+}

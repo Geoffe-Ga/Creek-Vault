@@ -39,6 +39,8 @@ from pydantic import BaseModel
 
 from creek_mcp.api.models import (
     CONTRACT_MODELS,
+    AccessLogQuery,
+    AccessLogResponse,
     AgentActivityQuery,
     AgentActivityResponse,
     CapabilitiesResponse,
@@ -339,6 +341,15 @@ _EXPECTED: Final[
         True,
     ),
     (
+        "/v1/access-log",
+        "GET",
+        "getAccessLog",
+        Capability.ACCESS_LOG,
+        None,
+        AccessLogResponse,
+        True,
+    ),
+    (
         "/v1/health",
         "GET",
         "getHealth",
@@ -376,10 +387,11 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "praxis-list",
     "praxis-read",
     "stand-in-reset",
+    "access-log",
     "health",
 )
 
-_EXPECTED_ROUTE_COUNT: Final[int] = 27
+_EXPECTED_ROUTE_COUNT: Final[int] = 28
 
 
 def _by_operation(operation_id: str) -> RouteSpec:
@@ -551,6 +563,7 @@ def test_a_second_success_status_reaches_the_derived_set() -> None:
         response_model=WheelResponse,
         requires_contract_version=True,
         summary="A route that answers two success statuses.",
+        returns_content=False,
         success_responses=((200, WheelResponse), (202, CapabilitiesResponse)),
     )
     assert published_success_statuses((*ROUTES, accepting)) == frozenset({200, 202})
@@ -616,6 +629,7 @@ def _spec_with_success_responses(
         response_model=WheelResponse,
         requires_contract_version=True,
         summary="A route built only to exercise the success-response guard.",
+        returns_content=False,
         success_responses=declared,
     )
 
@@ -749,6 +763,7 @@ def test_implemented_capabilities_is_exactly_the_published_eleven() -> None:
                 Capability.VOICE_PROFILES,
                 Capability.PRAXIS,
                 Capability.STAND_IN_RESET,
+                Capability.ACCESS_LOG,
             }
         )
         == IMPLEMENTED_CAPABILITIES
@@ -835,7 +850,7 @@ def test_every_route_model_is_a_published_contract_model() -> None:
 
 
 def test_route_spec_declares_the_published_fields() -> None:
-    """``RouteSpec`` carries exactly the thirteen fields the adapter consumes."""
+    """``RouteSpec`` carries exactly the fourteen fields the adapter consumes."""
     assert {field.name for field in fields(RouteSpec)} == {
         "path",
         "method",
@@ -845,6 +860,7 @@ def test_route_spec_declares_the_published_fields() -> None:
         "response_model",
         "requires_contract_version",
         "summary",
+        "returns_content",
         "max_body_bytes",
         "success_responses",
         "accepts_request_key",
@@ -901,6 +917,7 @@ def test_a_templated_path_may_not_declare_a_body_cap() -> None:
             response_model=None,
             requires_contract_version=True,
             summary="A route that could never have its cap applied.",
+            returns_content=False,
             max_body_bytes=1,
         )
 
@@ -931,8 +948,8 @@ def test_route_spec_uses_slots() -> None:
 
 
 def test_only_the_agent_activity_route_declares_a_query_model() -> None:
-    """Agent activity (#1968), the export (#2033), pipeline status (#2124) and
-    the journal withdrawal's revision (#2233) only.
+    """Agent activity (#1968), the export (#2033), pipeline status (#2124),
+    the journal withdrawal's revision (#2233) and the access log (#2210) only.
 
     Every other route still takes no query parameters, so a client generator
     that sees ``in: query`` anywhere else is reading a regression.
@@ -946,4 +963,5 @@ def test_only_the_agent_activity_route_declares_a_query_model() -> None:
         "exportVault": ExportQuery,
         "getPipelineStatus": PipelineStatusQuery,
         "withdrawJournalEntry": JournalWithdrawQuery,
+        "getAccessLog": AccessLogQuery,
     }
