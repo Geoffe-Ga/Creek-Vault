@@ -792,9 +792,8 @@ def test_mcp_fingerprint_report_reads_the_vault_config(
     """The MCP ``report_type="fingerprint"`` tool honours the vault's weighting.
 
     Same bare-``load_config()`` defect as the CLI fingerprint handler, on the
-    other surface. ``fingerprint`` is tier-blind, so it is served only at the
-    ``ALL`` ceiling, and its refusal below that is asserted by
-    ``tests/test_mcp_report_tier_ceiling.py`` rather than restated here.
+    other surface. Run at ``ALL`` so the ceiling (#2241, pinned by
+    ``tests/test_liminal_report_tier_ceiling.py``) admits every fixture.
     """
     _isolate(monkeypatch, tmp_path)
     on_vault, off_vault = _fingerprint_vaults(tmp_path)

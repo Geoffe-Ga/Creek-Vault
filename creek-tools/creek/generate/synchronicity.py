@@ -39,7 +39,11 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
-from creek.classify.privacy_filter import raw_privacy_tier
+from creek.classify.privacy_filter import (
+    PrivacyTierOverride,
+    raw_privacy_tier,
+    within_ceiling,
+)
 from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.link.embeddings import Resonance
 from creek.models import Synchronicity
@@ -384,6 +388,7 @@ def generate_synchronicities(
     embeddings_config: EmbeddingsConfig,
     *,
     judge: LiminalJudge | None = None,
+    override: PrivacyTierOverride = PrivacyTierOverride.ALL,
 ) -> list[Path]:
     """Write a note for each close cross-source pair a model calls a coincidence.
 
@@ -406,6 +411,11 @@ def generate_synchronicities(
         embeddings_config: Embeddings config (model + cache) used to load the
             per-vault vector cache.
         judge: The model, or ``None`` for none.
+        override: The caller's tier ceiling (#2241). A fragment takes part
+            only when :func:`~creek.classify.privacy_filter.within_ceiling`
+            admits its raw front matter, and only an admitted fragment's
+            cached vector is paired, so an above-ceiling fragment is never
+            shown to *judge* nor recorded in a note.
 
     Returns:
         Paths of the synchronicity notes written this run (empty when none).
@@ -416,23 +426,15 @@ def generate_synchronicities(
             unusable. Nothing is written.
     """
     from creek.link.embeddings import EmbeddingLinker, embeddings_cache_path
-    from creek.vault.reader import iter_vault_fragments
 
-    passages = {
-        fragment.id: Passage(
-            fragment=fragment.model_copy(
-                update={"privacy_tier": raw_privacy_tier(raw)},
-            ),
-            body=body,
-        )
-        for _path, fragment, body, raw in iter_vault_fragments(
-            vault_path / "01-Fragments",
-        )
-    }
+    passages = _admitted_passages(vault_path, override)
     fragments = {fid: passage.fragment for fid, passage in passages.items()}
     linker = EmbeddingLinker(embeddings_config)
     cache = linker.load_cache(embeddings_cache_path(vault_path))
-    embeddings = {fid: cached.vector for fid, cached in cache.items()}
+    # Only an admitted fragment's vector is paired (#2241).
+    embeddings = {
+        fid: cached.vector for fid, cached in cache.items() if fid in fragments
+    }
     resonances = linker.find_resonances(embeddings, fragments) if embeddings else []
     detector = SynchronicityDetector()
     already = _existing_synchronicity_pairs(vault_path)
@@ -449,6 +451,39 @@ def generate_synchronicities(
         written.append(detector.create_synchronicity_note(sync, fragments, vault_path))
         already.add(pair)
     return written
+
+
+def _admitted_passages(
+    vault_path: Path, override: PrivacyTierOverride
+) -> dict[str, Passage]:
+    """Load each fragment *override* admits, carrying its raw tier.
+
+    The model reader defaults a missing ``privacy_tier:`` to ``unclassified``;
+    each passage here may reach a model, so it carries the tier
+    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads, which fails
+    closed to ``intimate``.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+        override: The caller's tier ceiling (#2241).
+
+    Returns:
+        Fragment id to passage, for the admitted fragments only.
+    """
+    from creek.vault.reader import iter_vault_fragments
+
+    return {
+        fragment.id: Passage(
+            fragment=fragment.model_copy(
+                update={"privacy_tier": raw_privacy_tier(raw)},
+            ),
+            body=body,
+        )
+        for _path, fragment, body, raw in iter_vault_fragments(
+            vault_path / "01-Fragments",
+        )
+        if within_ceiling(raw, override)
+    }
 
 
 def _judged(

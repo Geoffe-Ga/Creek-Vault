@@ -23,8 +23,8 @@ by behaviour rather than by inspection.
 
 Being reachable is not the same as being *served*: a mode this module names
 that a frontend genuinely cannot honour must be refused **by name and with a
-stated reason** (see ``creek_mcp.tools.report``'s tier-blind refusal). Dropping
-it from the advertised set is what produced #1253 in the first place.
+stated reason** (see ``creek_mcp.tools.report``'s ``wavelength`` period
+refusal). Dropping it from the advertised set is what produced #1253 in the first place.
 
 This module deliberately imports nothing. It is read at ``creek.cli`` import
 time, which is on the critical path of every CLI invocation, and it is read by

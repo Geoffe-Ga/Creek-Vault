@@ -4199,15 +4199,9 @@ def _report_unnamed(vault_path: Path, override: PrivacyTierOverride) -> None:
 
     Args:
         vault_path: Vault root.
-        override: Unused. ``unnamed`` IS served over MCP, but only at
-            ``privacy_tier_ceiling=all`` — UnnamedDigestGenerator.generate_weekly_digest
-            accepts no :class:`PrivacyTierOverride`, so a narrower ceiling
-            cannot be honoured and is refused by name rather than
-            silently widened (#968). The parameter exists only to satisfy
-            :data:`_REPORT_DISPATCH`'s uniform signature.
+        override: The ``--include-tier`` ceiling, threaded into the
+            generator (#2241) as MCP ``creek.report`` threads its own.
     """
-    del override  # served at ceiling=all only; see the docstring above.
-
     from datetime import date as _date
     from datetime import timedelta as _timedelta
 
@@ -4216,7 +4210,9 @@ def _report_unnamed(vault_path: Path, override: PrivacyTierOverride) -> None:
 
     config = _load_config_for_vault(vault_path)
     linker = EmbeddingLinker(config=config.embeddings)
-    digest_generator = UnnamedDigestGenerator(embedding_linker=linker)
+    digest_generator = UnnamedDigestGenerator(
+        embedding_linker=linker, override=override
+    )
     today = _date.today()
     week_start = today - _timedelta(days=today.weekday())
     digest_path = digest_generator.generate_weekly_digest(vault_path, week_start)
@@ -4614,15 +4610,9 @@ def _report_fingerprint(vault_path: Path, override: PrivacyTierOverride) -> None
 
     Args:
         vault_path: Vault root.
-        override: Unused. ``fingerprint`` IS served over MCP, but only at
-            ``privacy_tier_ceiling=all`` — build_fingerprint
-            accepts no :class:`PrivacyTierOverride`, so a narrower ceiling
-            cannot be honoured and is refused by name rather than
-            silently widened (#968). The parameter exists only to satisfy
-            :data:`_REPORT_DISPATCH`'s uniform signature.
+        override: The ``--include-tier`` ceiling, threaded into the
+            generator (#2241) as MCP ``creek.report`` threads its own.
     """
-    del override  # served at ceiling=all only; see the docstring above.
-
     from creek.generate.ai_style.fingerprint import (
         build_fingerprint,
         save_fingerprint,
@@ -4639,6 +4629,7 @@ def _report_fingerprint(vault_path: Path, override: PrivacyTierOverride) -> None
         vault_path,
         config,
         audience_weighting=full_config.voice_audience_weighting,
+        override=override,
     )
     if fingerprint.fragment_count == 0:
         console.print(
@@ -4947,15 +4938,9 @@ def _report_paradox(vault_path: Path, override: PrivacyTierOverride) -> None:
 
     Args:
         vault_path: Vault root.
-        override: Unused. ``paradox`` IS served over MCP, but only at
-            ``privacy_tier_ceiling=all`` — generate_paradoxes
-            accepts no :class:`PrivacyTierOverride`, so a narrower ceiling
-            cannot be honoured and is refused by name rather than
-            silently widened (#968). The parameter exists only to satisfy
-            :data:`_REPORT_DISPATCH`'s uniform signature.
+        override: The ``--include-tier`` ceiling, threaded into the
+            generator (#2241) as MCP ``creek.report`` threads its own.
     """
-    del override  # served at ceiling=all only; see the docstring above.
-
     from creek.generate.liminal_judge import (
         LiminalJudgmentRefusedError,
         liminal_judge_from_config,
@@ -4973,6 +4958,7 @@ def _report_paradox(vault_path: Path, override: PrivacyTierOverride) -> None:
             judge=liminal_judge_from_config(config),
             cross_level=config.lint.paradox_cross_level,
             on_warning=_print_advisory,
+            override=override,
         )
     except ParadoxEmbeddingsUnavailableError as exc:
         console.print(f"[red]No paradox notes generated: {exc}.[/red]")
@@ -5008,15 +4994,9 @@ def _report_synchronicity(vault_path: Path, override: PrivacyTierOverride) -> No
 
     Args:
         vault_path: Vault root.
-        override: Unused. ``synchronicity`` IS served over MCP, but only at
-            ``privacy_tier_ceiling=all`` — generate_synchronicities
-            accepts no :class:`PrivacyTierOverride`, so a narrower ceiling
-            cannot be honoured and is refused by name rather than
-            silently widened (#968). The parameter exists only to satisfy
-            :data:`_REPORT_DISPATCH`'s uniform signature.
+        override: The ``--include-tier`` ceiling, threaded into the
+            generator (#2241) as MCP ``creek.report`` threads its own.
     """
-    del override  # served at ceiling=all only; see the docstring above.
-
     from creek.generate.liminal_judge import (
         LiminalJudgmentRefusedError,
         liminal_judge_from_config,
@@ -5029,6 +5009,7 @@ def _report_synchronicity(vault_path: Path, override: PrivacyTierOverride) -> No
             vault_path,
             config.embeddings,
             judge=liminal_judge_from_config(config),
+            override=override,
         )
     except LiminalJudgmentRefusedError as refusal:
         _refuse_liminal_judgment("Synchronicity", refusal)

@@ -47,7 +47,11 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
-from creek.classify.privacy_filter import raw_privacy_tier
+from creek.classify.privacy_filter import (
+    PrivacyTierOverride,
+    raw_privacy_tier,
+    within_ceiling,
+)
 from creek.generate.ai_style.features import FINGERPRINT_FEATURES
 from creek.generate.ai_style.model import FeatureStat, VoiceFingerprint
 from creek.generate.ai_style.tells import word_count
@@ -56,6 +60,7 @@ from creek.models import PrivacyTier
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from creek.config import AIStyleConfig, VoiceAudienceWeightingConfig
@@ -243,12 +248,42 @@ def _audience_factor(
     return audience * privacy * representativeness * platform_authority
 
 
+def _tier_admitted(
+    metadata: Mapping[str, object],
+    *,
+    include_intimate: bool,
+    override: PrivacyTierOverride,
+) -> bool:
+    """Return whether a fragment's tier lets it into the fingerprint.
+
+    Fails closed on the tier, through the one shared raw reader. This walk
+    never builds a ``Fragment``, so it cannot use ``fragment_tier``; asking the
+    front matter directly (``.get("privacy_tier") == "intimate"``, as this did
+    until #1529) answers ``False`` for a file with no key at all and *admits*
+    it — a raw read that fails open. ``raw_privacy_tier`` resolves
+    absent/empty/unparseable to INTIMATE, which is refusal here. The caller's
+    ceiling (#2241) is the same hard rank cutoff every report shares.
+
+    Args:
+        metadata: The fragment's raw front matter.
+        include_intimate: Whether intimate-tier fragments are kept.
+        override: The caller's tier ceiling.
+
+    Returns:
+        ``True`` when both the intimate policy and the ceiling admit it.
+    """
+    if not include_intimate and raw_privacy_tier(metadata) is PrivacyTier.INTIMATE:
+        return False
+    return within_ceiling(metadata, override)
+
+
 def _eligible_texts(
     vault_path: Path,
     config: AIStyleConfig,
     *,
     include_intimate: bool,
     audience_weighting: VoiceAudienceWeightingConfig | None = None,
+    override: PrivacyTierOverride = PrivacyTierOverride.ALL,
 ) -> list[tuple[float, str]]:
     """Collect ``(weight, user_text)`` pairs for self-authored fragments.
 
@@ -276,6 +311,8 @@ def _eligible_texts(
             the measured density; since #2161 a model, not the weighting,
             chooses the exemplars. That difference is semantic, not a
             defaulting accident (#1313).
+        override: The caller's tier ceiling (#2241); see
+            :func:`_tier_admitted`.
 
     Returns:
         One ``(weight, text)`` pair per eligible fragment.
@@ -305,14 +342,9 @@ def _eligible_texts(
         # it; only `source.author != self`.
         if not isinstance(source, dict) or source.get("author") != _SELF:
             continue
-        # Fail closed on the tier, through the one shared raw reader. This walk
-        # never builds a `Fragment`, so it cannot use `fragment_tier`; asking
-        # the frontmatter directly (`.get("privacy_tier") == "intimate"`, as
-        # this did until #1529) answers `False` for a file with no key at all
-        # and *admits* it — a raw read that fails open. `raw_privacy_tier`
-        # resolves absent/empty/unparseable to INTIMATE, which is refusal here.
-        tier = raw_privacy_tier(post.metadata)
-        if not include_intimate and tier is PrivacyTier.INTIMATE:
+        if not _tier_admitted(
+            post.metadata, include_intimate=include_intimate, override=override
+        ):
             continue
         platform = str(source.get("platform", "other"))
         text = _user_text(platform, post.content)
@@ -334,6 +366,7 @@ def build_fingerprint(
     *,
     include_intimate: bool = False,
     audience_weighting: VoiceAudienceWeightingConfig | None = None,
+    override: PrivacyTierOverride = PrivacyTierOverride.ALL,
 ) -> VoiceFingerprint:
     """Build a :class:`VoiceFingerprint` from the user's own vault writing.
 
@@ -375,6 +408,10 @@ def build_fingerprint(
             The load-bearing difference between the two paths is not the
             default but the semantics — see :func:`_eligible_texts` on why a
             ``0.0`` authority excludes here and merely de-ranks there.
+        override: The caller's tier ceiling (#2241). A fragment counts only
+            when :func:`~creek.classify.privacy_filter.within_ceiling` admits
+            its raw front matter; ``ALL``, the default, admits every tier the
+            intimate policy does.
 
     Returns:
         A fingerprint whose ``fragment_count`` is the number of eligible
@@ -385,6 +422,7 @@ def build_fingerprint(
         config,
         include_intimate=include_intimate,
         audience_weighting=audience_weighting,
+        override=override,
     )
     if not texts:
         return VoiceFingerprint(features={}, fragment_count=0)

@@ -136,13 +136,9 @@ the folder, and fails the moment it fills, so the entry cannot outlive the fix.
 
 _NO_MANAGED_COMPOST: Final[str] = (
     "only `creek compost scan` runs the compost scan; no /v1 route or MCP tool "
-    "does, so a managed vault never fills it"
-)
-
-_TIER_BLIND: Final[str] = (
-    "its generator takes no tier ceiling, so MCP creek.report serves it only "
-    "at ceiling all, which no remote caller may declare, and no /v1 route runs "
-    "it: only `creek report` fills it"
+    "does, so a managed vault never fills it. Exposing it is a new MCP tool or "
+    "/v1 route, which is a contract change, and its dormant-thread and "
+    "silent-project candidates are filed by rule, not by a model (#2241)"
 )
 
 _CLI_ONLY: Final[dict[str, str]] = {
@@ -152,15 +148,14 @@ _CLI_ONLY: Final[dict[str, str]] = {
         "the save divert of an intimate body runs only at a ceiling above "
         "personal, which no remote /v1 or /mcp caller may declare"
     ),
-    "10-Liminal/Paradoxes": _TIER_BLIND,
-    "10-Liminal/Synchronicities": _TIER_BLIND,
-    "10-Liminal/Unnamed/Digests": _TIER_BLIND,
     "10-Liminal/Orphaned": (
         "only a directory re-ingest (`creek ingest`) tombs a unit it no longer "
-        "sees; POST /v1/uploads never does, so a managed vault never fills it"
+        "sees; a managed vault receives no whole pass to diff and withdraws a "
+        "unit by erasing it, so tombing stays off the managed surface by "
+        "decision (docs/architecture/ADR/0020)"
     ),
 }
-"""Folders only a CLI stage fills today, each with why (#2185).
+"""Folders only a CLI stage fills today, each with why (#2185, #2241).
 
 An exact set: a CLI stage filling a folder not listed here fails the lane, and
 a listed folder filling through ``/v1`` or ``/mcp`` fails it too, until its
@@ -462,18 +457,6 @@ def _report(kind: str) -> Callable[[_Run], None]:
     return _stage
 
 
-def _report_cli(kind: str) -> Callable[[_Run], None]:
-    """Return a CLI stage running ``creek report --type <kind>``.
-
-    Only for the tier-blind generators no managed surface may run.
-    """
-
-    def _stage(run: _Run) -> None:
-        run.cli("report", "--type", kind)
-
-    return _stage
-
-
 def _voice(run: _Run) -> None:
     """Rebuild the profiles and samples over ``/v1``, then the rhetoric over ``/mcp``.
 
@@ -590,11 +573,11 @@ _STAGES: Final[tuple[_Stage, ...]] = (
     _Stage("generate.voice", _Surface.V1, _voice),
     _Stage("generate.lexicon", _Surface.MCP, _report("lexicon")),
     _Stage("generate.wavelength", _Surface.MCP, _wavelength),
-    _Stage("cli:generate.paradox", _Surface.CLI, _report_cli("paradox")),
-    _Stage("cli:generate.synchronicity", _Surface.CLI, _report_cli("synchronicity")),
+    _Stage("generate.paradox", _Surface.MCP, _report("paradox")),
+    _Stage("generate.synchronicity", _Surface.MCP, _report("synchronicity")),
     _Stage("save", _Surface.MCP, _save),
     _Stage("cli:save", _Surface.CLI, _save_intimate_cli),
-    _Stage("cli:generate.unnamed", _Surface.CLI, _report_cli("unnamed")),
+    _Stage("generate.unnamed", _Surface.MCP, _report("unnamed")),
     _Stage("cli:generate.compost", _Surface.CLI, _compost_cli),
     _Stage("compile", _Surface.MCP, _compile),
     _Stage("draft", _Surface.MCP, _draft),
