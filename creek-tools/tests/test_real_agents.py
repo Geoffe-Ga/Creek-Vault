@@ -4,6 +4,12 @@ The Graph agent walks a bounded backlink graph; the Retrieval agent ranks
 fragments by semantic similarity (embeddings are auto-mocked deterministically
 in conftest). Both return structured, provenance-tracked evidence, carry
 other-author attribution, and degrade gracefully on a thin/offline vault.
+
+The Ontology agent's three paradox tests (opposite phases, opposite confidence
+labels, one frequency as medicine and toxic) are deleted (#2235): they pinned
+only the label tables epic #2155 removes. Its model-judged paradoxes are
+covered in ``tests/test_author_ontology_paradoxes.py``; the dosage test
+survives as an aggregation test, which is all it still has to say.
 """
 
 from __future__ import annotations
@@ -192,10 +198,6 @@ def _write_classified(
 _F6_BODY = "community empathy harmony inclusion caring sharing equality consensus"
 _F3_BODY = "power dominance control conquest force aggression warrior rebellion"
 _RISING_BODY = "emerging building growing momentum ascending intensifying gathering"
-_DIMINISHING_BODY = "diminishing declining waning subsiding settling calming quieting"
-# An opposite confidence pair — MUSING vs CONVICTION.
-_MUSING_BODY = "maybe perhaps wondering possibly might not sure could be"
-_CONVICTION_BODY = "absolutely undeniably fundamental non-negotiable i am certain"
 # Analytical prose.
 _ANALYTICAL_BODY = (
     "analyze examine consider therefore evidence hypothesis framework "
@@ -256,8 +258,8 @@ def test_ontology_returns_canonical_taxonomy(tmp_path: Path) -> None:
     assert bundle.claims == []
 
 
-def test_ontology_surfaces_dosage_paradox_without_resolving(tmp_path: Path) -> None:
-    """Same frequency marked medicine vs toxic surfaces a paradox, both kept."""
+def test_ontology_keeps_both_dosages_of_one_frequency(tmp_path: Path) -> None:
+    """A frequency held as medicine and as toxic keeps both dosages, unresolved."""
     _write_classified(
         tmp_path,
         "frag-med",
@@ -276,69 +278,8 @@ def test_ontology_surfaces_dosage_paradox_without_resolving(tmp_path: Path) -> N
     bundle = OntologySpecialist().gather("power", tmp_path)
 
     assert bundle.ontology is not None
-    dosage_paradoxes = [p for p in bundle.ontology.paradoxes if p.kind == "dosage"]
-    assert dosage_paradoxes, "dosage contradiction must be surfaced"
-    paradox = dosage_paradoxes[0]
-    assert set(paradox.fragment_ids) == {"frag-med", "frag-tox"}
-    # The contradiction is preserved, not flattened to one dosage.
     dosage_values = {e.value.value for e in bundle.ontology.dosages}
     assert {"medicine", "toxic"} <= dosage_values
-
-
-def test_ontology_surfaces_phase_paradox_without_resolving(tmp_path: Path) -> None:
-    """Opposite phases across fragments surface a phase paradox, both kept."""
-    _write_classified(
-        tmp_path,
-        "frag-rise",
-        "Rising tide",
-        body=_RISING_BODY,
-        frontmatter="wavelength:\n  phase: rising\n",
-    )
-    _write_classified(
-        tmp_path,
-        "frag-fall",
-        "Falling away",
-        body=_DIMINISHING_BODY,
-        frontmatter="wavelength:\n  phase: diminishing\n",
-    )
-
-    bundle = OntologySpecialist().gather("tide", tmp_path)
-
-    assert bundle.ontology is not None
-    phase_paradoxes = [p for p in bundle.ontology.paradoxes if p.kind == "phase"]
-    assert phase_paradoxes, "phase contradiction must be surfaced"
-    assert set(phase_paradoxes[0].fragment_ids) == {"frag-rise", "frag-fall"}
-    phase_values = {e.value for e in bundle.ontology.phases}
-    assert {Phase.RISING, Phase.DIMINISHING} <= phase_values
-
-
-def test_ontology_surfaces_confidence_paradox_without_resolving(
-    tmp_path: Path,
-) -> None:
-    """Opposite confidence levels across fragments surface a confidence paradox."""
-    _write_classified(
-        tmp_path,
-        "frag-musing",
-        "Tentative take",
-        body=_MUSING_BODY,
-        frontmatter="voice:\n  confidence: musing\n",
-    )
-    _write_classified(
-        tmp_path,
-        "frag-sure",
-        "Firm take",
-        body=_CONVICTION_BODY,
-        frontmatter="voice:\n  confidence: conviction\n",
-    )
-
-    bundle = OntologySpecialist().gather("take", tmp_path)
-
-    assert bundle.ontology is not None
-    confidence_paradoxes = [
-        p for p in bundle.ontology.paradoxes if p.kind == "confidence"
-    ]
-    assert confidence_paradoxes, "confidence contradiction must be surfaced"
-    assert set(confidence_paradoxes[0].fragment_ids) == {"frag-musing", "frag-sure"}
 
 
 def test_ontology_overall_confidence_scales_with_axis_coverage(

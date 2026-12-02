@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.author.client import AuthorLLMClient
+    from creek.classify.llm.base import LLMProvider
     from creek.classify.privacy_filter import PrivacyTierOverride
     from creek.config import AIStyleConfig
     from creek.generate.ai_style.model import VoiceFingerprint
@@ -492,6 +493,7 @@ def build_default_conductor(
     llm_client: AuthorLLMClient | None = None,
     voice_client_factory: VoiceClientFactory | None = None,
     contract: MediumContract | None = None,
+    paradox_admit: Callable[[LLMProvider], bool] | None = None,
 ) -> Conductor:
     """Build a conductor wired with the default desk collaborators.
 
@@ -501,6 +503,9 @@ def build_default_conductor(
         voice_client_factory: Optional tier-aware voice-client factory (#661);
             takes precedence over a static *llm_client*.
         contract: Optional medium contract passed through to the conductor.
+        paradox_admit: The provider admission test the ontology agent's
+            paradox judgment applies (a pinned surface's model pin), or
+            ``None`` (#2235).
 
     Returns:
         A ready-to-run :class:`Conductor`.
@@ -509,7 +514,7 @@ def build_default_conductor(
         # #658: thread the client into the voice agent — the only collaborator
         # that calls the LLM — so an injected client produces live voicing
         # instead of the deterministic rendering. ``None`` keeps it.
-        specialists=default_specialists(),
+        specialists=default_specialists(paradox_admit=paradox_admit),
         voice=VoiceAgent(llm_client=llm_client),
         reflection=ReflectionNode(),
         max_rounds=max_rounds,
@@ -560,6 +565,7 @@ def run_author(
     voice_client_factory: VoiceClientFactory | None = None,
     override: PrivacyTierOverride | None = None,
     on_stage: StageCallback = ignore_stage,
+    paradox_admit: Callable[[LLMProvider], bool] | None = None,
 ) -> AuthoredDraft:
     """Author *query* for *medium* against *vault* with the default desk.
 
@@ -580,6 +586,8 @@ def run_author(
             ``OPEN``.
         on_stage: Sink told each stage boundary the desk crosses (#1966); see
             :meth:`Conductor.run`. Defaults to a no-op.
+        paradox_admit: The provider admission test the ontology agent's
+            paradox judgment applies, or ``None`` (#2235).
 
     Returns:
         The shaped :class:`AuthoredDraft`.
@@ -592,6 +600,7 @@ def run_author(
         llm_client=llm_client,
         voice_client_factory=voice_client_factory,
         contract=contract,
+        paradox_admit=paradox_admit,
     ).run(
         medium=medium,
         query=query,
@@ -620,6 +629,7 @@ def plan_author(
     query: str,
     vault: Path,
     override: PrivacyTierOverride | None = None,
+    paradox_admit: Callable[[LLMProvider], bool] | None = None,
 ) -> AuthorPlan:
     """Return the pipeline plan + evidence summary without authoring (dry run).
 
@@ -633,6 +643,8 @@ def plan_author(
         vault: The vault to gather evidence from.
         override: The privacy admission ceiling (#660); above-ceiling fragments
             are excluded from the previewed evidence. ``None`` => ``OPEN``.
+        paradox_admit: The provider admission test the ontology agent's
+            paradox judgment applies, or ``None`` (#2235).
 
     Returns:
         An :class:`AuthorPlan` with the step plan and evidence counts.
@@ -642,7 +654,9 @@ def plan_author(
     """
     require_supported_medium(medium)
     contract = load_medium_contract(medium, vault)
-    conductor = build_default_conductor(max_rounds=1, contract=contract)
+    conductor = build_default_conductor(
+        max_rounds=1, contract=contract, paradox_admit=paradox_admit
+    )
     evidence = conductor.gather_evidence(query, vault, override=override)
     return {
         "plan": conductor.plan(),

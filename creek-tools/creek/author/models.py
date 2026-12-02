@@ -127,17 +127,20 @@ class OntologyParadox(BaseModel):
     description of the contradiction so downstream voicing keeps both
     conflicting signals visible (FEAT-041 §6; Ontology §10.2).
 
+    Since #2235 a paradox is a model's judgment that two passages take
+    contradictory stances; the opposite-phase, opposite-confidence and
+    medicine-versus-toxic label rules that stood in for it are deleted.
+
     Attributes:
-        kind: Which contradiction fired — ``"dosage"``, ``"phase"``, or
-            ``"confidence"``.
+        kind: Always ``"contradiction"``: the one kind a model finds.
         fragment_ids: The fragment ids in tension, in stable order.
-        description: A neutral one-sentence statement of the contradiction;
-            it names the tension, never resolves it.
+        description: The model's neutral one-sentence statement of the
+            contradiction; it names the tension, never resolves it.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["dosage", "phase", "confidence"]
+    kind: Literal["contradiction"] = "contradiction"
     fragment_ids: tuple[str, ...] = ()
     description: str = ""
 
@@ -158,7 +161,12 @@ class OntologyAnalysis(BaseModel):
         dosages: Weighted dosage framings (medicine/toxic/ambiguous).
         voice_registers: Weighted voice registers the corpus speaks in
             (confessional/analytical/playful/…).
-        paradoxes: Surfaced contradictions across fragments.
+        paradoxes: Surfaced contradictions across fragments, as a model
+            judged them.
+        paradox_refusal: The fixed reason no paradox was judged this run (no
+            cached vectors, no model, or an unusable answer), or ``None`` when
+            the model was asked. With a refusal, an empty :attr:`paradoxes`
+            means "not asked", never "none found".
         overall_confidence: Aggregate confidence in ``[0.0, 1.0]``.
     """
 
@@ -170,6 +178,7 @@ class OntologyAnalysis(BaseModel):
     dosages: tuple[WeightedDimension[Dosage], ...] = ()
     voice_registers: tuple[WeightedDimension[VoiceRegister], ...] = ()
     paradoxes: tuple[OntologyParadox, ...] = ()
+    paradox_refusal: str | None = None
     overall_confidence: float = 0.0
 
 

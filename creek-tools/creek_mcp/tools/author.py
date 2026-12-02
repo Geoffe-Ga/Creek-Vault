@@ -57,6 +57,7 @@ from creek_mcp.tier_ceiling import (
     routing_tier,
     to_privacy_override,
 )
+from creek_mcp.tools.link import admitted_by_pin
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -414,6 +415,7 @@ def author_tool(
                 query=query,
                 vault=vault_path,
                 override=override,
+                paradox_admit=admitted_by_pin,
             )
             return {
                 "status": "ok",
@@ -438,6 +440,7 @@ def author_tool(
             voice_client_factory=llm_factory,
             override=override,
             on_stage=on_stage,
+            paradox_admit=admitted_by_pin,
         )
     except Exception as exc:
         # Type name in the message; the text — a vendor message, a URL, a
