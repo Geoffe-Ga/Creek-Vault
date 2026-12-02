@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Reflection grounding keeps the embeddings cache as one float32 matrix
+  (#2190, epic #2188).** `RetrievalSpecialist`, behind `POST /v1/reflections`
+  and letters, read `embeddings.parquet` into a dict of `CachedEmbedding`
+  holding a Python `list[float]` per row and kept it for the life of the
+  process. It now loads `EmbeddingLinker.load_cache_vectors`: the same rows
+  (this linker's space, the later row winning) streamed into an
+  `EmbeddingMatrix` beside an id to `content_hash` table (`CachedVectors`), so
+  lookups, freshness and ranking are unchanged. Warming at 1,024 dimensions,
+  fresh process: +534 MB to +102 MB at 8,000 rows, +827 MB to +110 MB at
+  13,000. `load_cache` keeps its dict for its other callers.
+
 - **The `eddies` stage clusters straight from the float32 matrix (#2189, epic
   #2188).** DBSCAN gathers the rows it clusters into one float32 block
   (`stack_rows`), normalises it in place and packs neighbours as one `int32`

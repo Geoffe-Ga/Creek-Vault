@@ -476,9 +476,9 @@ def test_retrieval_loads_cache_once_across_gather_calls(tmp_path: Path) -> None:
     specialist = RetrievalSpecialist()
 
     with patch(
-        "creek.link.embeddings.EmbeddingLinker.load_cache",
+        "creek.link.embeddings.EmbeddingLinker.load_cache_vectors",
         autospec=True,
-        side_effect=EmbeddingLinker.load_cache,
+        side_effect=EmbeddingLinker.load_cache_vectors,
     ) as spy:
         specialist.gather("alpha", tmp_path)
         specialist.gather("beta", tmp_path)

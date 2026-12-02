@@ -72,7 +72,8 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.base import LLMProvider
     from creek.config import CreekConfig
-    from creek.link.embeddings import CachedEmbedding, TextEmbedder
+    from creek.link.embeddings import TextEmbedder
+    from creek.link.vector_matrix import CachedVectors
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
@@ -290,7 +291,7 @@ def _cosine_pure(left: list[float], right: list[float]) -> float:
 
 def _cached_vector(
     fragment: Fragment,
-    cache: dict[str, CachedEmbedding],
+    cache: CachedVectors,
 ) -> list[float] | None:
     """Return *fragment*'s cached embedding, or ``None`` when none is fresh.
 
@@ -314,13 +315,11 @@ def _cached_vector(
     Returns:
         The fragment's cached vector, or ``None`` on a miss or a stale hash.
     """
-    cached = cache.get(fragment.id)
-    if cached is None:
+    if fragment.id not in cache:
         return None
-    fresh_hash = content_hash_for_text(fragment_embedding_text(fragment))
-    if cached.content_hash != fresh_hash:
-        return None
-    return cached.vector
+    return cache.fresh_vector(
+        fragment.id, content_hash_for_text(fragment_embedding_text(fragment))
+    )
 
 
 def _live_cached_vector(
@@ -348,7 +347,7 @@ def _live_cached_vector(
 def _fragment_vector(
     fragment: Fragment,
     linker: EmbeddingLinker,
-    persisted_cache: dict[str, CachedEmbedding],
+    persisted_cache: CachedVectors,
     live_cache: dict[str, tuple[str, list[float]]] | None,
     *,
     may_embed: bool,
@@ -379,7 +378,7 @@ def _embed_one(linker: EmbeddingLinker, text: str, tier: object) -> list[float]:
 
 def _live_cache_targets(
     corpus: list[tuple[Fragment, str]],
-    persisted_cache: dict[str, CachedEmbedding],
+    persisted_cache: CachedVectors,
     max_entries: int,
 ) -> list[Fragment]:
     """Return the tier-blind, deterministic prefix the live cache may hold."""
@@ -400,7 +399,7 @@ def _live_cache_targets(
 def _refresh_live_cache(
     corpus: list[tuple[Fragment, str]],
     linker: EmbeddingLinker,
-    persisted_cache: dict[str, CachedEmbedding],
+    persisted_cache: CachedVectors,
     live_cache: dict[str, tuple[str, list[float]]],
     *,
     max_entries: int,
@@ -505,7 +504,7 @@ def _rank_fragments(
     query: str,
     corpus: list[tuple[Fragment, str]],
     linker: EmbeddingLinker,
-    cache: dict[str, CachedEmbedding],
+    cache: CachedVectors,
     max_live_embeds: int | None = None,
     live_cache: dict[str, tuple[str, list[float]]] | None = None,
     live_embedded_ids: set[str] | None = None,
@@ -693,7 +692,7 @@ class RetrievalSpecialist:
         """
         self._embedder = embedder
         self._linker = linker
-        self._cache: dict[str, CachedEmbedding] | None = None
+        self._cache: CachedVectors | None = None
         self._cache_vault: Path | None = None
         self._max_live_embeds = max_live_embeds
 
@@ -714,7 +713,7 @@ class RetrievalSpecialist:
         self,
         linker: EmbeddingLinker,
         vault: Path,
-    ) -> dict[str, CachedEmbedding]:
+    ) -> CachedVectors:
         """Return the persisted embeddings cache, read once per instance + vault.
 
         The parquet is loaded on first use for a given vault and reused across
@@ -726,14 +725,14 @@ class RetrievalSpecialist:
         reloads.
 
         Args:
-            linker: The reused linker whose ``load_cache`` reads the parquet.
+            linker: The reused linker whose ``load_cache_vectors`` reads the parquet.
             vault: The vault whose embeddings cache is read.
 
         Returns:
-            The fragment-id keyed embedding cache (empty when absent).
+            The cached vectors as one float32 matrix (empty when absent, #2190).
         """
         if self._cache is None or self._cache_vault != vault:
-            self._cache = linker.load_cache(embeddings_cache_path(vault))
+            self._cache = linker.load_cache_vectors(embeddings_cache_path(vault))
             self._cache_vault = vault
         return self._cache
 
@@ -762,7 +761,7 @@ class RetrievalSpecialist:
         **This does slightly more than :meth:`gather` alone would.** ``gather``
         returns early on an empty corpus *before* touching either memo, so a
         vault with no admitted corpus never reads the parquet path today; after
-        ``warm`` it does. Benign — ``load_cache`` returns ``{}`` for a missing
+        ``warm`` it does. Benign — ``load_cache_vectors`` is empty for a missing
         path — but it is a real behaviour change, named here rather than
         discovered. No admission decision is involved: ``warm`` reads the
         model-filtered map, which is tier-blind, and takes no override.
@@ -793,7 +792,7 @@ class RetrievalSpecialist:
         self,
         raw_corpus: list[tuple[Fragment, str]],
         linker: EmbeddingLinker,
-        cache: dict[str, CachedEmbedding],
+        cache: CachedVectors,
         live_cache: dict[str, tuple[str, list[float]]] | None,
         max_entries: int | None,
         query: tuple[str, object],
