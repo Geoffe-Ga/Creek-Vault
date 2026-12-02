@@ -135,6 +135,11 @@ from creek.vault.mutations import (
     content_mutation_lock_path,
 )
 from creek_mcp.audit import MCPAuditLog
+from creek_mcp.journal_revisions import (
+    read_revision_state,
+    record_applied,
+    revision_record_path,
+)
 from creek_mcp.read_gate import refuse_above_ceiling
 from creek_mcp.staged_names import safe_stem
 from creek_mcp.tier_ceiling import (
@@ -168,6 +173,19 @@ JOURNAL_MUTATION_LOCK_RELPATH = CONTENT_MUTATION_LOCK_RELPATH
 # and ``creek.upload`` cannot compute two different stems for one external id
 # (#1023). Aliased so the rest of the module reads unchanged.
 _safe_stem = safe_stem
+
+STALE_REVISION_REASON = "stale revision"
+"""The refusal a revisioned write at or below the entry's marks earns (#2233).
+
+Content-free: it names neither the entry nor whether the mark it met was a
+write or a withdrawal.
+"""
+
+REVISION_STATE_UNREADABLE_REASON = "revision state unreadable"
+"""The refusal a revisioned write earns when the entry's record is untrusted.
+
+A record that cannot be read may hold a tombstone, so the write fails closed.
+"""
 
 
 def _scope_component(consumer: str) -> str:
@@ -498,6 +516,61 @@ def _ingest_validated_entry(
     }
 
 
+def _refuse_stale_revision(
+    *,
+    vault_path: Path,
+    record: Path,
+    revision: int,
+    content: str,
+    tier: str | None,
+    privacy_tier_ceiling: TierCeiling,
+    consumer: str,
+) -> dict[str, Any] | None:
+    """Refuse a write the entry's revision record does not admit (#2233).
+
+    Called with the journal mutation lock held, before any gate reads the
+    vault and before anything is staged, so a refused write writes nothing.
+    A write admitted here is recorded only once it has landed.
+
+    Args:
+        vault_path: Vault root.
+        record: The entry's record, from
+            :func:`creek_mcp.journal_revisions.revision_record_path`.
+        revision: The write's revision.
+        content: The entry body, measured for the audit and never recorded.
+        tier: The declared tier, as it arrived.
+        privacy_tier_ceiling: The caller's ceiling.
+        consumer: The audit identity.
+
+    Returns:
+        ``None`` when *revision* is above both the last applied revision and
+        the tombstone; otherwise the audited refusal, carrying
+        :data:`STALE_REVISION_REASON`, or
+        :data:`REVISION_STATE_UNREADABLE_REASON` when the record cannot be
+        trusted.
+    """
+    try:
+        admitted = read_revision_state(record).admits(revision)
+        reason = STALE_REVISION_REASON
+    except ValueError:
+        admitted = False
+        reason = REVISION_STATE_UNREADABLE_REASON
+    if admitted:
+        return None
+    MCPAuditLog(vault_path).append(
+        tool=TOOL_NAME,
+        args={
+            "has_external_id": True,
+            "body_len": len(content),
+            "tier": tier,
+            "revision": revision,
+        },
+        tier_ceiling=privacy_tier_ceiling,
+        consumer=consumer,
+    )
+    return refusal_response(tool=TOOL_NAME, ceiling=privacy_tier_ceiling, reason=reason)
+
+
 def journal_ingest_tool(
     *,
     vault_path: Path,
@@ -510,6 +583,7 @@ def journal_ingest_tool(
     run: _Runner | None = None,
     storage_scope: str | None = None,
     allow_legacy: bool = False,
+    revision: int | None = None,
 ) -> dict[str, Any]:
     """Ingest one Adepthood journal entry as a vault fragment (idempotently).
 
@@ -534,6 +608,12 @@ def journal_ingest_tool(
             network staging. ``None`` preserves the local MCP path.
         allow_legacy: Reuse a pre-0.16 unscoped path when the HTTP adapter has
             proved the configured consumer is its only possible owner.
+        revision: The entry's per-entry revision (#2233), or ``None``. When
+            given, a write at or below the revision the entry was last written
+            or withdrawn at under *storage_scope* is refused with
+            :data:`STALE_REVISION_REASON` before anything is read or staged,
+            and a write that lands records it. ``None`` reads and writes no
+            revision state, so the call is served exactly as before.
 
     Returns:
         ``{status, tool, tier_ceiling, external_id, fragment_id, action, tier,
@@ -556,15 +636,32 @@ def journal_ingest_tool(
     if not isinstance(entry_tier, PrivacyTier):
         return entry_tier
 
+    revisioned = (
+        None
+        if revision is None
+        else (revision_record_path(vault_path, storage_scope, external_id), revision)
+    )
     try:
         with vault_lock(journal_mutation_lock_path(vault_path)):
+            if revisioned is not None:
+                stale = _refuse_stale_revision(
+                    vault_path=vault_path,
+                    record=revisioned[0],
+                    revision=revisioned[1],
+                    content=content,
+                    tier=tier,
+                    privacy_tier_ceiling=privacy_tier_ceiling,
+                    consumer=consumer,
+                )
+                if stale is not None:
+                    return stale
             selected_scope = _selected_storage_scope(
                 vault_path,
                 external_id,
                 storage_scope,
                 allow_legacy=allow_legacy,
             )
-            return _ingest_validated_entry(
+            result = _ingest_validated_entry(
                 vault_path=vault_path,
                 content=content,
                 external_id=external_id,
@@ -576,6 +673,9 @@ def journal_ingest_tool(
                 run=run,
                 consumer_scope=selected_scope,
             )
+            if revisioned is not None and result["status"] == "ok":
+                record_applied(*revisioned)
+            return result
     except VaultLockTimeoutError:
         return refusal_response(
             tool=TOOL_NAME,

@@ -115,6 +115,19 @@ privacy_refused` otherwise) and is `503 temporarily_unavailable` while another
 writer holds the vault (retry). Counts only: no path, id or title crosses. A
 caller below `0.51` is neither told about nor served the route.
 
+## Ordering a journal write after a withdrawal (contract `0.52`)
+
+Send a per-entry `revision` on every `PUT` (body field `revision`) and `DELETE`
+(`?revision=N`) of a journal entry, rising with each change you make to it; a
+withdrawal may reuse the revision of the write it withdraws. Creek keeps, per
+consumer and entry, the highest revision written and the highest withdrawn,
+and refuses a write at or below either with `409 stale_revision` (terminal: do
+not resend that revision). So a write whose answer you lost cannot recreate an
+entry you have since withdrawn. A withdrawal always erases, whatever its
+revision. The handshake's `journal_revisions: true` says the server honours
+this. Without a revision both verbs behave as before; a caller below `0.52`
+that sends one is refused `invalid_request`.
+
 ## Praxis pages on `/v1` (contract `0.49`)
 
 `GET /v1/praxis` (capability `praxis`) lists the practices the owner's writing

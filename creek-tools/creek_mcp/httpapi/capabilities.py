@@ -52,6 +52,7 @@ from creek_mcp.api.models import (
     AGENT_MCP_SINCE_MINOR,
     CAPABILITY_SINCE_MINOR,
     CONTRACT_MINOR,
+    JOURNAL_REVISION_SINCE_MINOR,
     KEYLESS_INFERENCE_SINCE_MINOR,
     LINK_REQUEST_KEY_SINCE_MINOR,
     PROVENANCE_SINCE_MINOR,
@@ -250,6 +251,26 @@ def advertised_keyless_inference(declared_minor: str | None) -> bool | None:
     return keyless_inference_available()
 
 
+def advertised_journal_revisions(declared_minor: str | None) -> bool | None:
+    """Return the ``journal_revisions`` flag for this caller, or ``None``.
+
+    Gated on :data:`~creek_mcp.api.models.JOURNAL_REVISION_SINCE_MINOR`
+    (#2233). Always ``True`` when served: every journal route of this build
+    honours a revision.
+
+    Args:
+        declared_minor: The caller's ``X-Creek-Contract-Version``, or ``None``.
+
+    Returns:
+        ``None`` to omit the field; otherwise ``True``.
+    """
+    if declared_minor is not None and not minor_at_least(
+        declared_minor, JOURNAL_REVISION_SINCE_MINOR
+    ):
+        return None
+    return True
+
+
 def _negotiate(vault: Path, context: RequestContext, advertised: list[str]) -> bool:
     """Enter the handshake tool for a vault already known to exist.
 
@@ -426,6 +447,7 @@ def _render(
     keyless_inference: bool | None = None,
     agent_mcp: AgentMcpDiscovery | None = None,
     agent_mcp_supported: bool = False,
+    journal_revisions: bool | None = None,
 ) -> Response:
     """Return the handshake body for *status*.
 
@@ -448,6 +470,8 @@ def _render(
         agent_mcp: This allocation's actual public OAuth MCP connection, or
             ``None`` when it is unavailable.
         agent_mcp_supported: Whether the caller's minor includes this field.
+        journal_revisions: The revision flag, or ``None`` to omit the field
+            for a caller whose minor predates it.
 
     Returns:
         A ``200`` carrying the published response model and nothing else.
@@ -466,6 +490,7 @@ def _render(
         inference_pool=inference_pool,
         keyless_inference=keyless_inference,
         agent_mcp=agent_mcp,
+        journal_revisions=journal_revisions,
     ).model_dump(mode="json")
     if request_keys is None:
         body.pop("request_key_providers")
@@ -477,6 +502,8 @@ def _render(
         body.pop("keyless_inference")
     if not agent_mcp_supported:
         body.pop("agent_mcp")
+    if journal_revisions is None:
+        body.pop("journal_revisions")
     return json_response(body, HTTP_OK)
 
 
@@ -582,4 +609,5 @@ async def handle_capabilities(request: Request) -> Response:
         agent_mcp_supported=(
             declared is None or minor_at_least(declared, AGENT_MCP_SINCE_MINOR)
         ),
+        journal_revisions=advertised_journal_revisions(declared),
     )

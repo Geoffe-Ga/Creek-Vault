@@ -56,6 +56,7 @@ from creek_mcp.api.models import (
     JobStatusResponse,
     JournalUpsertRequest,
     JournalUpsertResponse,
+    JournalWithdrawQuery,
     JournalWithdrawResponse,
     LetterRequest,
     LetterResponse,
@@ -930,7 +931,8 @@ def test_route_spec_uses_slots() -> None:
 
 
 def test_only_the_agent_activity_route_declares_a_query_model() -> None:
-    """Agent activity (#1968), the export (#2033) and pipeline status (#2124) only.
+    """Agent activity (#1968), the export (#2033), pipeline status (#2124) and
+    the journal withdrawal's revision (#2233) only.
 
     Every other route still takes no query parameters, so a client generator
     that sees ``in: query`` anywhere else is reading a regression.
@@ -943,4 +945,5 @@ def test_only_the_agent_activity_route_declares_a_query_model() -> None:
         "getAgentActivity": AgentActivityQuery,
         "exportVault": ExportQuery,
         "getPipelineStatus": PipelineStatusQuery,
+        "withdrawJournalEntry": JournalWithdrawQuery,
     }

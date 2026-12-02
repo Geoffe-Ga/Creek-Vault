@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.51.0",
+  "contract_version": "0.52.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "009d6ddc5244fc52ef449b3d802b659de83bdcb8e07ca9dc40f878e39a8e2c4a",
+      "sha256": "b04c6d09ff85085847b53a9b74c14301b321190065761e470d2edf94d4579179",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "8638bf6ac437930e2685710b0d125a85671c993f3eb61cb0f8e81ae87f6f558f",
+      "sha256": "c6a9ae5af78a8ad591f7cc625adb79ee759204e00c5d0279c99f97eae3a7a692",
       "state": null
     },
     {
@@ -76,7 +76,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "64acd4c1c034e6d799b6b87f924ebb3e4407d2e37767e9e5c225d7758feecb1f",
+      "sha256": "12302da1dbeffec000fdd7db1d78036633baf426915dacf859a29f48a6d605af",
       "state": "empty"
     },
     {
@@ -104,7 +104,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "009d6ddc5244fc52ef449b3d802b659de83bdcb8e07ca9dc40f878e39a8e2c4a",
+      "sha256": "b04c6d09ff85085847b53a9b74c14301b321190065761e470d2edf94d4579179",
       "state": "success"
     },
     {
@@ -818,7 +818,7 @@
       "capability": null,
       "model": null,
       "path": "retry-policy.json",
-      "sha256": "f31dd8d02a8d36993af4576d798e528f9a65db91a3ae8a0ad0e50b96b5ea034c",
+      "sha256": "6a6db0053e298f7136b58eb68df18f4e35643b1076fcb4ddeeb3483ba0892a18",
       "state": null
     },
     {
@@ -853,7 +853,7 @@
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "schemas/CapabilitiesResponse.schema.json",
-      "sha256": "52ec67afbad1564924aa9efe34d78beb20afbfe09aadec0b80238f7d4aeadfe7",
+      "sha256": "24dcccd9a9df49b24b900855410bbdec0e3faf5dc6b8495d62d061d202a52d4b",
       "state": null
     },
     {
@@ -937,7 +937,7 @@
       "capability": null,
       "model": "ErrorEnvelope",
       "path": "schemas/ErrorEnvelope.schema.json",
-      "sha256": "a3c81ea35f10d86aa6fc7bf69be422fa1ab5cc5d7256c7c98d3cad37224c8c8d",
+      "sha256": "af6f9de5642a65ae3bbfb10634fcd140601d6b0b459cb038af35a7680f5e5b3e",
       "state": null
     },
     {
@@ -986,7 +986,7 @@
       "capability": null,
       "model": "JournalUpsertRequest",
       "path": "schemas/JournalUpsertRequest.schema.json",
-      "sha256": "76137d5fe64f4b3ced1866d9d50e2d0e66e9fb59b85359ab0971b1b9ce5d1b1c",
+      "sha256": "55c1bab9f0fcc61a6fd33c43f1878bed73aebe95e9a765695bbfd9cb4613002b",
       "state": null
     },
     {
@@ -994,6 +994,13 @@
       "model": "JournalUpsertResponse",
       "path": "schemas/JournalUpsertResponse.schema.json",
       "sha256": "3ee3856e89c4739327d96c5ea035150912891a4ec3e0be344aeb1eaf2bbd912c",
+      "state": null
+    },
+    {
+      "capability": null,
+      "model": "JournalWithdrawQuery",
+      "path": "schemas/JournalWithdrawQuery.schema.json",
+      "sha256": "535284f04de2a934850b4914af4fef7f9118932e612b1fef9e0dad8aaba0fdb8",
       "state": null
     },
     {

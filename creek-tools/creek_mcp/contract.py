@@ -20,8 +20,20 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.51.0"
+CONTRACT_VERSION: Final[str] = "0.52.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.52.0 (#2233), additive: a journal entry's writes and withdrawals may carry a
+per-entry ``revision``. ``JournalUpsertRequest`` gains an optional ``revision``
+(a JSON integer, 1 to 2**53 - 1) and ``DELETE /v1/journal-entries/{external_id}``
+takes the same as its ``revision`` query parameter (``JournalWithdrawQuery``).
+A revisioned withdrawal keeps a durable, content-free tombstone per consumer
+and entry that outlives the purge, and a revisioned write at or below that
+tombstone, or at or below the last revision applied, is refused under the
+journal mutation lock with the new ``409 stale_revision`` (terminal), nothing
+written. The handshake carries ``journal_revisions: true``. A request with no
+revision is served exactly as before; a caller below ``0.52`` that sends one is
+refused ``invalid_request`` and is told about neither. ``0.51`` stays served.
 
 0.51.0 (#2163), additive: a sixteenth capability, ``stand-in-reset``,
 publishes ``POST /v1/stand-ins/reset`` (``StandInResetRequest`` with a

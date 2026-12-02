@@ -242,6 +242,7 @@ _CAPABILITIES_SUCCESS: Final[dict[str, Any]] = {
         "resource": "https://v-7q2k.creek.example/mcp",
         "authorization_server": "https://api.adepthood.example",
     },
+    "journal_revisions": True,
 }
 """A ready managed server: vault present, all eleven capabilities served, a
 writer's own Anthropic or OpenAI key accepted per request (#1873), and model
