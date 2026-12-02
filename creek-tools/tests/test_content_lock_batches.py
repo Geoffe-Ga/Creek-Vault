@@ -354,16 +354,17 @@ def test_the_embed_batches_run_without_the_lock_and_let_a_writer_in(
         events.append("embed")
         return _fake_vectors(self, fragments, existing_ids)
 
-    real_persist = link_module._persist_cache
+    # Each batch's checkpoint is the write that takes the lock back (#2193
+    # made it append-only; the one fold at the end is ``_persist_cache``).
+    real_checkpoint = link_module._checkpoint
 
-    def _persist(*args: Any) -> int:
-        events.append("persist")
-        persisted = real_persist(*args)
+    def _checkpoint(*args: Any) -> None:
+        events.append("checkpoint")
+        real_checkpoint(*args)
         start_writer()
-        return persisted
 
     monkeypatch.setattr(EmbeddingLinker, "generate_embeddings", _embed)
-    monkeypatch.setattr(link_module, "_persist_cache", _persist)
+    monkeypatch.setattr(link_module, "_checkpoint", _checkpoint)
 
     run_link(vault_path=vault, config=CreekConfig(), method="embeddings", rebuild=False)
     writer.join()
@@ -373,9 +374,9 @@ def test_the_embed_batches_run_without_the_lock_and_let_a_writer_in(
     # The next embed batch runs unlocked, so it may overlap the writer; the
     # next checkpoint is the next time the pass takes the lock, and the
     # waiting writer must have been let in before it.
-    persists = [i for i, event in enumerate(events) if event == "persist"]
-    assert events[:2] == ["embed", "persist"]
-    assert persists[0] < events.index("writer") < persists[1]
+    checkpoints = [i for i, event in enumerate(events) if event == "checkpoint"]
+    assert events[:2] == ["embed", "checkpoint"]
+    assert checkpoints[0] < events.index("writer") < checkpoints[1]
 
 
 def test_the_member_rewrites_let_a_writer_in_between_batches(

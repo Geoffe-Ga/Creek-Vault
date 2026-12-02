@@ -9,6 +9,22 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The embeddings pass writes each vector a bounded number of times, and a
+  pass with nothing new skips the pair scan (#2193, epic #2188).** Each
+  checkpoint rewrote the whole cache, so a cold pass in batches of 256 wrote
+  rows quadratic in the corpus (2,560 rows for 1,024 fragments; about 340,000
+  for 13,000). A checkpoint now appends only its batch as a numbered parquet
+  in `embeddings.parquet.checkpoints/`, and the pass folds them into the cache
+  once at its end (or on the way out of an error it sees), so it writes 2N
+  rows. A killed pass still resumes from its checkpoints, the newest row
+  winning; erasure (`cache_contains_fragment_ids`, the scoped purge, the
+  whole-cache delete) and `--rebuild` reach them too. The edge count is
+  remembered in `embeddings.parquet.edges.json` with a SHA-256 of its inputs
+  (vector ids, each fragment's text hash, parent, children and tier, the
+  space and scan settings); a pass that embedded nothing and finds the same
+  digest reports it without calling `count_resonances`. The cache schema is
+  unchanged, so older readers and caches work as before.
+
 - **The ontology agent reads the embeddings cache once and shares it as a
   float32 matrix (#2251).** `OntologySpecialist` re-read `embeddings.parquet`
   on every `gather()`. It now keeps a lock-guarded memo, keyed on the vault,

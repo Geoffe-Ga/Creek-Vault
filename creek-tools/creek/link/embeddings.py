@@ -24,7 +24,7 @@ import hashlib
 import importlib
 import json
 import logging
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
@@ -82,6 +82,19 @@ EMBEDDINGS_CACHE_DIR: Final[str] = "00-Creek-Meta"
 
 EMBEDDINGS_CACHE_LOCK_FILENAME: Final[str] = "embeddings.lock"
 """Cross-process lock serialising canonical cache replacement and scrubbing."""
+
+EMBEDDINGS_CHECKPOINT_SUFFIX: Final[str] = ".checkpoints"
+"""Suffix of the directory beside a cache that holds its pass checkpoints.
+
+The bulk pass appends each checkpoint batch there as its own small parquet and
+folds them all into the cache once, at the end of the pass (#2193), so a cold
+pass writes each vector a bounded number of times instead of rewriting every
+row gathered so far after every batch. A pass killed before its fold leaves
+them for the next pass to resume from.
+"""
+
+_CHECKPOINT_GLOB: Final[str] = "[0-9][0-9][0-9][0-9][0-9][0-9].parquet"
+"""The names :meth:`EmbeddingLinker.save_cache_checkpoint` gives, in order."""
 
 _PROVENANCE_RELPARTS: Final[tuple[str, str, str]] = (
     EMBEDDINGS_CACHE_DIR,
@@ -413,6 +426,71 @@ def embeddings_cache_lock_path(vault_path: Path) -> Path:
     return vault_path / EMBEDDINGS_CACHE_DIR / "locks" / EMBEDDINGS_CACHE_LOCK_FILENAME
 
 
+def cache_checkpoint_dir(cache_path: Path) -> Path:
+    """Return the directory holding *cache_path*'s unfolded pass checkpoints.
+
+    Args:
+        cache_path: The embeddings cache parquet.
+
+    Returns:
+        ``<cache_path>.checkpoints`` beside the cache.
+    """
+    return cache_path.with_name(cache_path.name + EMBEDDINGS_CHECKPOINT_SUFFIX)
+
+
+def cache_checkpoint_files(cache_path: Path) -> list[Path]:
+    """Return *cache_path*'s unfolded checkpoint parquets, oldest first.
+
+    Args:
+        cache_path: The embeddings cache parquet.
+
+    Returns:
+        The checkpoint files in the order they were written; empty when no
+        pass has left any.
+    """
+    directory = cache_checkpoint_dir(cache_path)
+    if not directory.is_dir():
+        return []
+    return sorted(directory.glob(_CHECKPOINT_GLOB))
+
+
+def discard_cache_checkpoints(cache_path: Path) -> None:
+    """Remove *cache_path*'s unfolded checkpoints, under the cache's lock.
+
+    ``--rebuild`` calls this beside deleting the cache, so a rebuilt pass
+    cannot resume from vectors the operator asked to recompute.
+
+    Args:
+        cache_path: The embeddings cache parquet.
+    """
+    with _cache_lock(cache_path):
+        _discard_checkpoints_locked(cache_path)
+
+
+def _discard_checkpoints_locked(cache_path: Path) -> None:
+    """Remove the checkpoints while the caller holds the cache's lock.
+
+    A file that cannot be removed is logged and left: the next pass reads it
+    under the later-row-wins rule, so it costs a read, never a wrong vector.
+    """
+    for path in cache_checkpoint_files(cache_path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(
+                "Could not remove embedding checkpoint %s: %s",
+                path,
+                type(exc).__name__,
+            )
+    with suppress(OSError):
+        cache_checkpoint_dir(cache_path).rmdir()
+
+
+def _cache_files(cache_path: Path) -> list[Path]:
+    """Return the cache and its unfolded checkpoints: every file holding rows."""
+    return [cache_path, *cache_checkpoint_files(cache_path)]
+
+
 def _cache_vault(cache_path: Path) -> Path | None:
     """Return the vault root when *cache_path* is the canonical cache path."""
     if (
@@ -477,14 +555,15 @@ def cache_contains_fragment_ids(cache_path: Path, fragment_ids: Iterable[str]) -
     if not ids_set:
         return False
     with _cache_lock(cache_path):
-        if not cache_path.exists():
-            return False
         import pyarrow.parquet as pq  # lazy: pyarrow lives in [embeddings]
 
+        # A pass's unfolded checkpoints hold vectors too (#2193).
         return any(
             fragment_id in ids_set
+            for path in _cache_files(cache_path)
+            if path.exists()
             for fragment_id in pq.read_table(
-                cache_path,
+                path,
                 columns=["fragment_id"],
             )["fragment_id"].to_pylist()
         )
@@ -529,10 +608,10 @@ def purge_fragment_ids_from_cache(
         return 0
 
     with _cache_lock(cache_path):
-        return _purge_fragment_ids_from_cache_locked(
-            cache_path,
-            ids_set,
-            dry_run=dry_run,
+        # Each unfolded checkpoint is scrubbed exactly like the cache (#2193).
+        return sum(
+            _purge_fragment_ids_from_cache_locked(path, ids_set, dry_run=dry_run)
+            for path in _cache_files(cache_path)
         )
 
 
@@ -610,7 +689,15 @@ def delete_embeddings_cache(cache_path: Path, *, dry_run: bool = False) -> int:
         does not exist, and zero when it could not be parsed.
     """
     with _cache_lock(cache_path):
-        return _delete_embeddings_cache_locked(cache_path, dry_run=dry_run)
+        # The pass's unfolded checkpoints are deleted, and counted, with it.
+        removed = sum(
+            _delete_embeddings_cache_locked(path, dry_run=dry_run)
+            for path in _cache_files(cache_path)
+        )
+        if not dry_run:
+            with suppress(OSError):
+                cache_checkpoint_dir(cache_path).rmdir()
+        return removed
 
 
 def _delete_embeddings_cache_locked(cache_path: Path, *, dry_run: bool) -> int:
@@ -1042,6 +1129,47 @@ def _log_scan_result(scan: _ResonanceScan, stats: _ScanStats, count: int) -> Non
             scan.sibling_skip_window,
         )
     logger.info("Found %d resonance(s)", count)
+
+
+def _write_rows_locked(
+    metas: Sequence[CacheRowMeta],
+    matrix: NDArray[np.float32],
+    path: Path,
+    vault: Path | None,
+) -> int:
+    """Write matrix rows to *path* while the caller holds the cache's lock.
+
+    Args:
+        metas: One metadata row per matrix row.
+        matrix: ``(len(metas), d)`` float32 vectors.
+        path: Destination parquet; its parent must already exist.
+        vault: The vault whose withdrawn fragments are left out, or ``None``
+            for a cache outside a vault.
+
+    Returns:
+        The number of rows written.
+    """
+    import pyarrow.parquet as pq  # lazy: pyarrow lives in the [embeddings] extra
+
+    rows = list(range(len(metas)))
+    if vault is not None:
+        withdrawn = _withdrawn_fragment_ids(vault)
+        rows = [i for i in rows if metas[i].fragment_id not in withdrawn]
+    if len(rows) == len(metas):
+        table = cache_table(metas, matrix)
+    else:
+        table = cache_table([metas[i] for i in rows], matrix[rows])
+    with atomic_replace_path(path) as staged:
+        # Bounded row groups: the writer encodes one group at a time,
+        # and the streaming reader decodes one at a time (#2179).
+        pq.write_table(
+            table,
+            staged,
+            compression="snappy",
+            row_group_size=CACHE_ROW_GROUP_ROWS,
+        )
+    logger.info("Saved %d embedding cache row(s) to %s", len(rows), path)
+    return len(rows)
 
 
 class EmbeddingLinker:
@@ -1631,29 +1759,70 @@ class EmbeddingLinker:
         Returns:
             The number of rows written.
         """
-        import pyarrow.parquet as pq  # lazy: pyarrow lives in the [embeddings] extra
-
-        vault = _cache_vault(path)
         with _cache_lock(path):
-            rows = list(range(len(metas)))
-            if vault is not None:
-                withdrawn = _withdrawn_fragment_ids(vault)
-                rows = [i for i in rows if metas[i].fragment_id not in withdrawn]
-            if len(rows) == len(metas):
-                table = cache_table(metas, matrix)
-            else:
-                table = cache_table([metas[i] for i in rows], matrix[rows])
-            with atomic_replace_path(path) as staged:
-                # Bounded row groups: the writer encodes one group at a time,
-                # and the streaming reader decodes one at a time (#2179).
-                pq.write_table(
-                    table,
-                    staged,
-                    compression="snappy",
-                    row_group_size=CACHE_ROW_GROUP_ROWS,
-                )
-        logger.info("Saved %d embedding cache row(s) to %s", len(rows), path)
-        return len(rows)
+            return _write_rows_locked(metas, matrix, path, _cache_vault(path))
+
+    def save_cache_checkpoint(
+        self,
+        metas: Sequence[CacheRowMeta],
+        matrix: NDArray[np.float32],
+        cache_path: Path,
+    ) -> int:
+        """Append one checkpoint batch beside *cache_path*, not into it (#2193).
+
+        The batch lands as the next numbered parquet in
+        :func:`cache_checkpoint_dir`, under the cache's own lock and
+        withdrawn-fragment filter, so a checkpoint writes only the rows it
+        adds. :meth:`fold_cache_checkpoints` later folds them into the cache.
+
+        Args:
+            metas: One metadata row per matrix row.
+            matrix: ``(len(metas), d)`` float32 vectors of this batch only.
+            cache_path: The cache the checkpoint belongs to.
+
+        Returns:
+            The number of rows written.
+        """
+        directory = cache_checkpoint_dir(cache_path)
+        with _cache_lock(cache_path):
+            directory.mkdir(parents=True, exist_ok=True)
+            written = cache_checkpoint_files(cache_path)
+            sequence = int(written[-1].stem) + 1 if written else 1
+            return _write_rows_locked(
+                metas,
+                matrix,
+                directory / f"{sequence:06d}.parquet",
+                _cache_vault(cache_path),
+            )
+
+    def fold_cache_checkpoints(
+        self,
+        metas: Sequence[CacheRowMeta],
+        matrix: NDArray[np.float32],
+        cache_path: Path,
+    ) -> int:
+        """Replace the cache with the pass's rows, then drop its checkpoints.
+
+        *metas* and *matrix* must already hold every checkpointed row the
+        pass read back: the fold is the one full rewrite a pass makes (#2193),
+        written by :meth:`save_cache_matrix`'s writer under one hold of the
+        lock, so no reader sees the checkpoints gone before the cache has
+        their rows.
+
+        Args:
+            metas: One metadata row per matrix row.
+            matrix: ``(len(metas), d)`` float32 vectors.
+            cache_path: The cache parquet; parent dirs must already exist.
+
+        Returns:
+            The number of rows written to the cache.
+        """
+        with _cache_lock(cache_path):
+            written = _write_rows_locked(
+                metas, matrix, cache_path, _cache_vault(cache_path)
+            )
+            _discard_checkpoints_locked(cache_path)
+            return written
 
     def cache_metas(
         self,
