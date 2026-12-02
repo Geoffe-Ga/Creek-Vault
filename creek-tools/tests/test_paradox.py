@@ -243,17 +243,41 @@ class TestCreateParadoxNote:
         assert post["judged_by"] == "fake-voice"
         assert post["privacy_tier"] == "personal"
 
+    @pytest.mark.parametrize(
+        ("tension", "written"),
+        [
+            pytest.param(
+                "Solitude is held as refuge and as exile.",
+                "Solitude is held as refuge and as exile.",
+                id="plain-tension-unchanged",
+            ),
+            pytest.param(
+                "You should act now: solitude is refuge and exile.",
+                "one option is to act when it feels right: "
+                "solitude is refuge and exile.",
+                id="directive-tension-softened",
+            ),
+        ],
+    )
     def test_body_states_the_models_tension(
         self,
         paradox: Paradox,
         tmp_path: Path,
+        tension: str,
+        written: str,
     ) -> None:
-        """The Observed Tension section is the model's sentence."""
+        """The Observed Tension is the model's sentence, directive-guarded (#2237).
+
+        It passes through the same Section 12.4 guard a decision's reason
+        does: a plain sentence is written as the model gave it, directive and
+        urgency phrasing is softened.
+        """
+        paradox.tension = tension
         body = frontmatter.load(
             str(ParadoxDetector().create_paradox_note(paradox, tmp_path))
         ).content
 
-        assert "## Observed Tension\n\nSolitude is held as refuge and as exile." in body
+        assert f"## Observed Tension\n\n{written}\n" in body
 
     def test_paradox_tag_is_applied(
         self,

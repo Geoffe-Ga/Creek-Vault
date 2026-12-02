@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 
 from creek.classify.privacy_filter import raw_privacy_tier
+from creek.generate.decisions import soften_directives
 from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.link.neighbours import cosine_neighbours
 from creek.models import PrivacyTier
@@ -348,8 +349,9 @@ class ParadoxDetector:
         The note carries ``type: paradox``, the linked fragment IDs, the
         overlapping frequencies, the detected date, the model that judged it
         and the pair's more sensitive ``privacy_tier`` (#1506); its body links
-        each fragment with its excerpt, states the model's tension and the
-        :data:`REFLECTION_PROMPT`.
+        each fragment with its excerpt, states the model's tension (through
+        the Section 12.4 guard :func:`soften_directives`, as a decision's
+        reason is, #2237) and the :data:`REFLECTION_PROMPT`.
 
         **This method clobbers.** The path embeds ``paradox.detected_date``,
         so it is stable for one :class:`Paradox` value only. Idempotency
@@ -393,7 +395,7 @@ class ParadoxDetector:
             (
                 "## Observed Tension",
                 "",
-                paradox.tension,
+                soften_directives(paradox.tension),
                 "",
                 "## Reflection Prompt",
                 "",
