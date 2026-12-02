@@ -9,6 +9,21 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The writing desk's `paradox_preservation` check is judged by the model
+  (#2250, epic #2155).** `creek/author/checks.py` no longer calls a paradox
+  preserved on a contrast word (`but`, `yet`, `however` ...) plus a shared
+  word, or on every word of its description; the cue list, the overlap test
+  and the three `tests/test_reflection.py` tests that pinned only them are
+  deleted. The check asks `LiminalJudge.flattened` on the paradox report's
+  routes, per-tier admission (every tier the draft's cited fragments and the
+  paradox's stand on, failing closed) and strict-JSON verdicts; a malformed
+  answer refuses. The admission test is the ontology agent's
+  (`paradox_admit`, the MCP model pin). With no model the check is recorded
+  in the new `ReflectionResult.unjudged` / `AuthoredDraft.unjudged`, never
+  as a finding, so it neither revises nor passes the draft; `creek author`
+  prints a warning and the MCP envelope lists it under `warnings`. A draft
+  that does not take a paradox up is no longer flagged for it.
+
 - **The stand-in reset counts an unreadable note as `unverified` in every
   scoped category (#2243).** `decisions`, `paradoxes`, `voice-lexicon` and
   `rhetorical-patterns` now list a note they cannot read or parse, as

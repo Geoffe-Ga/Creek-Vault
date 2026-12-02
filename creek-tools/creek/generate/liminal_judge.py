@@ -1,5 +1,9 @@
 """The model's half of the decisions and paradox reports (#2160).
 
+It also judges whether a writing-desk draft keeps a surfaced paradox's
+tension (#2250), which a contrast-word list and a word-overlap test stood in
+for until then.
+
 Whether a passage records a decision being made, and whether two passages
 take contradictory stances, are judgments, so only a model makes them (epic
 #2155: "I'd rather fail than pass on keywords and rules"). The decision title
@@ -19,7 +23,10 @@ Every passage's **own** tier is asked of
 built: a passage goes to the first route that admits it, a pair to the first
 route that admits both, so an INTIMATE body only ever reaches an
 intimate-eligible route. A passage or pair no route admits is not asked
-about and is counted in :attr:`LiminalJudge.unseen`.
+about and is counted in :attr:`LiminalJudge.unseen`. A preservation prompt
+carries a draft, not a passage: its tension states the tiers the draft and
+the paradox stand on, and a route must admit every one of them
+(:meth:`~creek.link.cluster_names.NamingRoute.admits_tier`).
 
 Refusal
 -------
@@ -36,7 +43,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeVar
 
 from creek.classify.llm.providers import PROVIDER_CALL_FAILURES
 from creek.link.cluster_names import NamingRoute, stage_routes
@@ -46,7 +53,7 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.base import LLMProvider
     from creek.config import CreekConfig
-    from creek.models import Fragment
+    from creek.models import Fragment, PrivacyTier
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +107,26 @@ CONTRADICTION_PROMPT: Final[str] = (
     "{pairs}"
 )
 """The contradiction prompt."""
+
+TENSION_BATCH: Final[int] = 12
+"""Tensions one preservation prompt carries; the desk surfaces at most twelve."""
+
+MAX_DRAFT_CHARS: Final[int] = 20000
+"""Characters of a draft a preservation prompt carries: a whole desk draft."""
+
+PRESERVATION_PROMPT: Final[str] = (
+    "You read a draft and some tensions its writer's own notes hold. For each "
+    "tension, say whether the draft flattens it: takes up the matter but "
+    "states only one side, or settles it as if the other side were not "
+    "there. A draft that keeps both sides visible has not flattened it, and "
+    "neither has a draft that does not take the matter up at all.\n"
+    "For each tension the draft flattens, give one neutral sentence naming "
+    "the side it left out. Never rewrite the draft or advise.\n"
+    'Answer with JSON only: {{"verdicts": [{{"tension": 1, "flattened": true, '
+    '"reason": ""}}]}}, one verdict for every tension.\n\n'
+    "Draft:\n{draft}\n\n{tensions}"
+)
+"""The paradox-preservation prompt (#2250)."""
 
 _JSON_OBJECT_RE: Final[re.Pattern[str]] = re.compile(r"\{.*\}", re.DOTALL)
 """The outermost JSON object in an answer wrapped in prose or fences."""
@@ -158,6 +185,38 @@ class Verdict:
     model: str
 
 
+@dataclass(frozen=True)
+class Tension:
+    """One surfaced paradox a draft is checked against (#2250).
+
+    Attributes:
+        description: The paradox as the model that found it stated it.
+        tiers: Every privacy tier the prompt's text stands on: the draft's
+            cited fragments and the paradox's own. A route must admit each.
+    """
+
+    description: str
+    tiers: frozenset[PrivacyTier]
+
+
+@dataclass(frozen=True)
+class Preservation:
+    """A model's answers on which tensions a draft flattened (#2250).
+
+    Attributes:
+        judged: Indices of the tensions a model answered for, yes or no. A
+            tension no route could see is absent: it was never asked.
+        flattened: Index to the model's one-sentence reason, for each tension
+            it says the draft flattened.
+    """
+
+    judged: frozenset[int]
+    flattened: dict[int, str]
+
+
+_ItemT = TypeVar("_ItemT")
+
+
 @dataclass
 class LiminalJudge:
     """Asks a model which passages record decisions, which pairs contradict.
@@ -213,7 +272,7 @@ class LiminalJudge:
                 or a call failed or came back unusable.
         """
         found: list[Verdict] = []
-        for route, items in self._assign([(p,) for p in passages]):
+        for route, items in self._assign([(p,) for p in passages], _admits_passages):
             for start in range(0, len(items), DECISION_BATCH):
                 batch = [item[0] for item in items[start : start + DECISION_BATCH]]
                 notes = "\n\n".join(
@@ -245,7 +304,7 @@ class LiminalJudge:
                 or a call failed or came back unusable.
         """
         found: list[Verdict] = []
-        for route, items in self._assign(pairs):
+        for route, items in self._assign(pairs, _admits_passages):
             for start in range(0, len(items), PAIR_BATCH):
                 batch = items[start : start + PAIR_BATCH]
                 listing = "\n\n".join(
@@ -267,13 +326,51 @@ class LiminalJudge:
                     )
         return found
 
-    def _assign(
-        self, items: Sequence[tuple[Passage, ...]]
-    ) -> list[tuple[NamingRoute, list[tuple[Passage, ...]]]]:
-        """Group *items* by the first route that may see every passage in one.
+    def flattened(self, draft: str, tensions: Sequence[Tension]) -> Preservation:
+        """Ask which *tensions* the *draft* flattens to one side (#2250).
 
         Args:
-            items: Candidates, each the one passage or the pair it shows.
+            draft: The drafted body.
+            tensions: The surfaced paradoxes it is checked against.
+
+        Returns:
+            Which tensions were judged, and the flattened ones with reasons.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see any tension,
+                or a call failed or came back unusable.
+        """
+        judged: set[int] = set()
+        flattened: dict[int, str] = {}
+        text = " ".join(draft.split())[:MAX_DRAFT_CHARS]
+        for route, items in self._assign(list(enumerate(tensions)), _admits_tension):
+            for start in range(0, len(items), TENSION_BATCH):
+                batch = items[start : start + TENSION_BATCH]
+                listing = "\n\n".join(
+                    f"Tension {n}\n{_line(tension.description)}"
+                    for n, (_index, tension) in enumerate(batch, 1)
+                )
+                answer = _ask(
+                    route, PRESERVATION_PROMPT.format(draft=text, tensions=listing)
+                )
+                verdicts = _verdicts(
+                    answer, "tension", "flattened", "reason", len(batch)
+                )
+                judged.update(index for index, _tension in batch)
+                for position, reason in verdicts:
+                    flattened[batch[position][0]] = reason
+        return Preservation(judged=frozenset(judged), flattened=flattened)
+
+    def _assign(
+        self,
+        items: Sequence[_ItemT],
+        admitted: Callable[[NamingRoute, _ItemT], bool],
+    ) -> list[tuple[NamingRoute, list[_ItemT]]]:
+        """Group *items* by the first route *admitted* says may see one.
+
+        Args:
+            items: Candidates: a passage, a pair, or a numbered tension.
+            admitted: Whether a route may be shown one candidate's text.
 
         Returns:
             ``(route, items)`` per route that received any, in route order.
@@ -284,14 +381,10 @@ class LiminalJudge:
         """
         if not items:
             return []
-        groups: dict[int, list[tuple[Passage, ...]]] = {}
+        groups: dict[int, list[_ItemT]] = {}
         for item in items:
             index = next(
-                (
-                    i
-                    for i, route in enumerate(self.routes)
-                    if all(route.admits(p.fragment) for p in item)
-                ),
+                (i for i, route in enumerate(self.routes) if admitted(route, item)),
                 None,
             )
             if index is None:
@@ -301,6 +394,16 @@ class LiminalJudge:
         if not groups:
             raise LiminalJudgmentRefusedError(unavailable=True)
         return [(self.routes[i], groups[i]) for i in sorted(groups)]
+
+
+def _admits_passages(route: NamingRoute, item: tuple[Passage, ...]) -> bool:
+    """Return whether *route* may see every passage a decision or pair shows."""
+    return all(route.admits(passage.fragment) for passage in item)
+
+
+def _admits_tension(route: NamingRoute, item: tuple[int, Tension]) -> bool:
+    """Return whether *route* may see every tier a numbered tension stands on."""
+    return all(route.admits_tier(tier) for tier in item[1].tiers)
 
 
 def _excerpt(body: str) -> str:

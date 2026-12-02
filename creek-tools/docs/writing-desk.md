@@ -113,6 +113,19 @@ The ceiling a cited fragment's tier is checked against has two sources and is
 the more restrictive of them — see [The reproduction
 ceiling](#the-reproduction-ceiling) below.
 
+`paradox_preservation` is a model's judgment (#2250): the reflection node asks
+the vault's `classification` route, under the same routes, per-tier admission,
+strict-JSON verdicts and admission test (the MCP model pin) as the ontology
+agent's paradoxes, whether the draft flattens each surfaced paradox to one side.
+A draft that does not take a paradox up at all has not flattened it. The prompt
+is admitted only by a route that may see every tier the draft's cited fragments
+and the paradox's own fragments stand on; a missing tier, an unknown id or an
+unreadable note counts as `intimate`. With no model, no admitting route, or an
+unusable answer the check is **unjudged**: it raises no finding, leaves the
+verdict to the other checks, and the draft carries it in `unjudged`. `creek
+author` prints a warning line (`The paradox_preservation check was not run:
+…`) and the MCP `creek.author` envelope adds the same line to `warnings`.
+
 A clean draft returns `PASS`. One or more findings return `REVISE`, which the
 conductor retries within the round budget. A draft that cannot be authored at
 all — or that never clears `REVISE` before the budget is exhausted — returns

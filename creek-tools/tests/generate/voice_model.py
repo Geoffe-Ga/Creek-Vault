@@ -5,7 +5,9 @@ It also answers the decisions and paradox judgments of #2160
 :attr:`FakeVoiceModel.decide` per note (by default, a note whose title asks
 "should I" is a decision), a contradiction prompt with
 :attr:`FakeVoiceModel.contradict` per pair (by default every pair it is shown
-contradicts).
+contradicts), and a paradox-preservation prompt (#2250) with
+:attr:`FakeVoiceModel.flatten` per tension (by default no tension is
+flattened).
 
 :class:`FakeVoiceModel` answers the two prompts of
 :mod:`creek.generate.voice_judge` the way a model would, from the prompt's own
@@ -38,12 +40,16 @@ if TYPE_CHECKING:
 _CANDIDATE_RE = re.compile(r"^Candidate (\d+) \(audience: ([a-z]+)\)$", re.MULTILINE)
 _NOTE_RE = re.compile(r"^Note (\d+)$", re.MULTILINE)
 _PAIR_RE = re.compile(r"^Pair (\d+)$", re.MULTILINE)
+_TENSION_RE = re.compile(r"^Tension (\d+)$", re.MULTILINE)
 
 DecideFn = Callable[[str], str | None]
 """Given a note's text, the reason it records a decision, or ``None``."""
 
 ContradictFn = Callable[[str, str], str | None]
 """Given a pair's two passages, the tension between them, or ``None``."""
+
+FlattenFn = Callable[[str, str], str | None]
+"""Given the draft and one tension, the side the draft left out, or ``None``."""
 
 RankFn = Callable[[list[str]], list[int]]
 """Given each candidate's excerpt in prompt order, the 1-based numbers chosen."""
@@ -98,6 +104,19 @@ def is_contradiction(prompt: str) -> bool:
     return prompt.startswith("You read pairs of passages")
 
 
+def is_preservation(prompt: str) -> bool:
+    """Whether *prompt* is the desk's paradox-preservation prompt."""
+    return prompt.startswith("You read a draft and some tensions")
+
+
+def preservation_parts(prompt: str) -> tuple[str, list[str]]:
+    """Return a preservation prompt's draft and each tension it lists."""
+    tail = prompt.partition("\nDraft:\n")[2]
+    first = _TENSION_RE.search(tail)
+    draft = tail[: first.start()].strip() if first else tail.strip()
+    return draft, _blocks(tail, _TENSION_RE)
+
+
 def pair_texts(prompt: str) -> list[tuple[str, str]]:
     """Return each pair's two passages in a contradiction prompt."""
     pairs = []
@@ -132,6 +151,7 @@ class FakeVoiceModel:
         answer: str | None = None,
         decide: DecideFn | None = None,
         contradict: ContradictFn | None = None,
+        flatten: FlattenFn | None = None,
     ) -> None:
         """Script the fake.
 
@@ -145,9 +165,12 @@ class FakeVoiceModel:
                 default.
             contradict: The contradiction verdict per pair;
                 :func:`every_pair_contradicts` by default.
+            flatten: The preservation verdict per tension; ``None`` keeps
+                every tension.
         """
         self.decide = decide or asks_should_i
         self.contradict = contradict or every_pair_contradicts
+        self.flatten = flatten
         self.rank = rank
         self.extract = extract
         self._error = error
@@ -191,6 +214,8 @@ class FakeVoiceModel:
             return Completion(text=json.dumps({"verdicts": self._decisions(prompt)}))
         if is_contradiction(prompt):
             return Completion(text=json.dumps({"verdicts": self._tensions(prompt)}))
+        if is_preservation(prompt):
+            return Completion(text=json.dumps({"verdicts": self._kept(prompt)}))
         return Completion(text="Fake Name")
 
     def _decisions(self, prompt: str) -> list[dict[str, Any]]:
@@ -216,6 +241,26 @@ class FakeVoiceModel:
                 }
             )
         return verdicts
+
+    def _kept(self, prompt: str) -> list[dict[str, Any]]:
+        """One verdict per tension of a preservation prompt."""
+        draft, tensions = preservation_parts(prompt)
+        verdicts = []
+        for number, tension in enumerate(tensions, start=1):
+            reason = None if self.flatten is None else self.flatten(draft, tension)
+            verdicts.append(
+                {
+                    "tension": number,
+                    "flattened": reason is not None,
+                    "reason": reason or "",
+                }
+            )
+        return verdicts
+
+    @property
+    def preservation_prompts(self) -> list[str]:
+        """The paradox-preservation prompts this fake was sent."""
+        return [prompt for prompt in self.prompts if is_preservation(prompt)]
 
     @property
     def ranking_prompts(self) -> list[str]:

@@ -1,11 +1,13 @@
 """The Reflection node for the Creek Writing Desk (FEAT-041, #473).
 
-A *deterministic* judge — no LLM, so the mutation tests can assert exact
-verdicts — scores a drafted body against the research-rubric dimensions and
+The node scores a drafted body against the research-rubric dimensions and
 returns a structured :class:`~creek.author.models.ReflectionResult`
 (``PASS | REVISE | ESCALATE`` plus findings). Citation completeness and privacy
-compliance are HARD gates for research. The conductor (#473) owns the retry loop
-and the exhaustion → ESCALATE policy; this node decides only one round.
+compliance are HARD gates for research. Every check is deterministic except
+paradox preservation, which a model judges (#2250); when it cannot be judged
+the result records it in ``unjudged`` and the verdict is the other checks'.
+The conductor (#473) owns the retry loop and the exhaustion → ESCALATE
+policy; this node decides only one round.
 """
 
 from __future__ import annotations
@@ -28,11 +30,14 @@ from creek.author.models import (
     ReflectionResult,
     ReflectionVerdict,
 )
-from creek.config import DraftConfig
+from creek.config import DraftConfig, load_vault_config
+from creek.generate.liminal_judge import LiminalJudge, liminal_judge_from_config
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
+    from creek.classify.llm.base import LLMProvider
     from creek.config import AIStyleConfig
     from creek.generate.ai_style.model import VoiceFingerprint
     from creek.generate.grounding import EmbeddingFn
@@ -49,7 +54,39 @@ _DEFAULT_BIOGRAPHICAL_GROUNDING_LOWER: float = DraftConfig.model_fields[
 
 
 class ReflectionNode:
-    """A deterministic judge scoring a draft against the research rubric dimensions."""
+    """A judge scoring a draft against the research rubric dimensions.
+
+    Attributes:
+        admit: An extra test a configured provider must pass before it may
+            judge paradox preservation, or ``None``. A pinned surface passes
+            its model pin, the same test the ontology agent applies (#2235).
+    """
+
+    def __init__(self, *, admit: Callable[[LLMProvider], bool] | None = None) -> None:
+        """Record the provider admission test.
+
+        Args:
+            admit: An extra test a configured provider must pass, or ``None``.
+        """
+        self.admit = admit
+
+    def _paradox_judge(self, vault: Path | None) -> LiminalJudge:
+        """Return the judge for paradox preservation; routes resolve on first use.
+
+        Args:
+            vault: The vault whose model routing is used, or ``None`` for none.
+
+        Returns:
+            The judge; with no vault it has no route and every ask refuses.
+        """
+        if vault is None:
+            return LiminalJudge.of()
+        admit = self.admit
+        return LiminalJudge(
+            resolve_routes=lambda: (
+                liminal_judge_from_config(load_vault_config(vault), admit=admit).routes
+            )
+        )
 
     def review(
         self,
@@ -85,7 +122,8 @@ class ReflectionNode:
                 it gates at the strictest ceiling instead (#1310); see
                 :func:`~creek.author.checks.check_privacy_compliance`.
             vault: The vault root used to resolve cited fragments' privacy
-                tiers. ``None`` skips the privacy check.
+                tiers and the paradox judge's model routing. ``None`` skips
+                the privacy check and leaves paradox preservation unjudged.
             fingerprint: The owner's voice fingerprint. ``None`` skips voice
                 fidelity (the voice cannot be measured without it).
             ai_style_config: The AI-style configuration. ``None`` skips voice
@@ -110,7 +148,10 @@ class ReflectionNode:
         findings.extend(check_privacy_compliance(body, evidence, vault, contract))
         findings.extend(check_ontological_accuracy(body))
         findings.extend(check_unglossed_jargon(body))
-        findings.extend(check_paradox_preservation(body, evidence))
+        preservation = check_paradox_preservation(
+            body, evidence, judge=self._paradox_judge(vault), vault=vault
+        )
+        findings.extend(preservation.findings)
         findings.extend(check_attribution_correctness(body, evidence))
         findings.extend(check_voice_fidelity(body, fingerprint, ai_style_config))
         findings.extend(
@@ -124,4 +165,5 @@ class ReflectionNode:
         )
 
         decision: ReflectionVerdict = "PASS" if not findings else "REVISE"
-        return ReflectionResult(decision=decision, findings=findings)
+        unjudged = [preservation.unjudged] if preservation.unjudged else []
+        return ReflectionResult(decision=decision, findings=findings, unjudged=unjudged)

@@ -21,7 +21,11 @@ from rich.markup import escape
 from rich.table import Table
 
 from creek._containment import EscapingSymlinkError, assert_source_contained
-from creek.author.models import ZERO_EVIDENCE_WARNING, has_zero_evidence
+from creek.author.models import (
+    ZERO_EVIDENCE_WARNING,
+    has_zero_evidence,
+    unjudged_warnings,
+)
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     override_elevates,
@@ -7006,6 +7010,10 @@ def _emit_author_result(draft: AuthoredDraft) -> None:
     # settled that a missing tier resolves restrictively.
     if has_zero_evidence(draft):
         console.print(f"[yellow]{ZERO_EVIDENCE_WARNING}[/yellow]")
+    # #2250: a check the desk could not judge (no model for it) is said
+    # plainly; it neither failed nor passed the draft.
+    for warning in unjudged_warnings(draft):
+        console.print(f"[yellow]{escape(warning)}[/yellow]")
     leaks = [hit for hit in draft.findings if hit.dimension == _PRIVACY_DIMENSION]
     if not leaks:
         console.print(draft.body)

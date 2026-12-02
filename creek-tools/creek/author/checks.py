@@ -1,11 +1,17 @@
-"""The six deterministic reflection checks for the Creek Writing Desk (#473).
+"""The reflection checks for the Creek Writing Desk (#473).
 
 Each check inspects a drafted body (and its evidence) for exactly one rubric
 dimension and returns zero or more :class:`~creek.author.models.ReflectionFinding`
-records. The checks are *deterministic* — no LLM — so the mutation tests in
-``tests/test_reflection.py`` can assert the exact verdict and dimension a defect
-produces. Citation completeness and privacy compliance are HARD gates for the
+records. Citation completeness and privacy compliance are HARD gates for the
 research medium; the rest are softer rubric divergences.
+
+Paradox preservation is a model's judgment (#2250, epic #2155), made through
+:mod:`creek.generate.liminal_judge`; its contrast-word list and word-overlap
+test are deleted, and with no model it reports that it could not judge
+(:class:`~creek.author.models.UnjudgedCheck`) instead of passing or failing.
+The other checks are deterministic, so the mutation tests in
+``tests/test_reflection.py`` can assert the exact verdict and dimension a
+defect produces.
 
 The privacy check resolves each cited fragment's
 :class:`~creek.models.PrivacyTier` with
@@ -22,15 +28,21 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import yaml
 
-from creek.author.models import ReflectionFinding
+from creek.author.models import ReflectionFinding, UnjudgedCheck
+from creek.classify.privacy_filter import raw_privacy_tier
 from creek.config import load_vault_config
 from creek.generate.ai_style.scanner import scan
 from creek.generate.grounding import scan_biographical_sentences
 from creek.generate.jargon import detect_unglossed_jargon
+from creek.generate.liminal_judge import (
+    LiminalJudge,
+    LiminalJudgmentRefusedError,
+    Tension,
+)
 
 # Reuse the canonical INC-019 alias vocabulary (public constants) rather than
 # duplicating it, so the ontological-accuracy check and the model validators
@@ -50,7 +62,7 @@ from creek.vault.reader import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from creek.author.models import EvidenceBundle
+    from creek.author.models import EvidenceBundle, FindingDimension
     from creek.config import AIStyleConfig
     from creek.generate.ai_style.model import VoiceFingerprint
     from creek.generate.grounding import EmbeddingFn
@@ -764,83 +776,146 @@ def check_unglossed_jargon(body: str) -> list[ReflectionFinding]:
     ]
 
 
-def _paradox_is_preserved(body: str, description: str) -> bool:
-    """Return whether *body* keeps the tension of a paradox *description*.
+_PARADOX: Final[FindingDimension] = "paradox_preservation"
+"""The rubric dimension the paradox-preservation check reports on."""
 
-    Deterministic heuristic: the paradox is preserved iff the body engages the
-    paradox's own vocabulary in a both-sides way — either (a) it carries a
-    contrast/tension cue (``but``, ``yet``, ``however``, ``while``,
-    ``although``, ``tension``, ``paradox``, ``both``) AND mentions at least one
-    significant (>=4-char) word of the paradox description, or (b) it mentions
-    every significant word of the description. Requiring topical overlap
-    alongside the contrast cue closes the bare-conjunction bypass — a stray
-    "but" elsewhere in the draft no longer counts as preserving *this* tension.
+PRESERVATION_MODEL_UNAVAILABLE_REASON = (
+    "no model may see the draft and every paradox it is checked against"
+)
+"""Why the paradox-preservation check went unjudged: no route admitted a tension."""
 
-    This is a deterministic approximation; genuine semantic both-sides
-    detection is deferred to the LLM judge (#474). It can still miss a paraphrase
-    that reframes the tension without the description's words.
+PRESERVATION_JUDGMENT_FAILED_REASON = "the paradox-preservation judgment failed"
+"""Why the paradox-preservation check went unjudged: a call or answer failed."""
+
+
+@dataclass(frozen=True)
+class ParadoxPreservation:
+    """The paradox-preservation check's outcome (#2250).
+
+    Attributes:
+        findings: One ``MID`` finding per paradox the model says the draft
+            flattened.
+        unjudged: Why some or all paradoxes were not judged, or ``None``.
+    """
+
+    findings: list[ReflectionFinding]
+    unjudged: UnjudgedCheck | None = None
+
+
+def _raw_tiers(ids: set[str], vault: Path | None) -> frozenset[PrivacyTier]:
+    """Return every tier the fragments *ids* name stand on, failing closed.
+
+    Each record's tier is read off its raw front matter
+    (:func:`~creek.classify.privacy_filter.raw_privacy_tier`, so a missing key
+    is ``intimate``), from every corpus subtree and without the admission
+    ceiling: the question is what text a model would be shown. An id no
+    record carries, an unreadable note (it may be one of them), or no vault
+    at all adds ``intimate``.
 
     Args:
-        body: The drafted prose under review.
-        description: The paradox's neutral one-sentence description.
+        ids: The fragment ids the draft cites and the paradoxes name.
+        vault: The vault root, or ``None``.
 
     Returns:
-        ``True`` when the tension is preserved, ``False`` when flattened.
+        The tiers a route must admit before it sees the draft.
     """
-    lowered = body.lower()
-    key_terms = re.findall(r"[a-z]{4,}", description.lower())
-    if not key_terms:
-        return True  # no vocabulary to check against — don't flag spuriously
-    mentions_topic = any(term in lowered for term in key_terms)
-    contrast_cues = (
-        "but",
-        "yet",
-        "however",
-        "while",
-        "although",
-        "tension",
-        "paradox",
-        "both",
-    )
-    has_contrast = any(re.search(rf"\b{cue}\b", lowered) for cue in contrast_cues)
-    if has_contrast and mentions_topic:
-        return True
-    return all(term in lowered for term in key_terms)
+    if vault is None:
+        return frozenset({PrivacyTier.INTIMATE})
+    tiers: set[PrivacyTier] = set()
+    seen: set[str] = set()
+    for sub in CORPUS_SUBDIRS:
+        subtree = vault / sub
+        if not subtree.is_dir():
+            continue
+        for md_file in sorted(subtree.rglob("*.md")):
+            try:
+                record = try_load_fragment(md_file)
+            except FRONTMATTER_LOAD_ERRORS:
+                tiers.add(PrivacyTier.INTIMATE)
+                continue
+            if record is not None and record[0].id in ids:
+                seen.add(record[0].id)
+                tiers.add(raw_privacy_tier(record[2]))
+    if ids - seen:
+        tiers.add(PrivacyTier.INTIMATE)
+    return frozenset(tiers)
 
 
 def check_paradox_preservation(
     body: str,
     evidence: EvidenceBundle,
-) -> list[ReflectionFinding]:
-    """Flag a surfaced paradox the draft flattened to one side.
+    *,
+    judge: LiminalJudge,
+    vault: Path | None = None,
+) -> ParadoxPreservation:
+    """Flag a surfaced paradox the draft flattened to one side, as a model judges.
 
     The Ontology specialist *names* tensions rather than resolving them; the
-    draft must keep both sides visible. For each
-    :class:`~creek.author.models.OntologyParadox`, a flattened tension (per
-    :func:`_paradox_is_preserved`) raises a ``MID`` finding.
+    draft must keep both sides visible. Whether it does is a judgment, so
+    *judge* (:meth:`~creek.generate.liminal_judge.LiminalJudge.flattened`)
+    makes it, on the decisions and paradox reports' routes, per-tier
+    admission and strict-JSON verdicts. A draft that does not take a paradox
+    up at all has not flattened it.
+
+    The contrast-word list (``but``, ``yet``, ``however`` ...) and the
+    description word-overlap test that stood in for the model are deleted
+    (#2250, epic #2155): a stray "but" is not a kept tension and a paraphrase
+    is not a lost one. Nothing replaces a missing judgment: with no model, no
+    route that may see the text, or an unusable answer, the paradoxes not
+    judged are reported in :attr:`ParadoxPreservation.unjudged` and raise no
+    finding.
 
     Args:
         body: The drafted prose under review.
         evidence: The evidence whose ``ontology.paradoxes`` are checked.
+        judge: The model judge to ask.
+        vault: The vault root, to read the tiers the prompt's text stands on;
+            ``None`` fails closed to ``intimate``.
 
     Returns:
-        One ``MID`` finding per flattened paradox, dimension
-        ``"paradox_preservation"``.
+        The findings, dimension ``"paradox_preservation"``, and why any
+        paradox went unjudged.
     """
-    if evidence.ontology is None:
-        return []
-    return [
+    paradoxes = evidence.ontology.paradoxes if evidence.ontology is not None else ()
+    if not paradoxes:
+        return ParadoxPreservation(findings=[])
+    cited = set(evidence.all_source_fragments())
+    tensions = [
+        Tension(
+            description=paradox.description,
+            tiers=_raw_tiers(cited | set(paradox.fragment_ids), vault),
+        )
+        for paradox in paradoxes
+    ]
+    try:
+        answer = judge.flattened(body, tensions)
+    except LiminalJudgmentRefusedError as exc:
+        reason = (
+            PRESERVATION_MODEL_UNAVAILABLE_REASON
+            if exc.unavailable
+            else PRESERVATION_JUDGMENT_FAILED_REASON
+        )
+        logger.warning("The paradox-preservation check was not run: %s", reason)
+        return ParadoxPreservation(
+            findings=[], unjudged=UnjudgedCheck(dimension=_PARADOX, reason=reason)
+        )
+    findings = [
         ReflectionFinding(
-            dimension="paradox_preservation",
+            dimension=_PARADOX,
             severity="MID",
             message=(
-                f"Paradox flattened — the draft surfaces only one side "
-                f"of: {paradox.description!r}."
+                f"Paradox flattened — the draft surfaces only one side of: "
+                f"{paradoxes[index].description!r}. {reason}".rstrip()
             ),
         )
-        for paradox in evidence.ontology.paradoxes
-        if not _paradox_is_preserved(body, paradox.description)
+        for index, reason in sorted(answer.flattened.items())
     ]
+    unjudged = None
+    if len(answer.judged) < len(tensions):
+        unjudged = UnjudgedCheck(
+            dimension=_PARADOX, reason=PRESERVATION_MODEL_UNAVAILABLE_REASON
+        )
+    return ParadoxPreservation(findings=findings, unjudged=unjudged)
 
 
 def check_attribution_correctness(
