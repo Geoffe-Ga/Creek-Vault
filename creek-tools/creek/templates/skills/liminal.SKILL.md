@@ -38,7 +38,7 @@ A pattern is clearly real — recurring, weighty, present in multiple fragments 
 
 ### `10-Liminal/Synchronicities/`
 
-Fragments from very different sources/times that read as semantically near-identical (similarity > 0.9, ≥30 days apart, different platforms, not just "still working on X"). The system flags the resonance; the human decides whether the synchronicity is meaningful (spec §10.3).
+Fragments from very different sources/times that read as semantically near-identical (similarity > 0.9, ≥30 days apart, different platforms); a model then judges whether the pair is a meaningful coincidence rather than one running project, and only its yeses are written (#2238). The human still decides what the synchronicity means (spec §10.3).
 
 ### `10-Liminal/Compost/`
 

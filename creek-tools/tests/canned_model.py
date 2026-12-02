@@ -20,15 +20,25 @@ from typing import TYPE_CHECKING, Final
 from creek.classify.llm.completion import Completion
 from tests.generate.voice_model import (
     FakeVoiceModel,
+    is_coincidence,
     is_contradiction,
     is_decision,
     is_extraction,
+    is_preservation,
     is_ranking,
     metaphor_from_first_sentence,
 )
 
-_JUDGMENT_PROMPTS = (is_ranking, is_extraction, is_decision, is_contradiction)
-"""The voice (#2161) and decisions/paradox (#2160) prompts the fake answers."""
+_JUDGMENT_PROMPTS = (
+    is_ranking,
+    is_extraction,
+    is_decision,
+    is_contradiction,
+    is_coincidence,
+    is_preservation,
+)
+"""The voice (#2161), decisions/paradox (#2160), synchronicity (#2238) and
+paradox-preservation (#2250) prompts the fake answers."""
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

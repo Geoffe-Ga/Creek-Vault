@@ -21,6 +21,7 @@ from creek.cli import app
 from creek.generate import compost as compost_mod
 from creek.generate import indexes as indexes_mod
 from creek.link import link_engine
+from tests.generate.voice_model import FakeVoiceModel, install_configured_model
 from tests.synchronicity_support import (
     plant_hostile_entry,
     seed_synchronicity_vault,
@@ -737,6 +738,8 @@ def test_fill_synchronicity_step_survives_a_hand_broken_note(
     """
     real_report_synchronicity = cli_mod._report_synchronicity
     vault, _config = seed_synchronicity_vault(tmp_path)
+    # #2238: the synchronicity step asks the vault's model; a fake answers.
+    install_configured_model(monkeypatch, FakeVoiceModel())
     plant_hostile_entry(vault, "hand-broken-yaml")
     calls: list[str] = []
     _install_recorders(monkeypatch, calls)

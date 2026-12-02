@@ -1150,6 +1150,9 @@ class Synchronicity(BaseModel):
             When ``level_a != level_b`` the pair is *cross-level*, which
             ranks above same-level pairs in
             :class:`~creek.generate.synchronicity.SynchronicityDetector`.
+        meaning: The model's one neutral sentence naming what the two share
+            (#2238); empty on a record that predates the judgment.
+        judged_by: The model identifier that judged the pair a coincidence.
         tags: Obsidian tags applied to the synchronicity note.
     """
 
@@ -1165,6 +1168,8 @@ class Synchronicity(BaseModel):
     source_b: SourcePlatform
     level_a: FragmentLevel = "document"
     level_b: FragmentLevel = "document"
+    meaning: str = ""
+    judged_by: str = ""
     tags: list[str] = Field(default_factory=lambda: ["synchronicity"])
 
 

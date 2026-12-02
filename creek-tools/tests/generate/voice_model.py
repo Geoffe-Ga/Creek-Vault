@@ -7,7 +7,9 @@ It also answers the decisions and paradox judgments of #2160
 :attr:`FakeVoiceModel.contradict` per pair (by default every pair it is shown
 contradicts), and a paradox-preservation prompt (#2250) with
 :attr:`FakeVoiceModel.flatten` per tension (by default no tension is
-flattened).
+flattened), and a synchronicity prompt (#2238) with
+:attr:`FakeVoiceModel.coincide` per pair (by default every pair it is shown
+is a coincidence).
 
 :class:`FakeVoiceModel` answers the two prompts of
 :mod:`creek.generate.voice_judge` the way a model would, from the prompt's own
@@ -47,6 +49,9 @@ DecideFn = Callable[[str], str | None]
 
 ContradictFn = Callable[[str, str], str | None]
 """Given a pair's two passages, the tension between them, or ``None``."""
+
+CoincideFn = Callable[[str, str], str | None]
+"""Given a pair's two passages, the meaning they share, or ``None``."""
 
 FlattenFn = Callable[[str, str], str | None]
 """Given the draft and one tension, the side the draft left out, or ``None``."""
@@ -101,7 +106,19 @@ def is_decision(prompt: str) -> bool:
 
 def is_contradiction(prompt: str) -> bool:
     """Whether *prompt* is the paradox report's prompt."""
-    return prompt.startswith("You read pairs of passages")
+    return prompt.startswith(
+        "You read pairs of passages written by the same person. For each"
+    )
+
+
+def every_pair_coincides(_first: str, _second: str) -> str | None:
+    """The default synchronicity verdict: every pair shown is a coincidence."""
+    return "Both arrive at the same meaning."
+
+
+def is_coincidence(prompt: str) -> bool:
+    """Whether *prompt* is the synchronicity report's prompt."""
+    return prompt.startswith("You read pairs of passages written by the same person on")
 
 
 def is_preservation(prompt: str) -> bool:
@@ -152,6 +169,7 @@ class FakeVoiceModel:
         decide: DecideFn | None = None,
         contradict: ContradictFn | None = None,
         flatten: FlattenFn | None = None,
+        coincide: CoincideFn | None = None,
     ) -> None:
         """Script the fake.
 
@@ -167,10 +185,13 @@ class FakeVoiceModel:
                 :func:`every_pair_contradicts` by default.
             flatten: The preservation verdict per tension; ``None`` keeps
                 every tension.
+            coincide: The synchronicity verdict per pair;
+                :func:`every_pair_coincides` by default.
         """
         self.decide = decide or asks_should_i
         self.contradict = contradict or every_pair_contradicts
         self.flatten = flatten
+        self.coincide = coincide or every_pair_coincides
         self.rank = rank
         self.extract = extract
         self._error = error
@@ -212,6 +233,8 @@ class FakeVoiceModel:
             return Completion(text=json.dumps(payload))
         if is_decision(prompt):
             return Completion(text=json.dumps({"verdicts": self._decisions(prompt)}))
+        if is_coincidence(prompt):
+            return Completion(text=json.dumps({"verdicts": self._meanings(prompt)}))
         if is_contradiction(prompt):
             return Completion(text=json.dumps({"verdicts": self._tensions(prompt)}))
         if is_preservation(prompt):
@@ -241,6 +264,25 @@ class FakeVoiceModel:
                 }
             )
         return verdicts
+
+    def _meanings(self, prompt: str) -> list[dict[str, Any]]:
+        """One verdict per pair of a synchronicity prompt."""
+        verdicts = []
+        for number, (first, second) in enumerate(pair_texts(prompt), start=1):
+            meaning = self.coincide(first, second)
+            verdicts.append(
+                {
+                    "pair": number,
+                    "coincidence": meaning is not None,
+                    "meaning": meaning or "",
+                }
+            )
+        return verdicts
+
+    @property
+    def coincidence_prompts(self) -> list[str]:
+        """The synchronicity prompts this fake was sent."""
+        return [prompt for prompt in self.prompts if is_coincidence(prompt)]
 
     def _kept(self, prompt: str) -> list[dict[str, Any]]:
         """One verdict per tension of a preservation prompt."""

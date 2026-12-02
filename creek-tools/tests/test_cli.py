@@ -2051,14 +2051,21 @@ def test_report_decisions_with_no_model_exits_1(tmp_path: Path) -> None:
     assert "configure a reachable model" in result.output
 
 
-def test_report_synchronicity_writes_notes(tmp_path: Path) -> None:
+def test_report_synchronicity_writes_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """`report --type synchronicity` writes notes + reports success (#711, #726).
 
     Mirrors the paradox success-path test: a cross-source, >30-day pair with an
-    identical crafted embedding cache (cosine 1.0 > the 0.9 threshold) yields one
-    synchronicity note and the bold-green success message.
+    identical crafted embedding cache (cosine 1.0 > the 0.9 threshold) is a
+    candidate, the configured model calls it a coincidence (#2238), and one
+    synchronicity note and the bold-green success message follow.
     """
     from datetime import UTC, datetime
+
+    from tests.generate.voice_model import FakeVoiceModel, install_configured_model
+
+    install_configured_model(monkeypatch, FakeVoiceModel())
 
     from creek.config import EmbeddingsConfig
     from creek.link.embeddings import (

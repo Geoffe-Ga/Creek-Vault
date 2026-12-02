@@ -4,12 +4,13 @@ Section 10.3 of the Creek Ontology describes *synchronicities* as
 meaningful coincidences: fragments from very different sources and times
 that arrive at near-identical meaning.  The linking pass already surfaces
 resonance pairs via cosine similarity; this module filters those
-resonances against three criteria and, when a pair qualifies, writes a
-reflection note to ``10-Liminal/Synchronicities/``.
+resonances against three criteria, asks a model which of the survivors are
+meaningful coincidences, and writes a reflection note to
+``10-Liminal/Synchronicities/`` for each it names.
 
-The criteria are deliberately strict, and none is a stand-in for judgment:
-the similarity is the embedding model's, and the other two are facts about
-the source and the dates.
+The three criteria select candidates; none is a stand-in for judgment: the
+similarity is the embedding model's, and the other two are facts about the
+source and the dates.
 
 1. Semantic similarity strictly greater than 0.9.
 2. The two fragments come from *different* source platforms.
@@ -20,8 +21,14 @@ the source and the dates.
 
 The regex status-phrase and proper-noun "same project" filter that used to
 be a fourth criterion is deleted (#2160, epic #2155): it guessed at meaning
-with keywords. Strict cosine above 0.9 across platforms and a month apart is
-what qualifies a pair now.
+with keywords, and it is not coming back. For a while cosine above 0.9 was
+the only filter left, with nothing to stop the report filling the folder.
+Since #2238 the decision is a model's:
+:meth:`creek.generate.liminal_judge.LiminalJudge.coincidences`, on the
+decisions and paradox reports' routes, per-tier admission (the raw tier, so
+an untiered note counts as intimate) and strict-JSON verdicts. With no model,
+no route that may see a candidate, or an unusable answer the report refuses
+and writes nothing; it never falls back to the threshold alone.
 """
 
 from __future__ import annotations
@@ -32,6 +39,8 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek.classify.privacy_filter import raw_privacy_tier
+from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.link.embeddings import Resonance
 from creek.models import Synchronicity
 from creek.time import effective_authored_at
@@ -41,6 +50,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.config import EmbeddingsConfig
+    from creek.generate.liminal_judge import LiminalJudge, Verdict
     from creek.models import Fragment, FragmentLevel
 
 logger = logging.getLogger(__name__)
@@ -316,6 +326,8 @@ class SynchronicityDetector:
             similarity=round(sync.similarity, 4),
             time_gap_days=sync.time_gap_days,
             sources=[str(sync.source_a), str(sync.source_b)],
+            meaning=sync.meaning,
+            judged_by=sync.judged_by,
             tags=sync.tags.copy(),
         )
         note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
@@ -354,6 +366,10 @@ class SynchronicityDetector:
             f"- Similarity: {sync.similarity:.4f}",
             f"- Time gap: {sync.time_gap_days} days",
             "",
+            "## What they share",
+            "",
+            sync.meaning or "A model judged these a meaningful coincidence.",
+            "",
             "## Reflection prompt",
             "",
             _REFLECTION_PROMPT,
@@ -366,50 +382,126 @@ class SynchronicityDetector:
 def generate_synchronicities(
     vault_path: Path,
     embeddings_config: EmbeddingsConfig,
+    *,
+    judge: LiminalJudge | None = None,
 ) -> list[Path]:
-    """Surface surprising cross-source resonances as Synchronicity notes (#711).
+    """Write a note for each close cross-source pair a model calls a coincidence.
 
-    The runnable wiring for ``creek report --type synchronicity``: loads the
-    vault's fragments and their cached embeddings, computes resonance pairs via
-    :class:`~creek.link.embeddings.EmbeddingLinker`, filters them through
-    :class:`SynchronicityDetector`, and writes one note per qualifying pair into
-    ``10-Liminal/Synchronicities/``. **Idempotent**: a fragment pair already
-    captured by an existing note is skipped, so re-running never duplicates —
-    necessary because :attr:`Synchronicity.id` is a fresh ``uuid`` per record,
-    so the filename alone is not stable across runs. An empty embeddings cache
-    yields no resonances and therefore no notes (no crash).
+    The runnable wiring for ``creek report --type synchronicity`` (#711): loads
+    the vault's fragments and their cached embeddings, computes resonance pairs
+    via :class:`~creek.link.embeddings.EmbeddingLinker`, keeps the pairs
+    :class:`SynchronicityDetector` qualifies, and asks *judge* which of them are
+    meaningful coincidences (#2238). One note per coincidence is written into
+    ``10-Liminal/Synchronicities/``, carrying the model's one-sentence meaning.
+
+    **Idempotent**: a fragment pair already captured by an existing note is
+    neither sent again nor rewritten — necessary because
+    :attr:`Synchronicity.id` is a fresh ``uuid`` per record, so the filename
+    alone is not stable across runs. A pair the model declined is not
+    recorded, so a later run asks again. An empty embeddings cache yields no
+    resonances, no question and no notes.
 
     Args:
         vault_path: Root of the Obsidian vault.
         embeddings_config: Embeddings config (model + cache) used to load the
-            per-vault vector cache and resolve the similarity threshold.
+            per-vault vector cache.
+        judge: The model, or ``None`` for none.
 
     Returns:
         Paths of the synchronicity notes written this run (empty when none).
+
+    Raises:
+        LiminalJudgmentRefusedError: When candidates await judgment and there
+            is no model, no route may see one, or a call failed or came back
+            unusable. Nothing is written.
     """
     from creek.link.embeddings import EmbeddingLinker, embeddings_cache_path
     from creek.vault.reader import iter_vault_fragments
 
-    fragments = {
-        fragment.id: fragment
-        for _path, fragment, _body, _raw in iter_vault_fragments(
+    passages = {
+        fragment.id: Passage(
+            fragment=fragment.model_copy(
+                update={"privacy_tier": raw_privacy_tier(raw)},
+            ),
+            body=body,
+        )
+        for _path, fragment, body, raw in iter_vault_fragments(
             vault_path / "01-Fragments",
         )
     }
+    fragments = {fid: passage.fragment for fid, passage in passages.items()}
     linker = EmbeddingLinker(embeddings_config)
     cache = linker.load_cache(embeddings_cache_path(vault_path))
     embeddings = {fid: cached.vector for fid, cached in cache.items()}
     resonances = linker.find_resonances(embeddings, fragments) if embeddings else []
     detector = SynchronicityDetector()
     already = _existing_synchronicity_pairs(vault_path)
+    candidates = [
+        sync
+        for sync in detector.detect_synchronicities(resonances, fragments)
+        if frozenset({sync.fragment_a_id, sync.fragment_b_id}) not in already
+    ]
     written: list[Path] = []
-    for sync in detector.detect_synchronicities(resonances, fragments):
+    for sync in _judged(candidates, passages, judge):
         pair = frozenset({sync.fragment_a_id, sync.fragment_b_id})
         if pair in already:
             continue
         written.append(detector.create_synchronicity_note(sync, fragments, vault_path))
         already.add(pair)
     return written
+
+
+def _judged(
+    candidates: list[Synchronicity],
+    passages: dict[str, Passage],
+    judge: LiminalJudge | None,
+) -> list[Synchronicity]:
+    """Return the *candidates* the model calls meaningful coincidences.
+
+    Args:
+        candidates: The pairs the detector qualified, not yet recorded.
+        passages: Fragment id to its passage (raw tier, body).
+        judge: The model, or ``None``.
+
+    Returns:
+        Each coincidence, carrying the model's meaning and name, in
+        candidate order.
+
+    Raises:
+        LiminalJudgmentRefusedError: When there are candidates and no model,
+            or the judgment was refused.
+    """
+    if not candidates:
+        return []
+    if judge is None:
+        raise LiminalJudgmentRefusedError(unavailable=True)
+    by_pair = {(sync.fragment_a_id, sync.fragment_b_id): sync for sync in candidates}
+    verdicts = judge.coincidences(
+        [
+            (passages[sync.fragment_a_id], passages[sync.fragment_b_id])
+            for sync in candidates
+        ]
+    )
+    return [_with_verdict(by_pair, verdict) for verdict in verdicts]
+
+
+def _with_verdict(
+    by_pair: dict[tuple[str, str], Synchronicity], verdict: Verdict
+) -> Synchronicity:
+    """Return the candidate *verdict* names, carrying the model's meaning.
+
+    Args:
+        by_pair: Candidates keyed by their ``(earlier, later)`` ids.
+        verdict: One of the model's yeses.
+
+    Returns:
+        The synchronicity, with :attr:`Synchronicity.meaning` and
+        :attr:`Synchronicity.judged_by` set.
+    """
+    sync = by_pair[(verdict.fragment_ids[0], verdict.fragment_ids[1])]
+    return sync.model_copy(
+        update={"meaning": verdict.reason, "judged_by": verdict.model}
+    )
 
 
 def _existing_synchronicity_pairs(vault_path: Path) -> set[frozenset[str]]:

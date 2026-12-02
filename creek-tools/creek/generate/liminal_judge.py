@@ -1,8 +1,10 @@
-"""The model's half of the decisions and paradox reports (#2160).
+"""The model's half of the decisions, paradox and synchronicity reports (#2160).
 
 It also judges whether a writing-desk draft keeps a surfaced paradox's
 tension (#2250), which a contrast-word list and a word-overlap test stood in
-for until then.
+for until then, and whether a close cross-source pair is a meaningful
+coincidence, the synchronicity report's question (#2238), which nothing but a
+cosine threshold answered after its regex filter was deleted.
 
 Whether a passage records a decision being made, and whether two passages
 take contradictory stances, are judgments, so only a model makes them (epic
@@ -107,6 +109,20 @@ CONTRADICTION_PROMPT: Final[str] = (
     "{pairs}"
 )
 """The contradiction prompt."""
+
+COINCIDENCE_PROMPT: Final[str] = (
+    "You read pairs of passages written by the same person on different "
+    "platforms, a month or more apart. For each pair, say whether the two "
+    "arrive at the same meaning independently: a meaningful coincidence. A "
+    "recurring routine, one running project or the same status posted in two "
+    "places is not one, and neither are passages that merely share a topic.\n"
+    "For each pair that is, give one neutral sentence naming the meaning they "
+    "share. Never interpret it for the writer or advise.\n"
+    'Answer with JSON only: {{"verdicts": [{{"pair": 1, "coincidence": true, '
+    '"meaning": ""}}]}}, one verdict for every pair.\n\n'
+    "{pairs}"
+)
+"""The synchronicity prompt (#2238)."""
 
 TENSION_BATCH: Final[int] = 12
 """Tensions one preservation prompt carries; the desk surfaces at most twelve."""
@@ -303,6 +319,51 @@ class LiminalJudge:
             LiminalJudgmentRefusedError: When no route may see a candidate,
                 or a call failed or came back unusable.
         """
+        return self._pair_verdicts(
+            pairs, CONTRADICTION_PROMPT, ("contradiction", "tension")
+        )
+
+    def coincidences(self, pairs: Sequence[tuple[Passage, Passage]]) -> list[Verdict]:
+        """Return a verdict for each pair the model calls a meaningful coincidence.
+
+        The synchronicity report's question (#2238): two passages written on
+        different platforms, a month or more apart, whose vectors lie close.
+
+        Args:
+            pairs: The candidate pairs.
+
+        Returns:
+            The coincidences, in input order, each with the shared meaning.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see a candidate,
+                or a call failed or came back unusable.
+        """
+        return self._pair_verdicts(
+            pairs, COINCIDENCE_PROMPT, ("coincidence", "meaning")
+        )
+
+    def _pair_verdicts(
+        self,
+        pairs: Sequence[tuple[Passage, Passage]],
+        prompt: str,
+        fields: tuple[str, str],
+    ) -> list[Verdict]:
+        """Ask *prompt* of *pairs*, batch by batch, and return the yeses.
+
+        Args:
+            pairs: The candidate pairs.
+            prompt: The pair prompt, with a ``{pairs}`` slot.
+            fields: The verdict's boolean and reason field names.
+
+        Returns:
+            One verdict per pair the model said yes to, in input order.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see a candidate,
+                or a call failed or came back unusable.
+        """
+        flag, reason_key = fields
         found: list[Verdict] = []
         for route, items in self._assign(pairs, _admits_passages):
             for start in range(0, len(items), PAIR_BATCH):
@@ -312,15 +373,15 @@ class LiminalJudge:
                     f"Passage B: {_excerpt(pair[1].body)}"
                     for n, pair in enumerate(batch, 1)
                 )
-                answer = _ask(route, CONTRADICTION_PROMPT.format(pairs=listing))
-                for index, tension in _verdicts(
-                    answer, "pair", "contradiction", "tension", len(batch)
+                answer = _ask(route, prompt.format(pairs=listing))
+                for index, reason in _verdicts(
+                    answer, "pair", flag, reason_key, len(batch)
                 ):
                     a, b = batch[index][0], batch[index][1]
                     found.append(
                         Verdict(
                             (a.fragment.id, b.fragment.id),
-                            tension,
+                            reason,
                             route.provider.model,
                         )
                     )

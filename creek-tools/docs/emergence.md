@@ -10,7 +10,7 @@ The audit below maps each §10 criterion to its code path and test, so a future 
 |---|---|---|
 | §10.1 Unnamed Digest | [`creek/generate/unnamed.py`](../creek/generate/unnamed.py) | ✅ implemented |
 | §10.2 Paradox Preservation | [`creek/generate/paradox.py`](../creek/generate/paradox.py) | ✅ implemented |
-| §10.3 Synchronicity Detection | [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py) | ✅ all four criteria pinned |
+| §10.3 Synchronicity Detection | [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py) | ✅ three criteria pinned, the fourth a model's judgment (#2238) |
 | §10.4 Compost Tracking | [`creek/generate/compost.py`](../creek/generate/compost.py) | ✅ implemented |
 | §10.5 Emergent Tag Garden | [`creek/generate/tags.py`](../creek/generate/tags.py) | ✅ implemented |
 
@@ -47,7 +47,7 @@ Re-running is idempotent (#1320) — a fragment pair already captured by an exis
 
 ## §10.3 — Synchronicity Detection
 
-`SynchronicityDetector` filters resonance pairs already discovered by the linking pass and surfaces only those that meet **all three** criteria below. The strictness is deliberate — synchronicities are reflective prompts, not knowledge links.
+`SynchronicityDetector` filters resonance pairs already discovered by the linking pass down to the candidates that meet **all three** criteria below; a model then decides which candidates are meaningful coincidences, and only those are written. The strictness is deliberate — synchronicities are reflective prompts, not knowledge links.
 
 | Criterion (§10.3) | Pinned threshold |
 |---|---|
@@ -55,9 +55,9 @@ Re-running is idempotent (#1320) — a fragment pair already captured by an exis
 | Source types are **different** | `fragment_a.source.platform != fragment_b.source.platform` |
 | Created **>** 30 days apart | `DEFAULT_MIN_TIME_GAP_DAYS = 30` |
 
-§10.3's fourth criterion, "not obviously about the same project", was approximated by a regex status-phrase and proper-noun filter; #2160 deleted it rather than guess meaning from keywords. The pinned values live in [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py); the regression tests in [`tests/test_synchronicity.py`](../tests/test_synchronicity.py) cover each criterion. A regression PR that loosens any threshold without updating both tests and this doc fails the build.
+§10.3's fourth criterion, "not obviously about the same project", was approximated by a regex status-phrase and proper-noun filter; #2160 deleted it rather than guess meaning from keywords, which left cosine as the only filter. Since #2238 the vault's `classification` model answers it: `LiminalJudge.coincidences` in [`creek/generate/liminal_judge.py`](../creek/generate/liminal_judge.py), on the paradox report's routes, per-tier admission (a missing `privacy_tier` counts as `intimate`) and strict-JSON verdicts, with the model pin as the admission test over MCP. With no model, no admitting route, or an unusable answer the report refuses and writes nothing (`creek report` exits 1; `creek fill` reports the step failed and carries on); it never falls back to the threshold alone, and the regex filter does not come back. A pair the model declines is not recorded and is asked again next run. The pinned values live in [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py); the regression tests in [`tests/test_synchronicity.py`](../tests/test_synchronicity.py) cover each criterion. A regression PR that loosens any threshold without updating both tests and this doc fails the build.
 
-Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score, the time gap in days, and a reflection prompt. CLI: `creek report --type synchronicity`.
+Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score, the time gap in days, the model's one-sentence `meaning` and `judged_by`, and a reflection prompt. CLI: `creek report --type synchronicity`.
 
 ---
 
