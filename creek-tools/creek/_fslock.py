@@ -144,13 +144,66 @@ class _LockHolder:
     :class:`weakref.WeakValueDictionary` directly. Wrapping it in a tiny
     Python object gives us the slot, and keeps the lock alive for as
     long as any caller holds the holder.
+
+    It also counts the callers waiting for the lock (#2202), so a long
+    pass that lets the lock go between batches can let them in before it
+    takes the lock back: ``threading.Lock`` is not FIFO, and the thread
+    that has just released it would otherwise usually win it again.
     """
 
-    __slots__ = ("__weakref__", "lock")
+    __slots__ = ("__weakref__", "lock", "waiters", "waiters_changed")
 
     def __init__(self) -> None:
-        """Initialise the holder with a fresh :class:`threading.Lock`."""
+        """Initialise the holder with a fresh lock and no waiters."""
         self.lock = threading.Lock()
+        self.waiters = 0
+        self.waiters_changed = threading.Condition()
+
+    def _count_waiter(self, delta: int) -> None:
+        """Move the waiter count by *delta* and wake whoever watches it."""
+        with self.waiters_changed:
+            self.waiters += delta
+            self.waiters_changed.notify_all()
+
+    def acquire_as_waiter(self, timeout: float) -> bool:
+        """Take the lock within *timeout*, counted as waiting meanwhile.
+
+        Args:
+            timeout: Seconds to wait.
+
+        Returns:
+            Whether the lock was taken.
+        """
+        self._count_waiter(1)
+        try:
+            return self.lock.acquire(timeout=timeout)
+        finally:
+            self._count_waiter(-1)
+
+    def acquire_after_waiters(self, deadline: float) -> bool:
+        """Let every counted waiter go first, then take the lock by *deadline*.
+
+        The caller is not itself counted, so two deferring callers cannot
+        each wait for the other. A waiter that arrives after the count
+        reads zero is not deferred to; it waits one more hold, which is
+        the bound the deferral promises.
+
+        Args:
+            deadline: A :func:`time.monotonic` instant to give up at.
+
+        Returns:
+            Whether the lock was taken.
+        """
+        with self.waiters_changed:
+            self.waiters_changed.wait_for(
+                lambda: self.waiters == 0, timeout=_remaining(deadline)
+            )
+        return self.lock.acquire(timeout=_remaining(deadline))
+
+
+def _remaining(deadline: float) -> float:
+    """Return the seconds left until *deadline*, never negative."""
+    return max(deadline - time.monotonic(), 0.0)
 
 
 _THREAD_LOCK_HOLDERS: weakref.WeakValueDictionary[Path, _LockHolder] = (
@@ -291,6 +344,7 @@ def vault_lock(
     lock_path: Path,
     *,
     timeout: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
+    defer_to_waiters: bool = False,
 ) -> Iterator[None]:
     """Hold an exclusive advisory lock on *lock_path* for the block.
 
@@ -306,6 +360,13 @@ def vault_lock(
             does not exist; the file itself is opened for append and
             never read or written.
         timeout: Seconds to wait for a contended lock before refusing.
+        defer_to_waiters: Let every caller in this process that is already
+            waiting for the lock take it first (#2202). For a long pass
+            re-taking the lock between batches, so a journal save that
+            queued behind one batch is not then queued behind the next.
+            Such a caller is not counted as a waiter itself. Callers in
+            other processes are not counted: they compete for the lock as
+            before.
 
     Yields:
         Nothing. The block runs with the lock held.
@@ -316,7 +377,12 @@ def vault_lock(
     """
     holder = _thread_lock_holder_for(lock_path)
     deadline = time.monotonic() + timeout
-    if not holder.lock.acquire(timeout=max(timeout, 0.0)):
+    taken = (
+        holder.acquire_after_waiters(deadline)
+        if defer_to_waiters
+        else holder.acquire_as_waiter(_remaining(deadline))
+    )
+    if not taken:
         raise _timeout_error(lock_path, timeout)
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)

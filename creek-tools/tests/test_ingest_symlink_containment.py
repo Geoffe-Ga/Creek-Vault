@@ -2304,7 +2304,8 @@ def test_the_vault_containment_guard_lives_in_the_shared_loader(
             f"{source}"
         )
 
-    ids = [fragment.id for fragment in _load_fragments(vault)]
+    fragments, _seen = _load_fragments(vault)
+    ids = [fragment.id for fragment in fragments]
     assert "in-vault-1" in ids, (
         "the link engine loaded no fragments at all, so the assertion below "
         f"is vacuous.\n\nids={ids}"

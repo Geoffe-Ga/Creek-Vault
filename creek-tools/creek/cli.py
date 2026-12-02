@@ -1458,8 +1458,9 @@ _LINK_STEP: Final = "link"
 def _skip_when_content_busy(step: str, run: Callable[[], object]) -> str | None:
     """Run a global sync step, recording contention instead of raising (#2087).
 
-    ``run_classify`` and ``run_link`` hold the content-mutation lock for their
-    whole pass. When another writer keeps it past the bounded wait, the step
+    ``run_classify`` and ``run_link`` take the content-mutation lock before
+    their first batch (and let it go between batches, #2202). When another
+    writer keeps it past the bounded wait at that first acquisition, the step
     did not start; raising would skip ``_write_sync_state`` and lose the
     per-source records the tick already made, which is exactly what a
     scheduler log could not recover. Only

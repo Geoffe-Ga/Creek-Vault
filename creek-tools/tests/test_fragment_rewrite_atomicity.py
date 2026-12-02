@@ -31,7 +31,11 @@ import frontmatter
 import pytest
 
 from creek.classify.classify_engine import _rewrite_frontmatter, _write_fragment
-from creek.link.link_engine import _persist_fragment_link_updates
+from creek.link.link_engine import (
+    _load_fragments,
+    _persist_fragment_link_updates,
+    _StageLock,
+)
 from creek.models import (
     Fragment,
     FragmentSource,
@@ -41,6 +45,7 @@ from creek.models import (
     SourcePlatform,
     WavelengthClassification,
 )
+from creek.vault.mutations import hold_content_mutation_in_batches
 from creek.vault.reader import try_load_fragment
 
 if TYPE_CHECKING:
@@ -109,12 +114,14 @@ def _rewrite_via_link(md_file: Path) -> None:
     before = _fragment()
     after = before.model_copy(update={"eddies": ["eddy-one"]})
     vault = md_file.parents[2]
-    written = _persist_fragment_link_updates(
-        original=[before],
-        updated=[after],
-        vault_path=vault,
-        changed=lambda old, new: old.eddies != new.eddies,
-    )
+    with hold_content_mutation_in_batches(vault) as hold:
+        _fragments, seen = _load_fragments(vault)
+        written = _persist_fragment_link_updates(
+            original=[before],
+            updated=[after],
+            stage=_StageLock(hold=hold, seen=seen),
+            changed=lambda old, new: old.eddies != new.eddies,
+        )
     assert written == 1
 
 

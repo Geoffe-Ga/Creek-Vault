@@ -632,33 +632,47 @@ def test_a_concurrent_stale_cache_save_cannot_resurrect_a_withdrawn_row(
     assert fragment_id not in EmbeddingLinker(EmbeddingsConfig()).load_cache(cache_path)
 
 
-def test_withdrawal_waits_for_an_inflight_classifier_before_success(
+def test_a_withdrawal_mid_pass_leaves_no_trace_in_any_later_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A classifier that loaded plaintext cannot recreate it after HTTP 200."""
+    """DELETE lands while a batch is with the model, and the pass writes none of it.
+
+    Since #2202 a pass lets the content lock go for its model calls, so a
+    withdrawal no longer waits for the whole pass: it completes while the
+    model is still judging the first entry. That entry's verdict must then be
+    dropped at the re-check rather than written back, and the second entry,
+    whose batch had not loaded yet, must never reach the model at all. No
+    vault file may carry either body afterwards.
+    """
     vault = _vault(tmp_path)
+    monkeypatch.setattr(classify_module, "CLASSIFY_BATCH_SIZE", 1)
+    second_id = f"{_EXTERNAL_ID}-second"
+    second_content = "second synthetic withdrawal body 2202 that must not survive"
     classifier_loaded = threading.Event()
     resume_classifier = threading.Event()
-    withdrawal_finished = threading.Event()
     classifier_errors: list[BaseException] = []
-    withdrawal_errors: list[BaseException] = []
-    withdrawal_responses: list[httpx.Response] = []
+    judged: list[str] = []
     original_classify_one: Callable[..., object] = classify_module._classify_one
 
-    def paused_classify_one(*args: object, **kwargs: object) -> object:
-        """Pause after the production loader has captured the fragment body."""
+    def paused_classify_one(**kwargs: object) -> object:
+        """Pause the first model call until both withdrawals have completed."""
+        judged.append(str(kwargs["body"]))
         classifier_loaded.set()
         if not resume_classifier.wait(timeout=5):
             raise AssertionError("withdrawal test did not release classifier")
-        return original_classify_one(*args, **kwargs)
+        return original_classify_one(**kwargs)
 
     monkeypatch.setattr(classify_module, "_classify_one", paused_classify_one)
     with client(vault_path=vault) as test_client:
         assert _put(test_client).status_code == _OK
+        assert (
+            _put(test_client, external_id=second_id, content=second_content).status_code
+            == _OK
+        )
 
         def classify() -> None:
-            """Run the production rules pipeline and retain thread failures."""
+            """Run the production pass and retain thread failures."""
             try:
                 run_classify(
                     vault_path=vault,
@@ -669,35 +683,23 @@ def test_withdrawal_waits_for_an_inflight_classifier_before_success(
             except BaseException as exc:  # captured and re-raised below
                 classifier_errors.append(exc)
 
-        def withdraw() -> None:
-            """Issue the real authenticated withdrawal concurrently."""
-            try:
-                withdrawal_responses.append(_delete(test_client))
-            except BaseException as exc:  # captured and re-raised below
-                withdrawal_errors.append(exc)
-            finally:
-                withdrawal_finished.set()
-
         classifier = threading.Thread(target=classify)
         classifier.start()
         assert classifier_loaded.wait(timeout=5)
-        deleter = threading.Thread(target=withdraw)
-        deleter.start()
-        completed_before_classifier = withdrawal_finished.wait(timeout=0.2)
+        withdrawn = [_delete(test_client), _delete(test_client, external_id=second_id)]
         resume_classifier.set()
         classifier.join(timeout=5)
-        deleter.join(timeout=5)
 
     assert not classifier.is_alive()
-    assert not deleter.is_alive()
     assert classifier_errors == []
-    assert withdrawal_errors == []
-    assert not completed_before_classifier
-    assert withdrawal_responses[0].status_code == _OK
+    assert [response.status_code for response in withdrawn] == [_OK, _OK]
+    assert len(judged) == 1
     assert not any((vault / "01-Fragments").rglob("*.md"))
-    assert _CONTENT not in "\n".join(
-        path.read_text(encoding="utf-8") for path in _markdown_files(vault)
+    vault_bytes = b"\n".join(
+        path.read_bytes() for path in sorted(vault.rglob("*")) if path.is_file()
     )
+    assert _CONTENT.encode() not in vault_bytes
+    assert second_content.encode() not in vault_bytes
 
 
 def test_a_later_reingest_clears_the_cache_withdrawal_tombstone(
