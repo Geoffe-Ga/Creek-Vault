@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "description": "The head of the whole log, whatever page was asked for.\n\nAttributes:\n    seq: The last row's ``seq``; 0 when the log is empty.\n    hash: SHA-256 of the last row's canonical line; zeroes when empty.",
+  "properties": {
+    "hash": {
+      "description": "SHA-256 of the last row's canonical line.",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Hash",
+      "type": "string"
+    },
+    "seq": {
+      "description": "The last row's seq; 0 when empty.",
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "seq",
+    "hash"
+  ],
+  "title": "AccessLogHead",
+  "type": "object"
+}

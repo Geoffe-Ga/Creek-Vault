@@ -228,6 +228,7 @@ from creek.generate.mining import MiningStrategy
 from creek.models import Fragment, PrivacyTier
 from creek.vault.mutations import CONTENT_MUTATION_LOCK_RELPATH
 from creek.vault.writer import INDEX_FILENAME, INDEX_LOCK_FILENAME
+from creek_mcp.access_log import ACCESS_HEAD_RELPATH, ACCESS_LOG_RELPATH
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.policy import Transport
 from creek_mcp.read_gate import (
@@ -5857,6 +5858,9 @@ def _is_artifact_carve_out(relpath: Path) -> bool:
     appended only after a tool has finished writing, so the artifact the tool
     wrote is still observed on its own.
 
+    The access log and its anchor (#2210) are carved out with the MCP audit
+    log they mirror: every audited call writes one content-free row.
+
     Args:
         relpath: A vault-relative path.
 
@@ -5865,7 +5869,13 @@ def _is_artifact_carve_out(relpath: Path) -> bool:
     """
     return (
         relpath
-        in {MCP_AUDIT_RELPATH, CONTENT_MUTATION_LOCK_RELPATH, VOICE_RATINGS_RELPATH}
+        in {
+            MCP_AUDIT_RELPATH,
+            ACCESS_LOG_RELPATH,
+            ACCESS_HEAD_RELPATH,
+            CONTENT_MUTATION_LOCK_RELPATH,
+            VOICE_RATINGS_RELPATH,
+        }
         or relpath.name in _ARTIFACT_DERIVATION_CARVE_OUT_NAMES
     )
 

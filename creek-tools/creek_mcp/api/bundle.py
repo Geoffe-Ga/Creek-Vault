@@ -68,6 +68,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from creek.care.guardrail import CARE_SIGNAL
 from creek.generate.indexes import CANONICAL_FREQUENCY_NAMES
 from creek.vault.folder_writers import ONTOLOGY_FOLDERS
+from creek_mcp.access_log import GENESIS_HASH, canonical_line
 from creek_mcp.api.models import (
     CONTRACT_MINOR,
     CONTRACT_MODELS,
@@ -1078,6 +1079,71 @@ _STAND_IN_RESET_EMPTY: Final[dict[str, Any]] = {
 """A vault no stand-in ever wrote to: all zeroes, and a success."""
 
 
+def _chained_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return *rows* numbered from 1 and chained exactly as the vault chains them.
+
+    Built with :func:`creek_mcp.access_log.canonical_line`, so the fixture's
+    ``prev`` values and head hash are ones a consumer can re-derive.
+    """
+    chained: list[dict[str, Any]] = []
+    previous = GENESIS_HASH
+    for seq, row in enumerate(rows, start=1):
+        linked = {"seq": seq, **row, "prev": previous}
+        chained.append(linked)
+        previous = hashlib.sha256(canonical_line(linked).encode("utf-8")).hexdigest()
+    return chained
+
+
+_ACCESS_LOG_ROWS: Final[list[dict[str, Any]]] = _chained_rows(
+    [
+        {
+            "at": "2026-11-30T09:14:03Z",
+            "consumer": "adepthood",
+            "tool": "creek.reflect",
+            "outcome": "admitted",
+            "returns_content": True,
+            "on_behalf_of": "s_7f3a9c",
+        },
+        {
+            "at": "2026-11-30T09:20:41Z",
+            "consumer": "adepthood",
+            "tool": "creek.journal",
+            "outcome": "admitted",
+            "returns_content": False,
+            "on_behalf_of": "s_7f3a9c",
+        },
+        {
+            "at": "2026-11-30T11:02:17Z",
+            "consumer": "claude-desktop",
+            "tool": "creek.purge.vault",
+            "outcome": "refused",
+            "returns_content": False,
+            "on_behalf_of": None,
+        },
+    ]
+)
+"""Three rows: the app's own read and write, and an agent refused (#2210)."""
+
+_ACCESS_LOG_SUCCESS: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "rows": _ACCESS_LOG_ROWS,
+    "head": {
+        "seq": len(_ACCESS_LOG_ROWS),
+        "hash": hashlib.sha256(
+            canonical_line(_ACCESS_LOG_ROWS[-1]).encode("utf-8")
+        ).hexdigest(),
+    },
+}
+"""A first page from the start of the log: every row, and the head."""
+
+_ACCESS_LOG_EMPTY: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "rows": [],
+    "head": {"seq": 0, "hash": GENESIS_HASH},
+}
+"""A vault nothing has reached yet: no rows, the genesis head."""
+
+
 # --------------------------------------------------------------------------
 # The 11 x 7 matrix
 # --------------------------------------------------------------------------
@@ -1156,6 +1222,10 @@ _SUCCESS_EXAMPLES: Final[dict[str, _Example]] = {
         model="StandInResetResponse",
         payload=_STAND_IN_RESET_SUCCESS,
     ),
+    Capability.ACCESS_LOG.value: _Example(
+        model="AccessLogResponse",
+        payload=_ACCESS_LOG_SUCCESS,
+    ),
 }
 """The ``success`` column: one canonical happy response per capability.
 
@@ -1231,6 +1301,10 @@ _EMPTY_EXAMPLES: Final[dict[str, _Example]] = {
     Capability.STAND_IN_RESET.value: _Example(
         model="StandInResetResponse",
         payload=_STAND_IN_RESET_EMPTY,
+    ),
+    Capability.ACCESS_LOG.value: _Example(
+        model="AccessLogResponse",
+        payload=_ACCESS_LOG_EMPTY,
     ),
 }
 """The ``empty`` column. Every cell is a success envelope, not an error."""

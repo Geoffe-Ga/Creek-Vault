@@ -30,7 +30,9 @@ the harness proves it both ways:
 Why "a file appeared" is never enough
 -------------------------------------
 Every MCP tool appends ``00-Creek-Meta/audit/mcp.jsonl`` — including all five
-``creek.purge.*`` tools *while refusing*. A bare "something changed" predicate
+``creek.purge.*`` tools *while refusing* — and, since #2210, mirrors that entry
+as one row of ``00-Creek-Meta/audit/access.jsonl`` and advances its anchor
+``access.head.json``. A bare "something changed" predicate
 would therefore certify all 25 tools as effectful while proving only that the
 decorator ran. :data:`_BOOKKEEPING_GLOBS` names those paths and
 :func:`test_no_effect_is_satisfied_by_bookkeeping_alone` fails any entry whose
@@ -435,6 +437,10 @@ _ISSUE_REFERENCE: Final = re.compile(r"#\d+")
 _BOOKKEEPING_GLOBS: Final[frozenset[str]] = frozenset(
     {
         "00-Creek-Meta/audit/mcp.jsonl",
+        # The access log (#2210) writes one row per mcp.jsonl entry, and moves
+        # its chain anchor, in the same locked section: a refusal included.
+        "00-Creek-Meta/audit/access.jsonl",
+        "00-Creek-Meta/audit/access.head.json",
         "00-Creek-Meta/audit/purge.jsonl",
         "00-Creek-Meta/Processing-Log/provenance.jsonl",
         "00-Creek-Meta/Processing-Log/consent-log.json",

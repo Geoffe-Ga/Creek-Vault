@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Final
 
 from creek_mcp.api.models import (
     PIPELINE_STATUS_SINCE_MINOR,
+    AccessLogQuery,
+    AccessLogResponse,
     AgentActivityQuery,
     AgentActivityResponse,
     CapabilitiesResponse,
@@ -134,6 +136,15 @@ It is honoured only on a managed vault and only by the routes that declare
 OPEN and PERSONAL model calls and keeps it nowhere.
 """
 
+ON_BEHALF_OF_HEADER: Final[str] = "X-Creek-On-Behalf-Of"
+"""Header carrying the opaque session id a ``/v1`` caller acts for (#2210).
+
+Optional, from contract 0.53, on every route that declares a minor. Validated
+against :data:`~creek_mcp.api.models.ON_BEHALF_OF_PATTERN` before dispatch and
+recorded verbatim on the request's access-log rows; the vault never interprets
+it, so it authorises nothing and names nobody the vault can resolve.
+"""
+
 OP_CAPABILITIES: Final[str] = "getCapabilities"
 """``operation_id`` of ``GET /v1/capabilities``."""
 
@@ -211,6 +222,9 @@ OP_PRAXIS_READ: Final[str] = "getPraxis"
 
 OP_STAND_IN_RESET: Final[str] = "resetStandIns"
 """``operation_id`` of ``POST /v1/stand-ins/reset``."""
+
+OP_ACCESS_LOG: Final[str] = "getAccessLog"
+"""``operation_id`` of ``GET /v1/access-log``."""
 
 OP_HEALTH: Final[str] = "getHealth"
 """``operation_id`` of ``GET /v1/health``.
@@ -338,6 +352,10 @@ class RouteSpec:
             does not declare a served contract minor.
         summary: One line of prose for the published document. Never empty — a
             blank summary publishes a blank cell.
+        returns_content: Whether an admitted answer may carry the owner's
+            writing or prose derived from it (#2210). Required, with no
+            default, so a route cannot be added without saying: it is what
+            each row of the access log reports for a ``/v1`` request.
         max_body_bytes: A request-body cap for this route alone, or ``None`` to
             be governed by the process-wide default. Declared on the route
             rather than passed to the middleware so that "how big may this
@@ -379,6 +397,7 @@ class RouteSpec:
     response_model: type[BaseModel] | None
     requires_contract_version: bool
     summary: str
+    returns_content: bool
     max_body_bytes: int | None = None
     success_responses: tuple[tuple[int, type[BaseModel] | None], ...] | None = None
     accepts_request_key: bool = False
@@ -487,6 +506,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=CapabilitiesResponse,
         requires_contract_version=False,
         summary="Negotiate versions, vault readiness and the capability list.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/journal-entries/{external_id}",
@@ -497,6 +517,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=JournalUpsertResponse,
         requires_contract_version=True,
         summary="Create or update one journal entry, idempotently.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/journal-entries/{external_id}",
@@ -507,6 +528,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=JournalWithdrawResponse,
         requires_contract_version=True,
         summary="Withdraw one consumer-owned journal entry, idempotently.",
+        returns_content=False,
         # From 0.52 an optional per-entry revision records a tombstone (#2233).
         query_model=JournalWithdrawQuery,
     ),
@@ -519,6 +541,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=ReflectionResponse,
         requires_contract_version=True,
         summary="Return anchored margin notes for one entry.",
+        returns_content=True,
         accepts_request_key=True,
     ),
     RouteSpec(
@@ -530,6 +553,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=WheelResponse,
         requires_contract_version=True,
         summary="Return the aggregate APTITUDE frequency distribution.",
+        returns_content=True,
     ),
     RouteSpec(
         path="/v1/uploads",
@@ -544,6 +568,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         ),
         requires_contract_version=True,
         summary="Ingest one uploaded document as a fragment, idempotently.",
+        returns_content=False,
         max_body_bytes=UPLOAD_MAX_BODY_BYTES,
     ),
     RouteSpec(
@@ -555,6 +580,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=VoiceDraftUpsertResponse,
         requires_contract_version=True,
         summary="Create or update one AI-attributed Voice Draft idempotently.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/voice-drafts/{external_id}",
@@ -565,6 +591,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=VoiceDraftReadResponse,
         requires_contract_version=True,
         summary="Recall one admitted Voice Draft by external id.",
+        returns_content=True,
     ),
     RouteSpec(
         path="/v1/voice-drafts/{external_id}",
@@ -575,6 +602,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=VoiceDraftDeleteResponse,
         requires_contract_version=True,
         summary="Retract one admitted Voice Draft by external id.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/letters/{external_id}",
@@ -585,6 +613,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=LetterResponse,
         requires_contract_version=True,
         summary="Write one margin note's letter and store it as a Voice Draft.",
+        returns_content=True,
         accepts_request_key=True,
     ),
     RouteSpec(
@@ -596,6 +625,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=DriveConnectorStatusResponse,
         requires_contract_version=True,
         summary="Report the read-only Google Drive connector's state.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/connectors/drive/syncs",
@@ -606,6 +636,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=DriveSyncResponse,
         requires_contract_version=True,
         summary="Run one incremental Google Drive sync and ingest what it fetched.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/connectors/drive/authorizations",
@@ -616,6 +647,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=DriveAuthorizationResponse,
         requires_contract_version=True,
         summary="Begin a Google Drive authorization for a caller-owned redirect.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/connectors/drive/authorizations/{state}",
@@ -626,6 +658,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=DriveConnectorStatusResponse,
         requires_contract_version=True,
         summary="Complete a Google Drive authorization with the relayed code.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/connectors/drive",
@@ -636,6 +669,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=DriveDisconnectResponse,
         requires_contract_version=True,
         summary="Revoke the cached Drive credential and erase it from disk.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/classifications",
@@ -649,6 +683,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         success_responses=((202, JobAcceptedResponse),),
         requires_contract_version=True,
         summary="Queue a model classification of the vault, idempotently.",
+        returns_content=False,
         accepts_request_key=True,
     ),
     RouteSpec(
@@ -661,6 +696,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         success_responses=((200, LinkResponse), (202, JobAcceptedResponse)),
         requires_contract_version=True,
         summary="Run one linker stage over the whole vault.",
+        returns_content=False,
         # From 0.46 the embedding stages embed on the writer's key when no
         # pool answers (#2154); a caller below it has the headers ignored.
         accepts_request_key=True,
@@ -674,6 +710,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=JobStatusResponse,
         requires_contract_version=True,
         summary="Report one durable pipeline job's counts-only state.",
+        returns_content=False,
     ),
     RouteSpec(
         path="/v1/pipeline/status",
@@ -684,6 +721,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=PipelineStatusResponse,
         requires_contract_version=True,
         summary="Report per-folder counts and each recent upload's pipeline stages.",
+        returns_content=False,
         query_model=PipelineStatusQuery,
         since_minor=PIPELINE_STATUS_SINCE_MINOR,
     ),
@@ -696,6 +734,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=AgentActivityResponse,
         requires_contract_version=True,
         summary="Return the most recent MCP calls: who, which tool, when, outcome.",
+        returns_content=False,
         query_model=AgentActivityQuery,
     ),
     RouteSpec(
@@ -707,6 +746,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=ReadingRecommendationResponse,
         requires_contract_version=True,
         summary="Suggest a reading with a verified journal quotation and benefit.",
+        returns_content=True,
         max_body_bytes=64 * 1024,
     ),
     RouteSpec(
@@ -718,6 +758,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=ExportResponse,
         requires_contract_version=True,
         summary="Page through the owner's own documents and fragments, every tier.",
+        returns_content=True,
         query_model=ExportQuery,
     ),
     RouteSpec(
@@ -731,6 +772,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         success_responses=((202, JobAcceptedResponse),),
         requires_contract_version=True,
         summary="Queue a rebuild of the owner's voice profiles and register samples.",
+        returns_content=False,
         # From 0.50 a model judges the pass, on the writer's key first
         # (#2161); a caller below it has the headers ignored.
         accepts_request_key=True,
@@ -744,6 +786,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=PraxisListResponse,
         requires_contract_version=True,
         summary="List the admitted 04-Praxis pages, with sources and derivation.",
+        returns_content=True,
     ),
     RouteSpec(
         path="/v1/praxis/{praxis_id}",
@@ -754,6 +797,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=PraxisPageResponse,
         requires_contract_version=True,
         summary="Read one admitted 04-Praxis page by its id.",
+        returns_content=True,
     ),
     RouteSpec(
         path="/v1/stand-ins/reset",
@@ -764,6 +808,19 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=StandInResetResponse,
         requires_contract_version=True,
         summary="Preview or apply the owner's reset of keyword stand-in output.",
+        returns_content=False,
+    ),
+    RouteSpec(
+        path="/v1/access-log",
+        method="GET",
+        operation_id=OP_ACCESS_LOG,
+        capability=Capability.ACCESS_LOG,
+        request_model=None,
+        response_model=AccessLogResponse,
+        requires_contract_version=True,
+        summary="Page through the content-free, hash-chained access log by seq.",
+        returns_content=False,
+        query_model=AccessLogQuery,
     ),
     RouteSpec(
         path="/v1/health",
@@ -774,6 +831,7 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         response_model=None,
         requires_contract_version=False,
         summary="Liveness probe; answers one constant derived from nothing.",
+        returns_content=False,
     ),
 )
 """Every endpoint ``/v1`` publishes, in document order.

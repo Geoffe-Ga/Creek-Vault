@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.52",
     "0.51",
     "0.50",
     "0.49",
@@ -456,6 +457,11 @@ class Capability(StrEnum):
         STAND_IN_RESET: The owner's reset of what the removed keyword and
             rules stand-ins wrote, dry run first, counts only. Since contract
             0.51 (#2163). Served only to the vault's sole configured consumer.
+        ACCESS_LOG: The content-free, separately hash-chained record of every
+            request that reached a tool, paged by ``seq`` with the chain head,
+            so the owner's side can copy it off the vault and check it has not
+            changed. Since contract 0.53 (#2210). Served only to the vault's
+            sole configured consumer.
     """
 
     CAPABILITIES = "capabilities"
@@ -474,6 +480,7 @@ class Capability(StrEnum):
     VOICE_PROFILES = "voice-profiles"
     PRAXIS = "praxis"
     STAND_IN_RESET = "stand-in-reset"
+    ACCESS_LOG = "access-log"
 
 
 _FOUNDING_MINOR: Final[str] = "0.2"
@@ -562,6 +569,15 @@ _STAND_IN_RESET_MINOR: Final[str] = "0.51"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.51.
+"""
+
+ACCESS_LOG_SINCE_MINOR: Final[str] = "0.53"
+"""The minor ``access-log`` and the ``X-Creek-On-Behalf-Of`` header arrive at (#2210).
+
+From it every route that declares a contract minor reads the optional header,
+refuses a malformed one ``invalid_request``, and records a well-formed one on
+the request's access rows; a caller declaring an earlier minor has the header
+ignored. A literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 JOURNAL_REVISION_SINCE_MINOR: Final[str] = "0.52"
@@ -934,6 +950,7 @@ CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {
     Capability.VOICE_PROFILES: _VOICE_PROFILES_MINOR,
     Capability.PRAXIS: _PRAXIS_MINOR,
     Capability.STAND_IN_RESET: _STAND_IN_RESET_MINOR,
+    Capability.ACCESS_LOG: ACCESS_LOG_SINCE_MINOR,
 }
 """The contract minor each capability was first published at.
 
@@ -3971,6 +3988,154 @@ class AgentActivityResponse(_WireModel):
 
 
 # --------------------------------------------------------------------------
+# Access log (#2210)
+# --------------------------------------------------------------------------
+
+ACCESS_LOG_DEFAULT_LIMIT: Final[int] = 100
+"""How many rows ``GET /v1/access-log`` returns when ``limit`` is absent."""
+
+ACCESS_LOG_MAX_LIMIT: Final[int] = 500
+"""The most rows one ``GET /v1/access-log`` returns; larger asks are clamped."""
+
+ON_BEHALF_OF_PATTERN: Final[str] = "^[A-Za-z0-9_-]{1,128}$"
+"""What ``X-Creek-On-Behalf-Of`` may be: an opaque id, never interpreted.
+
+Letters, digits, ``_`` and ``-``, one to 128 of them: enough for any session
+id, and nothing that could carry a sentence, a path or a second line.
+"""
+
+ACCESS_LOG_HASH_PATTERN: Final[str] = "^[0-9a-f]{64}$"
+"""A hex SHA-256: a row's ``prev`` and the head's ``hash``."""
+
+ACCESS_LOG_AT_PATTERN: Final[str] = (
+    "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+)
+"""A row's ``at``: UTC, whole seconds, a literal ``Z``.
+
+A string with a pattern rather than a datetime, so the exact characters the
+vault hashed are the characters served, and a re-hash on the owner's device
+reproduces the chain byte for byte.
+"""
+
+
+class AccessLogQuery(_WireModel):
+    """The query string ``GET /v1/access-log`` accepts, and nothing else.
+
+    Attributes:
+        after: Return rows whose ``seq`` is greater than this; 0 from the start.
+        limit: The most rows wanted; values above
+            :data:`ACCESS_LOG_MAX_LIMIT` are clamped to it.
+    """
+
+    after: int = Field(
+        default=0, ge=0, description="Return rows whose seq is greater than this."
+    )
+    limit: int = Field(
+        default=ACCESS_LOG_DEFAULT_LIMIT,
+        ge=1,
+        description=(
+            f"Most rows to return; values above {ACCESS_LOG_MAX_LIMIT} are "
+            f"clamped to {ACCESS_LOG_MAX_LIMIT}."
+        ),
+    )
+
+
+class AccessLogOutcome(StrEnum):
+    """How the audited call ended, as far as the vault records it.
+
+    Attributes:
+        ADMITTED: The call reached its tool.
+        REFUSED: The call was refused before any tool ran.
+        ACCEPTED: A composition became a background job.
+        COMPLETED: A background job finished.
+    """
+
+    ADMITTED = "admitted"
+    REFUSED = "refused"
+    ACCEPTED = "accepted"
+    COMPLETED = "completed"
+
+
+class AccessLogRow(_WireModel):
+    """One audited request, in the published fields and no others.
+
+    The chain covers exactly these fields: ``prev`` is the SHA-256 of the
+    previous row's canonical JSON (sorted keys, no whitespace, ASCII escapes),
+    so a reader holding the rows can re-check it without anything else.
+
+    Attributes:
+        seq: Position in the log, from 1, contiguous.
+        at: When the call was audited.
+        consumer: The audit stamp of the caller.
+        tool: The tool the call reached or asked for.
+        outcome: How the call ended.
+        returns_content: Whether the answer may carry the owner's writing or
+            prose derived from it.
+        on_behalf_of: The session id the ``/v1`` caller asserted, or null.
+        prev: SHA-256 of the previous row's line; zeroes for the first.
+    """
+
+    seq: int = Field(ge=1, description="Position in the log, from 1.")
+    at: str = Field(
+        pattern=ACCESS_LOG_AT_PATTERN, description="When the call was audited, UTC."
+    )
+    consumer: str = Field(
+        min_length=1,
+        max_length=AGENT_ACTIVITY_MAX_CONSUMER_CHARS,
+        pattern=AGENT_ACTIVITY_CONSUMER_PATTERN,
+        description="The audit stamp of the caller.",
+    )
+    tool: str = Field(
+        max_length=_MAX_ACTIVITY_TOOL_CHARS,
+        pattern=AGENT_ACTIVITY_TOOL_PATTERN,
+        description="The tool the call reached or asked for.",
+    )
+    outcome: AccessLogOutcome = Field(description="How the call ended.")
+    returns_content: bool = Field(
+        description="Whether the answer may carry the owner's writing."
+    )
+    on_behalf_of: str | None = Field(
+        pattern=ON_BEHALF_OF_PATTERN,
+        description="The session id the caller asserted, or null.",
+    )
+    prev: str = Field(
+        pattern=ACCESS_LOG_HASH_PATTERN,
+        description="SHA-256 of the previous row's canonical line.",
+    )
+
+
+class AccessLogHead(_WireModel):
+    """The head of the whole log, whatever page was asked for.
+
+    Attributes:
+        seq: The last row's ``seq``; 0 when the log is empty.
+        hash: SHA-256 of the last row's canonical line; zeroes when empty.
+    """
+
+    seq: int = Field(ge=0, description="The last row's seq; 0 when empty.")
+    hash: str = Field(
+        pattern=ACCESS_LOG_HASH_PATTERN,
+        description="SHA-256 of the last row's canonical line.",
+    )
+
+
+class AccessLogResponse(_WireModel):
+    """One page of the access log, in ``seq`` order, and its head.
+
+    Attributes:
+        status: Always ``"ok"``.
+        rows: At most :data:`ACCESS_LOG_MAX_LIMIT` rows after ``after``.
+        head: The head of the whole log.
+    """
+
+    status: Literal["ok"] = Field(description="Always ok; failure is an error.")
+    rows: list[AccessLogRow] = Field(
+        max_length=ACCESS_LOG_MAX_LIMIT, description="Rows after the cursor, by seq."
+    )
+    head: AccessLogHead = Field(description="The head of the whole log.")
+
+
+# --------------------------------------------------------------------------
 # Owner export (#2033)
 # --------------------------------------------------------------------------
 
@@ -4579,6 +4744,10 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "ReadingRecommendationRequest": ReadingRecommendationRequest,
     "ReadingRecommendationResponse": ReadingRecommendationResponse,
     "ReadingSource": ReadingSource,
+    "AccessLogHead": AccessLogHead,
+    "AccessLogQuery": AccessLogQuery,
+    "AccessLogResponse": AccessLogResponse,
+    "AccessLogRow": AccessLogRow,
     "AgentActivityQuery": AgentActivityQuery,
     "AgentActivityResponse": AgentActivityResponse,
     "AgentActivityRow": AgentActivityRow,

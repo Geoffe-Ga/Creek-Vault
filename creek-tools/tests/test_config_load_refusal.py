@@ -43,6 +43,7 @@ from creek.classify.classify_engine import LLM_PROVIDER_UNAVAILABLE_REASON
 from creek.classify.llm.local_boundary import LOOPBACK_ONLY_ENV
 from creek.lint import LintRunner
 from creek_mcp import server as server_mod
+from creek_mcp.access_log import ACCESS_HEAD_RELPATH, ACCESS_LOG_RELPATH
 from creek_mcp.api.models import ErrorCode
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.httpapi.pipeline import pipeline_refusal_code
@@ -194,7 +195,7 @@ def _audit_lines(vault: Path) -> int:
 
 
 def _files(vault: Path) -> set[str]:
-    """Return every file under *vault* except the audit log, vault-relative.
+    """Return every file under *vault* except the audit logs, vault-relative.
 
     Args:
         vault: The vault root.
@@ -202,11 +203,14 @@ def _files(vault: Path) -> set[str]:
     Returns:
         The relative paths.
     """
-    audit = vault / MCP_AUDIT_RELPATH
+    audit = {
+        vault / relpath
+        for relpath in (MCP_AUDIT_RELPATH, ACCESS_LOG_RELPATH, ACCESS_HEAD_RELPATH)
+    }
     return {
         str(path.relative_to(vault))
         for path in vault.rglob("*")
-        if path.is_file() and path != audit
+        if path.is_file() and path not in audit
     }
 
 

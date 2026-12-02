@@ -46,6 +46,7 @@ from creek_mcp.api.routes import (
     CEILING_HEADER,
     CONTRACT_VERSION_HEADER,
     IMPLEMENTED_CAPABILITIES,
+    ON_BEHALF_OF_HEADER,
     OP_LINK,
     PROVIDER_HEADER,
     PROVIDER_KEY_HEADER,
@@ -643,19 +644,31 @@ def _parameters(spec: RouteSpec) -> list[dict[str, Any]]:
         spec: The route under consideration.
 
     Returns:
-        Path parameters first, then query parameters, then the two ``/v1``
-        headers, then the two request-key headers on a route that accepts one.
+        Path parameters first, then query parameters, then the ``/v1``
+        headers (version and on-behalf-of where a minor is required, then the
+        ceiling), then the two request-key headers on a route that accepts one.
     """
     parameters: list[dict[str, Any]] = [
         _path_parameter(name) for name in _PATH_PARAMETER.findall(spec.path)
     ]
     parameters.extend(_query_parameters(spec))
     if spec.requires_contract_version:
-        parameters.append(
-            _header_parameter(
-                CONTRACT_VERSION_HEADER,
-                required=True,
-                description="Contract major.minor; matched by strict membership.",
+        parameters.extend(
+            (
+                _header_parameter(
+                    CONTRACT_VERSION_HEADER,
+                    required=True,
+                    description="Contract major.minor; matched by strict membership.",
+                ),
+                _header_parameter(
+                    ON_BEHALF_OF_HEADER,
+                    required=False,
+                    description=(
+                        "Opaque session id the caller acts for, from 0.53; "
+                        "^[A-Za-z0-9_-]{1,128}$, recorded on the access log, "
+                        "never interpreted."
+                    ),
+                ),
             )
         )
     parameters.append(

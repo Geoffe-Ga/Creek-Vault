@@ -20,8 +20,23 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.52.0"
+CONTRACT_VERSION: Final[str] = "0.53.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.53.0 (#2210), additive: a seventeenth capability, ``access-log``, publishes
+``GET /v1/access-log?after=&limit=`` (``AccessLogQuery``; ``AccessLogResponse``:
+``status``, ``rows`` and ``head``). Every MCP audit entry is mirrored, in the
+same locked section, by one row of a second, content-free log
+(``00-Creek-Meta/audit/access.jsonl``) holding only ``seq``, ``at``,
+``consumer``, ``tool``, ``outcome``, ``returns_content``, ``on_behalf_of``
+and ``prev``, the SHA-256 of the previous row's canonical JSON; ``head`` is
+``{seq, hash}`` of the last row. The route answers only the vault's sole
+configured consumer (``privacy_refused`` otherwise) and writes nothing. Every
+route that declares a contract minor reads an optional
+``X-Creek-On-Behalf-Of`` header (``^[A-Za-z0-9_-]{1,128}$``, else
+``invalid_request`` before dispatch) and records it on the request's rows,
+never interpreting it. ``0.52`` stays served; a caller below ``0.53`` is
+neither told about nor served the route, and has the header ignored.
 
 0.52.0 (#2233), additive: a journal entry's writes and withdrawals may carry a
 per-entry ``revision``. ``JournalUpsertRequest`` gains an optional ``revision``

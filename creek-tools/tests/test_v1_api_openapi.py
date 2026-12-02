@@ -118,9 +118,14 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.52.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.53.0.json"
 )
-"""The published document at contract 0.52.0.
+"""The published document at contract 0.53.0.
+
+0.53.0 (#2210) adds ``GET /v1/access-log`` (``getAccessLog``), the
+``access-log`` capability, the four ``AccessLog*`` wire models, and the
+optional ``X-Creek-On-Behalf-Of`` header on every route that requires a
+contract minor.
 
 0.52.0 (#2233) adds the optional ``revision`` to ``JournalUpsertRequest``, the
 ``revision`` query parameter (``JournalWithdrawQuery``) to ``DELETE
@@ -541,6 +546,7 @@ def test_every_published_route_is_documented() -> None:
         "/v1/praxis",
         "/v1/praxis/{praxis_id}",
         "/v1/stand-ins/reset",
+        "/v1/access-log",
     }
 
 
@@ -689,6 +695,7 @@ def test_a_route_declaring_two_successes_documents_both(
         response_model=WheelResponse,
         requires_contract_version=True,
         summary="A route that answers two success statuses.",
+        returns_content=False,
         success_responses=((200, WheelResponse), (202, CapabilitiesResponse)),
     )
     monkeypatch.setattr(openapi_module, "ROUTES", (accepting,))

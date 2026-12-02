@@ -341,7 +341,7 @@ here:
 ## Seeding over the network
 
 The `/v1` API is how an application seeds a vault it does not share a
-filesystem with. It publishes exactly twenty-two routes:
+filesystem with. It publishes exactly twenty-eight routes:
 
 <!-- capability-set: v1-routes -->
 
@@ -373,11 +373,12 @@ filesystem with. It publishes exactly twenty-two routes:
 | `GET` | `/v1/praxis` |
 | `GET` | `/v1/praxis/{praxis_id}` |
 | `POST` | `/v1/stand-ins/reset` |
+| `GET` | `/v1/access-log` |
 | `GET` | `/v1/health` |
 
 <!-- /capability-set -->
 
-Two of those twenty-seven were observed writing a fragment into `01-Fragments/`
+Two of those twenty-eight were observed writing a fragment into `01-Fragments/`
 here — `POST /v1/uploads` and `PUT /v1/journal-entries/{external_id}`:
 
 ```console
