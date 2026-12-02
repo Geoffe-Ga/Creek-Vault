@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
 
@@ -445,3 +446,52 @@ def test_status_flags_without_an_issuer_refuse_to_start(tmp_path: Path) -> None:
     """A revocation check with no agent route to guard is a misconfiguration."""
     with pytest.raises(SystemExit):
         _replay_bundle(tmp_path, *_status_flags(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "setting", ["CREEK_PILOT_EXPECTED_APP", "CREEK_PILOT_FLY_ORGANIZATION"]
+)
+def test_byte_relay_refuses_to_start_beside_managed_vault_pilot_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    setting: str,
+) -> None:
+    """Managed vaults route by Fly-Replay only, so the relay cannot start (#2212)."""
+    served = False
+
+    def fake_serve(*args: object, **kwargs: object) -> None:
+        nonlocal served
+        served = True
+
+    monkeypatch.setattr(routing_cli, "serve", fake_serve)
+    monkeypatch.setenv(setting, "pilot-setting-value")
+
+    with pytest.raises(SystemExit) as raised:
+        routing_cli.main(_arguments(tmp_path))
+
+    assert raised.value.code == 2
+    assert served is False
+    error = capsys.readouterr().err
+    assert routing_cli.BYTE_RELAY_REFUSED_REASON in error
+    assert "pilot-setting-value" not in error
+
+
+def test_byte_relay_starts_without_pilot_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A self-hosted router with no pilot settings composes exactly as before."""
+    for name in list(os.environ):
+        if name.startswith(routing_cli.PILOT_SETTINGS_PREFIX):
+            monkeypatch.delenv(name)
+    parser = routing_cli.build_parser()
+    bundle = routing_cli.compose(
+        parser.parse_args(_arguments(tmp_path)),
+        parser,
+        clock=lambda: _NOW,
+        provider_transport=httpx.MockTransport(
+            lambda request: httpx.Response(404, request=request)
+        ),
+    )
+
+    asyncio.run(bundle.aclose())

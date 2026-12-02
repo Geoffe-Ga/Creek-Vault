@@ -122,6 +122,77 @@ _FLY_DELETED_CLASSES: Final[tuple[ResourceClass, ...]] = (
     ResourceClass.VOLUME,
     ResourceClass.APP,
 )
+FLY_API_ENDPOINTS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("POST", "/v1/apps"),
+        ("GET", "/v1/apps"),
+        ("GET", "/v1/apps/{app}"),
+        ("DELETE", "/v1/apps/{app}"),
+        ("POST", "/v1/apps/{app}/machines"),
+        ("GET", "/v1/apps/{app}/machines"),
+        ("POST", "/v1/apps/{app}/machines/{machine}"),
+        ("GET", "/v1/apps/{app}/machines/{machine}/wait"),
+        ("POST", "/v1/apps/{app}/machines/{machine}/start"),
+        ("POST", "/v1/apps/{app}/machines/{machine}/stop"),
+        ("DELETE", "/v1/apps/{app}/machines/{machine}"),
+        ("POST", "/v1/apps/{app}/volumes"),
+        ("GET", "/v1/apps/{app}/volumes"),
+        ("DELETE", "/v1/apps/{app}/volumes/{volume}"),
+    }
+)
+"""Every ``(method, path template)`` the control plane may send to Fly (#2212).
+
+The driver's token reaches every vault in the organisation, and the Machines
+API behind it can run a command inside a Machine (``exec``) or list and
+restore volume snapshots. None of that is on this list, and
+:meth:`FlyProviderDriver._request` refuses anything not on it before a byte is
+sent, so calling a new endpoint is an edit here that a reviewer sees — and that
+``tests/test_fly_endpoint_allowlist.py`` pins against its own copy. Query
+strings are not part of a template.
+"""
+
+_FLY_PATH_PARAMETER: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+"""What a ``{name}`` segment of an allowlisted template may be filled with."""
+
+_FLY_RESERVED_SEGMENTS: Final[frozenset[str]] = frozenset(
+    {"exec", "ssh", "snapshots", "fork", "secrets", "lease", "cordon"}
+)
+"""Names never accepted as a template parameter, so ``{machine}`` is not ``exec``."""
+
+
+def _fills(template: str, segment: str) -> bool:
+    """Report whether one path *segment* satisfies one template segment."""
+    if template.startswith("{") and template.endswith("}"):
+        return (
+            _FLY_PATH_PARAMETER.fullmatch(segment) is not None
+            and segment not in _FLY_RESERVED_SEGMENTS
+        )
+    return template == segment
+
+
+def fly_endpoint_of(method: str, path: str) -> tuple[str, str] | None:
+    """Return the allowlisted endpoint *method* and *path* call, if any.
+
+    Args:
+        method: The HTTP method.
+        path: The request path, with or without a query string.
+
+    Returns:
+        The matching :data:`FLY_API_ENDPOINTS` entry, or ``None``.
+    """
+    segments = path.split("?", 1)[0].split("/")
+    for endpoint in FLY_API_ENDPOINTS:
+        allowed_method, template = endpoint
+        expected = template.split("/")
+        if (
+            allowed_method == method
+            and len(expected) == len(segments)
+            and all(map(_fills, expected, segments))
+        ):
+            return endpoint
+    return None
+
+
 _MACHINE_STATES: Final[dict[str, ResourceState]] = {
     "started": ResourceState.RUNNING,
     "starting": ResourceState.RUNNING,
@@ -1734,6 +1805,14 @@ class FlyProviderDriver:
         expected: Sequence[int],
         payload: Mapping[str, Any] | None = None,
     ) -> httpx.Response:
+        if fly_endpoint_of(method, path) is None:
+            # Refused before the token is attached: a call outside the
+            # reviewed allowlist never leaves the process (#2212).
+            raise ProviderError(
+                FailureReason.PROVIDER_REJECTED,
+                retryable=False,
+                private_detail="Fly endpoint is not allowlisted",
+            )
         headers = {"Authorization": f"Bearer {self._credential.token}"}
         try:
             response = (

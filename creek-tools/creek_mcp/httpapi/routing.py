@@ -64,6 +64,7 @@ from creek_mcp.httpapi.middleware.limits import (
     DEFAULT_TIMEOUT_SECONDS,
     BodySizeLimitMiddleware,
     ConcurrencyLimitMiddleware,
+    DeclaredBodySizeLimitMiddleware,
     RequestTimeoutMiddleware,
 )
 from creek_mcp.mcp_path import ALLOCATION_ROOT, MCP_PATH, is_allocation_mcp_path
@@ -661,6 +662,11 @@ def build_fly_replay_routing_app(
     authenticated owner's vault Machine. With *agent* configured (#1963) it
     also routes agents' OAuth access tokens on ``/mcp``, publishes the RFC 9728
     metadata, and challenges a refused ``/mcp`` call toward it.
+
+    It never reads a request body (#2212): the answer is a ``307`` Fly's proxy
+    replays, so the body cap is the declared ``Content-Length`` alone
+    (:class:`~creek_mcp.httpapi.middleware.limits.DeclaredBodySizeLimitMiddleware`)
+    and no layer is handed body bytes.
     """
     router = AllocationReplayRouter(store, provider)
     routes = [_route_for(spec, router) for spec in ROUTES]
@@ -682,8 +688,10 @@ def build_fly_replay_routing_app(
             ),
             Middleware(RequestTimeoutMiddleware, timeout_seconds=timeout_seconds),
             Middleware(RoutingAuthMiddleware, verifier=verifier, agent=agent),
+            # The header alone: this app answers without the body, so it never
+            # reads or buffers one (#2212).
             Middleware(
-                BodySizeLimitMiddleware,
+                DeclaredBodySizeLimitMiddleware,
                 max_body_bytes=max_body_bytes,
                 route_caps=replay_caps,
             ),
