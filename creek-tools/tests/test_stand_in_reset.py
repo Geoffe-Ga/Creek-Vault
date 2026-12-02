@@ -303,6 +303,40 @@ class TestParadoxes:
             assert path.exists()
 
 
+class TestUnreadableNotes:
+    """An unreadable note in a narrowly scoped folder is listed, never touched.
+
+    ``classifications`` is the exception: ``01-Fragments`` is the whole corpus,
+    and :class:`TestClassifications` pins that its unparseable notes are
+    skipped uncounted.
+    """
+
+    @pytest.mark.parametrize(
+        ("category", "parts"),
+        [
+            ("praxis-pages", ("04-Praxis", "Daily")),
+            ("decisions", ("08-Decisions", "Active")),
+            ("paradoxes", ("10-Liminal", "Paradoxes")),
+            ("voice-lexicon", ("07-Voice", "Lexicon")),
+            ("rhetorical-patterns", ("07-Voice", "Rhetorical-Patterns")),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "content",
+        [b"---\n: [\n---\n", b"---\ntype: lexicon\n---\n\xff\xfe"],
+        ids=["malformed-yaml", "undecodable"],
+    )
+    def test_is_counted_unverified_and_left_intact(
+        self, vault: Path, category: str, parts: tuple[str, ...], content: bytes
+    ) -> None:
+        path = vault.joinpath(*parts, "broken.md")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+        for dry_run in (True, False):
+            assert _counts(vault, dry_run=dry_run)[category] == (0, 1)
+        assert path.read_bytes() == content
+
+
 class TestVoice:
     """Unstamped generator notes and register copies go."""
 

@@ -9,6 +9,13 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The stand-in reset counts an unreadable note as `unverified` in every
+  scoped category (#2243).** `decisions`, `paradoxes`, `voice-lexicon` and
+  `rhetorical-patterns` now list a note they cannot read or parse, as
+  `praxis-pages` and the register summary already did, and leave it byte for
+  byte. `classifications` still skips an unparseable fragment uncounted; the
+  module docstring says which categories count and why.
+
 - **The writing desk's ontology agent finds paradoxes by the model (#2235,
   epic #2155).** `creek/author/agents.py` no longer flags a paradox from
   opposite phases, opposite confidence labels or one frequency held as
