@@ -63,6 +63,25 @@ class ReflectionFinding(BaseModel):
     message: str
 
 
+class UnjudgedCheck(BaseModel):
+    """A reflection check that had to be judged and could not be (#2250).
+
+    A model-judged check with no model, or with an unusable answer, neither
+    passes nor fails the draft: it is recorded here, outside the findings, so
+    the verdict stays the other checks' and the owner is told the check was
+    not run rather than reading its silence as a pass.
+
+    Attributes:
+        dimension: The rubric dimension that went unjudged.
+        reason: The fixed reason, never model or corpus text.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    dimension: FindingDimension
+    reason: str
+
+
 class ReflectionResult(BaseModel):
     """The structured outcome of judging one drafted body (#473).
 
@@ -71,12 +90,15 @@ class ReflectionResult(BaseModel):
             more findings; retry), or ``ESCALATE`` (cannot author at all).
         findings: Every :class:`ReflectionFinding` the checks raised; empty
             on a clean ``PASS``.
+        unjudged: The checks that could not be judged this round (#2250);
+            they do not move the verdict.
     """
 
     model_config = ConfigDict(frozen=True)
 
     decision: ReflectionVerdict
     findings: list[ReflectionFinding] = Field(default_factory=list)
+    unjudged: list[UnjudgedCheck] = Field(default_factory=list)
 
 
 class EvidenceClaim(BaseModel):
@@ -232,6 +254,8 @@ class AuthoredDraft(BaseModel):
         truncated: Whether the final voice call stopped at its output-token
             ceiling, so the body ends wherever the model was cut off. Surfaced
             rather than hidden, the way ``creek draft`` flags its own.
+        unjudged: The final round's checks that could not be judged
+            (#2250), surfaced as warnings by :func:`unjudged_warnings`.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -245,6 +269,7 @@ class AuthoredDraft(BaseModel):
     findings: list[ReflectionFinding] = Field(default_factory=list)
     usage: dict[str, int] | None = None
     truncated: bool = False
+    unjudged: list[UnjudgedCheck] = Field(default_factory=list)
 
     # BUG-009: the ``[prop-decorator]`` suppression is the known mypy /
     # Pydantic-v2 limitation when stacking ``@computed_field`` over
@@ -299,3 +324,24 @@ def has_zero_evidence(draft: AuthoredDraft) -> bool:
         ``True`` when the draft cites no provenance entries.
     """
     return not draft.provenance
+
+
+def unjudged_warnings(draft: AuthoredDraft) -> list[str]:
+    """Return one warning per reflection check the draft's last round could not run.
+
+    How the desk shows a check it could not judge (#2250): as a warning beside
+    the draft, on the CLI and in the MCP envelope's ``warnings`` list, never as
+    a finding. A finding would send the draft round again and escalate it for
+    want of a model; dropping it would read as a pass. Each line names only
+    the dimension and a fixed reason.
+
+    Args:
+        draft: The finished draft.
+
+    Returns:
+        The warnings, in check order; empty when every check was judged.
+    """
+    return [
+        f"The {check.dimension} check was not run: {check.reason}."
+        for check in draft.unjudged
+    ]

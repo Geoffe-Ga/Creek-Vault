@@ -132,7 +132,22 @@ class NamingRoute:
         Returns:
             ``False`` for a member the chokepoint refuses this provider.
         """
-        return not refuses_off_device(fragment.privacy_tier, self.provider_name)
+        return self.admits_tier(fragment.privacy_tier)
+
+    def admits_tier(self, tier: object) -> bool:
+        """Return whether this route may be shown content of *tier*.
+
+        The tier-only form of :meth:`admits`, for a prompt that carries text
+        which is not one fragment, such as a drafted body (#2250).
+
+        Args:
+            tier: The content's privacy tier, as a member, its value, or
+                anything; a value naming no tier fails closed.
+
+        Returns:
+            ``False`` for content the chokepoint refuses this provider.
+        """
+        return not refuses_off_device(tier, self.provider_name)
 
 
 class _NamedModel(Protocol):

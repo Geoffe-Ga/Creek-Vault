@@ -28,6 +28,7 @@ from creek.author.models import (
     ReflectionFinding,
     ReflectionResult,
     ReflectionVerdict,
+    UnjudgedCheck,
 )
 from creek.author.reflection import ReflectionNode
 from creek.author.voice import VOICE_MAX_TOKENS, VoiceAgent
@@ -429,6 +430,7 @@ class Conductor:
         body = ""
         verdict: ReflectionVerdict = "ESCALATE"
         findings: list[ReflectionFinding] = []
+        unjudged: list[UnjudgedCheck] = []
         rounds = 0
         for attempt in range(1, self.max_rounds + 1):
             rounds = attempt
@@ -453,6 +455,7 @@ class Conductor:
             report(CompositionStage.VOICE_GUARDED)
             verdict = result.decision
             findings = result.findings
+            unjudged = result.unjudged
             if verdict != "REVISE":
                 break
 
@@ -484,6 +487,7 @@ class Conductor:
             findings=findings,
             usage=self.voice.last_usage,
             truncated=self.voice.last_truncated,
+            unjudged=unjudged,
         )
 
 
@@ -504,8 +508,9 @@ def build_default_conductor(
             takes precedence over a static *llm_client*.
         contract: Optional medium contract passed through to the conductor.
         paradox_admit: The provider admission test the ontology agent's
-            paradox judgment applies (a pinned surface's model pin), or
-            ``None`` (#2235).
+            paradox judgment (#2235) and the reflection node's
+            paradox-preservation judgment (#2250) apply (a pinned surface's
+            model pin), or ``None``.
 
     Returns:
         A ready-to-run :class:`Conductor`.
@@ -516,7 +521,7 @@ def build_default_conductor(
         # instead of the deterministic rendering. ``None`` keeps it.
         specialists=default_specialists(paradox_admit=paradox_admit),
         voice=VoiceAgent(llm_client=llm_client),
-        reflection=ReflectionNode(),
+        reflection=ReflectionNode(admit=paradox_admit),
         max_rounds=max_rounds,
         llm_client=llm_client,
         voice_client_factory=voice_client_factory,

@@ -4,6 +4,12 @@ Each rubric dimension gets a test that injects *exactly* that defect and asserts
 the EXACT verdict plus a finding for the right dimension — not merely "not
 PASS". A clean draft passes; a no-draft input escalates; and the Conductor
 escalates rather than ships when the round budget is exhausted on REVISE.
+
+Paradox preservation is a model's judgment since #2250 and is tested in
+``tests/test_author_paradox_preservation.py``. The three tests that lived here
+(a stray "but" off-topic flattens, no contrast cue flattens, a contrast cue
+preserves) pinned only the deleted contrast-word list and word-overlap test,
+so they are deleted with it.
 """
 
 from __future__ import annotations
@@ -23,8 +29,6 @@ from creek.author.contracts import load_medium_contract
 from creek.author.models import (
     EvidenceBundle,
     EvidenceClaim,
-    OntologyAnalysis,
-    OntologyParadox,
     ReflectionResult,
 )
 from creek.author.reflection import ReflectionNode
@@ -363,76 +367,6 @@ def test_legacy_alias_maps_have_no_key_collisions() -> None:
         + len(FREQUENCY_LEGACY_ALIASES)
     )
     assert len(_LEGACY_ALIASES) == expected
-
-
-def test_paradox_bare_conjunction_off_topic_is_flattened() -> None:
-    """A contrast cue unrelated to the paradox's vocabulary does not preserve it.
-
-    Closes the bare-conjunction bypass (#505 review): a stray "but" with no
-    topical overlap is treated as a flattened tension, not a preserved one.
-    """
-    evidence = EvidenceBundle(
-        claims=[EvidenceClaim(claim="a claim", source_fragments=["frag-a"])],
-        ontology=OntologyAnalysis(
-            paradoxes=(
-                OntologyParadox(
-                    kind="contradiction",
-                    fragment_ids=("frag-a",),
-                    description="solitude nourishes while crowds drain",
-                ),
-            )
-        ),
-    )
-    body = "I went to the store but forgot the milk."
-
-    result = ReflectionNode().review(body, evidence)
-
-    assert result.decision == "REVISE"
-    assert any(f.dimension == "paradox_preservation" for f in result.findings)
-
-
-def test_resolved_paradox_revises_with_paradox_finding() -> None:
-    """A flattened paradox (no contrast cue) → REVISE + paradox_preservation."""
-    evidence = EvidenceBundle(
-        claims=[EvidenceClaim(claim="a claim", source_fragments=["frag-a"])],
-        ontology=OntologyAnalysis(
-            paradoxes=(
-                OntologyParadox(
-                    kind="contradiction",
-                    fragment_ids=("frag-a", "frag-b"),
-                    description="solitude nourishes while crowds drain",
-                ),
-            )
-        ),
-    )
-    # Body surfaces only one side, with no contrast/tension marker.
-    body = "Solitude is purely nourishing and good for everyone always."
-
-    result = ReflectionNode().review(body, evidence)
-
-    assert result.decision == "REVISE"
-    assert any(f.dimension == "paradox_preservation" for f in result.findings)
-
-
-def test_preserved_paradox_passes_on_contrast_cue() -> None:
-    """A body carrying a contrast cue keeps the tension → no paradox finding."""
-    evidence = EvidenceBundle(
-        claims=[EvidenceClaim(claim="a claim", source_fragments=["frag-a"])],
-        ontology=OntologyAnalysis(
-            paradoxes=(
-                OntologyParadox(
-                    kind="contradiction",
-                    fragment_ids=("frag-a",),
-                    description="solitude nourishes while crowds drain",
-                ),
-            )
-        ),
-    )
-    body = "Solitude nourishes, but crowds can drain — both are true at once."
-
-    result = ReflectionNode().review(body, evidence)
-
-    assert result.decision == "PASS"
 
 
 def test_false_attribution_revises_with_attribution_finding() -> None:

@@ -35,7 +35,11 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 import frontmatter
 
 from creek.author import plan_author, require_supported_medium, run_author
-from creek.author.models import ZERO_EVIDENCE_WARNING, has_zero_evidence
+from creek.author.models import (
+    ZERO_EVIDENCE_WARNING,
+    has_zero_evidence,
+    unjudged_warnings,
+)
 from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     REQUEST_KEY_REJECTED_REASON,
@@ -320,7 +324,12 @@ def _draft_response(
         # nothing. A LIST rather than a bool: it extends without a contract
         # change if a second advisory is ever added, and no existing test
         # makes an exact-key claim on this envelope.
-        "warnings": ([ZERO_EVIDENCE_WARNING] if has_zero_evidence(draft) else []),
+        # #2250: a reflection check with no model to judge it is a warning,
+        # never a finding; each names a dimension and a fixed reason only.
+        "warnings": (
+            ([ZERO_EVIDENCE_WARNING] if has_zero_evidence(draft) else [])
+            + unjudged_warnings(draft)
+        ),
     }
 
 
