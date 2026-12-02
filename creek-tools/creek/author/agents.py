@@ -1397,7 +1397,9 @@ def _judge_paradoxes(
             closest, liminal_judge_from_config(config, admit=admit)
         )
     except ParadoxEmbeddingsUnavailableError as exc:
-        logger.warning("The ontology agent cannot judge paradoxes: %s", exc)
+        logger.warning(
+            "The ontology agent cannot judge paradoxes: %s", type(exc).__name__
+        )
         return _ParadoxJudgment(refusal=PARADOX_EMBEDDINGS_UNAVAILABLE_REASON)
     except LiminalJudgmentRefusedError as exc:
         logger.warning("The ontology agent cannot judge paradoxes: %s", exc.reason)

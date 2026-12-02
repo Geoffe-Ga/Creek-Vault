@@ -391,7 +391,7 @@ def _configured_route(
     try:
         provider = build_provider(cfg)
     except (RuntimeError, ValueError) as exc:
-        logger.info("Model route %s unavailable: %s", cfg.provider, exc)
+        logger.info("Model route %s unavailable: %s", cfg.provider, type(exc).__name__)
         return None
     if not provider.available or (admit is not None and not admit(provider)):
         logger.info("Model route %s unavailable", cfg.provider)
@@ -431,7 +431,9 @@ def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
         try:
             post = frontmatter.load(path)
         except FRONTMATTER_LOAD_ERRORS as exc:
-            logger.debug("Skipping unreadable %s page %s: %s", kind, path, exc)
+            logger.debug(
+                "Skipping unreadable %s page %s: %s", kind, path, type(exc).__name__
+            )
             continue
         meta = post.metadata
         page_id, title, tags = meta.get("id"), meta.get("title"), meta.get("tags")
@@ -563,7 +565,11 @@ def drop_placeholder_pages(
         try:
             pages[cluster_id].path.unlink(missing_ok=True)
         except OSError as exc:
-            logger.warning("Could not remove placeholder page %s: %s", cluster_id, exc)
+            logger.warning(
+                "Could not remove placeholder page %s: %s",
+                cluster_id,
+                type(exc).__name__,
+            )
 
 
 def rename_member_links(

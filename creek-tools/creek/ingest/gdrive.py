@@ -680,7 +680,7 @@ def _read_refresh_token(path: Path) -> str | None:
         logger.warning(
             "Could not parse token file %s for revocation: %s",
             path,
-            exc,
+            type(exc).__name__,
         )
         return None
     candidate = data.get("refresh_token") or data.get("token")
@@ -726,12 +726,12 @@ def _secure_erase(path: Path) -> bool:
         logger.warning(
             "Could not overwrite %s before unlink: %s",
             path,
-            exc,
+            type(exc).__name__,
         )
     try:  # noqa: TRY101  # Separate failure modes: secure-overwrite vs the directory-entry unlink each have distinct fallbacks.
         path.unlink()
     except OSError as exc:
-        logger.warning("Could not unlink %s: %s", path, exc)
+        logger.warning("Could not unlink %s: %s", path, type(exc).__name__)
         return False
     return True
 
@@ -1018,7 +1018,7 @@ def check_drive(
             # spans HttpError (quota/rate/revoked), network IOErrors, and
             # OAuth failures, none importable at module top-level. Catch
             # broadly, log, and report unreachable rather than raising.
-            logger.warning("Drive reachability probe failed: %s", exc)
+            logger.warning("Drive reachability probe failed: %s", type(exc).__name__)
             drive_reachable = False
             notes.append(f"Drive reachable: NO ({type(exc).__name__})")
         else:
@@ -1208,7 +1208,7 @@ class GoogleDriveDownloader:
                 logger.warning(
                     "Drive download failed for %s: %s",
                     drive_file.name,
-                    exc,
+                    type(exc).__name__,
                 )
                 errors.append((drive_file, exc))
         return DownloadResult(

@@ -101,7 +101,9 @@ def _load_all_examples() -> dict[str, tuple[FewShotExample, ...]]:
                 )
             )
         except (FileNotFoundError, ModuleNotFoundError) as exc:
-            logger.warning("Few-shot fixture for %s not found: %s", dim, exc)
+            logger.warning(
+                "Few-shot fixture for %s not found: %s", dim, type(exc).__name__
+            )
             loaded[dim] = ()
             continue
         parsed = coerce_optional_list(yaml.safe_load(raw))

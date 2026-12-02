@@ -15,6 +15,12 @@ therefore wants its own handler, its own destination and its own retention. One
 logger for both would force the safer stream to be handled at the riskier one's
 classification.
 
+On a managed vault — or wherever the operator set
+:data:`~creek_mcp.content_free_logs.CONTENT_FREE_LOGS_ENV` — that traceback is
+content-free (#2211): frames and exception types only, no message, for every
+logger in the process. :mod:`creek_mcp.content_free_logs` is where that rule
+lives; this facade only names the two loggers.
+
 The direction of the re-export matters. Each constant is *defined* beside the
 code that logs with it and imported here, not the other way round, because the
 reverse would make the middleware package depend on this one and close an

@@ -30,8 +30,10 @@ from creek_mcp.container_runtime import (
     prepare_vault,
     run,
 )
+from creek_mcp.content_free_logs import CONTENT_FREE_LOGS_ENV
 from creek_mcp.remote_auth import CONSUMER_TOKENS_ENV
 from tests.agent_token_support import FakeClock
+from tests.log_canary_support import records_are_content_free_now
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -899,3 +901,52 @@ def test_the_container_serves_the_reloading_verifier(
 
     (verifier,) = served
     assert isinstance(verifier, ReloadingConsumerTokenVerifier)
+
+
+def _serves_content_free(
+    settings: ContainerSettings, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    """Run the container and report whether its records were content-free (#2211)."""
+    from creek_mcp import container_runtime as runtime
+
+    observed: list[bool] = []
+    monkeypatch.setattr(runtime, "create_app", lambda *, verifier, **_kwargs: verifier)
+    monkeypatch.setattr(runtime, "announce_rotation_window", lambda _verifier: None)
+    monkeypatch.setattr(
+        runtime,
+        "serve",
+        lambda _app, _args: observed.append(records_are_content_free_now()),
+    )
+    run(settings)
+    assert records_are_content_free_now() is False
+    return observed == [True]
+
+
+def test_a_managed_container_serves_with_content_free_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A managed vault's exception messages never reach its log stream (#2211)."""
+    monkeypatch.delenv(CONTENT_FREE_LOGS_ENV, raising=False)
+    settings = replace(_settings(tmp_path), managed=True)
+
+    assert _serves_content_free(settings, monkeypatch)
+
+
+def test_a_self_hosted_container_keeps_full_tracebacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A self-hosted operator keeps the message unless they opt in (#2211)."""
+    monkeypatch.delenv(CONTENT_FREE_LOGS_ENV, raising=False)
+    monkeypatch.delenv(MANAGED_VAULT_ENV, raising=False)
+
+    assert not _serves_content_free(_settings(tmp_path), monkeypatch)
+
+
+def test_a_self_hosted_container_can_opt_in_to_content_free_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The opt-in is the named setting, read at startup (#2211)."""
+    monkeypatch.delenv(MANAGED_VAULT_ENV, raising=False)
+    monkeypatch.setenv(CONTENT_FREE_LOGS_ENV, "1")
+
+    assert _serves_content_free(_settings(tmp_path), monkeypatch)

@@ -453,7 +453,7 @@ class ConsentManager:
                 "been quarantined to %s and a fresh log started — prior grants "
                 "must be re-confirmed",
                 self._log_file,
-                exc,
+                type(exc).__name__,
                 quarantine,
             )
             return ConsentLog()

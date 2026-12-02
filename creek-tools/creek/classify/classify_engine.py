@@ -2620,7 +2620,7 @@ def _append_trace_log(
             "[fragment=%s trace=%s] Could not append to classify-trace log: %s",
             fragment.id,
             trace_log_path,
-            exc,
+            type(exc).__name__,
         )
 
 
@@ -2770,5 +2770,5 @@ def _record_llm_progress(progress_path: Path, fragment_id: str) -> None:
             "Could not append to llm-progress checkpoint: %s",
             fragment_id,
             progress_path,
-            exc,
+            type(exc).__name__,
         )

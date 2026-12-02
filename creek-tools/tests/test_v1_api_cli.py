@@ -31,14 +31,17 @@ from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 
+from creek.classify.llm.consent import MANAGED_VAULT_ENV
 from creek_mcp import server as server_mod
 from creek_mcp.api.openapi import build_openapi
+from creek_mcp.content_free_logs import CONTENT_FREE_LOGS_ENV
 from creek_mcp.httpapi import cli as cli_mod
 from creek_mcp.httpapi.auth import build_verifier
 from creek_mcp.httpapi.cli import DEFAULT_API_PORT, main
 from creek_mcp.remote_auth import CONSUMER_TOKENS_ENV
 from creek_mcp.server import DEFAULT_MCP_NETWORK_PORT
 from creek_mcp.token_policy import MIN_TOKEN_LEN
+from tests.log_canary_support import records_are_content_free_now
 from tests.v1_api_support import CONSUMER, STRONG_TOKEN
 
 if TYPE_CHECKING:
@@ -662,3 +665,39 @@ def test_the_api_refuses_a_half_configured_resource_server(
 
     assert recorder.calls == []
     assert AUTHORIZATION_SERVER_ENV in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("environ", "content_free"),
+    [
+        ({}, False),
+        ({CONTENT_FREE_LOGS_ENV: "1"}, True),
+        ({MANAGED_VAULT_ENV: "1"}, True),
+    ],
+)
+def test_the_served_logs_are_content_free_only_where_configured(
+    monkeypatch: pytest.MonkeyPatch, environ: dict[str, str], content_free: bool
+) -> None:
+    """Self-hosted keeps full tracebacks unless it opts in; managed never does (#2211).
+
+    Args:
+        monkeypatch: Configures tokens, the environment and the serve loop.
+        environ: The logging-relevant environment for this case.
+        content_free: Whether records made while serving lose their messages.
+    """
+    _configure_tokens(monkeypatch, _valid_tokens())
+    monkeypatch.delenv(CONTENT_FREE_LOGS_ENV, raising=False)
+    monkeypatch.delenv(MANAGED_VAULT_ENV, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    observed: list[bool] = []
+    monkeypatch.setattr(
+        cli_mod,
+        "serve",
+        lambda _app, _args: observed.append(records_are_content_free_now()),
+    )
+
+    main([])
+
+    assert observed == [content_free]
+    assert not records_are_content_free_now()

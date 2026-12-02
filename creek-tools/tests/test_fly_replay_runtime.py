@@ -22,9 +22,11 @@ from creek_mcp.container_runtime import (
     PreparedVault,
     SingleConsumerSecret,
 )
+from creek_mcp.content_free_logs import CONTENT_FREE_LOGS_ENV
 from creek_mcp.credential_reload import ReloadingConsumerTokenVerifier
 from creek_mcp.fly_vault_runtime import FlyVaultSettings, _load_replay_state
 from creek_mcp.remote_auth import CONSUMER_TOKENS_ENV
+from tests.log_canary_support import records_are_content_free_now
 from tests.v1_api_support import client, headers, seed_vault
 
 if TYPE_CHECKING:
@@ -623,3 +625,46 @@ def test_fly_runtime_serves_the_owed_alert_listener_on_6pn_only(
         owed = listener_client.get(VAULT_ALERTS_PATH, headers={**replayed, **bearer})
     assert refused.status_code == 401
     assert owed.json()["raised"] == {"pool_quota_exhausted": 1}
+
+
+def test_fly_runtime_serves_with_content_free_logs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every Fly vault is managed, so its logs never carry a message (#2211)."""
+    from creek_mcp import fly_vault_runtime as runtime
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    replay = tmp_path / "replay-state"
+    replay.write_text(_STATE, encoding="ascii")
+    replay.chmod(0o600)
+    settings = FlyVaultSettings.from_environ(
+        {
+            **_attested_environ(),
+            "CREEK_CONTAINER_VAULT_PATH": str(vault),
+            "CREEK_CONTAINER_FLY_REPLAY_STATE_FILE": str(replay),
+        }
+    )
+    secret = SingleConsumerSecret("adepthood", (_TOKEN,))
+    monkeypatch.delenv(MANAGED_VAULT_ENV, raising=False)
+    monkeypatch.delenv(CONTENT_FREE_LOGS_ENV, raising=False)
+    monkeypatch.setattr(
+        runtime,
+        "prepare_vault",
+        lambda _settings: PreparedVault(vault / "creek.yaml", BootstrapState.EXISTING),
+    )
+    monkeypatch.setattr(runtime, "load_consumer_secret", lambda _path: secret)
+    monkeypatch.setattr(runtime, "announce_rotation_window", lambda _verifier: None)
+    monkeypatch.setattr(runtime, "create_app", lambda **_kwargs: object())
+    observed: list[bool] = []
+    monkeypatch.setattr(
+        runtime,
+        "serve",
+        lambda _app, _args: observed.append(records_are_content_free_now()),
+    )
+
+    runtime.run(settings)
+
+    assert observed == [True]
+    assert not records_are_content_free_now()

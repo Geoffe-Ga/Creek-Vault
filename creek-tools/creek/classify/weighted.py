@@ -1128,7 +1128,7 @@ def classify_weighted(
         # and decide whether to proceed without weighted guidance.
         logger.warning(
             "Weighted fragment classification failed (%s); returning empty result",
-            exc,
+            type(exc).__name__,
         )
         return WeightedClassificationResult(
             classification=WeightedFragmentClassification(),

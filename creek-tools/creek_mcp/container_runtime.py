@@ -52,6 +52,7 @@ from creek.config import (
     generate_default_config,
 )
 from creek.scaffold import deploy_canonical
+from creek_mcp.content_free_logs import content_free_logging, content_free_logs_enabled
 from creek_mcp.credential_reload import (
     ReloadingConsumerTokenVerifier,
     content_digest,
@@ -511,7 +512,18 @@ def _server_args(settings: ContainerSettings, config_path: Path) -> argparse.Nam
 
 
 def run(settings: ContainerSettings) -> None:
-    """Clear every startup gate, then serve the authenticated one-vault API."""
+    """Clear every startup gate, then serve the authenticated one-vault API.
+
+    A managed vault's logs are content-free from the first startup step to the
+    last served request (#2211); a self-hosted one's only when its operator
+    opted in with :data:`~creek_mcp.content_free_logs.CONTENT_FREE_LOGS_ENV`.
+    """
+    with content_free_logging(content_free_logs_enabled(managed=settings.managed)):
+        _run(settings)
+
+
+def _run(settings: ContainerSettings) -> None:
+    """Run :func:`run`'s gates and serve, inside its logging context."""
     prepared = prepare_vault(settings)
     _require_tls_file(settings.tls_cert_file, "certificate")
     _require_tls_file(settings.tls_key_file, "private-key")
