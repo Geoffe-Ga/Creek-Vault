@@ -2329,6 +2329,16 @@ an identical target page.
   the same way (#2091), logging on `creek_mcp.tools.reflect`. Before
   [#2096](https://github.com/Geoffe-Ga/Creek-Vault/issues/2096) each served
   the exception's text, path included, as FastMCP `isError` text.
+- **A tool call answers `isError` with only `<tool> failed (<TypeName>)`:**
+  the tool raised an exception it does not translate into a refusal. Every
+  Creek tool's unexpected exception reaches the client as its tool name and
+  exception type only — never the message, `args` or traceback, which can
+  quote a fragment's title or body — on every transport, managed or
+  self-hosted, with no opt-out
+  ([#2255](https://github.com/Geoffe-Ga/Creek-Vault/issues/2255),
+  `creek_mcp/tool_errors.py`). Read the server's own log for the detail.
+  Deliberate refusals keep their fixed `reason`; an unregistered name is
+  still answered `Unknown tool: <name>`.
 - **`--transport network` exits with "refusing to serve on non-loopback
   host ... without TLS":** bind `127.0.0.1`/`localhost` for local dev, or
   pass `--tls-cert`/`--tls-key` (both, pointing at existing files) for a
