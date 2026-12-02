@@ -40,6 +40,7 @@ import pytest
 
 from creek._fsio import (
     atomic_replace_path,
+    atomic_rewrite_text,
     atomic_write_text,
     create_exclusive,
     write_all,
@@ -299,6 +300,153 @@ def test_atomic_write_text_preserves_original_when_replace_fails(
 
     with pytest.raises(OSError, match="rename refused"):
         atomic_write_text(target, "replacement\n")
+
+    assert target.read_text(encoding="utf-8") == original
+    assert _tmp_residue(tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# atomic_rewrite_text (#2191)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o600])
+def test_atomic_rewrite_text_keeps_the_existing_file_mode(
+    tmp_path: Path, mode: int
+) -> None:
+    """An in-place rewrite keeps the target's mode, as ``write_text`` did.
+
+    ``atomic_write_text`` narrows every file it touches to 0o600 (#1405).
+    A vault note rewritten by a pass must not change permission just
+    because the pass rewrote it, so the rewrite helper copies the old
+    mode onto the stage file before committing it.
+    """
+    target = tmp_path / "n0042.md"
+    target.write_text("old\n", encoding="utf-8")
+    target.chmod(mode)
+
+    atomic_rewrite_text(target, "new\n")
+
+    assert target.read_text(encoding="utf-8") == "new\n"
+    assert target.stat().st_mode & 0o777 == mode
+    assert _tmp_residue(tmp_path) == []
+
+
+def test_atomic_rewrite_text_keeps_the_existing_owner(tmp_path: Path) -> None:
+    """The rewritten file keeps the uid and gid the original carried."""
+    target = tmp_path / "n0042.md"
+    target.write_text("old\n", encoding="utf-8")
+    before = target.stat()
+
+    atomic_rewrite_text(target, "new\n")
+
+    after = target.stat()
+    assert (after.st_uid, after.st_gid) == (before.st_uid, before.st_gid)
+
+
+def test_atomic_rewrite_text_hands_a_foreign_owned_note_back_to_its_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A note owned by someone else is ``chown``ed back after the stage.
+
+    The stage file is created by this process, so without the ``chown``
+    a group-writable note owned by another account would change hands
+    on its first rewrite. The target's owner is faked so the test does
+    not need root.
+    """
+    target = tmp_path / "n0042.md"
+    target.write_text("old\n", encoding="utf-8")
+    real = target.stat()
+    foreign = (real.st_uid + 1, real.st_gid + 1)
+    calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        "creek._fsio._existing_identity",
+        lambda _path: (0o644, *foreign),
+    )
+    monkeypatch.setattr(
+        "creek._fsio.os.fchown",
+        lambda _fd, uid, gid: calls.append((uid, gid)),
+    )
+
+    atomic_rewrite_text(target, "new\n")
+
+    assert calls == [foreign]
+    assert target.read_text(encoding="utf-8") == "new\n"
+
+
+def test_atomic_rewrite_text_still_rewrites_when_chown_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unprivileged process that may not ``chown`` still commits the note.
+
+    Refusing the rewrite over ownership would drop the classification;
+    ``write_text`` could rewrite such a note, so this must too.
+    """
+    target = tmp_path / "n0042.md"
+    target.write_text("old\n", encoding="utf-8")
+    real = target.stat()
+    monkeypatch.setattr(
+        "creek._fsio._existing_identity",
+        lambda _path: (0o644, real.st_uid + 1, real.st_gid),
+    )
+
+    def _refuse(*_args: object) -> None:
+        """Refuse the ``chown`` as the kernel does for a non-owner.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError(errno.EPERM, "not permitted")
+
+    monkeypatch.setattr("creek._fsio.os.fchown", _refuse)
+
+    atomic_rewrite_text(target, "new\n")
+
+    assert target.read_text(encoding="utf-8") == "new\n"
+    assert _tmp_residue(tmp_path) == []
+
+
+def test_atomic_rewrite_text_creates_a_missing_target_at_note_mode(
+    tmp_path: Path,
+) -> None:
+    """A target that vanished is written at the vault's 0o644 note mode."""
+    target = tmp_path / "n0042.md"
+
+    atomic_rewrite_text(target, "new\n")
+
+    assert target.read_text(encoding="utf-8") == "new\n"
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_atomic_rewrite_text_preserves_original_when_the_write_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that dies part-way leaves the original byte-intact.
+
+    The stage handle accepts half the payload and then raises, the shape
+    of a process losing its disk or being killed mid-flush.
+    """
+    target = tmp_path / "n0042.md"
+    original = "original content that must survive\n"
+    target.write_text(original, encoding="utf-8")
+    real_write = os.write
+
+    def _half_then_fail(fd: int, data: bytes) -> int:
+        """Write half of *data*, then refuse.
+
+        Raises:
+            OSError: Always, after the partial write.
+        """
+        real_write(fd, bytes(data)[: len(data) // 2])
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr("creek._fsio.os.write", _half_then_fail)
+
+    with pytest.raises(OSError, match="disk full"):
+        atomic_rewrite_text(target, "replacement " * 50)
 
     assert target.read_text(encoding="utf-8") == original
     assert _tmp_residue(tmp_path) == []

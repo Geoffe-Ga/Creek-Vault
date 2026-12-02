@@ -788,34 +788,23 @@ def test_run_link_eddies_skips_missing_vault_scaffold(tmp_path: Path) -> None:
 
 def test_run_link_eddies_fragment_write_oserror_is_logged(tmp_path: Path) -> None:
     """A failed fragment rewrite is counted as not-updated; no crash."""
-    from pathlib import Path as _Path
     from unittest.mock import patch
 
     vault = tmp_path / "vault"
     _embedded_eddy_fragments(vault)
 
-    # Force every fragment rewrite to fail. write_eddy is left intact so
-    # the eddy file itself still lands.
-    real_write_text = _Path.write_text
+    # Force every fragment rewrite to fail. Since #2191 fragments are
+    # rewritten through ``atomic_rewrite_text``, so that is the seam;
+    # write_eddy is left intact so the eddy file itself still lands.
+    def _refuse(path: Path, _content: str) -> None:
+        """Refuse the rewrite as a read-only volume would.
 
-    def _selective_write(
-        self: _Path,
-        data: str,
-        encoding: str | None = None,
-        errors: str | None = None,
-        newline: str | None = None,
-    ) -> int:
-        if self.suffix == ".md" and self.parent.name == "Notes":
-            raise OSError("read-only volume")
-        return real_write_text(
-            self,
-            data,
-            encoding=encoding,
-            errors=errors,
-            newline=newline,
-        )
+        Raises:
+            OSError: Always.
+        """
+        raise OSError(f"read-only volume: {path.name}")
 
-    with patch.object(_Path, "write_text", _selective_write):
+    with patch("creek.link.link_engine.atomic_rewrite_text", _refuse):
         summary = run_link(
             vault_path=vault,
             config=CreekConfig(),
@@ -823,7 +812,7 @@ def test_run_link_eddies_fragment_write_oserror_is_logged(tmp_path: Path) -> Non
             rebuild=False,
         )
 
-    # Eddy file landed (write_eddy uses os.open, not write_text) but no
+    # Eddy file landed (write_eddy uses its own writer) but no
     # fragment frontmatter was rewritten.
     assert summary.eddies_written >= 1
     assert summary.member_fragments_updated == 0

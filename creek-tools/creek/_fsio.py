@@ -60,7 +60,11 @@ _EXCLUSIVE_CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL
 """Create-or-fail open flags: never truncates or clobbers an existing file."""
 
 _NEW_FILE_MODE = 0o644
-"""Permission bits requested for files created by :func:`create_exclusive`."""
+"""Permission bits for files created by :func:`create_exclusive`.
+
+Also the mode :func:`atomic_rewrite_text` gives a note whose target has
+vanished, so a recreated note matches a freshly written one.
+"""
 
 
 def write_all(fd: int, data: bytes) -> None:
@@ -213,6 +217,100 @@ def atomic_write_text(path: Path, content: str) -> None:
         # After a successful ``os.replace`` the stage name is gone, so
         # the existence check is what makes this cleanup a no-op on the
         # happy path rather than a spurious ``FileNotFoundError``.
+        tmp_path = Path(tmp_name)
+        if tmp_path.exists():
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+
+
+def _existing_identity(path: Path) -> tuple[int, int, int] | None:
+    """Return *path*'s ``(mode, uid, gid)``, or ``None`` when it is absent.
+
+    Args:
+        path: The file about to be rewritten.
+
+    Returns:
+        The permission bits and owner the rewrite must carry over, or
+        ``None`` when there is no file to carry them from.
+    """
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mode & 0o7777, stat.st_uid, stat.st_gid
+
+
+def _adopt_identity(fd: int, identity: tuple[int, int, int] | None) -> None:
+    """Give the stage file on *fd* the mode and owner it is replacing.
+
+    A missing target gets :data:`_NEW_FILE_MODE`, the mode the vault's
+    creation helpers request. The owner is copied only when it differs
+    from the stage file's, and a refusal is tolerated: an unprivileged
+    process can rewrite a group-writable file it does not own but may
+    not ``chown`` one, and failing the rewrite over that would turn a
+    cosmetic difference into a lost classification.
+
+    Args:
+        fd: The open stage-file descriptor.
+        identity: What :func:`_existing_identity` reported for the target.
+    """
+    if identity is None:
+        os.fchmod(fd, _NEW_FILE_MODE)
+        return
+    mode, uid, gid = identity
+    os.fchmod(fd, mode)
+    stage = os.fstat(fd)
+    if (stage.st_uid, stage.st_gid) != (uid, gid):
+        with contextlib.suppress(PermissionError):
+            os.fchown(fd, uid, gid)
+
+
+def atomic_rewrite_text(path: Path, content: str) -> None:
+    """Rewrite *path* in place atomically, keeping its mode and owner (#2191).
+
+    The in-place counterpart of :func:`atomic_write_text` for vault
+    notes. A pass that stamps a fragment used ``Path.write_text``, which
+    truncates the real path before its bytes land, so a kill in between
+    left an empty note that the reader then skips as "not a Creek
+    fragment". Here the bytes go to a sibling stage file that is renamed
+    over the target only once they are all written: a kill at any point
+    leaves either the whole old note or the whole new one.
+
+    Unlike :func:`atomic_write_text` the stage file adopts the target's
+    existing permission bits and owner before the rename, so a note that
+    was 0o644 stays 0o644 — what ``write_text`` gave, since it rewrote
+    the same inode. A target that no longer exists is created at
+    :data:`_NEW_FILE_MODE`.
+
+    No ``fsync``: a pass rewrites thousands of notes on a CPU-paced
+    managed vault, and per-file flushes change its cost (#2191). The
+    rename alone makes a killed *process* safe, which is the failure
+    this closes. Durability across a power loss is a separate question
+    (it depends on the filesystem's ordering of the rename against the
+    data) and is deliberately not answered here without measurement.
+
+    Args:
+        path: The note to rewrite. Its parent directory must exist and be
+            writable, because the stage file is created there.
+        content: The full text to write, encoded as UTF-8.
+
+    Raises:
+        OSError: Propagated untouched from the staging create, the
+            write, the ``chmod`` or the rename. Any stage file left
+            behind is unlinked first.
+    """
+    identity = _existing_identity(path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        try:
+            _adopt_identity(fd, identity)
+            write_all(fd, content.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, path)
+    finally:
         tmp_path = Path(tmp_name)
         if tmp_path.exists():
             with contextlib.suppress(OSError):

@@ -219,6 +219,7 @@ from typing import TYPE_CHECKING, Final
 
 import frontmatter
 
+from creek._fsio import atomic_rewrite_text
 from creek.classify.constants import (
     CLASSIFICATION_METHOD_KEY,
     CLASSIFICATION_PROVIDER_KEY,
@@ -2248,7 +2249,7 @@ def _rewrite_frontmatter(
     """
     post = frontmatter.Post(content=body)
     post.metadata.update(metadata)
-    md_file.write_text(frontmatter.dumps(post), encoding="utf-8")
+    atomic_rewrite_text(md_file, frontmatter.dumps(post))
 
 
 def _classify_one(
@@ -2706,7 +2707,7 @@ def _write_fragment(
 
     post = frontmatter.Post(content=body)
     post.metadata.update(new_metadata)
-    md_file.write_text(frontmatter.dumps(post), encoding="utf-8")
+    atomic_rewrite_text(md_file, frontmatter.dumps(post))
 
 
 def _describe_llm_unavailability(provider: str) -> str:
