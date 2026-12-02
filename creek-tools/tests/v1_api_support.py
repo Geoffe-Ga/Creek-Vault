@@ -883,12 +883,33 @@ def classify_over_v1(
         CLASSIFICATIONS_PATH, json={"method": "llm", **(body or {})}, headers=sent
     )
     assert accepted.status_code == HTTP_ACCEPTED, accepted.text
-    job_id = accepted.json()["job_id"]
+    return await_job(api, accepted.json()["job_id"], sent)
+
+
+def await_job(
+    api: TestClient, job_id: str, request_headers: Mapping[str, str]
+) -> dict[str, Any]:
+    """Read ``GET /v1/jobs/{job_id}`` until the job is terminal; return that body.
+
+    Args:
+        api: The client.
+        job_id: The accepted job's handle.
+        request_headers: Headers for the reads.
+
+    Returns:
+        The terminal job body (``succeeded`` or ``failed``).
+
+    Raises:
+        AssertionError: When the job does not finish within
+            :data:`_JOB_DEADLINE_SECONDS`.
+    """
     deadline = time.monotonic() + _JOB_DEADLINE_SECONDS
     while time.monotonic() < deadline:
-        polled: dict[str, Any] = api.get(f"/v1/jobs/{job_id}", headers=sent).json()
+        polled: dict[str, Any] = api.get(
+            f"/v1/jobs/{job_id}", headers=dict(request_headers)
+        ).json()
         if polled["state"] in {"succeeded", "failed"}:
             return polled
         time.sleep(0.01)
-    msg = f"classification job {job_id} did not finish"
+    msg = f"job {job_id} did not finish"
     raise AssertionError(msg)

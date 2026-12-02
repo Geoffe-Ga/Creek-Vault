@@ -15,7 +15,10 @@ until that subsystem is run. The name says which one to run.
 
 **Proven, not asserted.** ``tests/e2e/test_ontology_population_e2e.py``
 (#2125) runs every writer named here over a dummy corpus and fails unless each
-folder gains a note during its own writer's stage. That proof corrected two
+folder gains a note during its own writer's stage. Since #2185 it reaches each
+writer only through a surface a managed vault has (``/v1`` or the ``/mcp``
+mount, on a canned model), and lists by name the folders only the CLI fills
+today, so "the CLI could fill it" is never counted as filled. That proof corrected two
 entries: ``10-Liminal/Unnamed`` is filled by ``creek save --target unnamed``
 (the ``generate.unnamed`` digest only reads it, and writes ``Digests``), and
 ``11-Other-Authors/<slug>`` by ingest, from a note whose frontmatter names its
