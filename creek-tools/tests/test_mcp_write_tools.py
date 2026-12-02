@@ -54,7 +54,6 @@ from creek_mcp.tools.ingest import ingest_tool
 from creek_mcp.tools.link import link_tool
 from creek_mcp.tools.report import (
     _MCP_REPORTS,
-    _TIER_BLIND_GENERATORS,
     _generate_wavelength,
     _ReportRequest,
     report_tool,
@@ -1208,13 +1207,6 @@ def test_every_cli_report_type_has_an_mcp_branch() -> None:
     )
 
 
-def test_tier_blind_types_are_a_subset_of_the_declared_surface() -> None:
-    """A tier-blind entry for a name nobody routes refuses nothing (#1253)."""
-    assert set(_TIER_BLIND_GENERATORS) <= set(REPORT_TYPES), (
-        f"not routed: {sorted(set(_TIER_BLIND_GENERATORS) - set(REPORT_TYPES))}"
-    )
-
-
 def test_wavelength_branch_writes_nothing_for_an_unresolvable_period(
     vault: Path,
 ) -> None:
@@ -1242,10 +1234,10 @@ def test_report_serves_every_cli_type_at_the_widest_ceiling(
 
     ``ceiling=all`` is the ceiling ``creek report`` itself runs under, so this
     is the parity claim at its strongest: an MCP caller with the operator's own
-    privileges can reach the whole report surface. Four of these types have no
-    tier-filtered generator and are refused *below* this ceiling — that is the
-    next test — but none of them may be missing from the surface entirely,
-    which is the defect #1253 filed.
+    privileges can reach the whole report surface. None of them may be missing
+    from the surface entirely, which is the defect #1253 filed; since #2241
+    every one is also served below this ceiling
+    (``tests/test_liminal_report_tier_ceiling.py``).
 
     Args:
         vault: Vault fixture.
@@ -1259,36 +1251,6 @@ def test_report_serves_every_cli_type_at_the_widest_ceiling(
         privacy_tier_ceiling=TierCeiling.ALL,
     )
     assert result["status"] == "ok", result
-
-
-@pytest.mark.parametrize(
-    "report_type",
-    ["unnamed", "fingerprint", "paradox", "synchronicity"],
-)
-def test_report_names_tier_blind_types_rather_than_hiding_them(
-    vault: Path,
-    report_type: str,
-) -> None:
-    """A type MCP cannot filter is refused *by name*, never omitted (#1253).
-
-    These four generators take no ``PrivacyTierOverride``, so serving them
-    below the widest ceiling would distil above-ceiling content into vault
-    artifacts — the exact defect #968 closed for the other six. The refusal
-    must say that, and must not read as "no such report type": pretending the
-    type does not exist is the omission that produced #1253.
-
-    Args:
-        vault: Vault fixture.
-        report_type: One tier-blind report type.
-    """
-    result = report_tool(
-        vault_path=vault,
-        report_type=report_type,
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-    assert result["status"] == "refused"
-    assert "unsupported report_type" not in str(result["reason"])
-    assert "no tier-filtered generator" in str(result["reason"])
 
 
 def test_report_wavelength_refuses_an_unparseable_period(vault: Path) -> None:

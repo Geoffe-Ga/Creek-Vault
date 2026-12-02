@@ -31,7 +31,11 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
-from creek.classify.privacy_filter import raw_privacy_tier
+from creek.classify.privacy_filter import (
+    PrivacyTierOverride,
+    raw_privacy_tier,
+    within_ceiling,
+)
 from creek.generate.decisions import soften_directives
 from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.link.neighbours import cosine_neighbours
@@ -594,6 +598,7 @@ def generate_paradoxes(
     judge: LiminalJudge | None = None,
     cross_level: bool = False,
     on_warning: Callable[[str], None] | None = None,
+    override: PrivacyTierOverride = PrivacyTierOverride.ALL,
 ) -> list[Path]:
     """Have a model judge close fragment pairs and write paradox notes (#711).
 
@@ -619,6 +624,11 @@ def generate_paradoxes(
             different structural levels are candidates.
         on_warning: Called with each operator advisory at the moment it is
             detected — today only :func:`duplicate_paradox_warning`'s.
+        override: The caller's tier ceiling (#2241). A fragment takes part
+            only when :func:`~creek.classify.privacy_filter.within_ceiling`
+            admits its raw front matter, so an above-ceiling body is never
+            shown to *judge* nor recorded in a note. ``ALL``, the default, is
+            what ``creek report`` without ``--include-tier`` runs under.
 
     Returns:
         Paths of the paradox notes written this run. Empty when no pair was
@@ -639,6 +649,7 @@ def generate_paradoxes(
         for _path, fragment, body, raw in iter_vault_fragments(
             vault_path / "01-Fragments",
         )
+        if within_ceiling(raw, override)
     ]
     cache = EmbeddingLinker(embeddings_config).load_cache(
         embeddings_cache_path(vault_path),

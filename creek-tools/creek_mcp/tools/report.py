@@ -8,24 +8,25 @@ tuple listing six of the eleven types; ``unnamed``, ``fingerprint``,
 ``paradox``, ``synchronicity`` and ``wavelength`` were not refused, they were
 *absent* — an MCP caller was told they were not report types at all.
 
-Being reachable is not the same as being served unconditionally. Two gates sit
-above the generators, and both answer **by name**:
+Being reachable is not the same as being served unconditionally. One gate sits
+above the generators: **``wavelength``** needs a period, exactly as ``creek
+report --type wavelength --period`` does, so the tool takes one; an
+unparseable or missing period is refused rather than guessed at.
 
-- **Tier-blind types** (:data:`_TIER_BLIND_GENERATORS`). Four generators take no
-  :class:`~creek.classify.privacy_filter.PrivacyTierOverride` at all, so there
-  is no way to honour ``privacy_tier_ceiling`` while running them — serving
-  ``paradox`` at ``ceiling=open`` would distil ``intimate`` fragments into
-  ``10-Liminal/Paradoxes/``, which is precisely the leak #968 closed for the
-  other six. They are therefore served **only at ``ceiling=all``**, the ceiling
-  ``creek report`` itself runs them under, and refused below it with the reason
-  stated. Widening them is a change to those four generators, not to this file.
-- **``wavelength``** needs a period, exactly as ``creek report --type
-  wavelength --period`` does, so the tool takes one; an unparseable or missing
-  period is refused rather than guessed at.
+Until #2241 a second gate refused four *tier-blind* types — ``unnamed``,
+``fingerprint``, ``paradox`` and ``synchronicity`` — below ``ceiling=all``,
+because their generators took no
+:class:`~creek.classify.privacy_filter.PrivacyTierOverride`. No remote caller
+may declare ``all``, so a managed vault, reached only through ``/v1`` and MCP,
+never filled ``10-Liminal/Paradoxes``, ``10-Liminal/Synchronicities`` or
+``10-Liminal/Unnamed/Digests``. Each of the four now takes the override and
+admits a note through the same :func:`~creek.classify.privacy_filter.within_ceiling`
+hard cutoff as the rest, so all eleven types are served at the caller's own
+ceiling.
 
 Tier ceiling (#968, closed). ``privacy_tier_ceiling`` is converted here by
 :func:`creek_mcp.tier_ceiling.to_privacy_override` and threaded into every
-ceiling-aware generator, each of which admits a note only when
+generator, each of which admits a note only when
 :func:`creek.classify.privacy_filter.within_ceiling` says its *raw*
 frontmatter clears :func:`~creek.classify.privacy_filter.tier_within_override`'s
 hard rank cutoff. A missing ``privacy_tier`` key fails closed to
@@ -407,6 +408,7 @@ def _generate_unnamed(request: _ReportRequest) -> list[Path]:
     config = _vault_config(request)
     generator = UnnamedDigestGenerator(
         embedding_linker=EmbeddingLinker(config=config.embeddings),
+        override=request.override,
     )
     today = date.today()
     week_start = today - timedelta(days=today.weekday())
@@ -428,6 +430,7 @@ def _generate_fingerprint(request: _ReportRequest) -> list[Path]:
         request.vault_path,
         config.ai_style,
         audience_weighting=config.voice_audience_weighting,
+        override=request.override,
     )
     if fingerprint.fragment_count == 0:
         return []
@@ -449,6 +452,7 @@ def _generate_paradox(request: _ReportRequest) -> list[Path]:
         config.embeddings,
         judge=liminal_judge_from_config(config, admit=admitted_by_pin),
         cross_level=config.lint.paradox_cross_level,
+        override=request.override,
     )
 
 
@@ -469,6 +473,7 @@ def _generate_synchronicity(request: _ReportRequest) -> list[Path]:
         request.vault_path,
         config.embeddings,
         judge=liminal_judge_from_config(config, admit=admitted_by_pin),
+        override=request.override,
     )
 
 
@@ -492,41 +497,6 @@ turns a CLI report type added without an MCP branch into a failing build rather
 than a type an agent is told does not exist.
 """
 
-_TIER_BLIND_GENERATORS: Final[dict[str, str]] = {
-    "unnamed": "creek.generate.unnamed.UnnamedDigestGenerator",
-    "fingerprint": "creek.generate.ai_style.fingerprint.build_fingerprint",
-    "paradox": "creek.generate.paradox.generate_paradoxes",
-    "synchronicity": "creek.generate.synchronicity.generate_synchronicities",
-}
-"""Report types whose generator accepts no ``PrivacyTierOverride``.
-
-The value is the symbol a reader should go and widen. Serving these below
-``ceiling=all`` would write above-ceiling content into vault artifacts with no
-way to filter it, so they are refused there — by name, and saying why.
-"""
-
-
-def _tier_blind_refusal(report_type: str, ceiling: TierCeiling) -> str | None:
-    """Return why *report_type* cannot be served at *ceiling*, if it cannot.
-
-    Args:
-        report_type: A name from :data:`creek.surface_modes.REPORT_TYPES`.
-        ceiling: The caller's declared ceiling.
-
-    Returns:
-        A refusal reason naming the un-filterable generator, or ``None`` when
-        the type is filterable or the caller already asked for no filtering.
-    """
-    generator = _TIER_BLIND_GENERATORS.get(report_type)
-    if generator is None or ceiling is TierCeiling.ALL:
-        return None
-    return (
-        f"report_type {report_type!r} has no tier-filtered generator "
-        f"({generator} accepts no PrivacyTierOverride), so it is served only at "
-        f"privacy_tier_ceiling='all' — the ceiling `creek report` itself runs it "
-        f"under. Requested {ceiling.value!r}."
-    )
-
 
 def report_tool(
     *,
@@ -541,11 +511,11 @@ def report_tool(
     Reports iterate vault content internally rather than operating on a
     caller-supplied fragment list, so ``affected_fragment_ids`` is the
     empty list and ``created_path`` carries the rendered file location.
-    The three refusals — unknown type, tier-blind type, unparseable period —
-    all come before the ceiling is converted and before the vault is touched,
-    so a refused call writes nothing at all, not even an audit entry.
+    The two refusals — unknown type, unparseable period — both come before
+    the ceiling is converted and before the vault is touched, so a refused
+    call writes nothing at all, not even an audit entry.
 
-    A fourth comes after the vault is read and before anything is written:
+    A third comes after the vault is read and before anything is written:
     ``unnamed`` embeds the week's fragments before it writes its digest or
     history record, so a local model that cannot load answers the fixed
     :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` rather
@@ -554,7 +524,7 @@ def report_tool(
     writes no audit entry. ``paradox`` and ``synchronicity`` read only the
     parquet cache and never load the model, so they cannot reach it.
 
-    A fifth sits in the same place: the eight types that read the vault config
+    A fourth sits in the same place: the eight types that read the vault config
     (``voice``, ``lexicon``, ``rhetorical-patterns``, ``decisions``,
     ``unnamed``, ``fingerprint``, ``paradox``, ``synchronicity``) refuse a
     config that cannot load as ``report unavailable: <TypeName>`` (#2096),
@@ -562,14 +532,14 @@ def report_tool(
     config and are unaffected. ``lexicon`` joined them in #2161 and
     ``decisions`` in #2160: their model routes are the vault's.
 
-    A seventh is the decisions and paradox judgment (#2160): both are judged by
+    A sixth is the decisions and paradox judgment (#2160): both are judged by
     a model (the same routes), ``decisions`` now reads the vault config, and a
     run with candidates and no model refuses with the judge's fixed reason;
     ``paradox`` with no cached embeddings refuses with
     :data:`~creek.generate.paradox.PARADOX_EMBEDDINGS_UNAVAILABLE_REASON`.
     Neither writes anything first.
 
-    A sixth is the voice judgment (#2161): ``voice``, ``lexicon`` and
+    A fifth is the voice judgment (#2161): ``voice``, ``lexicon`` and
     ``rhetorical-patterns`` are judged by a model (the vault's
     ``classification`` routes under the model pin), and a register no model
     judged refuses the call with the judge's fixed reason. ``voice`` writes
@@ -595,13 +565,6 @@ def report_tool(
                 f"unsupported report_type {report_type!r}; "
                 f"valid types: {', '.join(REPORT_TYPES)}"
             ),
-        )
-    blind = _tier_blind_refusal(report_type, privacy_tier_ceiling)
-    if blind is not None:
-        return refusal_response(
-            tool=TOOL_NAME,
-            ceiling=privacy_tier_ceiling,
-            reason=blind,
         )
     if report_type == "wavelength" and resolve_period(period) is None:
         return refusal_response(

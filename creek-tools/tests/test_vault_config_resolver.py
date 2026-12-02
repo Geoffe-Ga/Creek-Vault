@@ -470,13 +470,14 @@ def test_report_unnamed_builds_its_linker_from_the_named_vaults_embeddings(
     class _Generator:
         """An ``UnnamedDigestGenerator`` stand-in that writes no corpus."""
 
-        def __init__(self, *, embedding_linker: Any) -> None:
+        def __init__(self, *, embedding_linker: Any, override: Any) -> None:
             """Accept the linker; the assertion is made on its constructor.
 
             Args:
                 embedding_linker: The linker ``_generate_unnamed`` built.
+                override: The caller's tier ceiling (#2241).
             """
-            del embedding_linker
+            del embedding_linker, override
 
         def generate_weekly_digest(self, vault_path: Path, week_start: Any) -> Path:
             """Return a vault-relative placeholder path.

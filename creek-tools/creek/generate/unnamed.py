@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 from pydantic import ValidationError
 
+from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
 from creek.models import Fragment
 from creek.time import effective_authored_at, effective_authored_date
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
@@ -152,6 +153,7 @@ class UnnamedDigestGenerator:
         self,
         embedding_linker: EmbeddingLinker,
         similarity_threshold: float = _DEFAULT_SIMILARITY_THRESHOLD,
+        override: PrivacyTierOverride = PrivacyTierOverride.ALL,
     ) -> None:
         """Initialise the generator.
 
@@ -159,9 +161,16 @@ class UnnamedDigestGenerator:
             embedding_linker: Linker used to produce embeddings.
             similarity_threshold: Cosine-similarity cutoff for cluster
                 membership. Lower values surface looser patterns.
+            override: The caller's tier ceiling (#2241). A note is read only
+                when :func:`~creek.classify.privacy_filter.within_ceiling`
+                admits its raw front matter (a missing tier fails closed to
+                ``intimate``), so an above-ceiling title or excerpt never
+                reaches the digest and its counts never reach the history.
+                ``ALL``, the default, is ``creek report``'s own ceiling.
         """
         self.embedding_linker = embedding_linker
         self.similarity_threshold = similarity_threshold
+        self.override = override
 
     # ---- Public API ----
 
@@ -182,7 +191,9 @@ class UnnamedDigestGenerator:
         Returns:
             Path to the generated digest markdown file.
         """
-        all_unnamed, excerpts = _load_unnamed_with_excerpts(vault_path)
+        all_unnamed, excerpts = _load_unnamed_with_excerpts(
+            vault_path, override=self.override
+        )
         this_week = self.filter_fragments_in_week(all_unnamed, week_start)
         clusters = self.detect_unnamed_clusters(this_week)
         previous = self._load_history(vault_path, week_start)
@@ -225,7 +236,12 @@ class UnnamedDigestGenerator:
         # A projection of the shared walk: each body is bound for one loop
         # iteration and discarded, so this costs no more memory than the
         # per-file parse it always did.
-        return [fragment for fragment, _body in _iter_unnamed_records(vault_path)]
+        return [
+            fragment
+            for fragment, _body in _iter_unnamed_records(
+                vault_path, override=self.override
+            )
+        ]
 
     @staticmethod
     def filter_fragments_in_week(
@@ -521,7 +537,9 @@ def _upsert_history_entry(
     return merged
 
 
-def _load_fragment(md_file: Path) -> tuple[Fragment, str] | None:
+def _load_fragment(
+    md_file: Path, *, override: PrivacyTierOverride = PrivacyTierOverride.ALL
+) -> tuple[Fragment, str] | None:
     """Parse a markdown file into ``(fragment, body)``, or ``None`` on failure.
 
     Returns the markdown body alongside the validated model so a caller that
@@ -531,10 +549,12 @@ def _load_fragment(md_file: Path) -> tuple[Fragment, str] | None:
 
     Args:
         md_file: Path to the markdown file.
+        override: The caller's tier ceiling (#2241), asked of the raw front
+            matter before the model is built.
 
     Returns:
-        ``(fragment, body)`` when the file is a valid fragment record, or
-        ``None`` when it is not.
+        ``(fragment, body)`` when the file is a valid fragment record the
+        ceiling admits, or ``None`` when it is not.
     """
     try:
         post = frontmatter.load(str(md_file))
@@ -542,7 +562,7 @@ def _load_fragment(md_file: Path) -> tuple[Fragment, str] | None:
         logger.debug("Skipping unreadable markdown file: %s", md_file)
         return None
     metadata = post.metadata
-    if metadata.get("type") != "fragment":
+    if metadata.get("type") != "fragment" or not within_ceiling(metadata, override):
         return None
     try:  # noqa: TRY101  # Separate failure modes: file IO vs schema validation each return None with distinct debug logs.
         return Fragment.model_validate(metadata), post.content
@@ -607,7 +627,9 @@ def _excerpt_from_body(body: str) -> str:
     return collapsed[: _EXCERPT_MAX_CHARS - 1].rstrip() + "…"
 
 
-def _iter_unnamed_records(vault_path: Path) -> Iterator[tuple[Fragment, str]]:
+def _iter_unnamed_records(
+    vault_path: Path, *, override: PrivacyTierOverride = PrivacyTierOverride.ALL
+) -> Iterator[tuple[Fragment, str]]:
     """Yield ``(fragment, body)`` for each valid fragment under ``Unnamed/``.
 
     The single definition of the Unnamed walk: the directory guard, the
@@ -629,6 +651,8 @@ def _iter_unnamed_records(vault_path: Path) -> Iterator[tuple[Fragment, str]]:
 
     Args:
         vault_path: Path to the root of the Obsidian vault.
+        override: The caller's tier ceiling (#2241); a note it does not admit
+            is skipped like an unreadable one.
 
     Yields:
         ``(fragment, body)`` per markdown file that validates as a
@@ -640,13 +664,13 @@ def _iter_unnamed_records(vault_path: Path) -> Iterator[tuple[Fragment, str]]:
     for md_file in sorted(unnamed_dir.rglob("*.md")):
         if _DIGESTS_SUBFOLDER in md_file.relative_to(unnamed_dir).parts:
             continue
-        record = _load_fragment(md_file)
+        record = _load_fragment(md_file, override=override)
         if record is not None:
             yield record
 
 
 def _load_unnamed_with_excerpts(
-    vault_path: Path,
+    vault_path: Path, *, override: PrivacyTierOverride = PrivacyTierOverride.ALL
 ) -> tuple[list[Fragment], dict[str, str]]:
     """Load every unnamed fragment and its excerpt in one pass over the tree.
 
@@ -664,13 +688,14 @@ def _load_unnamed_with_excerpts(
 
     Args:
         vault_path: Path to the root of the Obsidian vault.
+        override: The caller's tier ceiling (#2241).
 
     Returns:
         ``(fragments, {fragment_id: excerpt})``.
     """
     fragments: list[Fragment] = []
     excerpts: dict[str, str] = {}
-    for fragment, body in _iter_unnamed_records(vault_path):
+    for fragment, body in _iter_unnamed_records(vault_path, override=override):
         fragments.append(fragment)
         # ``setdefault`` is first-wins, so a duplicated ID publishes the
         # sorted-first file's excerpt — the deterministic successor to the old

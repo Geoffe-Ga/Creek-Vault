@@ -9,6 +9,20 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A managed vault fills Paradoxes, Synchronicities and the Unnamed digests
+  (#2241).** `generate_paradoxes`, `generate_synchronicities`,
+  `UnnamedDigestGenerator` and `build_fingerprint` take a
+  `PrivacyTierOverride` and admit a note only when `within_ceiling` clears its
+  raw front matter (a missing tier fails closed to `intimate`), so an
+  above-ceiling fragment is never shown to the judging model nor written into
+  a note, digest or fingerprint. MCP `creek.report` drops its tier-blind
+  refusal and serves all four at the caller's ceiling; `creek report
+  --include-tier` threads its ceiling into them too. Paradox and synchronicity
+  stay model-judged: with no admitting model they refuse, as before. The
+  every-folder lane credits the three folders to `/mcp`. Orphan tombing stays
+  off the managed surface (ADR-0020, proposed); the compost scan remains
+  CLI-only, its `_CLI_ONLY` reason updated.
+
 - **An MCP tool's unexpected exception reaches the client content-free
   (#2255).** The pinned SDK served any exception a tool raised as
   `Error executing tool <name>: <message>`, so a message quoting a
