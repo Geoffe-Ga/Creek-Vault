@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
 
 import frontmatter
 
+from creek._fsio import atomic_rewrite_text
 from creek.link.cluster_names import (
     ClusterNamer,
     NamingOutcome,
@@ -880,7 +881,7 @@ def _persist_fragment_link_updates(
         post = frontmatter.Post(content=body_by_id.get(after.id, ""))
         post.metadata.update(raw)
         try:
-            md_path.write_text(frontmatter.dumps(post), encoding="utf-8")
+            atomic_rewrite_text(md_path, frontmatter.dumps(post))
         except OSError as exc:
             logger.warning(
                 "Failed to rewrite fragment %s at %s: %s",
