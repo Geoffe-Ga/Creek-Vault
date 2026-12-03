@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import frontmatter
 import pytest
@@ -42,13 +42,14 @@ from creek_mcp.policy import Transport
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
 from creek_mcp.server import build_server
 from creek_mcp.tier_ceiling import TierCeiling
+from creek_mcp.tools import classify_entry as classify_entry_module
 from creek_mcp.tools.classify import classify_tool
 from creek_mcp.tools.classify_entry import TOOL_NAME, entry_classification_tool
 from creek_mcp.tools.journal import journal_ingest_tool
 from tests.canned_model import CannedProvider, install_canned_provider
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from creek.models import Fragment
@@ -859,7 +860,11 @@ def _count_entry_walks(
     calls: list[Path],
     on_call: Callable[[int], None] | None = None,
 ) -> None:
-    """Count every ``01-Fragments`` walk a ``creek.classify.entry`` call makes.
+    """Count every ``01-Fragments`` read a ``creek.classify.entry`` call makes.
+
+    A read is a whole walk, or (since #2200) the one read of the files the
+    sidecar index names for the id; either is the snapshot the call answers
+    from, and the hook runs after its records exist.
 
     The shape of ``tests/test_mcp_write_tools.py::_count_walks`` (#930). The
     real loader materialises the whole directory into a list before it
@@ -884,6 +889,18 @@ def _count_entry_walks(
 
     for target in _ENTRY_WALK_TARGETS:
         monkeypatch.setattr(target, _walk, raising=False)
+
+    real_load = classify_entry_module.load_fragment_files
+
+    def _indexed_read(vault_path: Path, relpaths: Iterable[str]) -> list[Any]:
+        """Count the index-named read (#2200) as the one ``01-Fragments`` read."""
+        records = real_load(vault_path, relpaths)
+        calls.append(vault_path / "01-Fragments")
+        if on_call is not None:
+            on_call(len(calls))
+        return records
+
+    monkeypatch.setattr(classify_entry_module, "load_fragment_files", _indexed_read)
 
 
 def test_classify_entry_gates_and_resolves_from_one_walk_inside_the_content_lock(

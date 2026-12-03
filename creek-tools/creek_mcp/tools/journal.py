@@ -148,6 +148,7 @@ from creek_mcp.tier_ceiling import (
     refusal_response,
     write_tier_allowed,
 )
+from creek_mcp.vault_index import FRAGMENTS_SUBDIR, in_subtree, read_through_index
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -265,11 +266,18 @@ def _existing_tier(vault_path: Path, fragment_id: str) -> PrivacyTier:
     reduces, returning ``INTIMATE`` for an id that resolves to nothing. With
     no evidence about what the id holds, the safe assumption is the worst one.
 
-    The shared walk also costs the same whatever it finds — it materialises
-    the whole directory before filtering and never short-circuits at the match
-    — so the refusal cannot leak *where* the protected fragment sits through
-    timing. That property is documented on ``source_tiers`` itself and is a
-    reason not to swap in a bespoke lazy scan for speed.
+    Since #2200 the tiers come from the sidecar index rather than from that
+    walk: every fresh row carrying *fragment_id* under ``01-Fragments``,
+    ranked by its ``declared_tier`` — the same fail-closed reading
+    :func:`~creek.classify.privacy_filter.fragment_tier` gives the same file,
+    pinned equal by ``tests/test_index_backed_routes.py``. The index covers
+    exactly the files the shared loader accepts, so the set the gate inspects
+    is unchanged, and it opens none of them. The timing property the walk
+    documents on ``source_tiers`` is kept rather than relaxed: the refresh
+    stats every file whatever is asked, and the lookup is by id with no scan
+    to stop at the match, so the refusal still cannot leak *where* the
+    protected fragment sits. When the index cannot answer, the walk runs
+    (:func:`creek_mcp.vault_index.read_through_index`) — never an "allow".
 
     Args:
         vault_path: Vault root.
@@ -279,7 +287,15 @@ def _existing_tier(vault_path: Path, fragment_id: str) -> PrivacyTier:
         The fragment's current tier, or ``INTIMATE`` when the id resolves to
         no readable fragment.
     """
-    return max_source_tier(source_tiers(vault_path, [fragment_id]))
+    tiers = read_through_index(
+        vault_path,
+        lambda index: [
+            PrivacyTier(row.declared_tier)
+            for row in in_subtree(index.find(fragment_id), FRAGMENTS_SUBDIR)
+        ],
+        lambda: source_tiers(vault_path, [fragment_id]),
+    )
+    return max_source_tier(tiers)
 
 
 def _refuse_unadmitted_overwrite(

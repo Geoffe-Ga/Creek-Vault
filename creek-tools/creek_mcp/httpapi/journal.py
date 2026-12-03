@@ -92,6 +92,12 @@ from creek_mcp.tools.journal import (
     journal_mutation_lock_path,
     journal_staged_path,
 )
+from creek_mcp.vault_index import (
+    FRAGMENTS_SUBDIR,
+    in_subtree,
+    read_through_index,
+    walk_order,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -99,6 +105,7 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.responses import Response
 
+    from creek.vault.index import VaultIndex
     from creek_mcp.httpapi.context import RequestContext
 
 _BLANK_CALL_REASON: Final[str] = "content and external_id are required"
@@ -489,25 +496,76 @@ def _origin_key(post: frontmatter.Post) -> str | None:
     return origin if isinstance(origin, str) and origin else None
 
 
+_Candidate = tuple[Path, str | None]
+"""A file the source scan visits, with its fragment id when the index already
+knows the file is a fragment of the source (so it need not be opened)."""
+
+
+def _indexed_candidates(index: VaultIndex, source_key: str) -> list[_Candidate]:
+    """Return the files a source scan must visit, as the index names them.
+
+    Every fragment of *source_key* (known from its row, never opened) and every
+    ``01-Fragments`` file that is not a fragment at all — plain notes and
+    unreadable files, which the raw scan reads and the rows leave out — in walk
+    order, so a scan cut short at an unreadable file stops where the walk did.
+    """
+    rows = {
+        row.path: row.id
+        for row in in_subtree(index.with_source(source_key), FRAGMENTS_SUBDIR)
+    }
+    others = index.non_fragment_paths(FRAGMENTS_SUBDIR)
+    return [
+        (index.vault_path / relpath, rows.get(relpath))
+        for relpath in walk_order([*rows, *others])
+    ]
+
+
+def _walked_candidates(vault: Path) -> list[_Candidate]:
+    """Return every ``01-Fragments`` file, for a scan the index could not name."""
+    return [(path, None) for path in sorted((vault / FRAGMENTS_SUBDIR).rglob("*.md"))]
+
+
+def _scanned_id(path: Path, source_key: str) -> tuple[str | None, bool]:
+    """Read one file's id when it belongs to *source_key*; ``False`` if unreadable."""
+    try:
+        post = frontmatter.load(path)
+    except FRONTMATTER_LOAD_ERRORS:
+        return None, False
+    if _origin_key(post) != source_key:
+        return None, True
+    fragment_id = post.get("id")
+    if not isinstance(fragment_id, str) or not fragment_id:
+        return None, False
+    return fragment_id, True
+
+
 def _fragment_ids_for_source(vault: Path, staged: Path) -> tuple[list[str], bool]:
-    """Discover every fragment backed by *staged* and whether the scan was total."""
+    """Discover every fragment backed by *staged* and whether the scan was total.
+
+    The files to visit come from the sidecar index (#2200): a fragment the
+    index holds for this source is counted from its row, and only files that
+    are not fragments are opened. When the index cannot answer, every
+    ``01-Fragments`` file is read, as before.
+    """
     source_key = derive_source_key(str(staged), vault)
     found: set[str] = set()
     ledger = ledger_for_source(_SOURCE_TYPE, vault)
     if ledger is not None:
         found.update(record.fragment_id for _, record in ledger.records_for(source_key))
 
-    for path in sorted((vault / "01-Fragments").rglob("*.md")):
-        try:
-            post = frontmatter.load(path)
-        except FRONTMATTER_LOAD_ERRORS:
+    candidates = read_through_index(
+        vault,
+        lambda index: _indexed_candidates(index, source_key),
+        lambda: _walked_candidates(vault),
+    )
+    for path, known in candidates:
+        fragment_id, readable = (
+            (known, True) if known else _scanned_id(path, source_key)
+        )
+        if not readable:
             return sorted(found), False
-        if _origin_key(post) != source_key:
-            continue
-        fragment_id = post.get("id")
-        if not isinstance(fragment_id, str) or not fragment_id:
-            return sorted(found), False
-        found.add(fragment_id)
+        if fragment_id is not None:
+            found.add(fragment_id)
     return sorted(found), True
 
 

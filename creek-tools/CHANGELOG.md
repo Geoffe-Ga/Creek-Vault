@@ -9,6 +9,23 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The foreground routes read fragment metadata from the index (#2200, epic
+  #2188).** `GET /v1/wheel`, the reflection `entry_ref` resolution, the
+  compiled-page provenance behind reflection and letter `related` and the praxis routes,
+  `creek.classify.entry`, the journal `PUT` overwrite gate and the journal
+  `DELETE` source lookup now ask `00-Creek-Meta/index.sqlite3` after a
+  `stat`-only refresh, and open only the files they return: on a seeded
+  2,000-fragment vault the wheel, the gates and the provenance open none, and
+  entry resolution opens the entry. `GET /v1/pipeline/status` takes each
+  resolved fragment's tier from its row instead of reading its header, and
+  never builds an index it does not find, so it still writes nothing into the
+  vault. Answers are unchanged, withheld counts and tier ceilings included: the
+  index gains `primary_frequency` and `declared_tier` (the fail-closed tier a
+  gate reads, `intimate` for a file with no tier), schema version 2, rebuilt
+  automatically from the markdown. When the index cannot be opened, each route
+  walks the vault as before, never allowing in its place. The production
+  reflection grounder still parses every corpus body for its lexical ranking.
+
 - **A `/v1` job cut off by a restart resumes when the vault next starts
   (contract 0.56, #2203, epic #2188).** A classification, link or voice job
   whose process stopped mid-pass stayed `running` on disk, and the first poll

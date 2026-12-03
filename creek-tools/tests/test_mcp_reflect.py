@@ -55,6 +55,7 @@ from creek.care.guardrail import CARE_SIGNAL
 from creek.classify.llm.router import IntimateRoutingError
 from creek.link.embeddings import EmbeddingLinker
 from creek.models import PrivacyTier
+from creek.vault.index import open_index
 from creek_mcp import tier_ceiling
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.compiled_pages import RelatedCompiled
@@ -3514,6 +3515,10 @@ def test_one_reflection_parses_each_corpus_fragment_once(
     resolve ``entry_ref``, once to rank retrieval candidates, and once to
     authorize compiled pages.  Counting the actual parser boundary makes the
     saving observable without depending on filesystem traversal timing.
+
+    Since #2200 entry resolution and the compiled lookup read the sidecar
+    index, which is built before the spy: building it parses every file once,
+    a one-time cost per vault rather than per request.
     """
     vault = _vault(tmp_path)
     for index in range(4):
@@ -3524,6 +3529,7 @@ def test_one_reflection_parses_each_corpus_fragment_once(
             body=_ENTRY if index == 3 else f"body {index}",
             privacy_tier="open",
         )
+    open_index(vault).close()
     loaded = _spy_on_frontmatter_load(monkeypatch)
 
     result = reflect_tool(

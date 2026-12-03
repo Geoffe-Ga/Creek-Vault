@@ -9,8 +9,8 @@ not ranking.
 Read-only and LLM-free. The ``privacy_tier_ceiling`` is enforced for real (unlike
 ``creek.report``): above-ceiling fragments are excluded from the tally via
 ``tier_within_override``. An empty (new-user) vault yields a complete all-zero
-wheel with no special-casing — :func:`iter_vault_fragments` returns ``[]`` for a
-missing directory.
+wheel with no special-casing. The tally is read from the sidecar index (#2200),
+so a request opens no fragment file.
 """
 
 from __future__ import annotations
@@ -20,18 +20,57 @@ from typing import TYPE_CHECKING, Any
 
 from creek.classify.privacy_filter import tier_within_override
 from creek.generate.indexes import CANONICAL_FREQUENCY_NAMES
-from creek.models import Frequency
+from creek.models import Frequency, PrivacyTier
 from creek.vault.reader import iter_vault_fragments
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.tier_ceiling import TierCeiling, to_privacy_override
+from creek_mcp.vault_index import FRAGMENTS_SUBDIR, read_through_index
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.classify.privacy_filter import PrivacyTierOverride
+    from creek.vault.index import VaultIndex
 
 TOOL_NAME = "creek.wheel"
-_FRAGMENTS_SUBDIR = "01-Fragments"
+
+
+def _bucket(primary: str) -> Frequency:
+    """Return the wheel bucket of a primary frequency, failing closed.
+
+    ``Fragment.frequency.primary`` is a bare string at runtime
+    (``use_enum_values=True``), so it is coerced back to :class:`Frequency`;
+    anything unrecognised falls into :attr:`Frequency.UNCLASSIFIED` (fail
+    closed to "not a real frequency" rather than guessing a bucket).
+    """
+    try:
+        return Frequency(primary)
+    except ValueError:
+        return Frequency.UNCLASSIFIED
+
+
+def _indexed_counts(
+    index: VaultIndex, override: PrivacyTierOverride
+) -> Counter[Frequency]:
+    """Tally the index's ``01-Fragments`` rows: no fragment file is opened (#2200)."""
+    return Counter(
+        _bucket(row.primary_frequency)
+        for row in index.iter(subtree=FRAGMENTS_SUBDIR)
+        if tier_within_override(PrivacyTier(row.privacy_tier), override)
+    )
+
+
+def _walked_counts(
+    vault_path: Path, override: PrivacyTierOverride
+) -> Counter[Frequency]:
+    """Tally by walking ``01-Fragments``: the answer when the index cannot give it."""
+    return Counter(
+        _bucket(str(fragment.frequency.primary))
+        for _path, fragment, _body, _meta in iter_vault_fragments(
+            vault_path / FRAGMENTS_SUBDIR
+        )
+        if tier_within_override(fragment.privacy_tier, override)
+    )
 
 
 def _frequency_counts(
@@ -39,23 +78,16 @@ def _frequency_counts(
 ) -> Counter[Frequency]:
     """Tally fragments by primary frequency, excluding above-ceiling content.
 
-    ``Fragment.frequency.primary`` is a bare string at runtime
-    (``use_enum_values=True``), so it is coerced back to :class:`Frequency`;
-    anything unrecognised falls into :attr:`Frequency.UNCLASSIFIED` (fail closed
-    to "not a real frequency" rather than guessing a bucket).
+    Read from the sidecar index; the walk answers only when the index cannot
+    (:func:`creek_mcp.vault_index.read_through_index`). The index holds the
+    model's ``privacy_tier`` and ``frequency.primary`` exactly as the walk
+    reads them, so the tally is the walk's.
     """
-    counts: Counter[Frequency] = Counter()
-    for _path, fragment, _body, _meta in iter_vault_fragments(
-        vault_path / _FRAGMENTS_SUBDIR
-    ):
-        if not tier_within_override(fragment.privacy_tier, override):
-            continue
-        try:
-            freq = Frequency(fragment.frequency.primary)
-        except ValueError:
-            freq = Frequency.UNCLASSIFIED
-        counts[freq] += 1
-    return counts
+    return read_through_index(
+        vault_path,
+        lambda index: _indexed_counts(index, override),
+        lambda: _walked_counts(vault_path, override),
+    )
 
 
 def wheel_tool(
