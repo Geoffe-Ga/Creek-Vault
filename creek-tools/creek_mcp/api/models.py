@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.54",
     "0.53",
     "0.52",
     "0.51",
@@ -635,6 +636,17 @@ then the vault's own ``classification`` routes. A job no model could judge
 still writes its measurements and fails ``inference_unavailable``. A caller
 declaring an earlier minor has the key headers ignored on this route, exactly
 as before. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
+LINK_CLUSTER_JOBS_SINCE_MINOR: Final[str] = "0.55"
+"""First minor whose ``eddies`` and ``threads`` link stages are durable jobs (#2192).
+
+From it ``POST /v1/links`` answers every stage ``202`` with a job handle, and
+the stage runs detached under the managed-vault CPU pacer, as ``embeddings``
+has since #1605; ``GET /v1/jobs/{job_id}`` serves the same ``LinkResponse``
+the synchronous route returned. A caller declaring an earlier minor is served
+``eddies`` and ``threads`` synchronously with ``200``, exactly as before. It
+is a literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 LINK_NAMES_SINCE_MINOR: Final[str] = "0.47"
@@ -2828,8 +2840,10 @@ class LinkMethod(StrEnum):
 
     All three :data:`creek.surface_modes.LINK_METHODS` values are expressible.
     ``embeddings`` uses the durable job surface because it is the O(n²)
-    pairwise-similarity stage; the other two answer synchronously with
-    ``200``. ``temporal`` was deleted at contract 0.47 (#2159): it scored
+    pairwise-similarity stage. From contract 0.55 (#2192) ``eddies`` and
+    ``threads`` do too, paced to a managed vault's CPU budget; a caller
+    declaring an earlier minor is answered synchronously with ``200``.
+    ``temporal`` was deleted at contract 0.47 (#2159): it scored
     pairs by a hand-weighted label score and wrote nothing, and a body naming
     it is refused ``422 invalid_request`` at every served minor.
 
@@ -2845,10 +2859,12 @@ class LinkMethod(StrEnum):
 
     Attributes:
         EDDIES: Topic clusters, materialised under ``03-Eddies/``. Embeds on a
-            cold cache; each page is named by a model (0.47).
+            cold cache; each page is named by a model (0.47). A durable job
+            handle from 0.55.
         THREADS: Narrative currents, materialised under ``02-Threads/``. Embeds
             on a cold cache; joins on embedding similarity only and is refused
-            ``inference_unavailable`` with no vector at all (0.47).
+            ``inference_unavailable`` with no vector at all (0.47). A durable
+            job handle from 0.55.
         EMBEDDINGS: Pairwise similarity links, returned as a durable job handle.
     """
 

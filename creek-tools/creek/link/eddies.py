@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
+    from creek._pacing import CpuPacer
     from creek.link.neighbours import NeighbourGraph
     from creek.link.segments import SegmentationConfig
     from creek.models import Fragment
@@ -247,6 +248,8 @@ class EddyDetector:
         split_eps_step: How much ``eps`` tightens per re-clustering round.
         segmentation: Supplies the message-stream segmentation settings
             consumed by :func:`creek.link.segments.partition`.
+        pacer: Consulted after every similarity block of every DBSCAN run,
+            or ``None`` (#2192).
     """
 
     def __init__(
@@ -259,6 +262,7 @@ class EddyDetector:
         split_policy: SplitPolicy | None = None,
         split_eps_step: float = _DEFAULT_SPLIT_EPS_STEP,
         segmentation: SegmentationConfig | None = None,
+        pacer: CpuPacer | None = None,
     ) -> None:
         """Initialise the detector.
 
@@ -285,6 +289,8 @@ class EddyDetector:
                 to :class:`creek.config.LinkingConfig`'s own defaults, so
                 a bare detector segments Discord and email exactly as the
                 configured pipeline does.
+            pacer: Holds the clustering to a CPU duty cycle (a managed
+                vault's ``/v1`` link job, #2192), or ``None``.
         """
         self.embeddings: Mapping[str, list[float]] = embeddings or {}
         self.eps = eps
@@ -293,6 +299,7 @@ class EddyDetector:
         self.split_policy = split_policy or SplitPolicy()
         self.split_eps_step = split_eps_step
         self.segmentation: SegmentationConfig = segmentation or LinkingConfig()
+        self.pacer = pacer
         self._eddy_members: dict[str, list[str]] = {}
         self._clusters_split = 0
         self._oversized_discarded = 0
@@ -302,6 +309,8 @@ class EddyDetector:
         cls,
         embeddings: Mapping[str, list[float]] | None,
         config: LinkingConfig,
+        *,
+        pacer: CpuPacer | None = None,
     ) -> EddyDetector:
         """Build a detector wired to the vault's linking configuration.
 
@@ -315,6 +324,7 @@ class EddyDetector:
         Args:
             embeddings: Mapping of fragment ID to embedding vector.
             config: The vault's ``linking`` configuration section.
+            pacer: The pass's CPU pacer, or ``None``.
 
         Returns:
             A detector using every configured threshold.
@@ -327,6 +337,7 @@ class EddyDetector:
             split_policy=SplitPolicy.from_linking_config(config),
             split_eps_step=config.eddy_split_eps_step,
             segmentation=config,
+            pacer=pacer,
         )
 
     @property
@@ -526,7 +537,9 @@ class EddyDetector:
         # float32 block, normalised in place and packed as a sparse graph
         # (#2189): no row becomes a Python list, so the stage holds about
         # one float32 copy of the vectors plus four bytes per neighbour.
-        graph = cosine_neighbour_graph(stack_rows(self.embeddings, ids), 1.0 - radius)
+        graph = cosine_neighbour_graph(
+            stack_rows(self.embeddings, ids), 1.0 - radius, pacer=self.pacer
+        )
         core = graph.degrees() + 1 >= self.min_samples
         labels = np.full(len(ids), _UNVISITED, dtype=np.int64)
         cluster_id = 0

@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`POST /v1/links` runs `eddies` and `threads` as durable, paced jobs
+  (contract 0.55, #2192).** Both stages ran on the request thread, unpaced:
+  on a managed vault of about 13,000 fragments `threads` cost 150–170
+  CPU-seconds, spending the shared core's burst balance (incident
+  2026-11-29). A caller declaring `0.55` is answered `202` with a job handle
+  and the stage runs under the managed-vault `CpuPacer`, now consulted inside
+  the stage: per similarity block of the eddies DBSCAN
+  (`cosine_neighbour_graph(pacer=...)`), per row of the threads pair scan
+  (`ThreadDetector(pacer=...)`) and between member-rewrite batches, always
+  with the content lock let go. `GET /v1/jobs/{job_id}` serves the unchanged
+  `LinkResponse`. A caller declaring `0.54` or earlier is served
+  synchronously as before.
 - **A transient Fly failure in a scheduled fleet pass no longer stops the
   control plane (#2195, epic #2188).** A timeout, `429` or `5xx` made the
   fleet report exit `1`, the scheduler raise, and the supervisor stop the edge

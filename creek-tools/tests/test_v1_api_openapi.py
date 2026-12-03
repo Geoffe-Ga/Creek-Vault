@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.54.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.55.0.json"
 )
-"""The published document at contract 0.54.0.
+"""The published document at contract 0.55.0.
+
+0.55.0 (#2192) moves ``info.version`` and the ``LinkMethod`` description
+only: ``eddies`` and ``threads`` answer ``202`` from 0.55, a status
+``createLink`` already documents for ``embeddings``.
 
 0.54.0 (#2213) adds the optional ``operator_reason`` to ``AccessLogRow`` and
 the ``AccessLogOperatorReason`` enum; no route, status or parameter moves.

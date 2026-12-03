@@ -274,7 +274,10 @@ def test_an_upload_then_classify_and_link_shows_every_stage(
         )
         assert classified["state"] == "succeeded", classified
         linked = test_client.post(
-            LINKS_PATH, headers=headers(ceiling="personal"), json={"method": "eddies"}
+            LINKS_PATH,
+            # The last minor that links synchronously (#2192).
+            headers=headers(ceiling="personal", minor="0.54"),
+            json={"method": "eddies"},
         )
         assert linked.status_code == _OK, linked.text
         body = _status(test_client)

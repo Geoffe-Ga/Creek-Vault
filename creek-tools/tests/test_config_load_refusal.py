@@ -813,6 +813,22 @@ _V1_ROWS: Final[list[tuple[str, dict[str, Any]]]] = [
 """``(path, body)`` for each ``/v1`` route that builds from the vault config."""
 
 
+_SYNC_LINK_MINOR: Final[str] = "0.54"
+"""The last minor served ``eddies`` and ``threads`` synchronously (#2192).
+
+From 0.55 both stages are durable jobs, so the synchronous refusal this test
+pins is the one a 0.54 caller is still served; the job path's refusal is
+pinned by the ``embeddings`` job row below.
+"""
+
+
+def _row_headers(path: str) -> dict[str, str]:
+    """Return a row's headers: the link rows declare the last synchronous minor."""
+    if path == LINKS_PATH:
+        return headers(ceiling="personal", minor=_SYNC_LINK_MINOR)
+    return headers(ceiling="personal")
+
+
 @pytest.mark.parametrize(
     ("case", "type_name"), _UNLOADABLE_CONFIGS, ids=[c for c, _ in _UNLOADABLE_CONFIGS]
 )
@@ -848,7 +864,7 @@ def test_an_unloadable_vault_config_is_a_503_without_its_path(
 
     app = build_app(vault_path=vault)
     with TestClient(app, raise_server_exceptions=False) as api:
-        response = api.post(path, json=body, headers=headers(ceiling="personal"))
+        response = api.post(path, json=body, headers=_row_headers(path))
 
     assert response.status_code == _SERVICE_UNAVAILABLE, response.text
     assert response.json()["code"] == ErrorCode.TEMPORARILY_UNAVAILABLE.value

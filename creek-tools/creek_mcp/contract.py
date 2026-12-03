@@ -20,8 +20,20 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.54.0"
+CONTRACT_VERSION: Final[str] = "0.55.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.55.0 (#2192), additive: ``POST /v1/links`` with ``eddies`` or ``threads``
+answers ``202`` with a durable job handle, as ``embeddings`` does, and the
+stage runs detached under the managed-vault CPU pacer, consulted per
+similarity block of the eddies clustering, per row of the threads pair scan
+and between member-rewrite batches. It shares the one-active-pass-per-consumer
+admission (``503 unavailable``). ``GET /v1/jobs/{job_id}`` serves the
+``LinkResponse`` the synchronous route returned, unchanged, and a refusal ends
+the job ``failed`` with the codes an ``embeddings`` job uses. No wire model,
+status or error code moves. A caller declaring ``0.54`` or earlier is served
+both stages synchronously with ``200``, exactly as before; ``0.54`` stays
+served.
 
 0.54.0 (#2213), additive: operator grants. An agent access token whose
 ``client_id`` is ``operator-grant:<id>`` (the id ``[A-Za-z0-9_-]{1,64}``) is

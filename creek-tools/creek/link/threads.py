@@ -46,6 +46,7 @@ from creek.time import effective_authored_at, effective_authored_date, now_la
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from creek._pacing import CpuPacer
     from creek.link.segments import SegmentationConfig
     from creek.models import Fragment
 
@@ -200,6 +201,8 @@ class ThreadDetector:
             per re-clustering round.
         segmentation: Supplies the message-stream segmentation settings
             consumed by :func:`creek.link.segments.partition`.
+        pacer: Consulted after every row of every pair scan, or ``None``
+            (#2192).
     """
 
     def __init__(
@@ -213,6 +216,7 @@ class ThreadDetector:
         split_policy: SplitPolicy | None = None,
         split_similarity_step: float = _DEFAULT_SPLIT_SIMILARITY_STEP,
         segmentation: SegmentationConfig | None = None,
+        pacer: CpuPacer | None = None,
     ) -> None:
         """Initialise the detector.
 
@@ -236,6 +240,8 @@ class ThreadDetector:
                 raised on each re-clustering round. Defaults to ``0.1``.
             segmentation: Message-stream segmentation settings. Defaults
                 to :class:`creek.config.LinkingConfig`'s own defaults.
+            pacer: Holds the pair scan to a CPU duty cycle (a managed
+                vault's ``/v1`` link job, #2192), or ``None``.
         """
         self.embeddings: Mapping[str, list[float]] = embeddings
         self.window_days = window_days
@@ -244,6 +250,7 @@ class ThreadDetector:
         self.split_policy = split_policy or SplitPolicy()
         self.split_similarity_step = split_similarity_step
         self.segmentation: SegmentationConfig = segmentation or LinkingConfig()
+        self.pacer = pacer
         self._now = now or now_la()
         self._thread_members: dict[str, list[str]] = {}
         self._clusters_split = 0
@@ -256,6 +263,7 @@ class ThreadDetector:
         config: LinkingConfig,
         *,
         now: datetime | None = None,
+        pacer: CpuPacer | None = None,
     ) -> ThreadDetector:
         """Build a detector wired to the vault's linking configuration.
 
@@ -270,6 +278,7 @@ class ThreadDetector:
             embeddings: Mapping of fragment ID to embedding vector.
             config: The vault's ``linking`` configuration section.
             now: Reference "now" for status calculation.
+            pacer: The pass's CPU pacer, or ``None``.
 
         Returns:
             A detector using every configured threshold.
@@ -282,6 +291,7 @@ class ThreadDetector:
             split_policy=SplitPolicy.from_linking_config(config),
             split_similarity_step=config.thread_split_similarity_step,
             segmentation=config,
+            pacer=pacer,
         )
 
     @property
@@ -452,6 +462,8 @@ class ThreadDetector:
                     break
                 if self._topic_consistent(frag_a, frag_b, threshold):
                     uf.union(frag_a.id, frag_b.id)
+            if self.pacer is not None:
+                self.pacer.pace()
         return uf
 
     def _bounded_components(

@@ -60,6 +60,17 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## Cluster link stages are jobs (contract `0.55`)
+
+From `0.55`, `POST /v1/links` with `eddies` or `threads` answers `202` with a
+job handle, as `embeddings` always has: poll `GET /v1/jobs/{job_id}` until it
+is `succeeded` or `failed`. The job's `result` is the same `LinkResponse` the
+synchronous route returned, and a failed job carries the `failure_code` an
+`embeddings` job uses. On a managed vault the stage runs paced to its CPU
+budget, so it takes longer in wall time; do not resubmit a running job — a
+second long request while it runs is `503 unavailable`. A caller declaring
+`0.54` or earlier is still answered synchronously with `200`.
+
 ## The access log (`access-log`, contract `0.53`)
 
 `GET /v1/access-log?after=&limit=` pages through the vault's content-free

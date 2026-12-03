@@ -307,8 +307,9 @@ def run_link(
             a managed vault with no writer's key — or ``None`` for the local
             sentence-transformer. Each fragment's own tier reaches its
             chokepoint, so an INTIMATE fragment gets no vector on that route.
-        pacer: Holds the embed batches and resonance scan to a CPU duty
-            cycle (a managed vault's ``/v1`` job, #2179), or ``None``.
+        pacer: Holds the embed batches and resonance scan (#2179), and the
+            eddies and threads clustering and member rewrites (#2192), to a
+            CPU duty cycle (a managed vault's ``/v1`` job), or ``None``.
         namer: Names the eddies and threads the pass writes (#2159), or
             ``None`` when no model is available: every page then keeps its
             structural placeholder and counts in ``names_pending``.
@@ -393,7 +394,7 @@ def _run_link_with_content_lock_held(
         embedder=embedder,
         pacer=pacer,
         namer=namer,
-        stage=_StageLock(hold=hold, seen=seen),
+        stage=_StageLock(hold=hold, seen=seen, pacer=pacer),
     )
     if embedder is None:
         return summary
@@ -486,10 +487,20 @@ class _StageLock:
         hold: The pass's content-lock hold.
         seen: Every loaded fragment's file and fingerprint, by id: what the
             write phase re-checks before it writes anything derived from them.
+        pacer: The pass's CPU pacer, or ``None``: consulted between rewrite
+            batches, only while the lock is let go (#2192), so a paced sleep
+            never holds a journal save behind it.
     """
 
     hold: ContentMutationHold
     seen: Mapping[str, _Seen]
+    pacer: CpuPacer | None = None
+
+    def between_batches(self) -> None:
+        """Let go of the lock for a moment, pacing the pass while it is let go."""
+        with self.hold.released():
+            if self.pacer is not None:
+                self.pacer.pace()
 
     def withdrawn(self) -> set[str]:
         """Return the loaded fragment ids whose file has gone since the load."""
@@ -560,6 +571,7 @@ def _run_threads(
         detector = ThreadDetector.from_linking_config(
             embedding_pass.vectors,
             config.linking,
+            pacer=pacer,
         )
         threads = detector.detect_threads(
             fragments,
@@ -669,6 +681,7 @@ def _run_eddies(
         detector = EddyDetector.from_linking_config(
             embedding_pass.vectors,
             config.linking,
+            pacer=pacer,
         )
         eddies = detector.detect_eddies(
             fragments,
@@ -978,7 +991,8 @@ def _persist_fragment_link_updates(
     between the loaded and the assigned copy are touched.
 
     The rewrites go :data:`LINK_REWRITE_BATCH_SIZE` at a time with the content
-    lock let go between batches (#2202), and each is re-checked first: a
+    lock let go between batches (#2202), the pass's pacer consulted while it
+    is (#2192), and each is re-checked first: a
     fragment rewritten or withdrawn since the pass loaded it is left as it is
     now, because the stamp was computed from the copy that no longer exists
     (and would carry that copy's other fields back with it).
@@ -1003,8 +1017,7 @@ def _persist_fragment_link_updates(
     size = LINK_REWRITE_BATCH_SIZE
     for start in range(0, len(pending), size):
         if start:
-            with stage.hold.released():
-                pass
+            stage.between_batches()
         written += sum(
             _rewrite_member(after, stage.seen.get(after.id))
             for after in pending[start : start + size]

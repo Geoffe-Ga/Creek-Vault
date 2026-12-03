@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
+    from creek._pacing import CpuPacer
+
 NEIGHBOUR_BLOCK_ROWS: Final[int] = 512
 """Row-block height for the blocked similarity matmul (peak mem = block x N)."""
 
@@ -87,6 +89,7 @@ def cosine_neighbour_graph(
     threshold: float,
     *,
     block_rows: int = NEIGHBOUR_BLOCK_ROWS,
+    pacer: CpuPacer | None = None,
 ) -> NeighbourGraph:
     """Return the cosine-neighbour graph of *matrix*'s rows.
 
@@ -101,6 +104,8 @@ def cosine_neighbour_graph(
         matrix: ``(n, d)`` float32 vectors, consumed by this call.
         threshold: Minimum cosine similarity for a neighbour to qualify.
         block_rows: Number of rows per similarity block (positive).
+        pacer: Consulted after every block, to hold a managed vault's link
+            job to its CPU duty cycle (#2192), or ``None``.
 
     Returns:
         The neighbour graph, one row per matrix row.
@@ -121,6 +126,8 @@ def cosine_neighbour_graph(
         keep = columns != local + start
         counts[start:stop] = np.bincount(local[keep], minlength=stop - start)
         blocks.append(columns[keep].astype(np.int32))
+        if pacer is not None:
+            pacer.pace()
     indptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(counts, out=indptr[1:])
     return NeighbourGraph(indptr=indptr, indices=np.concatenate(blocks))
