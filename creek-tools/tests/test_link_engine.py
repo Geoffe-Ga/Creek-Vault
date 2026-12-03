@@ -113,7 +113,7 @@ def test_run_link_embeddings_save_oserror_does_not_crash(
     _write_fragment(vault=vault, fragment=fragment, body="body")
 
     with patch(
-        "creek.link.embeddings.EmbeddingLinker.save_cache_matrix",
+        "creek.link.embeddings.EmbeddingLinker.fold_cache_checkpoints",
         side_effect=OSError("disk full"),
     ):
         summary = run_link(
@@ -1181,7 +1181,7 @@ def test_run_link_embeddings_empty_vault_persists_no_vectors(
 def test_run_link_embeddings_save_failure_reports_zero_persisted(
     tmp_path: Path,
 ) -> None:
-    """A swallowed ``OSError`` from ``save_cache`` must report zero persisted.
+    """A swallowed ``OSError`` from the cache fold must report zero persisted.
 
     Issue #1337: ``_persist_cache`` degrades gracefully on a full disk or a
     read-only volume, which is the right behaviour and is preserved (the
@@ -1198,7 +1198,7 @@ def test_run_link_embeddings_save_failure_reports_zero_persisted(
     fragments = _seeded_embeddings_vault(vault, count=2)
 
     with patch(
-        "creek.link.embeddings.EmbeddingLinker.save_cache_matrix",
+        "creek.link.embeddings.EmbeddingLinker.fold_cache_checkpoints",
         side_effect=OSError("disk full"),
     ):
         summary = run_link(

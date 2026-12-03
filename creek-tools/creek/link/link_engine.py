@@ -41,10 +41,18 @@ from creek.link.cluster_names import (
     rename_member_links,
 )
 from creek.link.eddies import EddyDetector
+from creek.link.edge_memo import (
+    edge_memo_path,
+    read_edge_memo,
+    scan_fingerprint,
+    write_edge_memo,
+)
 from creek.link.embeddings import (
     EmbeddingLinker,
     EmbeddingModelUnavailableError,
+    cache_checkpoint_files,
     content_hash_for_text,
+    discard_cache_checkpoints,
     embeddings_cache_path,
     fragment_embedding_text,
 )
@@ -100,12 +108,13 @@ without the local model (#1904).
 EMBEDDING_CHECKPOINT_BATCH: Final[int] = 256
 """Fragments embedded between two cache checkpoints of the bulk pass.
 
-The parquet is rewritten after every batch rather than once at the end, so a
+Each batch is checkpointed as it finishes rather than once at the end, so a
 pass killed, timed out or restarted part-way keeps every finished batch and a
 retry embeds only what is left. Before this, a cold pass over a ~13k-fragment
 vault persisted nothing until the last vector, and no retry ever converged.
-Each checkpoint rewrites the whole cache, so the batch trades rewrite cost
-against the work an interruption can lose.
+A checkpoint appends only its own batch beside the cache, and the pass folds
+them into the cache once, at its end (#2193), so the vectors written stay
+linear in the corpus however small the batch.
 """
 
 
@@ -363,9 +372,12 @@ def _run_link_with_content_lock_held(
     # methods don't own the cache and shouldn't side-effect it — eddy
     # *consumes* the cache, so blowing it away under that method would
     # silently force a recompute the operator didn't ask for.
-    if rebuild and method == "embeddings" and cache_path.exists():
-        cache_path.unlink()
-        logger.info("Removed cached embeddings parquet at %s", cache_path)
+    if rebuild and method == "embeddings":
+        # A killed pass's unfolded checkpoints are cache rows too (#2193).
+        discard_cache_checkpoints(cache_path)
+        if cache_path.exists():
+            cache_path.unlink()
+            logger.info("Removed cached embeddings parquet at %s", cache_path)
 
     fragments, seen = _load_fragments(vault_path)
 
@@ -1097,6 +1109,11 @@ def _run_embeddings(
         anywhere in the codebase and :class:`~creek.models.Fragment` has no
         ``resonances`` field (#1303). Only the vectors are persisted, in
         the parquet cache, and the pass reports how many rows landed there.
+
+        The count is remembered beside the cache with a fingerprint of its
+        inputs (:mod:`creek.link.edge_memo`). A pass that embedded nothing
+        and finds the same fingerprint reports the remembered count without
+        the all-pairs scan (#2193).
     """
     embedding_pass = _load_or_compute_embeddings(
         fragments=fragments,
@@ -1107,22 +1124,33 @@ def _run_embeddings(
         hold=hold,
     )
 
+    linker = EmbeddingLinker(config=config.embeddings, embedder=embedder)
+    window = config.linking.hierarchy_sibling_skip_window
+    memo = edge_memo_path(cache_path)
+    fingerprint = scan_fingerprint(linker, fragments, embedding_pass.vectors, window)
+    remembered = (
+        read_edge_memo(memo, fingerprint) if embedding_pass.computed == 0 else None
+    )
+    if remembered is not None:
+        logger.info("Inputs unchanged; reusing %d similarity edge(s)", remembered)
+        return remembered, embedding_pass
+
     # FEAT-024: hierarchy-aware filtering needs both the fragment map
     # (parent/child relations) and the configured sibling skip window.
     fragments_by_id = {f.id: f for f in fragments}
     # Pure computation over the in-memory vectors, nothing written: unlocked.
     with _unlocked(hold):
-        edges = EmbeddingLinker(
-            config=config.embeddings, embedder=embedder
-        ).count_resonances(
+        edges = linker.count_resonances(
             embedding_pass.vectors,
             fragments_by_id,
-            sibling_skip_window=config.linking.hierarchy_sibling_skip_window,
+            sibling_skip_window=window,
             pacer=pacer,
             # The vectors are already persisted and nothing reads them after
             # the count, so the scan normalises them in place: one matrix.
             consume=True,
         )
+    # The memo is a cache sidecar: written with the hold taken back.
+    write_edge_memo(memo, fingerprint, edges)
     return edges, embedding_pass
 
 
@@ -1189,8 +1217,8 @@ def _checkpoint_batches(
     """Split the fragments still needing a vector into checkpoint batches.
 
     A fully warm run is one batch of the whole corpus — every fragment is
-    skipped, nothing is embedded, and the cache is still rewritten once, as
-    it always was (#1337).
+    skipped, nothing is embedded, no checkpoint is written, and the cache is
+    still rewritten once by the fold, as it always was (#1337).
 
     Args:
         fragments: All fragments in this run.
@@ -1249,18 +1277,20 @@ def _embed_with_checkpoints(
     pacer: CpuPacer | None = None,
     hold: ContentMutationHold | None = None,
 ) -> int:
-    """Embed the cache misses batch by batch, persisting after every batch.
+    """Embed the cache misses batch by batch, checkpointing after every batch.
 
     An exception from the route or the model propagates exactly as before,
     but every batch finished before it is already on disk, so the retry
-    resumes from there instead of from zero (#2173). A non-local route that
-    comes back short of what it was allowed to answer has stopped — the pool
-    stops at its first failed request — so the pass ends there rather than
-    dialling it once per remaining batch; what it did answer is kept.
+    resumes from there instead of from zero (#2173). Each checkpoint appends
+    only its own batch beside the cache, and the pass folds them into the
+    cache once — at its end, or on the way out of an exception it sees — so
+    a cold pass writes each vector at most twice rather than once per later
+    checkpoint (#2193). A pass killed outright leaves its checkpoints for the
+    next pass to read back.
 
     Each batch's vectors go straight into *store* and its cache metadata
-    onto *metas*, and each checkpoint writes the filled rows from the
-    matrix, so no cache row is ever rebuilt as Python objects (#2179).
+    onto *metas*, and each write reads the rows from the matrix, so no cache
+    row is ever rebuilt as Python objects (#2179).
 
     Args:
         linker: Linker bound to the current embeddings config and route.
@@ -1276,9 +1306,50 @@ def _embed_with_checkpoints(
             meanwhile. ``None`` keeps whatever the caller holds.
 
     Returns:
-        The rows the last checkpoint landed on disk.
+        The rows the fold landed in the cache.
     """
-    persisted = 0
+    try:
+        _embed_batches(
+            linker, fragments, fresh_ids, store, metas, cache_path, pacer, hold
+        )
+    except Exception:
+        # Fold what finished, so readers of the cache see it, then fail as
+        # before. A write failure here is logged by the fold, never raised
+        # over the original error.
+        _persist_cache(linker, metas, store, cache_path)
+        raise
+    return _persist_cache(linker, metas, store, cache_path)
+
+
+def _embed_batches(
+    linker: EmbeddingLinker,
+    fragments: list[Fragment],
+    fresh_ids: set[str],
+    store: GrowingMatrix,
+    metas: list[CacheRowMeta],
+    cache_path: Path,
+    pacer: CpuPacer | None,
+    hold: ContentMutationHold | None,
+) -> None:
+    """Embed and checkpoint each batch until done or the route stops.
+
+    A non-local route that comes back short of what it was allowed to answer
+    has stopped — the pool stops at its first failed request — so the pass
+    ends there rather than dialling it once per remaining batch; what it did
+    answer is kept.
+
+    Args:
+        linker: Linker bound to the current embeddings config and route.
+        fragments: All fragments in this run.
+        fresh_ids: Fragment IDs whose cached vector is still valid.
+        store: The pass's matrix; extended in place.
+        metas: Cache metadata for the rows *store* holds; extended in place.
+        cache_path: Embedding cache path.
+        pacer: Consulted after every batch, or ``None``.
+        hold: The pass's content-lock hold, let go while each batch is
+            embedded and paced and taken back for its checkpoint (#2202).
+            ``None`` keeps whatever the caller holds.
+    """
     computed = 0
     for batch in _checkpoint_batches(fragments, fresh_ids):
         with _unlocked(hold):
@@ -1286,7 +1357,10 @@ def _embed_with_checkpoints(
             if pacer is not None:
                 pacer.pace()
         computed += answered
-        persisted = _persist_cache(linker, metas, store, cache_path)
+        if answered:
+            # The hold is taken back here: the checkpoint writer drops every
+            # row whose fragment was withdrawn while the batch was out.
+            _checkpoint(linker, metas[-answered:], store, cache_path)
         if answered < linker.admitted(
             [frag for frag in batch if frag.id not in fresh_ids]
         ):
@@ -1296,7 +1370,36 @@ def _embed_with_checkpoints(
                 computed,
             )
             break
-    return persisted
+
+
+def _checkpoint(
+    linker: EmbeddingLinker,
+    batch_metas: list[CacheRowMeta],
+    store: GrowingMatrix,
+    cache_path: Path,
+) -> None:
+    """Append the batch just embedded — *store*'s last rows — as a checkpoint.
+
+    A failed write is logged and the pass carries on: it loses only what an
+    interruption could have resumed, and the fold still persists the rows.
+
+    Args:
+        linker: Linker bound to the current embeddings config.
+        batch_metas: The batch's cache metadata, one per last row of *store*.
+        store: The pass's matrix.
+        cache_path: Embedding cache path.
+    """
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        linker.save_cache_checkpoint(
+            batch_metas, store.filled()[-len(batch_metas) :], cache_path
+        )
+    except OSError as exc:
+        logger.warning(
+            "Failed to checkpoint embeddings beside %s: %s",
+            cache_path,
+            type(exc).__name__,
+        )
 
 
 def _require_cache_stack() -> None:
@@ -1351,8 +1454,18 @@ def _safe_load_cache(
         return expected.get(meta.fragment_id) == meta.content_hash
 
     store = GrowingMatrix(len(fragments))
+    fresh: dict[str, CacheRowMeta] = {}
+
+    def _wanted(meta: CacheRowMeta) -> bool:
+        return _fresh(meta) and meta.fragment_id not in fresh
+
+    # A killed pass's checkpoints are newer than the cache they were going to
+    # be folded into, so they are read first, newest first, and an id is
+    # taken from the first file that still holds it fresh (#2193).
+    newest_first = [*reversed(cache_checkpoint_files(cache_path)), cache_path]
     try:
-        fresh = linker.load_cache_into(cache_path, store, keep=_fresh)
+        for path in newest_first:
+            fresh.update(linker.load_cache_into(path, store, keep=_wanted))
     except (OSError, ValueError):
         logger.warning("Cached embeddings unreadable; recomputing")
         return GrowingMatrix(len(fragments)), {}
@@ -1365,11 +1478,12 @@ def _persist_cache(
     store: GrowingMatrix,
     cache_path: Path,
 ) -> int:
-    """Write the pass's rows back to disk, degrading gracefully on IO errors.
+    """Fold the pass's rows into the cache, degrading gracefully on IO errors.
 
     The rows are exactly this run's fragments with a vector: the fresh cache
     hits followed by everything embedded so far, in the order they were
-    added — the same set and order the cache always held after a pass.
+    added — the same set and order the cache always held after a pass. The
+    pass's checkpoints are dropped once the cache holds their rows (#2193).
 
     Args:
         linker: Linker bound to the current embeddings config.
@@ -1385,7 +1499,7 @@ def _persist_cache(
     """
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        return linker.save_cache_matrix(metas, store.filled(), cache_path)
+        return linker.fold_cache_checkpoints(metas, store.filled(), cache_path)
     except OSError as exc:
         # Disk full / permission denied / read-only volume. Linking
         # itself succeeded — losing the cache only costs a recompute on
