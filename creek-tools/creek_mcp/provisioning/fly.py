@@ -64,6 +64,13 @@ _DEFAULT_ROOTFS_GB: Final[int] = 1
 _DEFAULT_VOLUME_GB: Final[int] = 5
 _DEFAULT_VAULT_PORT: Final[int] = 8823
 _DEFAULT_READINESS_TIMEOUT_SECONDS: Final[int] = 20
+READINESS_WAIT_MARGIN_SECONDS: Final[float] = 5.0
+"""Read-time slack past the readiness wait Fly is asked to hold (#2197).
+
+Fly's ``wait`` holds the request open for up to the readiness budget, so the
+client reading its answer allows this much longer: Fly's own 408 arrives
+before the client gives up, and a slow but in-budget boot is routed.
+"""
 _VAULT_MOUNT: Final[str] = "/vault"
 _MANAGED_VAULT_MARKER: Final[str] = "1"
 _FLY_ABSENT_STATUS: Final[int] = 404
@@ -1704,9 +1711,32 @@ class FlyProviderDriver:
             f"/v1/apps/{reference.app_name}/machines/{machine_id}/wait"
             f"?state=started&timeout={timeout}",
             expected=(200, 408),
+            timeout=self._held_read_timeout(timeout + READINESS_WAIT_MARGIN_SECONDS),
         )
         if response.status_code == 408:
             self._unavailable("Fly Machine readiness timed out")
+
+    def _held_read_timeout(self, seconds: float) -> httpx.Timeout:
+        """Return the client's timeouts with a read budget of at least *seconds*.
+
+        Only a call that asks Fly to hold its answer needs this (#2197): the
+        connect, write and pool budgets stay the client's, and a client with
+        no read limit, or a longer one, keeps it.
+
+        Args:
+            seconds: How long the answer may take to arrive.
+
+        Returns:
+            The per-request timeout.
+        """
+        configured = self._client.timeout
+        read = configured.read
+        return httpx.Timeout(
+            connect=configured.connect,
+            read=None if read is None else max(read, seconds),
+            write=configured.write,
+            pool=configured.pool,
+        )
 
     def _public_vault_url(self) -> str:
         """Return the shared public route, or refuse unsafe worker wiring."""
@@ -1804,6 +1834,7 @@ class FlyProviderDriver:
         *,
         expected: Sequence[int],
         payload: Mapping[str, Any] | None = None,
+        timeout: httpx.Timeout | None = None,
     ) -> httpx.Response:
         if fly_endpoint_of(method, path) is None:
             # Refused before the token is attached: a call outside the
@@ -1814,11 +1845,14 @@ class FlyProviderDriver:
                 private_detail="Fly endpoint is not allowlisted",
             )
         headers = {"Authorization": f"Bearer {self._credential.token}"}
+        budget = httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
         try:
             response = (
-                self._client.request(method, path, headers=headers)
+                self._client.request(method, path, headers=headers, timeout=budget)
                 if payload is None
-                else self._client.request(method, path, headers=headers, json=payload)
+                else self._client.request(
+                    method, path, headers=headers, json=payload, timeout=budget
+                )
             )
         except httpx.HTTPError as exc:
             raise ProviderError(
