@@ -62,6 +62,9 @@ _BUNDLE_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{24}")
 _LOOKUP_KEY_LABEL: Final[bytes] = b"creek routing lookup key v1"
 """Domain label deriving the in-memory lookup key from the master key (#2207)."""
 _LOGGER = logging.getLogger(__name__)
+_SKIPS_WARNED: set[tuple[str, str]] = set()
+"""Each (digest or stray name, reason) this process has already warned (#2283)."""
+_SKIPS_LOCK = Lock()
 
 
 def read_owner_only_file(path: Path, *, maximum: int = _MAX_SECRET_FILE_BYTES) -> bytes:
@@ -951,7 +954,7 @@ class _RoutingIndex:
     the matching files; the caller then decrypts and verifies each of those
     in full, so the index can narrow a lookup but never authenticate one.
 
-    Every lookup re-lists the directory and ``stat``\\ s each bundle, so an
+    Every lookup re-lists the directory and stats each bundle, so an
     issue, a roll or a revocation by another process is seen at once: a new
     or replaced file (issuance links, a roll renames) has a new stamp and is
     read again, and a tombstone removes its bundle before any comparison.
@@ -996,7 +999,7 @@ class _RoutingIndex:
         for bundle_path in sorted(self._state_directory.glob("*.bundle")):
             digest = bundle_path.stem
             if _BUNDLE_NAME_RE.fullmatch(digest) is None:
-                _LOGGER.warning("routing scan skipped bundle reason=name")
+                _skip_stray(digest)
                 continue
             seen.add(digest)
             keys = self._usable_keys(bundle_path, digest)
@@ -1269,8 +1272,36 @@ class EncryptedFileRoutingCredentialVerifier:
 
 
 def _skip(digest: str, reason: str) -> None:
-    """Log one bundle the routing scan passed over, by digest only."""
-    _LOGGER.warning("routing scan skipped bundle digest=%s reason=%s", digest, reason)
+    """Log one bundle the routing scan passed over, by digest only.
+
+    The scan runs on every routed request, so a damaged bundle would repeat
+    its warning on each one. Each ``(digest, reason)`` is a WARNING the first
+    time this process meets it and DEBUG after; a new digest or a new reason
+    for the same digest warns again (#2283).
+    """
+    level = logging.WARNING if _first_skip((digest, reason)) else logging.DEBUG
+    _LOGGER.log(
+        level, "routing scan skipped bundle digest=%s reason=%s", digest, reason
+    )
+
+
+def _skip_stray(name: str) -> None:
+    """Log one stray bundle file name without echoing it, once per process.
+
+    The name is only the dedupe key: a stray file is caller-placed input, so
+    it never reaches the log, but a second stray file still warns (#2283).
+    """
+    level = logging.WARNING if _first_skip((name, "name")) else logging.DEBUG
+    _LOGGER.log(level, "routing scan skipped bundle reason=name")
+
+
+def _first_skip(key: tuple[str, str]) -> bool:
+    """Record *key* as warned; return whether this process had not before."""
+    with _SKIPS_LOCK:
+        if key in _SKIPS_WARNED:
+            return False
+        _SKIPS_WARNED.add(key)
+        return True
 
 
 def _shared_audience_activations(

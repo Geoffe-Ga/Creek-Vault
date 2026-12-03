@@ -9,6 +9,16 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A damaged routing bundle warns once, not on every request (#2283).** The
+  routing scan logs each skipped bundle's `(digest, reason)` at WARNING the
+  first time the process meets it and at DEBUG after, so one corrupt or
+  tombstoned bundle no longer repeats its line on every routed request. A new
+  digest, or a new reason for the same digest, warns again; each stray file
+  name warns once, still without its name in the log. Since #2207 an
+  unreadable bundle is decrypted only when its file changes, but the skip is
+  still met on each request's index refresh, so the dedupe is what keeps it
+  to one warning.
+
 - **The pilot carries about 100 vaults: routing authentication decrypts one
   bundle, and a slow fleet pass is no longer fatal (#2207, epic #2188).**
   `EncryptedFileRoutingCredentialVerifier` now keeps an in-memory index of
