@@ -44,6 +44,7 @@ from creek.vault.authors import (
     OTHER_AUTHORS_DIR,
     load_author_manifest_or_default,
 )
+from creek.vault.index import index_fragment_removed, index_fragment_written
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
 
 if TYPE_CHECKING:
@@ -1578,6 +1579,8 @@ class VaultWriter:
                 _retier_after_rewrite(post, fragment, body, old_body=old_body)
             post.content = body
             _atomic_write_text(existing, frontmatter.dumps(post))
+            # The sidecar index (#2199) follows the file inside the same lock.
+            index_fragment_written(existing)
             # Record the in-place edit in the provenance log too, so the audit
             # trail captures subsequent rewrites — not just the original write.
             self._log_provenance_locked(fragment.id, fragment.type, existing)
@@ -1945,6 +1948,10 @@ class VaultWriter:
         dest = self._atomic_create(dest_dir, existing.stem, frontmatter.dumps(post))
         origin_dir = existing.parent
         existing.unlink()
+        # The sidecar index (#2199) follows both ends of the move under the
+        # same locks; a tombstone lands outside the corpus and is not indexed.
+        index_fragment_removed(existing)
+        index_fragment_written(dest)
         # ``pop``, not ``del``: ``_find_existing_locked`` may already have
         # healed this entry away on its repair path (#1083).
         self._load_index_locked(origin_dir).pop(model_id, None)
@@ -2361,6 +2368,9 @@ class VaultWriter:
             # damage rescan rather than minting a duplicate.
             index[model_id] = file_path.name
             self._append_index_entry(target_dir, model_id, file_path.name)
+            if getattr(model, "type", "") == "fragment":
+                # The sidecar index (#2199), in the same locked section.
+                index_fragment_written(file_path)
 
             self._log_provenance_locked(
                 model_id,

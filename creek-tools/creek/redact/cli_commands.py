@@ -42,6 +42,7 @@ from creek.redact.scanner import (
     RedactionScanner,
     ScanSummary,
 )
+from creek.vault.index import index_fragment_scrubbed
 
 logger = logging.getLogger(__name__)
 
@@ -1181,6 +1182,9 @@ def _rewrite_and_record(
     text = file_path.read_text(encoding="utf-8", errors="replace")
     redacted = redactor.redact_content(text)
     _atomic_write(file_path, redacted)
+    # The fragment index (#2199) holds titles: drop the redacted text from it
+    # and from its WAL before the run moves on.
+    index_fragment_scrubbed(file_path)
     audit.record_file(file_path)
 
 

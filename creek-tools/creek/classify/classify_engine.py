@@ -256,6 +256,7 @@ from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
 from creek.models import Fragment, PraxisPotential, PrivacyTier
 from creek.time import now_la
+from creek.vault.index import index_fragment_written
 from creek.vault.mutations import (
     ContentMutationHold,
     Fingerprint,
@@ -2464,6 +2465,7 @@ def _rewrite_frontmatter(
     post = frontmatter.Post(content=body)
     post.metadata.update(metadata)
     atomic_rewrite_text(md_file, frontmatter.dumps(post))
+    index_fragment_written(md_file)
 
 
 def _classify_one(
@@ -2922,6 +2924,7 @@ def _write_fragment(
     post = frontmatter.Post(content=body)
     post.metadata.update(new_metadata)
     atomic_rewrite_text(md_file, frontmatter.dumps(post))
+    index_fragment_written(md_file)
 
 
 def _describe_llm_unavailability(provider: str) -> str:

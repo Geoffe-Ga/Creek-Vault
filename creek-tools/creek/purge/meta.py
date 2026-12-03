@@ -116,6 +116,14 @@ META_PURGE_KEEP: Final[tuple[MetaKeep, ...]] = (
         "critical section. It contains no vault-derived content.",
     ),
     MetaKeep(
+        PurePosixPath("locks/index.lock"),
+        "Empty cross-process coordination file taken only while a corrupt "
+        "fragment index is discarded and recreated (#2199). Deleting a held "
+        "advisory-lock path lets a second process create and lock a different "
+        "inode, so two openers could each discard the other's fresh index. It "
+        "contains no vault-derived content; the index it guards is swept.",
+    ),
+    MetaKeep(
         PurePosixPath("Processing-Log/purge-log.json"),
         "The pre-Batch-C spelling of `audit/purge.jsonl`, kept on the same "
         "compliance grounds. `PurgeAuditLog` migrates it into the new log at "

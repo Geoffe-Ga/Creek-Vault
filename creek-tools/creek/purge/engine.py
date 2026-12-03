@@ -52,6 +52,11 @@ from creek.ingest.source_unit import split_source_unit
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.meta import META_RELDIR, prune_empty_meta_dirs, sweep_unkept_meta
+from creek.vault.index import (
+    index_fragment_removed,
+    index_fragment_scrubbed,
+    index_fragment_written,
+)
 from creek.vault.links import page_names, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
@@ -1303,6 +1308,7 @@ class PurgeEngine:
                 self._ledger.mark_removed(frag_file)
             else:
                 frag_file.unlink()
+                index_fragment_removed(frag_file)
             self._purge_scoped_tail(result)
 
         return self._run_audited(result, body)
@@ -1439,6 +1445,7 @@ class PurgeEngine:
                             frontmatter.dumps(post),
                             encoding="utf-8",
                         )
+                        index_fragment_written(frag_file)
             result.fragments_affected = result.classifications_reset
 
         return self._run_audited(result, body)
@@ -1943,6 +1950,7 @@ class PurgeEngine:
             self._ledger.mark_removed(frag_file)
         else:
             frag_file.unlink()
+            index_fragment_removed(frag_file)
 
     def _resolve_pointer_in_vault(self, pointer: str, *, field: str) -> Path | None:
         """Resolve a frontmatter-supplied path pointer inside the vault.
@@ -3201,6 +3209,7 @@ class PurgeEngine:
             self._ledger.set_bytes(md_file, data)
             return
         md_file.write_bytes(data)
+        index_fragment_scrubbed(md_file)
 
     def _decrement_counts(
         self,

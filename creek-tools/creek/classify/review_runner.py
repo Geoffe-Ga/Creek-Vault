@@ -30,6 +30,7 @@ from creek.classify.constants import (
 from creek.classify.review import ReviewQueueGenerator
 from creek.models import Fragment, Frequency, FrequencyClassification
 from creek.time import LA_TZ
+from creek.vault.index import index_fragment_written
 from creek.vault.mutations import content_mutation_lock_path
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 
@@ -297,6 +298,7 @@ def _persist_manual(vault_path: Path, entry: ReviewEntry, fragment: Fragment) ->
         post = frontmatter.Post(content=entry.body)
         post.metadata.update(metadata)
         entry.path.write_text(frontmatter.dumps(post), encoding="utf-8")
+        index_fragment_written(entry.path)
 
 
 def _read_entry(md_file: Path) -> ReviewEntry | None:

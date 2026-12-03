@@ -9,6 +9,27 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A vault keeps a rebuildable index of fragment metadata beside the markdown
+  (#2199, epic #2188).** `creek.vault.index` keeps
+  `00-Creek-Meta/index.sqlite3` (standard-library `sqlite3`, WAL): one row per
+  fragment under `01-Fragments/`, `09-Reference/` and `11-Other-Authors/`
+  with its id, path, `mtime_ns`, size, tier, platform, dates, title,
+  `source.origin_key`, classification stamps, embedding freshness hash and
+  frequency, eddy and thread lists. Bodies are not stored. `open_index` is
+  open-or-rebuild: a missing, corrupt, other-version or half-built file is
+  rebuilt from the markdown, never an error. Rows are checked against their
+  file's `mtime_ns` and size on every read, so an edit made in Obsidian is
+  picked up on next use, and `refresh()` finds files added or removed outside
+  Creek. `VaultWriter` creates, rewrites, tombs and restores, and the classify,
+  link, manual-review, stand-in-reset and purge writes keep the rows current in
+  the same locked section as the file change; upkeep never creates an index and
+  never raises. `creek purge vault` sweeps it (`locks/index.lock`, taken only to
+  discard a corrupt file, is kept), `/v1/export` never carries it, and removed
+  rows are securely deleted. `creek redact --apply`, the purge reference scrub
+  and the `--pin-source-ids` and `--refresh-dates` migrations also checkpoint
+  and truncate the WAL, so a redacted title survives in neither
+  `index.sqlite3` nor its WAL; `--refresh-ai-chat` drops the merged row. Readers and passes move onto it in #2200 and #2201.
+
 - **`POST /v1/links` runs `eddies` and `threads` as durable, paced jobs
   (contract 0.55, #2192).** Both stages ran on the request thread, unpaced:
   on a managed vault of about 13,000 fragments `threads` cost 150–170
