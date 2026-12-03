@@ -68,6 +68,7 @@ from creek.ingest.pipeline import (
     resolve_recorded_source,
 )
 from creek.vault.authors import OTHER_AUTHORS_DIR
+from creek.vault.index import index_fragment_scrubbed
 from creek.vault.reader import iter_vault_fragments, load_post_or_raise
 
 # Importing these three from the writer rather than retyping them is
@@ -428,6 +429,7 @@ def _stamp_origin_key(md_file: Path, source_key: str) -> None:
     source["origin_key"] = source_key
     post.metadata["source"] = source
     _atomic_write_text(md_file, frontmatter.dumps(post))
+    index_fragment_scrubbed(md_file)
 
 
 def _pin_one(

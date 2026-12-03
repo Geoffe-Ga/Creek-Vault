@@ -54,6 +54,7 @@ from creek.ingest.turns import (
     split_conversation_body,
 )
 from creek.models import Authorship, Fragment
+from creek.vault.index import index_fragment_removed, index_fragment_scrubbed
 from creek.vault.reader import (
     FRONTMATTER_LOAD_ERRORS,
     load_post_or_raise,
@@ -317,6 +318,7 @@ def _rewrite_frontmatter(md_file: Path, metadata: dict[str, object]) -> None:
     post = load_post_or_raise(md_file)
     post.metadata = metadata
     md_file.write_text(frontmatter.dumps(post) + "\n", encoding="utf-8")
+    index_fragment_scrubbed(md_file)
 
 
 # --- Migration: re-split pre-split merged AI-chat fragments -----------------
@@ -477,4 +479,5 @@ def _resplit_fragment(
     writer.write_fragment(human_fragment, human_body)
     writer.write_fragment(ai_fragment, ai_body)
     md_file.unlink()
+    index_fragment_removed(md_file)
     result.resplit += 1

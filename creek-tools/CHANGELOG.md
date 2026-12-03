@@ -25,7 +25,10 @@ to locate the originating commit for any reference below.
   the same locked section as the file change; upkeep never creates an index and
   never raises. `creek purge vault` sweeps it (`locks/index.lock`, taken only to
   discard a corrupt file, is kept), `/v1/export` never carries it, and removed
-  rows are securely deleted. Readers and passes move onto it in #2200 and #2201.
+  rows are securely deleted. `creek redact --apply`, the purge reference scrub
+  and the `--pin-source-ids` and `--refresh-dates` migrations also checkpoint
+  and truncate the WAL, so a redacted title survives in neither
+  `index.sqlite3` nor its WAL; `--refresh-ai-chat` drops the merged row. Readers and passes move onto it in #2200 and #2201.
 
 - **`POST /v1/links` runs `eddies` and `threads` as durable, paced jobs
   (contract 0.55, #2192).** Both stages ran on the request thread, unpaced:

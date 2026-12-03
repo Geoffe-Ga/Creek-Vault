@@ -930,24 +930,29 @@ def _locate(md_file: Path) -> tuple[Path, str] | None:
     return None
 
 
-def _upkeep(md_file: Path) -> None:
+def _upkeep(md_file: Path, *, scrub: bool = False) -> None:
     """Re-read *md_file* into its vault's index, never raising.
 
     Args:
         md_file: A file that was just written, rewritten, moved or removed.
+        scrub: Truncate the WAL after the write even when a row was kept, so
+            the replaced values survive in no file (see
+            :func:`index_fragment_scrubbed`).
     """
     located = _locate(md_file)
     if located is None:
         return
     vault_path, relpath = located
     try:
-        _upkeep_at(vault_path, relpath)
+        _upkeep_at(vault_path, relpath, scrub=scrub)
     except sqlite3.Error as exc:
         _upkeep_failed(index_path(vault_path), exc)
 
 
-def _upkeep_at(vault_path: Path, relpath: str) -> None:
+def _upkeep_at(vault_path: Path, relpath: str, *, scrub: bool) -> None:
     """Commit one fresh read of *relpath* to an existing, current index.
+
+    A removed row always truncates the WAL; *scrub* does so for a kept one.
 
     Raises:
         sqlite3.Error: When the index cannot be opened or written.
@@ -959,7 +964,7 @@ def _upkeep_at(vault_path: Path, relpath: str) -> None:
             return
         read = _read_file(vault_path, relpath)
         _commit_reads(connection, vault_path, (read,))
-        if read.row is None:
+        if scrub or read.row is None:
             _truncate_wal(connection)
 
 
@@ -996,3 +1001,19 @@ def index_fragment_removed(md_file: Path) -> None:
         md_file: The path the file was removed from.
     """
     _upkeep(md_file)
+
+
+def index_fragment_scrubbed(md_file: Path) -> None:
+    """Bring the index in line with a rewrite that removed the writer's words.
+
+    :func:`index_fragment_written` plus a WAL checkpoint and truncate. With
+    ``secure_delete`` on, replacing a row zeroes the old cell in the database
+    file, but the WAL still holds the page image from before the change until
+    a checkpoint. A redaction, an erasure scrub or a migration that rewrites
+    identifying text calls this one, so the replaced title or key survives in
+    neither ``index.sqlite3`` nor ``index.sqlite3-wal``. Never raises.
+
+    Args:
+        md_file: The file as rewritten (vault path joined, not resolved).
+    """
+    _upkeep(md_file, scrub=True)

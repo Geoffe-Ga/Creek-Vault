@@ -25,9 +25,14 @@ from typing import TYPE_CHECKING, Final
 
 import frontmatter
 import pytest
+from typer.testing import CliRunner
 
 from creek.classify.classify_engine import _rewrite_frontmatter, _write_fragment
 from creek.classify.review_runner import _persist_manual, _read_entry
+from creek.cli import app
+from creek.ingest.pin_ids import _stamp_origin_key
+from creek.ingest.refresh import _rewrite_frontmatter as refresh_rewrite
+from creek.ingest.refresh import resplit_merged_ai_chat
 from creek.link.embeddings import content_hash_for_text, fragment_embedding_text
 from creek.link.link_engine import _rewrite_member
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
@@ -75,9 +80,7 @@ def vault(tmp_path: Path) -> Path:
         "10-Liminal/Orphaned",
     ):
         (root / relative).mkdir(parents=True)
-    (root / "00-Creek-Meta" / "creek_config.yaml").write_text(
-        "vault: test\n", encoding="utf-8"
-    )
+    (root / "00-Creek-Meta" / "creek_config.yaml").write_text("{}\n", encoding="utf-8")
     return root
 
 
@@ -626,3 +629,114 @@ def test_a_refresh_of_an_unchanged_vault_opens_no_file(
         assert index.refresh() == 0
 
     assert opened == []
+
+
+# ---- writers that can carry user text (redaction, migrations) -------------
+
+
+_OLD_TEXT: Final[bytes] = b"alice@example.com"
+"""A title fragment the redactor's ``email`` pattern replaces."""
+
+
+def _index_file_bytes(vault_path: Path) -> dict[str, bytes]:
+    """Return every ``index.sqlite3*`` file under ``00-Creek-Meta/`` by name."""
+    return {
+        sibling.name: sibling.read_bytes()
+        for sibling in index_path(vault_path).parent.glob(f"{INDEX_FILENAME}*")
+    }
+
+
+def test_redaction_leaves_no_old_title_in_the_index(vault: Path) -> None:
+    """``creek redact --apply`` scrubs the old title out of the db and its WAL."""
+    fragment = _fragment(11).model_copy(
+        update={"title": "Mail alice@example.com about the plan"}
+    )
+    path = VaultWriter(vault).write_fragment(fragment, body="see the title")
+    with open_index(vault):
+        pass
+    assert any(_OLD_TEXT in data for data in _index_file_bytes(vault).values())
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "redact",
+            "--apply",
+            "--source",
+            str(vault / "01-Fragments"),
+            "--vault",
+            str(vault),
+        ],
+        input="y\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _OLD_TEXT not in path.read_bytes()
+    files = _index_file_bytes(vault)
+    assert INDEX_FILENAME in files
+    leaking = sorted(name for name, data in files.items() if _OLD_TEXT in data)
+    assert leaking == []
+    (row,) = _stored(vault)
+    assert row.stamp == (path.stat().st_mtime_ns, path.stat().st_size)
+    with open_index(vault) as index:
+        redacted = index.get(fragment.id)
+    assert redacted is not None
+    assert "[REDACTED" in redacted.title
+    assert "alice@example.com" not in redacted.title
+
+
+def test_pin_ids_stamp_updates_the_row(vault: Path) -> None:
+    """The ``--pin-source-ids`` origin-key stamp reaches the index."""
+    path = VaultWriter(vault).write_fragment(_fragment(12), body="b")
+    with open_index(vault):
+        pass
+
+    _stamp_origin_key(path, "notes/private-name.md")
+
+    (row,) = _stored(vault)
+    assert row.source_id == "notes/private-name.md"
+    assert row.stamp == (path.stat().st_mtime_ns, path.stat().st_size)
+
+
+def test_refresh_dates_rewrite_updates_the_row(vault: Path) -> None:
+    """The ``--refresh-dates`` frontmatter rewrite reaches the index."""
+    path = VaultWriter(vault).write_fragment(_fragment(13), body="b")
+    with open_index(vault):
+        pass
+    metadata = frontmatter.load(path).metadata
+    metadata["authored_at"] = "2020-02-03T04:05:06-08:00"
+
+    refresh_rewrite(path, metadata)
+
+    (row,) = _stored(vault)
+    assert row.authored_at == "2020-02-03T04:05:06-08:00"
+    assert row.stamp == (path.stat().st_mtime_ns, path.stat().st_size)
+
+
+def test_ai_chat_resplit_replaces_the_merged_row(vault: Path) -> None:
+    """``--refresh-ai-chat`` (the ``turns`` split) drops the merged file's row.
+
+    :mod:`creek.ingest.turns` only classifies a body; the resplit in
+    :mod:`creek.ingest.refresh` writes the two halves through ``VaultWriter``
+    and unlinks the merged file, which is the write this pins.
+    """
+    merged = _fragment(14, platform=SourcePlatform.CHATGPT)
+    body = (
+        "# Chat\n\n"
+        "> **User**: my private question\n"
+        ">\n"
+        "> **Assistant**: the model's reply\n"
+    )
+    path = VaultWriter(vault).write_fragment(merged, body=body)
+    with open_index(vault):
+        pass
+    merged_relpath = path.relative_to(vault).as_posix()
+
+    result = resplit_merged_ai_chat(vault)
+
+    assert result.resplit == 1
+    assert not path.exists()
+    stored = _stored(vault)
+    assert merged_relpath not in {row.path for row in stored}
+    assert merged.id not in {row.id for row in stored}
+    assert sorted(row.id for row in stored) == _folder_ids(vault)
+    assert len(stored) == 2

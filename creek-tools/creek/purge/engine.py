@@ -52,7 +52,11 @@ from creek.ingest.source_unit import split_source_unit
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.meta import META_RELDIR, prune_empty_meta_dirs, sweep_unkept_meta
-from creek.vault.index import index_fragment_removed, index_fragment_written
+from creek.vault.index import (
+    index_fragment_removed,
+    index_fragment_scrubbed,
+    index_fragment_written,
+)
 from creek.vault.links import page_names, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
@@ -3205,7 +3209,7 @@ class PurgeEngine:
             self._ledger.set_bytes(md_file, data)
             return
         md_file.write_bytes(data)
-        index_fragment_written(md_file)
+        index_fragment_scrubbed(md_file)
 
     def _decrement_counts(
         self,
