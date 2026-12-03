@@ -27,7 +27,8 @@ caller's ceiling on the host and reports nothing whatsoever about it.
 
 **Long methods are durable jobs (#1605).** ``llm`` classification — the only
 classification method since #2156, so that route is never synchronous — and the
-unbounded O(n²) ``embeddings`` linker persist a consumer-bound record before
+unbounded O(n²) ``embeddings`` linker — and, from contract 0.55 (#2192), the
+``eddies`` and ``threads`` linkers — persist a consumer-bound record before
 answering ``202``. A detached worker calls the same tools as the synchronous
 link path and atomically advances that record through ``queued``, ``running``
 and a terminal state. ``GET /v1/jobs/{job_id}`` projects it back through the
@@ -53,8 +54,9 @@ Two things keep that honest rather than broken. It is a **local** model — the
 egress guarantee is untouched, and this route can no more reach a network
 provider than the classification half can. And the parquet is a cache, so the
 work a long call performs is not lost: it lands, and a retry is the fast path.
-Those methods remain synchronous for compatibility; only ``llm`` and
-``embeddings`` requests take the job path. When the local model cannot load at
+From contract 0.55 (#2192) ``eddies`` and ``threads`` take the job path too,
+paced like ``embeddings``; they remain synchronous only for a caller declaring
+an earlier minor, for compatibility. When the local model cannot load at
 all — the shipped image installs no ``embeddings`` extra, or the cache is empty
 and the download is blocked — ``link_tool`` catches
 :class:`~creek.link.embeddings.EmbeddingModelUnavailableError` and returns the
@@ -105,6 +107,7 @@ from creek_mcp.api.models import (
     CLASSIFICATION_SCOPE_SINCE_MINOR,
     INFERENCE_UNAVAILABLE_SINCE_MINOR,
     JOB_FAILURE_CODE_SINCE_MINOR,
+    LINK_CLUSTER_JOBS_SINCE_MINOR,
     LINK_NAMES_SINCE_MINOR,
     LINK_REQUEST_KEY_SINCE_MINOR,
     OK_STATUS,
@@ -1020,8 +1023,34 @@ async def handle_classification(request: Request) -> Response:
     )
 
 
+def _link_runs_as_job(request: Request, method: LinkMethod) -> bool:
+    """Whether this link stage is admitted as a durable job for this caller.
+
+    ``embeddings`` always is (#1605). ``eddies`` and ``threads`` are from
+    :data:`~creek_mcp.api.models.LINK_CLUSTER_JOBS_SINCE_MINOR` (#2192), so
+    no whole-vault stage runs flat out on a request thread; a caller
+    declaring an earlier minor vendored a synchronous ``200`` for them and is
+    still served one.
+
+    Args:
+        request: The request, whose declared minor decides.
+        method: The validated stage.
+
+    Returns:
+        ``True`` when the stage answers ``202`` with a job handle.
+    """
+    return method is LinkMethod.EMBEDDINGS or declared_minor_at_least(
+        request, LINK_CLUSTER_JOBS_SINCE_MINOR
+    )
+
+
 async def handle_link(request: Request) -> Response:
     """Run one linker stage over the whole vault and report its counts.
+
+    ``embeddings`` is always a durable job; ``eddies`` and ``threads`` are too
+    for a caller declaring contract 0.55 or later (#2192), so the stage runs
+    detached under the managed-vault pacer. An earlier caller is served them
+    synchronously, and the rest of this docstring describes that path.
 
     ``eddies`` and ``threads`` embed every uncached fragment with the local
     sentence-transformer. When that model cannot load — no ``embeddings``
@@ -1064,7 +1093,7 @@ async def handle_link(request: Request) -> Response:
         request_key = request_key_of(request) if keyed else None
     except InvalidRequestKeyError:
         return error_response(ErrorCode.INVALID_REQUEST, context)
-    if parsed.method is LinkMethod.EMBEDDINGS:
+    if _link_runs_as_job(request, parsed.method):
         return await _accepted_job(
             request,
             kind="link",

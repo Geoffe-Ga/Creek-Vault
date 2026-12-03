@@ -19,8 +19,8 @@
     "stand-in-reset",
     "access-log"
   ],
-  "contract_minor": "0.54",
-  "contract_version": "0.54.0",
+  "contract_minor": "0.55",
+  "contract_version": "0.55.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -34,6 +34,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.55",
     "0.54",
     "0.53",
     "0.52",

@@ -422,20 +422,30 @@ def _classify(run: _Run) -> None:
 
 
 def _link_eddies(run: _Run) -> None:
-    """Run the ``embeddings`` job, then ``eddies``, over ``/v1``.
+    """Run the ``embeddings`` job, then the ``eddies`` job, over ``/v1``.
 
-    ``eddies`` is ordered behind the caller's own ``embeddings`` job (#2132), so
-    the job is terminal when it returns; reading it once is the whole wait.
+    ``eddies`` is admitted behind the caller's own ``embeddings`` job (#2132),
+    so that job is terminal when the second ``202`` returns; reading it once
+    is the whole wait. ``eddies`` is itself a job from contract 0.55 (#2192).
     """
     job_id = run.post(LINKS_PATH, {"method": "embeddings"}, _HTTP_ACCEPTED)["job_id"]
-    run.post(LINKS_PATH, {"method": "eddies"}, _HTTP_OK)
+    eddies = run.post(LINKS_PATH, {"method": "eddies"}, _HTTP_ACCEPTED)["job_id"]
     job = run.api.get(f"/v1/jobs/{job_id}", headers=headers(ceiling=_CEILING))
     assert job.json()["state"] == "succeeded", job.text
+    _await_link_job(run, eddies)
 
 
 def _link_threads(run: _Run) -> None:
-    """Run the ``threads`` stage over ``/v1``."""
-    run.post(LINKS_PATH, {"method": "threads"}, _HTTP_OK)
+    """Run the ``threads`` stage over ``/v1``, a durable job from 0.55 (#2192)."""
+    _await_link_job(
+        run, run.post(LINKS_PATH, {"method": "threads"}, _HTTP_ACCEPTED)["job_id"]
+    )
+
+
+def _await_link_job(run: _Run, job_id: str) -> None:
+    """Require one accepted link job to end ``succeeded``."""
+    terminal = await_job(run.api, job_id, headers(ceiling=_CEILING))
+    assert terminal["state"] == "succeeded", terminal
 
 
 def _voice_drafts(run: _Run) -> None:

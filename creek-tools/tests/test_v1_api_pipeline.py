@@ -118,6 +118,23 @@ HTTP_UNAVAILABLE: Final[int] = 503
 HTTP_SERVER_FAULT: Final[int] = 500
 """What a tool success this contract cannot express earns."""
 
+
+SYNC_LINK_MINOR: Final[str] = "0.54"
+"""The last minor served ``eddies`` and ``threads`` synchronously (#2192).
+
+From 0.55 both stages are durable jobs
+(``tests/test_v1_api_link_cluster_jobs.py``); the synchronous behaviour this
+module pins is what a 0.54 caller is still served.
+"""
+
+
+def _sync_headers(path: str) -> dict[str, str]:
+    """Return headers that reach *path*'s synchronous behaviour."""
+    if path == LINKS_PATH:
+        return headers(minor=SYNC_LINK_MINOR)
+    return headers()
+
+
 _LEAK_MARKER: Final[str] = "LEAK-MARKER"
 """A token planted in an injected loader failure that must never reach the wire."""
 
@@ -376,7 +393,9 @@ def test_a_network_seeded_vault_is_classified_and_linked_over_v1(
     assert classified["result"]["classified"] == 1
 
     linked = api.post(
-        LINKS_PATH, json={"method": "eddies"}, headers=headers(ceiling="personal")
+        LINKS_PATH,
+        json={"method": "eddies"},
+        headers=headers(minor=SYNC_LINK_MINOR, ceiling="personal"),
     )
     assert linked.status_code == HTTP_OK
     assert linked.json()["fragment_count"] == 1
@@ -469,7 +488,9 @@ def test_neither_response_names_a_fragment(api: TestClient, vault: Path) -> None
     _write_fragment(vault, "intimate-one", _RECOVERY_BODY, tier="intimate")
 
     classified = classify_over_v1(api)
-    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    linked = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     assert classified["state"] == "succeeded"
     assert linked.status_code == HTTP_OK
@@ -556,7 +577,7 @@ def test_the_long_running_methods_are_accepted_as_durable_jobs(
     monkeypatch.setattr(pipeline_module, "classify_tool", _llm_success)
     monkeypatch.setattr(pipeline_module, "link_tool", _embeddings_success)
 
-    response = api.post(path, json=body, headers=headers())
+    response = api.post(path, json=body, headers=_sync_headers(path))
 
     assert response.status_code == HTTP_ACCEPTED
     assert response.json() == {
@@ -1014,7 +1035,7 @@ def test_the_adapter_refusal_log_never_carries_the_tool_reason(
     )
     caplog.set_level(logging.WARNING, logger=_PIPELINE_LOGGER)
 
-    response = api.post(path, json=body, headers=headers())
+    response = api.post(path, json=body, headers=_sync_headers(path))
 
     assert response.status_code == HTTP_SERVER_FAULT
     assert response.json()["code"] == ErrorCode.INTERNAL_ERROR.value
@@ -1070,7 +1091,7 @@ def test_vault_lock_contention_on_a_pipeline_route_is_temporarily_unavailable(
 
     monkeypatch.setattr(engine, _raise_lock_timeout)
 
-    response = api.post(path, json=body, headers=headers())
+    response = api.post(path, json=body, headers=_sync_headers(path))
 
     assert response.status_code == HTTP_UNAVAILABLE
     payload = response.json()
@@ -1101,7 +1122,7 @@ def test_an_unreadable_vault_is_unavailable_and_is_not_scaffolded(
     absent.mkdir()
 
     with client(vault_path=absent) as api:
-        response = api.post(path, json=body, headers=headers())
+        response = api.post(path, json=body, headers=_sync_headers(path))
 
     assert response.status_code == HTTP_UNAVAILABLE
     assert list(absent.iterdir()) == []
@@ -1127,7 +1148,9 @@ def test_a_tool_refusal_is_projected_rather_than_narrated(
         },
     )
 
-    response = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    response = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     assert response.status_code == HTTP_UNPROCESSABLE
     assert response.json()["code"] == ErrorCode.INVALID_REQUEST.value
@@ -1188,7 +1211,9 @@ def test_a_success_this_contract_cannot_express_is_a_server_fault(
         },
     )
 
-    response = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    response = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     assert response.status_code == HTTP_SERVER_FAULT
     assert response.json()["code"] == ErrorCode.INTERNAL_ERROR.value
@@ -1317,7 +1342,9 @@ def test_the_cluster_stages_run_a_local_embedding_pass(
     for index in range(3):
         _write_fragment(vault, f"f{index}", _signal_body(), tier="personal")
 
-    response = api.post(LINKS_PATH, json={"method": method}, headers=headers())
+    response = api.post(
+        LINKS_PATH, json={"method": method}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     assert response.status_code == HTTP_OK
     assert response.json()["fragment_count"] == 3
@@ -1404,7 +1431,9 @@ def test_an_unloadable_embedding_model_is_a_published_refusal_not_a_server_fault
     for index in range(3):
         _write_fragment(vault, f"f{index}", _signal_body(), tier="personal")
 
-    response = api.post(LINKS_PATH, json={"method": method}, headers=headers())
+    response = api.post(
+        LINKS_PATH, json={"method": method}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     _assert_static_unavailable_refusal(response, vault)
     request_id = response.json()["request_id"]
@@ -1455,7 +1484,9 @@ def test_an_embedding_refusal_on_the_link_route_is_the_same_refusal(
     monkeypatch.setattr(pipeline_module, "link_tool", _raise_refused)
     _write_fragment(vault, "f0", _signal_body(), tier="personal")
 
-    response = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    response = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     _assert_static_unavailable_refusal(response, vault)
 
@@ -1486,7 +1517,9 @@ def test_an_unrelated_link_engine_fault_is_still_a_server_fault(
     monkeypatch.setattr(pipeline_module, "link_tool", _raise_engine_bug)
     _write_fragment(vault, "f0", _signal_body(), tier="personal")
 
-    response = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    response = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     assert response.status_code == HTTP_SERVER_FAULT
     assert response.json()["code"] == ErrorCode.INTERNAL_ERROR.value
@@ -1907,7 +1940,9 @@ def test_a_synchronous_pass_runs_after_the_consumers_own_active_job(
 
     first = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    linked = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
     second = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
 
     assert first.status_code == HTTP_ACCEPTED
@@ -1928,7 +1963,9 @@ def test_a_synchronous_link_waits_for_the_consumers_own_job_too(
 
     api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    linked = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
 
     assert linked.status_code == HTTP_OK
     assert order == ["llm-finished", "eddies-started"]
@@ -1954,7 +1991,9 @@ def test_the_wait_is_bounded_so_a_long_job_never_holds_a_pass_hostage(
 
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
-    linked = api.post(LINKS_PATH, json={"method": "eddies"}, headers=headers())
+    linked = api.post(
+        LINKS_PATH, json={"method": "eddies"}, headers=headers(minor=SYNC_LINK_MINOR)
+    )
     release.set()
     _await_terminal(api, accepted.json()["job_id"])
 
@@ -1982,7 +2021,9 @@ def test_another_consumers_job_is_not_waited_for(
     accepted = api.post(CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers())
     assert started.wait(timeout=2.0)
     linked = api.post(
-        LINKS_PATH, json={"method": "eddies"}, headers=headers(token=OTHER_TOKEN)
+        LINKS_PATH,
+        json={"method": "eddies"},
+        headers=headers(minor=SYNC_LINK_MINOR, token=OTHER_TOKEN),
     )
     release.set()
     _await_terminal(api, accepted.json()["job_id"])
