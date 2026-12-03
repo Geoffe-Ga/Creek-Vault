@@ -64,6 +64,10 @@ linking:
 
 Similarity is the only join. There is no frequency-label gate and no frequency-only fallback: a fragment without a vector joins no thread, and a `threads` pass with no vector at all is refused (`inference_unavailable` on `/v1`).
 
+**How the pairs are measured** (#2299). The in-window pairs are compared a tile at a time — a float32 matrix product of up to 512 anchors against up to 2,048 candidates, scaled by each row's inverse norm — not one pair at a time in Python. The window is the same `t_b - t_a > thread_window_days` test as before, on integer microseconds. A matrix product rounds differently from the old per-pair `np.dot`, so a pair whose tile cosine lies within `(8d + 24) × 2⁻²⁴` of the threshold (about 5e-4 at 1,024 dimensions, twice the worst-case error of both computations), or that involves a zero, non-finite or extreme-norm vector, is measured exactly as before and keeps the same side of the strict threshold. Thread output is unchanged.
+
+**Nothing-changed passes reuse their windows.** Windows are anchored on fixed time buckets one window wide. Each bucket's joins are remembered beside the vector cache in `00-Creek-Meta/embeddings.parquet.threads.json`, keyed by a digest of its members' ids, instants and vectors, the threshold and the window width. A pass reuses every bucket whose key it finds and computes only the rest, so a nothing-changed pass computes no similarity and a new fragment recomputes at most the two buckets it touches. The memo holds digests and member offsets, never an id, title or vector; a missing or damaged memo is ignored and every bucket runs.
+
 Threads are **directional** (oldest → newest) and have a **terminus** — the most recent fragment. The `creek mine` strategy `thread-terminus` uses these as essay seeds (a thread that's gone quiet often means there's a synthesis waiting to be written).
 
 ## Eddies (density)

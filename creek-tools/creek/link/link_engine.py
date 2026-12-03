@@ -57,6 +57,11 @@ from creek.link.embeddings import (
     embeddings_cache_path,
     fragment_embedding_text,
 )
+from creek.link.thread_windows import (
+    read_window_memo,
+    threads_memo_path,
+    write_window_memo,
+)
 from creek.link.threads import ThreadDetector
 from creek.link.vector_matrix import CacheRowMeta, GrowingMatrix
 from creek.vault.index import index_fragment_written, open_index
@@ -532,8 +537,11 @@ def _run_threads(
 
     Embeddings are loaded from cache to feed the detector's similarity join —
     the only join since #2159 — and ``thread_min_fragments`` comes from
-    config. The function then names each thread, writes one page per thread
-    and rewrites each member fragment's ``threads:`` frontmatter so the
+    config. The detector reuses every window the previous pass's memo
+    (:mod:`creek.link.thread_windows`, beside the cache) remembers, so a
+    nothing-changed pass computes no similarity at all (#2299). The
+    function then names each thread, writes one page per thread and
+    rewrites each member fragment's ``threads:`` frontmatter so the
     wiki-links resolve to the pages now on disk.
 
     Args:
@@ -569,16 +577,26 @@ def _run_threads(
             "fragment(s) has one"
         )
         raise EmbeddingModelUnavailableError(msg)
+    memo_path = threads_memo_path(cache_path)
+    previous = read_window_memo(memo_path)
     with stage.hold.released():
         detector = ThreadDetector.from_linking_config(
             embedding_pass.vectors,
             config.linking,
             pacer=pacer,
+            window_memo=previous,
         )
         threads = detector.detect_threads(
             fragments,
             min_fragments=config.linking.thread_min_fragments,
         )
+    # The memo is a cache sidecar: written with the hold taken back (#2299).
+    write_window_memo(memo_path, detector.window_memo)
+    logger.info(
+        "Thread windows: %d computed, %d reused",
+        detector.windows_computed,
+        detector.windows_reused,
+    )
 
     if not threads:
         return LinkSummary(
