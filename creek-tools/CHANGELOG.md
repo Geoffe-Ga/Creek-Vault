@@ -9,6 +9,29 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Whole-corpus `classify` and `link` passes cost what changed, not what
+  exists (#2201, #1790, epic #2188).** A whole-corpus classify pass asks the
+  sidecar index (refreshed by a `stat`-only walk) which files to open: every
+  fragment without an `llm` or `manual` stamp, every fragment whose file
+  changed since the last completed whole-corpus pass (watermark in
+  `00-Creek-Meta/Processing-Log/classify-watermark.json`, read off the
+  filesystem's own clock), and the few indexed files that hold no fragment, so
+  an unreadable one is still reported. A second pass over an unchanged vault
+  opens no fragment file and reports the same counts; `--force` and `--retier`
+  widen the query to every fragment without a parse walk. The watermark is
+  recorded only after a pass with no failed write, and deleting it costs one
+  full pass. The `embeddings`, `eddies` and `threads` stages build their
+  working set from index rows: each row now carries a bodiless skeleton of the
+  fields the stages read (dates, primary frequency, source series, hierarchy,
+  link lists), so the index schema is version 3 and rebuilds itself once. No
+  stage holds every body: a naming prompt reads the few members it shows, one
+  file at a time, and a member rewrite re-reads only that member, through the
+  path resolved under the content lock — the second corpus walk (#1790) is
+  gone. Output is unchanged: a member is stamped on the fragment re-read from
+  its file. Known gaps, deliberate: a settled fragment restored with an *old*
+  modification time is not revisited, and a praxis page deleted by hand is
+  re-created when its fragment next changes or on a `--force` pass.
+
 - **A damaged routing bundle warns once, not on every request (#2283).** The
   routing scan logs each skipped bundle's `(digest, reason)` at WARNING the
   first time the process meets it and at DEBUG after, so one corrupt or

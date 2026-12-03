@@ -170,16 +170,16 @@ class ClusterNamer:
         resolve_routes: Returns the routes this pass may use, in preference
             order. An empty answer means no model is available and every
             name is refused.
-        bodies: A loader for member bodies, keyed by fragment id; called at
-            most once, and only when a model is asked.
+        bodies: Reads one member's body by fragment id, ``""`` when there is
+            none; called only for the members a prompt shows (#2201), so a
+            pass never holds every body at once.
     """
 
     resolve_routes: Callable[[], tuple[NamingRoute, ...]]
-    bodies: Callable[[], Mapping[str, str]] = field(default=dict)
+    bodies: Callable[[str], str] = field(default=lambda _fragment_id: "")
     _routes: tuple[NamingRoute, ...] | None = field(
         default=None, init=False, repr=False
     )
-    _loaded: Mapping[str, str] | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def of(cls, *routes: NamingRoute) -> ClusterNamer:
@@ -205,11 +205,11 @@ class ClusterNamer:
         """Whether any route may be asked at all."""
         return bool(self.routes)
 
-    def with_bodies(self, bodies: Callable[[], Mapping[str, str]]) -> ClusterNamer:
+    def with_bodies(self, bodies: Callable[[str], str]) -> ClusterNamer:
         """Return this namer reading member bodies through *bodies*.
 
         Args:
-            bodies: Loader for member bodies keyed by fragment id.
+            bodies: Reader of one member's body by fragment id.
 
         Returns:
             A namer resolving the same routes, once.
@@ -275,11 +275,9 @@ class ClusterNamer:
         Returns:
             The formatted prompt.
         """
-        if self._loaded is None:
-            self._loaded = self.bodies()
         excerpts = []
         for index, member in enumerate(shown[:MAX_NAMING_MEMBERS], start=1):
-            body = " ".join(self._loaded.get(member.id, "").split())
+            body = " ".join(self.bodies(member.id).split())
             excerpts.append(
                 f"Note {index}: {member.title}\n{body[:MAX_EXCERPT_CHARS]}".rstrip()
             )

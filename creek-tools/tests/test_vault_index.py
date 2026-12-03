@@ -66,8 +66,8 @@ _STEPS: Final[int] = 40
 _STORED_SQL: Final[str] = (
     "SELECT path, id, mtime_ns, size, privacy_tier, platform, authored_at, "
     "ingested, title, source_id, classification_method, classified_at, "
-    "content_hash, frequencies, eddies, threads, primary_frequency, declared_tier "
-    "FROM fragments ORDER BY path"
+    "content_hash, frequencies, eddies, threads, primary_frequency, declared_tier, "
+    "skeleton FROM fragments ORDER BY path"
 )
 
 
@@ -325,7 +325,7 @@ def test_link_member_rewrite_updates_the_row(vault: Path) -> None:
     path = VaultWriter(vault).write_fragment(fragment, body="body")
     linked = fragment.model_copy(update={"eddies": ["eddy-a"]})
 
-    assert _rewrite_member(linked, (path, file_fingerprint(path))) == 1
+    assert _rewrite_member(linked, (path, file_fingerprint(path)), "eddies") == 1
 
     assert _stored(vault)[0].eddies == ("eddy-a",)
 

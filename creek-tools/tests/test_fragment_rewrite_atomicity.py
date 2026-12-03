@@ -120,7 +120,7 @@ def _rewrite_via_link(md_file: Path) -> None:
             original=[before],
             updated=[after],
             stage=_StageLock(hold=hold, seen=seen),
-            changed=lambda old, new: old.eddies != new.eddies,
+            links_field="eddies",
         )
     assert written == 1
 

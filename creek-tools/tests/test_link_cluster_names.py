@@ -358,7 +358,7 @@ def test_routes_are_resolved_once_and_only_when_asked() -> None:
     namer = ClusterNamer(resolve_routes=resolve)
     assert calls == []
     assert not namer.available
-    assert not namer.with_bodies(dict).available
+    assert not namer.with_bodies(lambda _fragment_id: "").available
     assert calls == [1]
 
 

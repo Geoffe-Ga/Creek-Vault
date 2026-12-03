@@ -40,7 +40,9 @@ with an older read, or deleting the row of a file created mid-walk. The one
 operation SQLite cannot serialise, discarding a corrupt file, takes
 :func:`creek._fslock.vault_lock` on ``00-Creek-Meta/locks/index.lock``.
 
-**As sensitive as the vault.** Rows hold titles and tiers, so the file lives
+**As sensitive as the vault.** Rows hold titles, tiers and, in each row's
+skeleton, the bodiless fields the link stages read (source series names and
+interlocutors among them, #2201), so the file lives
 inside the vault, is never logged (messages here name no path, id or title),
 is swept by ``creek purge vault`` and is never part of ``/v1/export``, which
 exports ``*.md`` only. ``secure_delete`` is on, and a removal checkpoints and
@@ -57,7 +59,7 @@ import logging
 import sqlite3
 import stat
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Self
 from urllib.request import pathname2url
@@ -66,7 +68,8 @@ import frontmatter
 
 from creek._containment import escaping_child
 from creek._fslock import vault_lock
-from creek.models import PrivacyTier
+from creek.models import Fragment, PrivacyTier
+from creek.time import LA_TZ
 from creek.vault.reader import (
     CORPUS_SUBDIRS,
     FRONTMATTER_LOAD_ERRORS,
@@ -78,7 +81,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import TracebackType
 
-    from creek.models import Fragment
+    from pydantic.main import IncEx
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +97,7 @@ STALE_MARKER_SUFFIX: Final[str] = "-stale"
 INDEX_LOCK_RELPATH: Final[str] = "locks/index.lock"
 """Lock (under :data:`META_DIRNAME`) held only while discarding a corrupt index."""
 
-SCHEMA_VERSION: Final[int] = 2
+SCHEMA_VERSION: Final[int] = 3
 """Stored as ``PRAGMA user_version``; any other value triggers a rebuild."""
 
 INDEXED_SUBDIRS: Final[tuple[str, ...]] = CORPUS_SUBDIRS
@@ -111,6 +114,27 @@ ITER_PAGE_SIZE: Final[int] = 512
 
 _SQLITE_WAL_SUFFIXES: Final[tuple[str, ...]] = ("-wal", "-shm", "-journal")
 """Sibling files SQLite keeps beside a database."""
+
+SKELETON_FIELDS: Final[dict[str, IncEx | bool]] = {
+    "id": True,
+    "title": True,
+    "privacy_tier": True,
+    "authored_at": True,
+    "ingested": True,
+    "frequency": {"primary"},
+    "source": {"platform", "channel", "conversation_id", "interlocutor"},
+    "parent_id": True,
+    "child_ids": True,
+    "level": True,
+    "eddies": True,
+    "threads": True,
+}
+"""The fragment fields a row's skeleton keeps: what the link stages read.
+
+The embeddings pass reads the title, tier and hierarchy; the eddy and thread
+detectors add the dates, primary frequency, source series and link lists
+(#2201). The body is never kept.
+"""
 
 _COMPLETE_KEY: Final[str] = "complete"
 """``index_state`` key set to ``"1"`` once a full refresh has committed."""
@@ -134,7 +158,8 @@ CREATE TABLE fragments (
     eddies TEXT NOT NULL,
     threads TEXT NOT NULL,
     primary_frequency TEXT NOT NULL,
-    declared_tier TEXT NOT NULL
+    declared_tier TEXT NOT NULL,
+    skeleton TEXT NOT NULL
 );
 CREATE INDEX fragments_by_id ON fragments (id);
 CREATE INDEX fragments_by_tier ON fragments (privacy_tier);
@@ -157,14 +182,14 @@ _UPSERT: Final[str] = (
     "INSERT OR REPLACE INTO fragments ("
     "path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested, "
     "title, source_id, classification_method, classified_at, content_hash, "
-    "frequencies, eddies, threads, primary_frequency, declared_tier"
-    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "frequencies, eddies, threads, primary_frequency, declared_tier, skeleton"
+    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 _SELECT_PAGE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier
+frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
 FROM fragments
 WHERE (:tier IS NULL OR privacy_tier = :tier)
   AND (:platform IS NULL OR platform = :platform)
@@ -178,19 +203,19 @@ LIMIT :page"""
 _SELECT_BY_ID: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier
+frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
 FROM fragments WHERE id = ? ORDER BY path"""
 
 _SELECT_BY_SOURCE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier
+frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
 FROM fragments WHERE source_id = ? ORDER BY path"""
 
 _SELECT_BY_PATH: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier
+frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
 FROM fragments WHERE path = ?"""
 
 
@@ -242,6 +267,10 @@ class IndexedFragment:
             ``intimate``. The model's own ``privacy_tier`` defaults to
             ``unclassified`` for a file with the key missing, so the two
             columns differ exactly there (#1033, #2200).
+        skeleton: JSON of the fragment's bodiless fields a whole-corpus pass
+            reads (#2201): what :meth:`as_fragment` validates back into a
+            :class:`~creek.models.Fragment`, so the link stages build their
+            working set without opening a file.
     """
 
     id: str
@@ -262,6 +291,7 @@ class IndexedFragment:
     threads: tuple[str, ...]
     primary_frequency: str
     declared_tier: str
+    skeleton: str
 
     @property
     def stamp(self) -> Stamp:
@@ -289,7 +319,20 @@ class IndexedFragment:
             json.dumps(list(self.threads)),
             self.primary_frequency,
             self.declared_tier,
+            self.skeleton,
         )
+
+    def as_fragment(self) -> Fragment:
+        """Return the fragment this row was read from, without its body.
+
+        Only :data:`SKELETON_FIELDS` carry the file's values; every other
+        field holds the model's default, so the result is for reading those
+        fields and never for writing back to the file.
+
+        Returns:
+            The validated skeleton fragment.
+        """
+        return Fragment.model_validate(json.loads(self.skeleton))
 
     @classmethod
     def from_db(cls, record: tuple[object, ...]) -> IndexedFragment:
@@ -303,7 +346,7 @@ class IndexedFragment:
         """
         (path, fid, mtime_ns, size, tier, platform, authored, ingested) = record[:8]
         (title, source_id, method, classified_at, content_hash) = record[8:13]
-        frequencies, eddies, threads, primary, declared = record[13:18]
+        frequencies, eddies, threads, primary, declared, skeleton = record[13:19]
         return cls(
             id=str(fid),
             path=str(path),
@@ -323,6 +366,7 @@ class IndexedFragment:
             threads=_json_tuple(threads),
             primary_frequency=str(primary),
             declared_tier=str(declared),
+            skeleton=str(skeleton),
         )
 
 
@@ -457,6 +501,29 @@ def _frequencies(fragment: Fragment) -> tuple[str, ...]:
     return tuple(str(value) for value in values if str(value) != "unclassified")
 
 
+def _exact_stamp(value: datetime | None) -> str | None:
+    """Return text that validates back to *value* with the same ``tzinfo``.
+
+    A naive frontmatter timestamp is anchored to :data:`~creek.time.LA_TZ` by
+    the model; written without an offset it is anchored to that same zone
+    again, so wall-clock arithmetic across a DST change matches the file's.
+    Any other value keeps its offset.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is LA_TZ:
+        return value.replace(tzinfo=None).isoformat()
+    return value.isoformat()
+
+
+def _skeleton(fragment: Fragment) -> str:
+    """Return the JSON of *fragment*'s :data:`SKELETON_FIELDS`."""
+    fields = fragment.model_dump(mode="json", include=SKELETON_FIELDS)
+    fields["authored_at"] = _exact_stamp(fragment.authored_at)
+    fields["ingested"] = _exact_stamp(fragment.ingested)
+    return json.dumps(fields, sort_keys=True, ensure_ascii=False)
+
+
 def _build_row(
     relpath: str, stamp: Stamp, fragment: Fragment, metadata: dict[str, object]
 ) -> IndexedFragment:
@@ -481,6 +548,7 @@ def _build_row(
         threads=tuple(fragment.threads),
         primary_frequency=str(fragment.frequency.primary),
         declared_tier=_declared_tier(fragment, metadata),
+        skeleton=_skeleton(fragment),
     )
 
 

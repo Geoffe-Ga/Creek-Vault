@@ -1,6 +1,7 @@
 """Vault-driven linking engine for the ``creek link`` command.
 
-Loads every fragment from ``<vault>/01-Fragments/``, dispatches to the
+Builds the working set of ``<vault>/01-Fragments/`` from the sidecar index
+(#2199, #2201) — each row's bodiless skeleton, no file opened — dispatches to the
 chosen linker stage (embeddings, eddies, or threads), and reports
 the resulting link count back to the CLI. Honours ``--rebuild`` by deleting
 the cached embeddings parquet so the embedding linker recomputes from
@@ -26,7 +27,7 @@ import logging
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeAlias, TypeVar
 
 import frontmatter
@@ -58,18 +59,14 @@ from creek.link.embeddings import (
 )
 from creek.link.threads import ThreadDetector
 from creek.link.vector_matrix import CacheRowMeta, GrowingMatrix
-from creek.vault.index import index_fragment_written
+from creek.vault.index import index_fragment_written, open_index
 from creek.vault.mutations import (
     ContentMutationHold,
     Fingerprint,
     file_fingerprint,
     hold_content_mutation_in_batches,
 )
-from creek.vault.reader import (
-    FRONTMATTER_LOAD_ERRORS,
-    iter_vault_fragments,
-    try_load_fragment,
-)
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
@@ -80,6 +77,7 @@ if TYPE_CHECKING:
     from creek.config import CreekConfig
     from creek.link.embeddings import TextEmbedder
     from creek.models import Fragment
+    from creek.vault.index import IndexedFragment
 
 
 class _Materialisable(Protocol):
@@ -126,6 +124,9 @@ A big cluster's members are rewritten a batch at a time, with the lock let go
 between batches (#2202), so a journal save waits for one batch of rewrites
 rather than for every member of every cluster.
 """
+
+_FRAGMENTS_SUBTREE: Final[str] = "01-Fragments"
+"""The corpus subtree the link stages cover."""
 
 _Seen: TypeAlias = "tuple[Path, Fingerprint | None]"
 """Where a fragment was loaded from, and its file's fingerprint then (#2202)."""
@@ -807,7 +808,7 @@ def _name_write_and_stamp(
         outcome = name_clusters(
             models,
             members,
-            namer=None if namer is None else namer.with_bodies(_bodies(vault_path)),
+            namer=None if namer is None else namer.with_bodies(_body_reader(stage)),
             pages=pages,
             kind=kind.name,
         )
@@ -821,10 +822,7 @@ def _name_write_and_stamp(
     )
     field = kind.links_field
     fragments_updated = _persist_fragment_link_updates(
-        original=fragments,
-        updated=updated,
-        stage=stage,
-        changed=lambda before, after: getattr(before, field) != getattr(after, field),
+        original=fragments, updated=updated, stage=stage, links_field=field
     )
     return written, fragments_updated, outcome.pending
 
@@ -858,21 +856,29 @@ def _still_whole(
     return kept, replace(outcome, renamed=renamed)
 
 
-def _bodies(vault_path: Path) -> Callable[[], dict[str, str]]:
-    """Return a loader for every fragment body, by id, read when called.
+def _body_reader(stage: _StageLock) -> Callable[[str], str]:
+    """Return a reader of one fragment's body, opened only when asked (#2201).
+
+    A naming prompt shows a few members' excerpts, so it reads those few
+    files, one at a time, through the paths the pass resolved under the lock:
+    no walk, and never every body at once (#1790).
 
     Args:
-        vault_path: Vault root.
+        stage: The pass's hold and what it loaded.
 
     Returns:
-        A zero-argument loader.
+        A reader returning the body of a fragment id, or ``""`` when its file
+        is gone, unreadable, or now holds another fragment.
     """
 
-    def load() -> dict[str, str]:
-        records = iter_vault_fragments(vault_path / "01-Fragments")
-        return {fragment.id: body for _path, fragment, body, _raw in records}
+    def body_of(fragment_id: str) -> str:
+        entry = stage.seen.get(fragment_id)
+        record = None if entry is None else _reload_member(entry[0], fragment_id)
+        if record is None or record[0].id != fragment_id:
+            return ""
+        return record[1]
 
-    return load
+    return body_of
 
 
 def _renamed_links(
@@ -981,15 +987,17 @@ def _persist_fragment_link_updates(
     original: list[Fragment],
     updated: list[Fragment],
     stage: _StageLock,
-    changed: Callable[[Fragment, Fragment], bool],
+    links_field: str,
 ) -> int:
     """Rewrite fragment frontmatter when a link list (eddies/threads) changed.
 
-    Re-reads each fragment file so non-Fragment frontmatter keys (e.g.
-    operator-applied tags, ``classification_method``) are preserved
-    verbatim — the same approach the classify engine uses for in-place
-    fragment rewrites. Only fragments for which *changed* reports a difference
-    between the loaded and the assigned copy are touched.
+    Only a fragment whose *links_field* differs between the loaded and the
+    assigned copy is touched, so an unchanged member's file is never opened
+    (#2201). Its file is resolved through the index row the pass loaded under
+    the lock, never by walking the corpus again (#1790), and re-read there, so
+    its body and every other frontmatter key (operator-applied tags,
+    ``classification_method``) are preserved verbatim — the same approach the
+    classify engine uses for in-place fragment rewrites.
 
     The rewrites go :data:`LINK_REWRITE_BATCH_SIZE` at a time with the content
     lock let go between batches (#2202), the pass's pacer consulted while it
@@ -1003,8 +1011,7 @@ def _persist_fragment_link_updates(
         updated: Fragments returned by the detector's ``assign_*`` method. Must
             be the same length as *original* and in the same order.
         stage: The pass's hold and what it loaded.
-        changed: Predicate deciding whether a fragment's relevant link list
-            (``eddies`` or ``threads``) differs and so needs rewriting.
+        links_field: ``"eddies"`` or ``"threads"``: the field the stamp writes.
 
     Returns:
         Number of fragment files that were successfully rewritten.
@@ -1012,7 +1019,7 @@ def _persist_fragment_link_updates(
     pending = [
         after
         for before, after in zip(original, updated, strict=True)
-        if changed(before, after)
+        if getattr(before, links_field) != getattr(after, links_field)
     ]
     written = 0
     size = LINK_REWRITE_BATCH_SIZE
@@ -1020,7 +1027,7 @@ def _persist_fragment_link_updates(
         if start:
             stage.between_batches()
         written += sum(
-            _rewrite_member(after, stage.seen.get(after.id))
+            _rewrite_member(after, stage.seen.get(after.id), links_field)
             for after in pending[start : start + size]
         )
     return written
@@ -1048,13 +1055,18 @@ def _reload_member(
         return None
 
 
-def _rewrite_member(after: Fragment, seen: _Seen | None) -> int:
+def _rewrite_member(after: Fragment, seen: _Seen | None, links_field: str) -> int:
     """Stamp one member's link list onto its file, if the file is unchanged.
+
+    The pass loaded only the member's skeleton, so the stamp is applied to the
+    fragment re-read from the file: the bytes written are what stamping the
+    fully loaded fragment wrote before #2201.
 
     Args:
         after: The member as the detector assigned it.
         seen: Where it was loaded from and its fingerprint then, or ``None``
             when it has no backing file (an in-memory fragment).
+        links_field: ``"eddies"`` or ``"threads"``.
 
     Returns:
         ``1`` when the file was rewritten, ``0`` when it was skipped or the
@@ -1074,9 +1086,10 @@ def _rewrite_member(after: Fragment, seen: _Seen | None) -> int:
     record = _reload_member(md_path, after.id)
     if record is None:
         return 0
-    _fragment, body, raw = record
+    fragment, body, raw = record
+    stamped = fragment.model_copy(update={links_field: getattr(after, links_field)})
     metadata = raw.copy()
-    metadata.update(after.model_dump(mode="json"))
+    metadata.update(stamped.model_dump(mode="json"))
     post = frontmatter.Post(content=body)
     post.metadata.update(metadata)
     try:
@@ -1530,27 +1543,55 @@ def _persist_cache(
 
 
 def _load_fragments(vault_path: Path) -> tuple[list[Fragment], dict[str, _Seen]]:
-    """Load every fragment file under ``<vault>/01-Fragments/``.
+    """Build the working set of ``<vault>/01-Fragments/`` from the index (#2201).
 
-    Delegates the per-file validation chain to
-    :func:`creek.vault.reader.iter_vault_fragments` so the link
-    engine, classify engine, and review runner share one definition
-    of "is this a Creek fragment?" Linking doesn't surface I/O
-    failures to the operator (yet) — they're skipped at DEBUG
-    level inside the helper, the same way they were before.
+    The index is refreshed first by a ``stat``-only walk, so a file written
+    outside Creek is in it and a removed one is not; only a new or changed
+    file is read, once, by that refresh. Each row then becomes its skeleton
+    fragment — the fields the stages read, with no body and no raw
+    frontmatter — so the working set's memory does not grow with the bodies
+    and an unchanged vault opens no fragment file. The index reads files with
+    the same validation and containment rules as
+    :func:`creek.vault.reader.iter_vault_fragments`, and the fragments come
+    back in the order that walk yielded them.
 
     Args:
         vault_path: Vault root.
 
     Returns:
-        The sorted :class:`Fragment` instances, and each one's file and
-        fingerprint by id: what the write phase re-checks (#2202).
+        The sorted skeleton :class:`Fragment` instances, and each one's file
+        and fingerprint by id: what the write phase re-checks (#2202).
     """
+    with open_index(vault_path) as index:
+        index.refresh()
+        rows = sorted(index.iter(subtree=_FRAGMENTS_SUBTREE), key=_walk_order)
     fragments: list[Fragment] = []
     seen: dict[str, _Seen] = {}
-    for path, fragment, _body, _raw in iter_vault_fragments(
-        vault_path / "01-Fragments"
-    ):
+    for row in rows:
+        path = vault_path / row.path
+        fragment = row.as_fragment()
         fragments.append(fragment)
-        seen[fragment.id] = (path, file_fingerprint(path))
+        seen[fragment.id] = (path, _fingerprint_of(path, row.stamp))
     return fragments, seen
+
+
+def _walk_order(row: IndexedFragment) -> PurePosixPath:
+    """Order rows as a sorted ``rglob`` walk of the subtree yields their files."""
+    return PurePosixPath(row.path)
+
+
+def _fingerprint_of(path: Path, stamp: tuple[int, int]) -> Fingerprint | None:
+    """Return *path*'s fingerprint if it is still the file the row was read from.
+
+    Args:
+        path: The row's file.
+        stamp: The row's ``(mtime_ns, size)``.
+
+    Returns:
+        The fingerprint, or ``None`` when the file changed since the row was
+        read, so the write phase leaves the file alone.
+    """
+    fingerprint = file_fingerprint(path)
+    if fingerprint is None or (fingerprint[2], fingerprint[1]) != stamp:
+        return None
+    return fingerprint
