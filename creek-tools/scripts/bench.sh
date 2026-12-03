@@ -9,6 +9,9 @@
 #            [--tokens-spent-input N] [--tokens-spent-output N] --out COST.json
 #        ./scripts/bench.sh eval --models MODEL[,MODEL...] [--mode fake|live] \
 #            [--judge hermetic|routed] [--seed N] [--entries N] --out EVAL.json
+#        ./scripts/bench.sh pipeline --fragments N [--dims D] \
+#            [--shape spread|bunched] [--words W] [--duty F] \
+#            [--stage-cpu-limit S] [--envelope] --out REPORT.json
 #        ./scripts/bench.sh --help
 #
 # Hermetic by default (--mode fake), for both providers: --provider pool runs
@@ -24,7 +27,12 @@
 # `eval` ranks models on the voice-fidelity eval (#1989); fake/hermetic by
 # default, and a provider is reached only with --mode live or --judge routed
 # plus named credentials.
-# Exit codes are the harness's own: 0 ok, 2 refused, 1 failed (issue #1850).
+# `pipeline` measures CPU and peak memory per classify/link stage over a
+# synthetic vault, each stage in a fresh process, with fake models (#2205);
+# like a live run, its report must name the commit it measured, so the
+# checkout's sha is injected here too when one is available.
+# Exit codes are the harness's own: 0 ok, 2 refused, 1 failed (issue #1850),
+# 3 a `pipeline --envelope` run outside the envelope (#2205).
 # See docs/bench.md.
 
 set -euo pipefail
@@ -41,8 +49,12 @@ creek_require_python_toolchain pydantic || exit 2
 
 args=("$@")
 is_live_reflect=false
+is_pipeline=false
 has_git_sha=false
-if [[ "${1:-}" == "reflect" ]]; then
+if [[ "${1:-}" == "pipeline" ]]; then
+    is_pipeline=true
+fi
+if [[ "${1:-}" == "reflect" ]] || $is_pipeline; then
     for ((i = 1; i < ${#args[@]}; i++)); do
         case "${args[$i]}" in
             --git-sha|--git-sha=*) has_git_sha=true ;;
@@ -62,6 +74,13 @@ if $is_live_reflect && ! $has_git_sha; then
         exit 2
     fi
     args+=(--git-sha "$sha")
+fi
+
+# A pipeline report outside a checkout simply records no sha.
+if $is_pipeline && ! $has_git_sha; then
+    if sha="$(git rev-parse HEAD 2>/dev/null)"; then
+        args+=(--git-sha "$sha")
+    fi
 fi
 
 exec python -m creek_mcp.bench "${args[@]}"
