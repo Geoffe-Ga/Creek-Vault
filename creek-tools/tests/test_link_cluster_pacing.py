@@ -22,6 +22,7 @@ import numpy as np
 import creek.link.link_engine as link_module
 from creek._pacing import CpuPacer
 from creek.config import CreekConfig
+from creek.link import thread_windows
 from creek.link.eddies import EddyDetector
 from creek.link.link_engine import run_link
 from creek.link.neighbours import cosine_neighbour_graph
@@ -110,8 +111,17 @@ def test_the_eddy_detector_paces_its_clustering() -> None:
     assert pacer.calls == 1
 
 
-def test_the_thread_detector_paces_every_row_of_its_pair_scan() -> None:
-    """Three fragments in one domain are three scan rows: three consultations."""
+def test_the_thread_detector_paces_every_similarity_tile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One-row tiles over three fragments are three tiles: three consultations.
+
+    Since #2299 the pair scan is a matrix product per tile (anchor block by
+    candidate chunk), so the pacer is consulted after every tile, as the
+    eddies' similarity blocks are, rather than after every anchor row.
+    """
+    monkeypatch.setattr(thread_windows, "ANCHOR_BLOCK_ROWS", 1)
+    monkeypatch.setattr(thread_windows, "CANDIDATE_CHUNK_ROWS", 1)
     fragments = _fragments(3)
     pacer = _pacer()
     detector = ThreadDetector(
@@ -122,6 +132,19 @@ def test_the_thread_detector_paces_every_row_of_its_pair_scan() -> None:
 
     assert len(threads) == 1
     assert pacer.calls == 3
+
+
+def test_a_small_window_is_one_tile_and_one_consultation() -> None:
+    """At the default tile size three fragments are one tile."""
+    fragments = _fragments(3)
+    pacer = _pacer()
+    detector = ThreadDetector(
+        {fragment.id: [1.0, 0.0, 0.0] for fragment in fragments}, pacer=pacer
+    )
+
+    detector.detect_threads(fragments, min_fragments=3)
+
+    assert pacer.calls == 1
 
 
 def test_both_detectors_take_the_pacer_from_the_linking_config_path() -> None:
@@ -232,7 +255,9 @@ def test_an_eddies_pass_paces_its_clustering_and_each_rewrite_batch(
 def test_a_threads_pass_paces_its_pair_scan_and_each_rewrite_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pair scan paces per row and the rewrites per batch, lock let go."""
+    """The pair scan paces per tile and the rewrites per batch, lock let go."""
+    monkeypatch.setattr(thread_windows, "ANCHOR_BLOCK_ROWS", 1)
+    monkeypatch.setattr(thread_windows, "CANDIDATE_CHUNK_ROWS", 1)
     vault = tmp_path / "vault"
     _thread_corpus(vault)
     monkeypatch.setattr(link_module, "_load_or_compute_embeddings", _one_topic)

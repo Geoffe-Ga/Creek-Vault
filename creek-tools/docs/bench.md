@@ -996,3 +996,63 @@ One caveat on the stopped stages. Each was stopped by the kernel under an
 `RLIMIT_CPU` of 1,800 seconds, but the usage reaped afterwards reads 1,659 to
 1,782 CPU-seconds. The report records the reaped figure, which is a lower bound
 either way.
+
+### Threads vectorised: 13,000 and 50,000 fragments again (#2299)
+
+Issue [#2299](https://github.com/Geoffe-Ga/Creek-Vault/issues/2299) fixed the
+`threads` cost the first report found. The stage compared every in-window pair
+one at a time in Python, about 76 µs a pair (83 µs measured on one 1,200-fragment
+window, nearly all of it list conversion). It now compares a tile at a time
+with a float32 matrix product, measures only pairs within a few ulps of the
+threshold the old way, and remembers each time bucket's joins beside the
+vector cache, so a nothing-changed pass reuses them. See
+[`linking.md`](linking.md#threads) for the method. Thread output is unchanged.
+
+The four reports are committed as
+`bench/pipeline-2026-12-03-2299-{13000,50000}-{bunched,spread}.json`, run as
+before plus `--envelope`. Their `run.git_sha` is
+`c13dd70c64e6b81825b8a1ba4704f04b281a7e02`: #2299's code on top of #2205's
+harness, before these docs were added, so its `creek/` tree is the one the
+closing commit ships. The host is the same loaded 4-core VM (load average 4 to
+12, the four runs concurrent with each other and with the test lanes), so read
+CPU seconds and peak RSS, not wall time.
+
+`threads` CPU seconds, first pass / nothing-changed pass. "Before" is the
+first report above; "≥" marks a stage stopped at 1,800 CPU-seconds:
+
+| Fragments, shape | Before | After |
+|---|---|---|
+| 13,000 spread | 509.5 / 448.4 | **42.0 / 3.3** |
+| 13,000 bunched | ≥ 1,659 / ≥ 1,737 | **49.4 / 3.1** |
+| 50,000 spread | ≥ 1,781 / ≥ 1,753 | **159.1 / 12.8** |
+| 50,000 bunched | ≥ 1,782 / ≥ 1,753 | **198.1 / 14.3** |
+
+Most of what is left of a first pass is writing the pages and stamping the
+members; the similarity scan of a 13,000-fragment single window measured 2.2
+CPU-seconds on its own. A nothing-changed pass loads the corpus and the
+vectors, digests the vectors, finds every window in the memo, and computes no
+similarity.
+
+Whole passes after the fix, CPU seconds (first / nothing-changed), and
+`threads` peak RSS in MB (first / nothing-changed):
+
+| Fragments, shape | First pass | Nothing-changed | At 5% duty | `threads` RSS |
+|---|---|---|---|---|
+| 13,000 spread | 157.1 | 20.1 | 0.9 h | 341 / 340 |
+| 13,000 bunched | 166.3 | 17.7 | 0.9 h | 339 / 352 |
+| 50,000 spread | 631.4 | 107.2 | 3.5 h | 777 / 785 |
+| 50,000 bunched | 679.6 | 107.5 | 3.8 h | 771 / 780 |
+
+**Against envelope v1:**
+
+- **13,000 is within it in both shapes**, bunched included: 166 CPU-seconds,
+  under an hour at 5%, where `threads` alone did not finish before.
+- **50,000 is within the CPU bound in both shapes**: a first pass of 631 to
+  680 CPU-seconds against 1,800, with every stage completing. `threads`
+  finishes inside it at 159 to 198 CPU-seconds.
+- **50,000 is still outside on memory**, and not because of `threads`:
+  `--envelope` exits `3` naming `embeddings` (941 to 951 MB, first pass) and
+  `eddies` (1,108 to 1,131 MB). Those are the epic's memory fixes (#2300 for
+  `eddies`). `threads` peaks at 771 to 785 MB, inside the 800 MB bound; its
+  scan adds about 20 MB at 13,000 fragments (341 against 317 MB), the
+  per-tile buffers and the row digests.

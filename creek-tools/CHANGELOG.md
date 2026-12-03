@@ -9,6 +9,23 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The threads stage compares a tile at a time and reuses unchanged windows
+  (#2299, epic #2188).** `ThreadDetector` no longer measures each in-window
+  pair in Python (a row listed by `EmbeddingMatrix.__getitem__`, then
+  `naming.cosine`: about 76 µs a pair). Anchors are compared with their window
+  candidates as float32 matrix products in tiles of at most 512 × 2,048, on the
+  same `t_b - t_a > window` test evaluated in integer microseconds. A pair whose
+  tile cosine is within `(8d + 24) × 2⁻²⁴` of the threshold, or that involves a
+  zero, non-finite or extreme-norm vector, is measured exactly as before, so
+  no borderline pair changes side and thread output is unchanged. Each time
+  bucket's joins are remembered in `00-Creek-Meta/embeddings.parquet.threads.json`
+  under a digest of its members' ids, instants and vectors, so a
+  nothing-changed pass computes no similarity and a changed fragment reruns at
+  most two buckets; the memo holds digests and offsets, never an id. The pacer
+  is consulted per tile rather than per anchor row. Measured by the #2205
+  harness: 50,000 bunched `threads` 198 CPU-seconds first pass (was stopped at
+  1,800) and 14 nothing-changed (was ≥ 1,753); `docs/bench.md`.
+
 - **The managed-vault pilot starts again (#2297).** `pilot_cli.compose`
   hands its arguments to `routing_cli.compose_replay`, which reads
   `--oauth-agent-token-status-url` and `--oauth-agent-token-status-bearer-file`

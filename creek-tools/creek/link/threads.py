@@ -31,7 +31,6 @@ import logging
 import sys
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from tqdm import tqdm
@@ -40,11 +39,21 @@ from creek.config import LinkingConfig
 from creek.link import naming
 from creek.link.cluster_limits import SplitPolicy, Tightening, split_oversized
 from creek.link.segments import partition
+from creek.link.thread_windows import (
+    ScanRows,
+    ScanSettings,
+    WindowMemo,
+    epoch_micros,
+    scan_windows,
+    window_micros,
+)
+from creek.link.vector_matrix import stack_rows
 from creek.models import Frequency, Thread, ThreadStatus
 from creek.time import effective_authored_at, effective_authored_date, now_la
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from datetime import date, datetime
 
     from creek._pacing import CpuPacer
     from creek.link.segments import SegmentationConfig
@@ -201,7 +210,7 @@ class ThreadDetector:
             per re-clustering round.
         segmentation: Supplies the message-stream segmentation settings
             consumed by :func:`creek.link.segments.partition`.
-        pacer: Consulted after every row of every pair scan, or ``None``
+        pacer: Consulted after every similarity tile of every scan, or ``None``
             (#2192).
     """
 
@@ -217,6 +226,7 @@ class ThreadDetector:
         split_similarity_step: float = _DEFAULT_SPLIT_SIMILARITY_STEP,
         segmentation: SegmentationConfig | None = None,
         pacer: CpuPacer | None = None,
+        window_memo: WindowMemo | None = None,
     ) -> None:
         """Initialise the detector.
 
@@ -242,6 +252,9 @@ class ThreadDetector:
                 to :class:`creek.config.LinkingConfig`'s own defaults.
             pacer: Holds the pair scan to a CPU duty cycle (a managed
                 vault's ``/v1`` link job, #2192), or ``None``.
+            window_memo: The previous pass's window memo (#2299): windows
+                it remembers are reused without a product. ``None``
+                memoises nothing.
         """
         self.embeddings: Mapping[str, list[float]] = embeddings
         self.window_days = window_days
@@ -255,6 +268,10 @@ class ThreadDetector:
         self._thread_members: dict[str, list[str]] = {}
         self._clusters_split = 0
         self._oversized_discarded = 0
+        self._memo_in = window_memo
+        self._memo_out: WindowMemo | None = None
+        self._windows_computed = 0
+        self._windows_reused = 0
 
     @classmethod
     def from_linking_config(
@@ -264,6 +281,7 @@ class ThreadDetector:
         *,
         now: datetime | None = None,
         pacer: CpuPacer | None = None,
+        window_memo: WindowMemo | None = None,
     ) -> ThreadDetector:
         """Build a detector wired to the vault's linking configuration.
 
@@ -279,6 +297,7 @@ class ThreadDetector:
             config: The vault's ``linking`` configuration section.
             now: Reference "now" for status calculation.
             pacer: The pass's CPU pacer, or ``None``.
+            window_memo: The previous pass's window memo, or ``None``.
 
         Returns:
             A detector using every configured threshold.
@@ -292,6 +311,7 @@ class ThreadDetector:
             split_similarity_step=config.thread_split_similarity_step,
             segmentation=config,
             pacer=pacer,
+            window_memo=window_memo,
         )
 
     @property
@@ -313,6 +333,36 @@ class ThreadDetector:
             The count from the most recent :meth:`detect_threads` call.
         """
         return self._clusters_split
+
+    @property
+    def window_memo(self) -> WindowMemo:
+        """The windows the most recent :meth:`detect_threads` call used.
+
+        What the next pass hands in as ``window_memo``. Empty when the
+        detector was built without a memo, which memoises nothing.
+
+        Returns:
+            The memo, holding only the windows that call used.
+        """
+        return self._memo_out if self._memo_out is not None else WindowMemo()
+
+    @property
+    def windows_computed(self) -> int:
+        """Windows whose similarity tiles the last detection computed.
+
+        Returns:
+            The count from the most recent :meth:`detect_threads` call.
+        """
+        return self._windows_computed
+
+    @property
+    def windows_reused(self) -> int:
+        """Windows the last detection took from the previous pass's memo.
+
+        Returns:
+            The count from the most recent :meth:`detect_threads` call.
+        """
+        return self._windows_reused
 
     @property
     def oversized_discarded(self) -> int:
@@ -363,6 +413,9 @@ class ThreadDetector:
         self._thread_members = {}
         self._clusters_split = 0
         self._oversized_discarded = 0
+        self._windows_computed = 0
+        self._windows_reused = 0
+        self._memo_out = WindowMemo() if self._memo_in is not None else None
         if len(fragments) < min_fragments:
             return []
 
@@ -418,7 +471,13 @@ class ThreadDetector:
         *,
         similarity_threshold: float | None = None,
     ) -> _UnionFind:
-        """Walk the sliding window, unioning topic-consistent pairs.
+        """Union every in-window pair whose cosine exceeds the threshold.
+
+        The pairs are measured a tile at a time by
+        :func:`creek.link.thread_windows.scan_windows` (#2299): the same joins
+        the pairwise scan made, with borderline pairs measured by
+        :meth:`_topic_consistent` itself, and windows the previous pass's
+        memo remembers reused without a product.
 
         Args:
             sorted_frags: Fragments pre-sorted by
@@ -442,28 +501,42 @@ class ThreadDetector:
         uf = _UnionFind()
         for frag in sorted_frags:
             uf.add(frag.id)
-
-        window = timedelta(days=self.window_days)
-        # OPS-004: outer loop drives the wall-time on a 10k-vault link
-        # rebuild. tqdm in TTYs, silent elsewhere — and silent for the small
-        # domains segmentation now produces, which finish instantly.
-        outer = tqdm(
-            enumerate(sorted_frags),
+        # Only fragments with a vector can join; the window predicate depends
+        # on the pair's own instants, so dropping the others moves no window.
+        joinable = [f for f in sorted_frags if f.id in self.embeddings]
+        rows = ScanRows(
+            ids=[f.id for f in joinable],
+            micros=[epoch_micros(effective_authored_at(f)) for f in joinable],
+            gather=lambda ids: stack_rows(self.embeddings, ids),
+            exact=lambda i, j: self._topic_consistent(
+                joinable[i], joinable[j], threshold
+            ),
+        )
+        # OPS-004: tqdm in TTYs, silent elsewhere — and silent for the small
+        # domains segmentation produces, which finish instantly.
+        with tqdm(
             total=len(sorted_frags),
             desc="Threads",
             unit="frag",
             disable=not sys.stderr.isatty()
             or len(sorted_frags) < _PROGRESS_MIN_FRAGMENTS,
-        )
-        for i, frag_a in outer:
-            anchor_at = effective_authored_at(frag_a)
-            for frag_b in sorted_frags[i + 1 :]:
-                if effective_authored_at(frag_b) - anchor_at > window:
-                    break
-                if self._topic_consistent(frag_a, frag_b, threshold):
-                    uf.union(frag_a.id, frag_b.id)
-            if self.pacer is not None:
-                self.pacer.pace()
+        ) as progress:
+            result = scan_windows(
+                rows,
+                ScanSettings(
+                    threshold=threshold,
+                    width=window_micros(self.window_days),
+                    pacer=self.pacer,
+                    progress=progress.update,
+                ),
+                previous=self._memo_in,
+                memo_out=self._memo_out,
+            )
+        self._windows_computed += result.computed
+        self._windows_reused += result.reused
+        for start, forest in result.forests:
+            for member, root in forest:
+                uf.union(rows.ids[start + root], rows.ids[start + member])
         return uf
 
     def _bounded_components(
