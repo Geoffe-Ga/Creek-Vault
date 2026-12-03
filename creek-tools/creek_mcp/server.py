@@ -61,6 +61,7 @@ from creek_mcp.oauth_resource import (
     ResourceChallengeMiddleware,
     load_resource_server_config,
 )
+from creek_mcp.off_loop import off_loop_tool, run_off_loop
 from creek_mcp.operator_grants import OPERATOR_REASON_CLAIM, claims_operator_grant
 from creek_mcp.policy import (
     Admission,
@@ -132,7 +133,7 @@ if TYPE_CHECKING:
     import uvicorn
     from mcp.server.auth.provider import AccessToken, TokenVerifier
     from mcp.server.auth.settings import AuthSettings
-    from mcp.types import ContentBlock
+    from mcp.types import AnyFunction, ContentBlock
     from mcp.types import Tool as MCPTool
     from starlette.applications import Starlette
     from starlette.types import ASGIApp
@@ -393,6 +394,21 @@ class _BoundedFastMCP(FastMCP):
         """
         with bound_operator_grant(_operator_grant_in_flight()):
             return await self._admit_and_dispatch(name, arguments)
+
+    def add_tool(self, fn: AnyFunction, *args: Any, **kwargs: Any) -> None:
+        """Register *fn* with its blocking body moved off the event loop (#2194).
+
+        Every registration goes through here, ``@server.tool`` included, so no
+        tool body can run inline on the loop that also serves ``/v1``; see
+        :func:`creek_mcp.off_loop.off_loop_tool`. The tool's name and schemas
+        are derived from *fn* exactly as before.
+
+        Args:
+            fn: The tool function.
+            *args: FastMCP's positional registration options.
+            **kwargs: FastMCP's keyword registration options.
+        """
+        super().add_tool(off_loop_tool(fn), *args, **kwargs)
 
     async def _admit_and_dispatch(
         self, name: str, arguments: dict[str, Any]
@@ -1495,7 +1511,9 @@ def _register_conversation_tools(
     ) -> dict[str, Any]:
         """Negotiate vault presence, versions, tier model, and capabilities."""
         tools = await server.list_tools()
-        return handshake_tool(
+        # The vault probe reads disk: off the loop, like every tool body.
+        return await run_off_loop(
+            handshake_tool,
             vault_path=vault,
             capabilities=sorted(tool.name for tool in tools),
             server_name=SERVER_NAME,
@@ -1848,8 +1866,9 @@ def _register_composition_tools(
         )
         if dry_run:
             # The plan composes nothing, so it neither reports progress nor
-            # takes a job slot; it answers synchronously, as it always has.
-            return work()
+            # takes a job slot; it answers synchronously, as it always has,
+            # but off the loop (#2194).
+            return await run_off_loop(work)
         call = author_call(
             work, vault=vault, consumer=caller, ceiling=privacy_tier_ceiling
         )
