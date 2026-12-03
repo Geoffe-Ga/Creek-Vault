@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 
 from creek_mcp.provisioning import pilot_cli
 from creek_mcp.provisioning.alert_relay import AdmissionGate, AlertRelay
+from creek_mcp.provisioning.fleet_pass_timing import FleetPassTiming
 from creek_mcp.provisioning.pilot_alerts import AlertDeliveryError
 from creek_mcp.provisioning.pilot_supervisor import (
     PilotSupervisor,
@@ -427,7 +428,9 @@ def test_scheduler_serializes_reconcile_inside_the_accepted_window(
             stop.set()
         return 0
 
-    clock = iter((0.0, 10.0, 10.0, 12.0))
+    # The scheduler reads its clock for the cadence only; #2207 moved pass
+    # timing to FleetPassTiming's own clock.
+    clock = iter((0.0, 10.0))
     monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
     monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
 
@@ -436,27 +439,50 @@ def test_scheduler_serializes_reconcile_inside_the_accepted_window(
     assert commands == ["report", "reconcile"]
 
 
-def test_scheduler_fails_health_when_reconcile_exceeds_approved_window(
+def test_scheduler_counts_a_late_reconcile_against_health_and_carries_on(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A returned-but-late repair is not evidence of an accepted interruption."""
+    """A returned-but-late repair is counted, never raised (#2207).
+
+    Before #2207 this raised, and the supervisor stopped every vault's route.
+    """
     parser = pilot_cli.build_parser()
     args = parser.parse_args(
         [
             *_arguments(tmp_path),
+            "--fleet-interval-seconds",
+            "0.001",
             "--reconcile-interval-seconds",
             "10",
             "--reconcile-interruption-window-seconds",
             "3",
         ]
     )
-    clock = iter((0.0, 10.0, 10.0, 14.0))
-    monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(pilot_cli.fleet_cli, "main", lambda *_a, **_kw: 0)
+    stop = Event()
+    commands: list[str] = []
+    elapsed = iter((0.0, 1.0, 1.0, 1000.0, 1000.0, 1001.0))
+    timing = FleetPassTiming(
+        lambda: 0, reconcile_window_seconds=3, clock=lambda: next(elapsed)
+    )
 
-    with pytest.raises(RuntimeError, match="accepted window"):
-        pilot_cli._run_scheduler(args, Event())
+    def fake_main(arguments: list[str], **_kwargs: object) -> int:
+        commands.append(arguments[0])
+        if len(commands) == 3:
+            stop.set()
+        return 0
+
+    clock = iter((0.0, 10.0, 11.0))
+    monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
+
+    pilot_cli._run_scheduler(args, stop, timing=timing)
+
+    assert commands == ["report", "reconcile", "report"]
+    assert "fleet reconcile overran its window" in caplog.text
+    assert "fleet report overran" not in caplog.text
+    assert timing.consecutive_overruns == 0
 
 
 @pytest.mark.parametrize("shutdown", [120, 135, 300, 301])
@@ -895,7 +921,9 @@ def test_scheduler_hands_the_admission_policy_only_to_the_reconcile_pass(
             stop.set()
         return 0
 
-    clock = iter((0.0, 10.0, 10.0, 12.0))
+    # The scheduler reads its clock for the cadence only; #2207 moved pass
+    # timing to FleetPassTiming's own clock.
+    clock = iter((0.0, 10.0))
     monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
     monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
 

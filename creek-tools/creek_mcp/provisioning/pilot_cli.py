@@ -23,6 +23,7 @@ from creek_mcp.httpapi.app import ROUTING_MISS_STATUS
 from creek_mcp.provisioning import cli as control_cli
 from creek_mcp.provisioning import fleet_cli, routing_cli, worker_cli
 from creek_mcp.provisioning.alert_relay import AdmissionGate, AlertRelay
+from creek_mcp.provisioning.fleet_pass_timing import FleetPassTiming
 from creek_mcp.provisioning.models import mcp_resource_url, public_vault_url
 from creek_mcp.provisioning.pilot_alerts import HttpFleetAlertSink
 from creek_mcp.provisioning.pilot_control import (
@@ -146,6 +147,7 @@ class PilotBundle:
     provider_auth: ProviderAuthState = field(repr=False)
     vault_alerts: HttpVaultAlertEndpoint | None = field(default=None, repr=False)
     provider_availability: ProviderAvailability | None = field(default=None, repr=False)
+    fleet_pass_timing: FleetPassTiming | None = field(default=None, repr=False)
 
     def close(self) -> None:
         """Release provider, callback, and credential-state resources."""
@@ -369,6 +371,13 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
     # #2195: a transient provider failure in a fleet pass is retried, never
     # fatal; only a run of them fails health, and admission is untouched.
     provider_availability = ProviderAvailability()
+    # #2207: a pass that overruns its fleet-scaled window is alerted and, after
+    # a run of them, fails health; it never stops the scheduler.
+    pass_store = ProvisioningStore(args.database)
+    fleet_pass_timing = FleetPassTiming(
+        lambda: pass_store.count_allocations(active_only=True),
+        reconcile_window_seconds=args.reconcile_interruption_window_seconds,
+    )
     activation_gate = _all_admit(admission_gate, provider_auth)
     control = control_cli.compose(args, parser, admission_gate=activation_gate)
     # #2019: reconcile resumes a failed create only through this same fence.
@@ -402,7 +411,8 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
         health = _HealthBinding()
         worker_ready = Event()
         fleet_fresh = _FleetFreshness(
-            args.fleet_interval_seconds * 2, provider_availability
+            args.fleet_interval_seconds * 2,
+            _all_admit(provider_availability, fleet_pass_timing),
         )
         edge = build_edge_application(
             control,
@@ -449,6 +459,7 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
                         admission=admission,
                         vaults=vault_alerts,
                         availability=provider_availability,
+                        timing=fleet_pass_timing,
                     ),
                     ready=_all_admit(fleet_fresh, provider_auth),
                 ),
@@ -465,6 +476,7 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
             provider_auth,
             vault_endpoint,
             provider_availability,
+            fleet_pass_timing,
         )
     except BaseException:
         if vault_endpoint is not None:
@@ -549,6 +561,7 @@ def _run_scheduler(
     admission: ActivationAdmissionPolicy | None = None,
     vaults: VaultAlertCollector | None = None,
     availability: ProviderAvailability | None = None,
+    timing: FleetPassTiming | None = None,
 ) -> None:
     """Serialize reports and optional repairs on explicit bounded cadences.
 
@@ -560,6 +573,8 @@ def _run_scheduler(
     Only the reconcile pass repairs, so only it receives *admission* (#2019).
     Only the report pass pulls owed vault alerts, so only it receives
     *vaults* (#2049).
+    With *timing*, every pass is measured against its fleet-scaled window; an
+    overrun is alerted and counted, never raised (#2207).
     """
     next_reconcile = (
         monotonic() + args.reconcile_interval_seconds
@@ -567,8 +582,18 @@ def _run_scheduler(
         else None
     )
     while not stop.is_set():
-        report = _run_fleet_pass(
-            args, "report", alerts, provider, vaults=vaults, availability=availability
+        report = _timed(
+            timing,
+            "report",
+            alerts,
+            lambda: _run_fleet_pass(
+                args,
+                "report",
+                alerts,
+                provider,
+                vaults=vaults,
+                availability=availability,
+            ),
         )
         if report is _PassOutcome.COMPLETED:
             next_reconcile = _reconcile_when_due(
@@ -578,6 +603,7 @@ def _run_scheduler(
                 provider,
                 admission,
                 availability=availability,
+                timing=timing,
             )
             if freshness is not None:
                 freshness.mark()
@@ -592,25 +618,48 @@ def _reconcile_when_due(
     admission: ActivationAdmissionPolicy | None = None,
     *,
     availability: ProviderAvailability | None = None,
+    timing: FleetPassTiming | None = None,
 ) -> float | None:
     """Run one repair pass when its cadence is due; return the next due time.
 
     A repair that found the provider unavailable stays due, so it runs again
     after the next completed report rather than a whole cadence later (#2195).
+    A repair that overran its window is alerted through *timing* and the
+    cadence continues (#2207); before, it raised and stopped the pilot.
     """
     now = monotonic()
     if next_reconcile is None or now < next_reconcile:
         return next_reconcile
-    started = monotonic()
-    outcome = _run_fleet_pass(
-        args, "reconcile", alerts, provider, admission, availability=availability
+    outcome = _timed(
+        timing,
+        "reconcile",
+        alerts,
+        lambda: _run_fleet_pass(
+            args, "reconcile", alerts, provider, admission, availability=availability
+        ),
     )
-    elapsed = monotonic() - started
-    if elapsed > args.reconcile_interruption_window_seconds:
-        raise RuntimeError("scheduled reconcile exceeded its accepted window")
     if outcome is _PassOutcome.UNAVAILABLE:
         return next_reconcile
     return float(now + args.reconcile_interval_seconds)
+
+
+def _timed(
+    timing: FleetPassTiming | None,
+    command: str,
+    alerts: AlertRelay | None,
+    run_pass: Callable[[], _PassOutcome],
+) -> _PassOutcome:
+    """Run one pass, measured by *timing* when it is composed (#2207)."""
+    if timing is None:
+        return run_pass()
+    collect = None if alerts is None else functools.partial(_alert_now, alerts)
+    return timing.run(command, run_pass, collect)
+
+
+def _alert_now(alerts: AlertRelay, kinds: tuple[str, ...]) -> None:
+    """Hand *kinds* to the relay and deliver them now, not a pass later."""
+    alerts.collect(kinds)
+    alerts.flush()
 
 
 def _run_fleet_pass(

@@ -369,6 +369,9 @@ def test_alert_vocabulary_is_exactly_seven_kinds_and_each_condition_maps_to_one(
         # #2195: a scheduled fleet pass met a transient provider failure; the
         # pilot keeps routing, alerts once per episode, and retries.
         "provider_unavailable",
+        # #2207: a scheduled fleet pass overran its fleet-scaled window; the
+        # scheduler carries on, alerts once per run, and fails health after two.
+        "fleet_pass_overran",
         # ADR-0016 D1.12 (#1896): the attesting pool as one vault sees it.
         # Named in the vault's content-free record; not yet delivered.
         "pool_attestation_failed",

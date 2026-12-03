@@ -498,6 +498,9 @@ class AlertKind(StrEnum):
     # A scheduled fleet pass could not reach the Fly Machines API (a timeout,
     # 429 or 5xx, #2195): the pilot keeps routing and retries next interval.
     PROVIDER_UNAVAILABLE = "provider_unavailable"
+    # A scheduled fleet pass took longer than its window, which scales with the
+    # fleet (#2207): the pilot keeps routing and the scheduler carries on.
+    FLEET_PASS_OVERRAN = "fleet_pass_overran"
     # The attesting pool, seen from one vault (ADR-0016 D1.12, #1896).  Each is
     # named in the vault's content-free ``creek.pool`` record by
     # ``creek.classify.llm.pool_attested.OUTCOME_ALERTS``, owed in the vault's

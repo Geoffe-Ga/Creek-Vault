@@ -277,7 +277,12 @@ async def test_routing_verifier_binds_exact_encrypted_owner_after_restart(
 
     assert principal == RoutingPrincipal(_REQUESTER, _CONSUMER, issued.replay_state)
     assert unknown is None
-    assert len(comparisons) == 2
+    # #2207: each lookup compares the token's keyed digest with the one
+    # bundle's; only the matching request then compares the credential itself.
+    assert len(comparisons) == 3
+    assert [pair for pair in comparisons if len(pair[0]) != 32] == [
+        (issued.consumer_credential.encode(), issued.consumer_credential.encode())
+    ]
     persisted = b"".join(
         path.read_bytes() for path in (tmp_path / "runtime-secrets").iterdir()
     )
@@ -765,15 +770,23 @@ async def test_one_bad_bundle_does_not_refuse_the_other_owners(
 
     assert owners == [principal for _, _, principal in fleet[1:]]
     assert refused is None
-    # Every readable bundle is compared on every request, match or not.
-    assert len(comparisons) == 3 * 2
+    # Every readable bundle's lookup digest is compared on every request,
+    # match or not; only the one candidate's credential is compared in full
+    # (#2207), and the damaged bundle's credential is never compared at all.
+    digests = [right for right in comparisons if len(right) == 32]
+    presented = [right for right in comparisons if len(right) != 32]
+    assert len(digests) == 3 * 2
+    assert presented == [credential.encode() for _, credential, _ in fleet[1:]]
     skipped = [
         record.getMessage()
         for record in caplog.records
         if record.name == production_secrets.__name__
     ]
     expected = f"routing scan skipped bundle digest={bad_digest} reason={reason}"
-    assert skipped == [expected] * 3
+    # Once as the verifier indexes at start (#2207), then once per request;
+    # only the first is a WARNING, the repeats are DEBUG (#2283).
+    assert skipped == [expected] * (1 + 3)
+    assert _skip_records(caplog, logging.WARNING) == [expected]
     for _, credential, principal in fleet:
         assert credential not in caplog.text
         assert principal.replay_state not in caplog.text
@@ -857,3 +870,106 @@ async def test_a_revocation_landing_mid_read_still_removes_the_bundle(
 
     assert await verifier.verify_credential(fleet[0][1]) is None
     assert await verifier.verify_credential(fleet[2][1]) == fleet[2][2]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_skip_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own record of which skips this process has warned."""
+    monkeypatch.setattr(production_secrets, "_SKIPS_WARNED", set(), raising=False)
+
+
+def _skip_records(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == production_secrets.__name__ and record.levelno == level
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [(_corrupt, "unreadable"), (_tombstone_without_unlink, "revoked")],
+    ids=["corrupt", "tombstoned-not-unlinked"],
+)
+async def test_a_damaged_bundle_warns_once_per_process_not_per_request(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    damage: Callable[[Path], None],
+    reason: str,
+) -> None:
+    """Each (digest, reason) is one WARNING; its repeats are DEBUG (#2283)."""
+    manager = _secret_manager(tmp_path)
+    fleet = _issue_fleet(manager)
+    state = tmp_path / "runtime-secrets"
+    bad_digest, bad_credential, _ = fleet[0]
+    damage(state / f"{bad_digest}.bundle")
+    expected = f"routing scan skipped bundle digest={bad_digest} reason={reason}"
+
+    with caplog.at_level(logging.DEBUG):
+        verifier = EncryptedFileRoutingCredentialVerifier(
+            state, master_key_file=tmp_path / "master-key"
+        )
+        for _ in range(5):
+            assert await verifier.verify_credential(bad_credential) is None
+            assert await verifier.verify_credential(fleet[1][1]) == fleet[1][2]
+
+    assert _skip_records(caplog, logging.WARNING) == [expected]
+    assert _skip_records(caplog, logging.DEBUG) == [expected] * (5 * 2)
+
+
+@pytest.mark.asyncio
+async def test_a_new_digest_or_reason_warns_again(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Dedupe is per (digest, reason): a second bundle or a new state is news."""
+    manager = _secret_manager(tmp_path)
+    fleet = _issue_fleet(manager)
+    state = tmp_path / "runtime-secrets"
+    first, second = fleet[0][0], fleet[1][0]
+    _corrupt(state / f"{first}.bundle")
+    verifier = EncryptedFileRoutingCredentialVerifier(
+        state, master_key_file=tmp_path / "master-key"
+    )
+    assert _skip_records(caplog, logging.WARNING) == [
+        f"routing scan skipped bundle digest={first} reason=unreadable"
+    ]
+    caplog.clear()
+
+    with caplog.at_level(logging.DEBUG):
+        _corrupt(state / f"{second}.bundle")
+        assert await verifier.verify_credential(fleet[2][1]) == fleet[2][2]
+        _tombstone_without_unlink(state / f"{first}.bundle")
+        assert await verifier.verify_credential(fleet[2][1]) == fleet[2][2]
+        assert await verifier.verify_credential(fleet[2][1]) == fleet[2][2]
+
+    assert _skip_records(caplog, logging.WARNING) == [
+        f"routing scan skipped bundle digest={second} reason=unreadable",
+        f"routing scan skipped bundle digest={first} reason=revoked",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_each_stray_file_warns_once_without_its_name(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stray file warns once; a second stray file is news, still unnamed."""
+    manager = _secret_manager(tmp_path)
+    issued = manager.issue(_ACTIVATION, _CONSUMER, requester_identity=_REQUESTER)
+    state = tmp_path / "runtime-secrets"
+    _owner_file(state / "0-stray-canary.bundle", b"not a bundle")
+
+    with caplog.at_level(logging.DEBUG):
+        verifier = EncryptedFileRoutingCredentialVerifier(
+            state, master_key_file=tmp_path / "master-key"
+        )
+        await verifier.verify_credential(issued.consumer_credential)
+        _owner_file(state / "1-stray-canary.bundle", b"not a bundle")
+        await verifier.verify_credential(issued.consumer_credential)
+        await verifier.verify_credential(issued.consumer_credential)
+
+    stray = "routing scan skipped bundle reason=name"
+    assert _skip_records(caplog, logging.WARNING) == [stray, stray]
+    assert "stray-canary" not in caplog.text

@@ -9,6 +9,37 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A damaged routing bundle warns once, not on every request (#2283).** The
+  routing scan logs each skipped bundle's `(digest, reason)` at WARNING the
+  first time the process meets it and at DEBUG after, so one corrupt or
+  tombstoned bundle no longer repeats its line on every routed request. A new
+  digest, or a new reason for the same digest, warns again; each stray file
+  name warns once, still without its name in the log. Since #2207 an
+  unreadable bundle is decrypted only when its file changes, but the skip is
+  still met on each request's index refresh, so the dedupe is what keeps it
+  to one warning.
+
+- **The pilot carries about 100 vaults: routing authentication decrypts one
+  bundle, and a slow fleet pass is no longer fatal (#2207, epic #2188).**
+  `EncryptedFileRoutingCredentialVerifier` now keeps an in-memory index of
+  each bundle's keyed lookup digests (`HMAC-SHA256` under a key derived from
+  the master key) for its credential, consumer and per-allocation resource.
+  A lookup compares the presented input's digest with every entry in
+  constant time and decrypts and verifies in full only the bundles it
+  selects, normally one; a random token decrypts nothing. The index is built
+  at start, re-reads only a bundle whose file changed, and drops a tombstoned
+  one before any comparison, so issue, roll and revoke by another process are
+  seen on the next request. No-match, revoked and conflicting bundles are
+  refused exactly as before, damaged and stray bundles are skipped as #2198
+  made them, and the map is never written to disk. The scheduler times both
+  fleet passes against `FLEET_PASS_BASE_SECONDS` plus
+  `FLEET_PASS_SECONDS_PER_ALLOCATION` per active allocation
+  (`creek_mcp/provisioning/fleet_pass_timing.py`), with the reconcile's
+  configured window as a floor. An overrun is logged, counted, alerted once
+  per run as the new `fleet_pass_overran` kind and, after
+  `MAX_CONSECUTIVE_OVERRUN_PASSES` (2) in a row, fails health; the scheduler
+  carries on instead of raising. Deploy only after Adepthood's alert receiver
+  admits `fleet_pass_overran`. The fleet cap of 15 is unchanged.
 - **The foreground routes read fragment metadata from the index (#2200, epic
   #2188).** `GET /v1/wheel`, the reflection `entry_ref` resolution, the
   compiled-page provenance behind reflection and letter `related` and the praxis routes,
