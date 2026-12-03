@@ -142,7 +142,7 @@ class TestNoRowIsBoxed:
         assert sorted(len(c) for c in clusters) == [10, 25, 25]
 
     def test_stacking_leaves_the_callers_matrix_untouched(self) -> None:
-        """The stage normalises its own gathered copy, never the shared matrix."""
+        """The stage reads the shared matrix tile by tile and never writes it."""
         fragments = _fragments(40)
         rows = _clustered(40)
         before = rows.copy()

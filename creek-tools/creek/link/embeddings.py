@@ -40,8 +40,10 @@ from creek.link.vector_matrix import (
     EmbeddingMatrix,
     GrowingMatrix,
     cache_table,
+    clamped_row_norms,
     iter_cache_vectors,
     read_cache_meta,
+    release_arrow_memory,
 )
 
 # FragmentLevel is a Literal alias that Pydantic resolves at class-creation
@@ -108,7 +110,40 @@ _RESONANCE_BLOCK_ROWS: Final[int] = 512
 
 Similarities are computed one block of rows at a time so peak memory is
 ``block_rows x N`` floats rather than the full ``N x N`` matrix — keeping
-resonance discovery tractable at ≥50k fragments."""
+resonance discovery tractable at ≥50k fragments. The block is shorter on a
+large corpus: see :func:`_resonance_block_rows` (#2300)."""
+
+_RESONANCE_BLOCK_ELEMENTS: Final[int] = 8 * 1024 * 1024
+"""Most similarities one row block may hold: 32 MB of float32 (#2300).
+
+A fixed 512-row block is ``512 x N`` similarities, 100 MB of float32 at
+50,000 fragments, which with the vectors themselves put the embeddings stage
+past envelope v1's 800 MB. :func:`_resonance_block_rows` shrinks the block as
+the corpus grows so it never holds more than this many.
+"""
+
+
+_MIN_RESONANCE_BLOCK_ROWS: Final[int] = 2
+"""The smallest block :func:`_resonance_block_rows` returns: a ``gemm`` product."""
+
+
+def _resonance_block_rows(n: int) -> int:
+    """Return the rows per similarity block for an *n*-row scan.
+
+    :data:`_RESONANCE_BLOCK_ROWS` while ``block x n`` fits in
+    :data:`_RESONANCE_BLOCK_ELEMENTS`, fewer beyond, never fewer than two:
+    numpy hands a one-row product to ``gemv`` rather than ``gemm``, whose
+    sums can round differently, while every ``gemm`` block height yields
+    the same similarities.
+
+    Args:
+        n: Rows in the scan.
+
+    Returns:
+        A positive row count.
+    """
+    fitting = _RESONANCE_BLOCK_ELEMENTS // max(n, 1)
+    return max(_MIN_RESONANCE_BLOCK_ROWS, min(_RESONANCE_BLOCK_ROWS, fitting))
 
 
 LOCAL_EMBEDDING_ROUTE: Final[str] = "local"
@@ -1030,8 +1065,9 @@ def _resonances_exact(
 
     ids = scan.ids
     n = len(ids)
-    for start in range(0, n, _RESONANCE_BLOCK_ROWS):
-        stop = min(start + _RESONANCE_BLOCK_ROWS, n)
+    block_rows = _resonance_block_rows(n)
+    for start in range(0, n, block_rows):
+        stop = min(start + block_rows, n)
         block_sims = scan.normalized[start:stop] @ scan.normalized.T
         for local_index, i in enumerate(range(start, stop)):
             row = block_sims[local_index]
@@ -1084,8 +1120,9 @@ def _resonances_topk(
     n = len(ids)
     seen: set[tuple[int, int]] = set()
     picked: list[tuple[int, int, float]] = []
-    for start in range(0, n, _RESONANCE_BLOCK_ROWS):
-        stop = min(start + _RESONANCE_BLOCK_ROWS, n)
+    block_rows = _resonance_block_rows(n)
+    for start in range(0, n, block_rows):
+        stop = min(start + block_rows, n)
         block_sims = scan.normalized[start:stop] @ scan.normalized.T
         for local_index, i in enumerate(range(start, stop)):
             row = block_sims[local_index]
@@ -1168,6 +1205,7 @@ def _write_rows_locked(
             compression="snappy",
             row_group_size=CACHE_ROW_GROUP_ROWS,
         )
+    release_arrow_memory()
     logger.info("Saved %d embedding cache row(s) to %s", len(rows), path)
     return len(rows)
 
@@ -1693,6 +1731,7 @@ class EmbeddingLinker:
                     block[[i - first for i in rows]],
                 )
                 taken.update((metas[i].fragment_id, metas[i]) for i in rows)
+        release_arrow_memory()
         return taken
 
     def _admitted_rows(
@@ -2053,8 +2092,9 @@ class EmbeddingLinker:
             if isinstance(embeddings, EmbeddingMatrix)
             else np.array([embeddings[id_] for id_ in ids], dtype=np.float32)
         )
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-        norms = np.maximum(norms, 1e-10)
+        # Block by block: a whole-matrix norm squares every vector into a
+        # temporary as large as the matrix (#2300).
+        norms = clamped_row_norms(vectors)
         if consume and isinstance(embeddings, EmbeddingMatrix):
             # Same float32 division, written over the caller's own rows.
             normalized = np.divide(vectors, norms, out=vectors)
