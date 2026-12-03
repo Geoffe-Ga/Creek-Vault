@@ -73,12 +73,20 @@ _CHILD: Final[str] = textwrap.dedent(
     calls = []
     lock = threading.Lock()
 
+    def announce(line):
+        # One write per line: print() writes the text and its newline apart,
+        # so lines from two threads could interleave into one.
+        sys.stdout.write(line + "\\n")
+        sys.stdout.flush()
+
     def judge(self, fragment, content=""):
         with lock:
             calls.append(fragment.id)
             beyond_first_batch = len(calls) > batch
+            first_in_flight = len(calls) == batch + 1
+        if first_in_flight:
+            announce("IN-FLIGHT")
         if beyond_first_batch:
-            print("IN-FLIGHT", flush=True)
             threading.Event().wait()
         return LLMClassificationResult(fragment=fragment, reasoning="")
 
@@ -89,11 +97,11 @@ _CHILD: Final[str] = textwrap.dedent(
         accepted = api.post(
             CLASSIFICATIONS_PATH, json={"method": "llm"}, headers=headers()
         )
-        print(accepted.json()["job_id"], flush=True)
+        announce(accepted.json()["job_id"])
         # Reached only if the job ended without the in-flight call, so the
         # parent reads a line either way rather than waiting forever.
         settle_jobs(api)
-        print("ENDED", flush=True)
+        announce("ENDED")
     """
 )
 """The process that is killed: it serves, admits, stamps one batch and hangs."""

@@ -24,6 +24,7 @@ from creek_mcp.provisioning import cli as control_cli
 from creek_mcp.provisioning import fleet_cli, routing_cli, worker_cli
 from creek_mcp.provisioning.alert_relay import AdmissionGate, AlertRelay
 from creek_mcp.provisioning.fleet_pass_timing import FleetPassTiming
+from creek_mcp.provisioning.fly_machine_size import add_fly_machine_size_arguments
 from creek_mcp.provisioning.models import mcp_resource_url, public_vault_url
 from creek_mcp.provisioning.pilot_alerts import HttpFleetAlertSink
 from creek_mcp.provisioning.pilot_control import (
@@ -201,11 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("CREEK_PILOT_FLY_REGION", "iad"),
     )
     parser.add_argument("--fly-app-prefix", default="creek-vault")
-    parser.add_argument("--fly-cpu-kind", default="shared")
-    parser.add_argument("--fly-cpus", type=_positive_int, default=1)
-    parser.add_argument("--fly-memory-mb", type=_positive_int, default=1024)
-    parser.add_argument("--fly-rootfs-size-gb", type=_positive_int, default=1)
-    parser.add_argument("--fly-volume-size-gb", type=_positive_int, default=5)
+    add_fly_machine_size_arguments(parser)
     parser.add_argument("--vault-port", type=_positive_int, default=8823)
     parser.add_argument(
         "--routing-readiness-timeout-seconds",
@@ -298,6 +295,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("CREEK_PILOT_OAUTH_JWKS_URL"),
     )
     worker_cli.add_mcp_oauth_roll_argument(parser)
+    routing_cli.add_agent_token_status_arguments(parser)
     # One switch drives both halves: the worker mints each new allocation its
     # own resource (#2002) exactly when the edge routes it (#2003). Off by
     # default; enable only once Adepthood mints per-vault tokens (adepthood#3584).

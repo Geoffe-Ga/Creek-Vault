@@ -21,6 +21,10 @@ from creek_mcp.provisioning.fly import (
     FlyProviderDriver,
     FlyProviderPolicy,
 )
+from creek_mcp.provisioning.fly_machine_size import (
+    add_fly_machine_size_arguments,
+    fly_machine_size,
+)
 from creek_mcp.provisioning.handoff import HttpOneTimeCredentialHandoff
 from creek_mcp.provisioning.mcp_oauth_rollout import (
     check_shared_audience,
@@ -88,11 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fly-api-base-url", default=_DEFAULT_FLY_API)
     parser.add_argument("--fly-region", default="iad")
     parser.add_argument("--fly-app-prefix", default="creek-vault")
-    parser.add_argument("--fly-cpu-kind", default="shared")
-    parser.add_argument("--fly-cpus", type=_positive_int, default=1)
-    parser.add_argument("--fly-memory-mb", type=_positive_int, default=1024)
-    parser.add_argument("--fly-rootfs-size-gb", type=_positive_int, default=1)
-    parser.add_argument("--fly-volume-size-gb", type=_positive_int, default=5)
+    add_fly_machine_size_arguments(parser)
     parser.add_argument("--vault-port", type=_positive_int, default=8823)
     parser.add_argument("--secret-state-directory", type=Path, required=True)
     parser.add_argument("--secret-master-key-file", type=Path, required=True)
@@ -370,11 +370,7 @@ def compose(
                 api_base_url=args.fly_api_base_url,
                 region=args.fly_region,
                 app_prefix=args.fly_app_prefix,
-                cpu_kind=args.fly_cpu_kind,
-                cpus=args.fly_cpus,
-                memory_mb=args.fly_memory_mb,
-                rootfs_size_gb=args.fly_rootfs_size_gb,
-                volume_size_gb=args.fly_volume_size_gb,
+                **fly_machine_size(args),
                 vault_port=args.vault_port,
                 readiness_timeout_seconds=args.routing_readiness_timeout_seconds,
                 fly_replay_enabled=fly_replay_enabled,
