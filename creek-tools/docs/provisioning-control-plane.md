@@ -180,6 +180,12 @@ mounted CA. Before each cold start the routing provider requires enough token
 lifetime for every bounded Fly boundary plus the proxied request, so a process
 that reaches its rotation window sheds traffic rather than attempting a route
 with a token that can expire mid-flight.
+A cold start asks Fly's `wait` endpoint to hold for
+`--routing-readiness-timeout-seconds`; that one call reads for the readiness
+budget plus a fixed 5 s margin, whatever `--provider-timeout-seconds` is, so
+Fly's own timeout answers first. The router refuses to start when
+`--request-timeout-seconds` is shorter than the readiness budget, since such a
+request deadline could never carry a slow wake (#2197).
 
 ```console
 creek-provisioning-router \

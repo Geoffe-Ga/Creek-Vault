@@ -35,6 +35,7 @@ from creek_mcp.httpapi.routing import (
 from creek_mcp.oauth_resource import ResourceServerConfig
 from creek_mcp.provisioning.driver import ProviderError
 from creek_mcp.provisioning.fly import (
+    READINESS_WAIT_MARGIN_SECONDS,
     FlyCredential,
     FlyCredentialScope,
     FlyProviderDriver,
@@ -80,7 +81,10 @@ _DEFAULT_READINESS_TIMEOUT_SECONDS: Final[int] = 20
 # Owner decision R2-2: org tokens live at most 90 days; the scheduled report
 # warns 72 hours before the recorded expiry (#1867, #1868).
 _MAX_FLY_TOKEN_LIFETIME: Final[timedelta] = timedelta(days=90)
-_MAX_PROVIDER_BOUNDARIES_PER_ROUTE: Final[int] = 8
+# A cold route makes nine calls each bounded by the provider timeout (#2197):
+# app, app + machines, volume; start; then app, app + machines, volume again
+# after the readiness wait, which is bounded apart by its own budget.
+_MAX_PROVIDER_BOUNDARIES_PER_ROUTE: Final[int] = 9
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,6 +426,7 @@ def compose(
     if _pilot_settings_present(os.environ if environ is None else environ):
         parser.error(BYTE_RELAY_REFUSED_REASON)
     observe = clock or _utc_now
+    _require_wake_fits_request(args, parser)
     expires_at = _token_expiry(args.fly_token_expires_at, parser)
     minimum_validity = _minimum_route_validity(args)
     observed_at = observe()
@@ -511,6 +516,7 @@ def compose_replay(
 ) -> ReplayRoutingBundle:
     """Build the Fly-edge replay router without a private network TLS client."""
     observe = clock or _utc_now
+    _require_wake_fits_request(args, parser)
     expires_at = _token_expiry(args.fly_token_expires_at, parser)
     minimum_validity = _minimum_route_validity(args)
     observed_at = observe()
@@ -611,12 +617,29 @@ def _token_expiry(value: str, parser: argparse.ArgumentParser) -> datetime:
     return expires_at
 
 
+def _require_wake_fits_request(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> None:
+    """Refuse a request deadline shorter than the cold wake it waits on (#2197).
+
+    A route to a stopped vault holds its request open for the readiness wait,
+    so a shorter request timeout answers every slow wake 503 however the
+    Machine fares.
+    """
+    if args.request_timeout_seconds < args.routing_readiness_timeout_seconds:
+        parser.error(
+            "--request-timeout-seconds must be at least "
+            "--routing-readiness-timeout-seconds"
+        )
+
+
 def _minimum_route_validity(args: argparse.Namespace) -> timedelta:
     """Bound provider cold-start calls plus the proxied request itself."""
     return timedelta(
         seconds=(
             _MAX_PROVIDER_BOUNDARIES_PER_ROUTE * args.provider_timeout_seconds
             + args.routing_readiness_timeout_seconds
+            + READINESS_WAIT_MARGIN_SECONDS
             + args.request_timeout_seconds
         )
     )

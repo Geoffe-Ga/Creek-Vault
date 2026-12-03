@@ -74,7 +74,7 @@ def test_composition_uses_real_verifier_driver_and_private_tls(
     assert isinstance(bundle.driver, FlyProviderDriver)
     assert isinstance(bundle.verifier, EncryptedFileRoutingCredentialVerifier)
     assert bundle.fly_token_expires_at == _NOW + timedelta(days=1)
-    assert bundle.minimum_route_validity == timedelta(seconds=290)
+    assert bundle.minimum_route_validity == timedelta(seconds=325)
     assert "fly-routing-token" not in repr(bundle)
 
     with TestClient(bundle.app) as client:
