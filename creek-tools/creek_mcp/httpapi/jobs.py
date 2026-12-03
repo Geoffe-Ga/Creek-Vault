@@ -13,11 +13,19 @@ record type and one stale-worker recovery rule — but each reader is confined
 to its own kinds (:data:`V1_JOB_KINDS`, :data:`COMPOSITION_KINDS`), and the
 kind check runs *before* recovery, so neither surface can mark the other's
 live job failed merely by being asked about it.
+
+**A ``/v1`` job outlives its process (#2203).** When the app starts,
+:func:`requeue_unfinished` re-queues every ``/v1`` record a dead worker left
+``queued`` or ``running``, under the new worker, so it runs again instead of
+being recorded lost; until that has run, a status read reports such a record
+``queued``. A composition job is not resumed: its draft lived only in its
+worker's memory.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias
@@ -50,8 +58,24 @@ WORKER_LOST: Final[str] = "worker_lost"
 """The ``failure_reason`` of a job its worker never finished.
 
 Written when a reader finds a queued or running record this process is not
-executing — the server restarted, or the machine was autostopped, mid-job.
+executing and will not resume: a composition job after a restart, or a
+``/v1`` job no start-up resume re-queued (#2203).
 """
+
+MAX_JOB_RESUMES: Final[int] = 3
+"""How many times one job is resumed after a restart before it is given up (#2203).
+
+A job cut off by a restart, a deploy or a Machine stop is re-queued when the
+vault next starts. One that is cut off again after this many resumes ends
+``failed`` with :attr:`JobFailureCode.INTERRUPTED`, so a pass that itself
+brings the process down (an out-of-memory kill, say) cannot loop forever.
+"""
+
+RESUME_LIMIT_REACHED: Final[str] = "resume_limit_reached"
+"""The ``failure_reason`` of a job cut off after :data:`MAX_JOB_RESUMES` resumes."""
+
+_UNFINISHED: Final[frozenset[JobState]] = frozenset({JobState.QUEUED, JobState.RUNNING})
+"""The states a record is in while some worker still owes it a terminal one."""
 
 JobKind: TypeAlias = Literal[
     "classification", "link", "voice", "draft", "author", "revoice"
@@ -68,7 +92,12 @@ contract 0.45 vendored that closed shape. Its outcome is read on
 """
 
 V1_JOB_KINDS: Final[frozenset[str]] = PIPELINE_KINDS | {"voice"}
-"""The kinds ``GET /v1/jobs/{job_id}`` projects through its counts-only models."""
+"""The kinds ``GET /v1/jobs/{job_id}`` projects through its counts-only models.
+
+They are also the kinds :func:`requeue_unfinished` resumes at start (#2203): a
+composition job's draft lives only in its worker's memory, so a restart still
+loses it, and its record is still recovered as :data:`WORKER_LOST`.
+"""
 
 V1JobResult: TypeAlias = ClassificationResponse | LinkResponse | VoiceProfilesResponse
 """The counts-only result of one ``/v1`` job, whatever its kind."""
@@ -120,6 +149,18 @@ class StoredJob(BaseModel):
     job reclaimed after a restart runs over the same scope rather than widening
     to the whole vault. Never projected onto ``/v1/jobs``. Optional so records
     written before the field existed still load, as whole-vault passes.
+    """
+    admitted_ns: int | None = None
+    """When the job was admitted, in nanoseconds since the epoch (#2203).
+
+    Orders the resume at start: a consumer's unfinished jobs run again in the
+    order it sent them. ``None`` on a record written before the field existed,
+    which is then ordered by its file's modification time.
+    """
+    resumes: int = 0
+    """How many times a restart has re-queued this job (#2203).
+
+    Bounded by :data:`MAX_JOB_RESUMES`. Never projected onto ``/v1/jobs``.
     """
 
 
@@ -179,6 +220,7 @@ def create_job(
         state=JobState.QUEUED,
         worker_id=worker_id,
         fragment_ids=fragment_ids,
+        admitted_ns=time.time_ns(),
     )
     with vault_lock(_lock_path(vault)):
         _write(vault, record)
@@ -245,6 +287,94 @@ def _dumped(
     return dict(result)
 
 
+def _unfinished_v1_records(vault: Path, worker_id: str) -> list[StoredJob]:
+    """Return every resumable record another worker left unfinished, oldest first.
+
+    Read without the job lock: :func:`requeue_unfinished` re-reads each one
+    under it before writing, so this pass only narrows what it must look at.
+    """
+    found: list[tuple[int, str, StoredJob]] = []
+    for modified_ns, path in _newest_records(vault):
+        record = _read(path)
+        if (
+            record is None
+            or record.kind not in V1_JOB_KINDS
+            or record.state not in _UNFINISHED
+            or record.worker_id == worker_id
+        ):
+            continue
+        admitted = modified_ns if record.admitted_ns is None else record.admitted_ns
+        found.append((admitted, record.job_id, record))
+    return [
+        record for _admitted, _job_id, record in sorted(found, key=itemgetter(0, 1))
+    ]
+
+
+def _requeued(record: StoredJob, worker_id: str) -> StoredJob:
+    """Return *record* queued under *worker_id*, or given up past the bound."""
+    if record.resumes >= MAX_JOB_RESUMES:
+        return record.model_copy(
+            update={
+                "state": JobState.FAILED,
+                "result": None,
+                "failure_reason": RESUME_LIMIT_REACHED,
+                "failure_code": JobFailureCode.INTERRUPTED,
+            }
+        )
+    return record.model_copy(
+        update={
+            "state": JobState.QUEUED,
+            "worker_id": worker_id,
+            "resumes": record.resumes + 1,
+        }
+    )
+
+
+def requeue_unfinished(vault: Path, worker_id: str) -> list[StoredJob]:
+    """Re-queue, under *worker_id*, every ``/v1`` job a dead worker left unfinished.
+
+    Run once when the vault starts (#2203). A ``queued`` or ``running`` record
+    of a :data:`V1_JOB_KINDS` kind that another worker stamped was cut off by a
+    restart, a deploy or a Machine stop: it is rewritten ``queued`` under this
+    worker with its resume count raised, so this process can claim it exactly
+    as it claims a job it admitted itself. The work it finished is not lost,
+    because both passes are resumable: classification skips the fragments it
+    already stamped and the embeddings pass starts from its last checkpoint.
+
+    A record already resumed :data:`MAX_JOB_RESUMES` times is instead written
+    ``failed`` with :attr:`JobFailureCode.INTERRUPTED`. No request-scoped key
+    is ever on a record (ADR-0015), so a resumed job runs keyless, and fails
+    the way a keyless pass fails when the vault has no other route.
+
+    Args:
+        vault: The vault holding the job directory.
+        worker_id: This process's worker id.
+
+    Returns:
+        The re-queued records, in the order their jobs were admitted.
+    """
+    candidates = _unfinished_v1_records(vault, worker_id)
+    if not candidates:
+        # No lock either: taking it creates its file, and a vault with nothing
+        # to resume must be left exactly as it was found.
+        return []
+    requeued: list[StoredJob] = []
+    with vault_lock(_lock_path(vault)):
+        for candidate in candidates:
+            record = _read(_path(vault, candidate.job_id))
+            if (
+                record is None
+                or record.state not in _UNFINISHED
+                or record.worker_id != candidate.worker_id
+            ):
+                continue
+            updated = _requeued(record, worker_id)
+            _write(vault, updated)
+            if updated.state is JobState.QUEUED:
+                requeued.append(updated)
+    return requeued
+
+
 def _recovered(
     vault: Path,
     job_id: str,
@@ -253,11 +383,14 @@ def _recovered(
     kinds: AbstractSet[str],
     worker_id: str,
     active_job_ids: AbstractSet[str],
+    resume_pending: bool = False,
 ) -> StoredJob | None:
     """Return one consumer's record of an admitted kind, recovering stale work.
 
     The kind and consumer checks run before the recovery write: a record this
-    reader may not see is left exactly as it was found.
+    reader may not see is left exactly as it was found. While the start-up
+    resume has yet to run (*resume_pending*), an orphaned record is one it
+    will re-queue, so it is read ``queued`` and left unwritten (#2203).
     """
     try:
         canonical_id = str(UUID(job_id))
@@ -270,19 +403,29 @@ def _recovered(
         record = _read(_path(vault, canonical_id))
         if record is None or record.consumer != consumer or record.kind not in kinds:
             return None
-        if record.state in {JobState.QUEUED, JobState.RUNNING} and (
-            record.worker_id != worker_id or record.job_id not in active_job_ids
-        ):
-            record = record.model_copy(
-                update={
-                    "state": JobState.FAILED,
-                    "result": None,
-                    "failure_reason": WORKER_LOST,
-                    "failure_code": None,
-                }
-            )
-            _write(vault, record)
+        if not _orphaned(record, worker_id, active_job_ids):
+            return record
+        if resume_pending:
+            return record.model_copy(update={"state": JobState.QUEUED})
+        record = record.model_copy(
+            update={
+                "state": JobState.FAILED,
+                "result": None,
+                "failure_reason": WORKER_LOST,
+                "failure_code": None,
+            }
+        )
+        _write(vault, record)
     return record
+
+
+def _orphaned(
+    record: StoredJob, worker_id: str, active_job_ids: AbstractSet[str]
+) -> bool:
+    """Whether *record* is unfinished and this worker is not executing it."""
+    return record.state in _UNFINISHED and (
+        record.worker_id != worker_id or record.job_id not in active_job_ids
+    )
 
 
 def composition_job_for(
@@ -328,8 +471,13 @@ def status_for(
     consumer: str,
     worker_id: str,
     active_job_ids: AbstractSet[str],
+    resume_pending: bool = False,
 ) -> JobStatusResponse | None:
-    """Return one consumer's public job state, recovering stale work as failed."""
+    """Return one consumer's public job state, recovering stale work as failed.
+
+    While *resume_pending*, the start-up resume (#2203) has yet to re-queue
+    what a dead worker left, so such a record reads ``queued``, unwritten.
+    """
     record = _recovered(
         vault,
         job_id,
@@ -337,6 +485,7 @@ def status_for(
         kinds=V1_JOB_KINDS,
         worker_id=worker_id,
         active_job_ids=active_job_ids,
+        resume_pending=resume_pending,
     )
     if record is None:
         return None
@@ -357,18 +506,22 @@ def status_for(
 
 
 def _effective_state(
-    record: StoredJob, worker_id: str, active_job_ids: AbstractSet[str]
+    record: StoredJob,
+    worker_id: str,
+    active_job_ids: AbstractSet[str],
+    *,
+    resume_pending: bool,
 ) -> JobState:
     """Return the state :func:`status_for` would serve, without recording it.
 
     A queued or running record this worker is not executing is one
-    :func:`_recovered` would rewrite ``failed``; the status listing reports
-    that verdict but leaves the rewrite to the job's own read.
+    :func:`_recovered` would rewrite ``failed`` — or, while the start-up
+    resume is pending, report ``queued``; the status listing reports that
+    verdict but leaves any rewrite to the job's own read.
     """
-    orphaned = record.worker_id != worker_id or record.job_id not in active_job_ids
-    if record.state in {JobState.QUEUED, JobState.RUNNING} and orphaned:
-        return JobState.FAILED
-    return record.state
+    if not _orphaned(record, worker_id, active_job_ids):
+        return record.state
+    return JobState.QUEUED if resume_pending else JobState.FAILED
 
 
 def _summary(
@@ -376,9 +529,13 @@ def _summary(
     updated_ns: int,
     worker_id: str,
     active_job_ids: AbstractSet[str],
+    *,
+    resume_pending: bool,
 ) -> PipelineJobSummary | None:
     """Project one pipeline record onto its wire summary, or ``None``."""
-    state = _effective_state(record, worker_id, active_job_ids)
+    state = _effective_state(
+        record, worker_id, active_job_ids, resume_pending=resume_pending
+    )
     failed_in_place = state is record.state is JobState.FAILED
     try:
         return PipelineJobSummary.model_validate(
@@ -418,6 +575,7 @@ def recent_pipeline_jobs(
     worker_id: str,
     active_job_ids: AbstractSet[str],
     limit: int,
+    resume_pending: bool = False,
 ) -> list[PipelineJobSummary]:
     """Return one consumer's newest pipeline jobs, read without side effects (#2124).
 
@@ -433,6 +591,9 @@ def recent_pipeline_jobs(
         worker_id: This process's worker id.
         active_job_ids: The ids this process is executing right now.
         limit: The most summaries to return.
+        resume_pending: Whether the start-up resume (#2203) has yet to
+            re-queue what a dead worker left; such a record then reads
+            ``queued``.
 
     Returns:
         Summaries, newest record first.
@@ -448,7 +609,13 @@ def recent_pipeline_jobs(
             or record.kind not in PIPELINE_KINDS
         ):
             continue
-        summary = _summary(record, updated_ns, worker_id, active_job_ids)
+        summary = _summary(
+            record,
+            updated_ns,
+            worker_id,
+            active_job_ids,
+            resume_pending=resume_pending,
+        )
         if summary is not None:
             summaries.append(summary)
     return summaries

@@ -87,6 +87,7 @@ def _read(
     limit: int,
     active_job_ids: frozenset[str],
     with_totals: bool,
+    resume_pending: bool,
 ) -> PipelineStatusResponse | None:
     """Resolve the vault and build the body, off the event loop.
 
@@ -97,6 +98,8 @@ def _read(
         active_job_ids: The job ids this process is executing, snapshotted on
             the event loop.
         with_totals: Whether the caller's minor can describe ``totals``.
+        resume_pending: Whether the start-up job resume (#2203) is still to
+            run, snapshotted on the event loop with *active_job_ids*.
 
     Returns:
         The body, or ``None`` when there is no readable vault.
@@ -114,6 +117,7 @@ def _read(
             worker_id=runtime.worker_id,
             active_job_ids=active_job_ids,
             with_totals=with_totals,
+            resume_pending=resume_pending,
         )
     except OSError:
         return None
@@ -168,10 +172,11 @@ async def handle_pipeline_status(request: Request) -> Response:
         return error_response(ErrorCode.INVALID_REQUEST, context)
     runtime: JobRuntime = request.app.state.pipeline_jobs
     active_job_ids = frozenset(runtime.active_job_ids)
+    resume_pending = runtime.resume_pending
     limit = min(query.limit, PIPELINE_STATUS_MAX_LIMIT)
     with_totals = declared_minor_at_least(request, PIPELINE_TOTALS_SINCE_MINOR)
     body = await read_off_loop(
-        _read, request, context, limit, active_job_ids, with_totals
+        _read, request, context, limit, active_job_ids, with_totals, resume_pending
     )
     if body is None:
         return error_response(ErrorCode.UNAVAILABLE, context)

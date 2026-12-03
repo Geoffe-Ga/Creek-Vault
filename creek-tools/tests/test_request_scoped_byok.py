@@ -64,6 +64,7 @@ from tests.v1_api_support import (
     build_app,
     headers,
     seed_vault,
+    settle_jobs,
 )
 
 if TYPE_CHECKING:
@@ -937,12 +938,14 @@ def test_a_keyed_job_lost_to_a_restart_keeps_no_key_and_is_readmitted_keyed(
 ) -> None:
     """Creek's custody across a restart, as ADR-0015's 2026-11-01 amendment states it.
 
-    A keyed ``llm`` job whose worker is lost to a restart is not resumed. The
-    restarted process has no key for it, its record never held one, and its
-    next status read lands it ``failed`` with no ``failure_code``. Adepthood
-    reads that as retryable and re-admits a fresh job. That job carries a key
-    only because the caller sends one again, from adepthood's encrypted stored
-    copy for an un-enrolled writer (adepthood ADR 0009, amendment 2026-11-01).
+    A keyed ``llm`` job whose worker is lost to a restart is resumed by the
+    restarted process (#2203), but keyless: it has no key for it, and its
+    record never held one. On a managed vault with no other route the resumed
+    pass dials no vendor and ends ``failed`` with ``inference_unavailable``,
+    a named code rather than the code-less failure it was before #2203.
+    Adepthood re-admits a fresh job, which carries a key only because the
+    caller sends one again, from adepthood's encrypted stored copy for an
+    un-enrolled writer (adepthood ADR 0009, amendment 2026-11-01).
     """
     from threading import Event
 
@@ -972,6 +975,7 @@ def test_a_keyed_job_lost_to_a_restart_keeps_no_key_and_is_readmitted_keyed(
         assert lost.status_code == HTTP_ACCEPTED, lost.text
         assert started.wait(timeout=5.0)
         with _client(managed) as restarted:
+            settle_jobs(restarted)
             reclaimed = restarted.get(
                 f"/v1/jobs/{lost.json()['job_id']}", headers=headers()
             ).json()
@@ -985,7 +989,7 @@ def test_a_keyed_job_lost_to_a_restart_keeps_no_key_and_is_readmitted_keyed(
         release.set()
 
     assert reclaimed["state"] == "failed"
-    assert reclaimed["failure_code"] is None
+    assert reclaimed["failure_code"] == "inference_unavailable"
     assert terminal["state"] == "succeeded", terminal
     assert terminal["result"]["method"] == "llm"
     assert set(vendor.keys_sent()) == {CANARY_KEY}

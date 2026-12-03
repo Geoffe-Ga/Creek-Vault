@@ -22,12 +22,14 @@ glob is ``test_*.py``, so it is imported, never collected.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 import time
 from typing import TYPE_CHECKING, Any, Final
 
 from mcp.server.auth.provider import AccessToken
+from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
@@ -52,9 +54,9 @@ if TYPE_CHECKING:
 
     import httpx
     import pytest
-    from starlette.applications import Starlette
 
     from creek.models import Fragment
+    from creek_mcp.httpapi.job_runtime import JobRuntime
 
 # --------------------------------------------------------------------------- #
 # Wire vocabulary the ADR publishes as literals
@@ -572,6 +574,42 @@ def client(**kwargs: Any) -> TestClient:
         A test client that never opens a socket.
     """
     return TestClient(build_app(**kwargs))
+
+
+def runtime_of(api: TestClient) -> JobRuntime:
+    """Return the job runtime of the app *api* serves.
+
+    Args:
+        api: A client over :func:`build_app`.
+
+    Returns:
+        The app's :class:`~creek_mcp.httpapi.job_runtime.JobRuntime`.
+    """
+    app = api.app
+    assert isinstance(app, Starlette)
+    runtime: JobRuntime = app.state.pipeline_jobs
+    return runtime
+
+
+async def _settled(runtime: JobRuntime) -> None:
+    """Wait for the start-up job resume, then for every job task running."""
+    if runtime.resume_task is not None:
+        await runtime.resume_task
+    while runtime.tasks:
+        await asyncio.wait(set(runtime.tasks))
+
+
+def settle_jobs(api: TestClient) -> None:
+    """Block until a started client's app has resumed and finished every job (#2203).
+
+    Synchronises on the app's own tasks through the client's portal, so no
+    caller sleeps or polls to let a job finish.
+
+    Args:
+        api: A client inside its ``with`` block, so its lifespan has run.
+    """
+    assert api.portal is not None
+    api.portal.call(_settled, runtime_of(api))
 
 
 def headers(

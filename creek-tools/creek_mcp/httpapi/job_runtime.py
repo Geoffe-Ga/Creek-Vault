@@ -24,8 +24,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 def _new_worker_id() -> str:
@@ -50,6 +53,12 @@ class JobRuntime:
         vault_pass_by_consumer: The subset of those jobs that are whole-vault
             pipeline passes, by consumer, so a synchronous pass can run after
             its own consumer's job rather than racing it (#2132).
+        resume_pending: ``True`` from the moment the app starts until the
+            start-up resume (#2203) has re-queued what a dead worker left.
+            While it is set, a status read reports such a job ``queued``
+            rather than recording it lost.
+        resume_task: The start-up resume, once scheduled, so a caller can
+            wait for it; ``None`` until the app starts.
     """
 
     worker_id: str = field(default_factory=_new_worker_id)
@@ -58,6 +67,8 @@ class JobRuntime:
     active_job_ids: set[str] = field(default_factory=set)
     active_job_by_consumer: dict[str, str] = field(default_factory=dict)
     vault_pass_by_consumer: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
+    resume_pending: bool = False
+    resume_task: asyncio.Task[None] | None = None
 
     def busy(self, consumer: str) -> bool:
         """Return whether *consumer* already has a job running here.
@@ -89,12 +100,38 @@ class JobRuntime:
             vault_pass: Whether the job is a whole-vault pipeline pass, which
                 :meth:`settle_vault_pass` lets a synchronous pass wait for.
         """
+        self.track_in_order(consumer, (job_id,), task, vault_pass=vault_pass)
+
+    def track_in_order(
+        self,
+        consumer: str,
+        job_ids: Sequence[str],
+        task: asyncio.Task[Any],
+        *,
+        vault_pass: bool = False,
+    ) -> None:
+        """Register *task*, which runs *job_ids* one after another, for *consumer*.
+
+        The start-up resume (#2203) hands one consumer's unfinished jobs to a
+        single task, in the order they were admitted, so the consumer still
+        has one active pass. Every id counts as executed here until the task
+        ends, so a status read reports a job waiting its turn ``queued``.
+        Call under :attr:`admission_lock`, after :meth:`busy` said no.
+
+        Args:
+            consumer: The caller the jobs are bound to.
+            job_ids: The durable records' ids, first to run first; not empty.
+            task: The task executing them.
+            vault_pass: Whether the jobs are whole-vault pipeline passes.
+        """
         self.tasks.add(task)
-        self.active_job_ids.add(job_id)
-        self.active_job_by_consumer[consumer] = job_id
+        self.active_job_ids.update(job_ids)
+        self.active_job_by_consumer[consumer] = job_ids[0]
         if vault_pass:
             self.vault_pass_by_consumer[consumer] = task
-        task.add_done_callback(partial(self._release, consumer=consumer, job_id=job_id))
+        task.add_done_callback(
+            partial(self._release, consumer=consumer, job_ids=tuple(job_ids))
+        )
 
     async def settle_vault_pass(self, consumer: str, timeout: float) -> None:
         """Wait, at most *timeout* seconds, for *consumer*'s own vault-pass job.
@@ -121,7 +158,9 @@ class JobRuntime:
             return
         await asyncio.wait({task}, timeout=timeout)
 
-    def _release(self, task: asyncio.Task[Any], *, consumer: str, job_id: str) -> None:
+    def _release(
+        self, task: asyncio.Task[Any], *, consumer: str, job_ids: tuple[str, ...]
+    ) -> None:
         """Forget a finished task and free its consumer's admission slot.
 
         A detached task's outcome has already been recorded on disk by the
@@ -132,8 +171,8 @@ class JobRuntime:
         if not task.cancelled():
             task.exception()
         self.tasks.discard(task)
-        self.active_job_ids.discard(job_id)
-        if self.active_job_by_consumer.get(consumer) == job_id:
+        self.active_job_ids.difference_update(job_ids)
+        if self.active_job_by_consumer.get(consumer) == job_ids[0]:
             del self.active_job_by_consumer[consumer]
         if self.vault_pass_by_consumer.get(consumer) is task:
             del self.vault_pass_by_consumer[consumer]

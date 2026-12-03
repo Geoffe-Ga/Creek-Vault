@@ -60,6 +60,19 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## Jobs resume after a restart (contract `0.56`)
+
+A job whose vault process stopped mid-pass — a restart, a deploy, a Machine
+stop — is re-queued when the vault next starts and continues from the work it
+had finished. Keep polling `GET /v1/jobs/{job_id}`: it reads `queued` until the
+resumed pass is claimed, then `running`, then a terminal state; do not
+resubmit. A resumed job carries no request key (keys are never stored), so a
+pass that needed the writer's key ends `failed` with `inference_unavailable`;
+resubmit it with the key. A job cut off again after its third resume ends
+`failed` with `failure_code: "interrupted"` (from `0.56`; `null` below): the
+finished work is kept, so resubmit once, and tell the owner if it is
+interrupted again.
+
 ## Cluster link stages are jobs (contract `0.55`)
 
 From `0.55`, `POST /v1/links` with `eddies` or `threads` answers `202` with a

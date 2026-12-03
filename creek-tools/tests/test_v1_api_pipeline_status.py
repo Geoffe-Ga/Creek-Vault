@@ -804,7 +804,11 @@ def test_totals_are_not_computed_when_not_asked_for(
 def test_jobs_are_this_callers_pipeline_jobs_read_without_recovery(
     vault: Path,
 ) -> None:
-    """Own pipeline jobs only; an orphaned running job reads failed, unwritten."""
+    """Own pipeline jobs only; an orphaned running job reads failed, unwritten.
+
+    Read through an app whose lifespan never ran, so no start-up resume
+    (#2203) re-queues the orphan before the listing sees it.
+    """
     mine = create_job(
         vault,
         consumer="adepthood",
@@ -835,8 +839,7 @@ def test_jobs_are_this_callers_pipeline_jobs_read_without_recovery(
     record = vault / "00-Creek-Meta" / "State" / "jobs" / f"{mine.job_id}.json"
     before = record.read_bytes()
 
-    with client(vault_path=vault) as test_client:
-        body = _status(test_client)
+    body = _status(client(vault_path=vault))
 
     [job] = body["jobs"]
     assert job["job_id"] == mine.job_id

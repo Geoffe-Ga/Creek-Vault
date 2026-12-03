@@ -828,7 +828,13 @@ def test_job_status_is_consumer_bound(
 def test_a_restart_marks_an_inflight_job_failed_instead_of_running_forever(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A new worker turns an orphaned queued/running record into ``failed``."""
+    """With no start-up resume, an orphaned record still ends ``failed``.
+
+    A started app re-queues a dead worker's job instead (#2203,
+    ``tests/test_v1_job_resume.py``). An app whose lifespan never ran has no
+    resume pending, so the pre-#2203 rule still holds: never ``running``
+    forever.
+    """
     started = Event()
     release = Event()
 
@@ -845,8 +851,8 @@ def test_a_restart_marks_an_inflight_job_failed_instead_of_running_forever(
         assert started.wait(timeout=2.0)
         job_id = accepted.json()["job_id"]
 
-        with client(vault_path=vault) as restarted:
-            status = restarted.get(f"/v1/jobs/{job_id}", headers=headers())
+        never_started = client(vault_path=vault)
+        status = never_started.get(f"/v1/jobs/{job_id}", headers=headers())
 
         release.set()
 
@@ -1840,6 +1846,7 @@ def test_every_job_failure_code_has_a_served_since_minor() -> None:
         JobFailureCode.REQUEST_KEY_REJECTED: "0.26",
         JobFailureCode.BUSY: _BUSY_JOB_MINOR,
         JobFailureCode.INFERENCE_UNAVAILABLE: "0.41",
+        JobFailureCode.INTERRUPTED: "0.56",
     }
 
 

@@ -661,6 +661,14 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.56.0` (#2203) resumes a `/v1` job cut off by a process restart, a deploy or
+a Machine stop: the vault re-queues it as it starts (one active pass per
+consumer, in admission order) and it continues from the work it had finished.
+A poll before the resume has re-queued it reads `queued`, not `failed`.
+`JobFailureCode` gains `interrupted`, for a job cut off again after its last
+allowed resume. Additive: a caller declaring `0.55` is served
+`failure_code: null` for that job, and `0.55` stays in the window.
+
 `0.55.0` (#2192) admits `eddies` and `threads` on `POST /v1/links` as durable
 jobs, as `embeddings` already is: `202` with a handle, the stage paced on a
 managed vault per clustering block and per rewrite batch, and the unchanged

@@ -86,6 +86,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, TypeVar
 from uuid import UUID
 
@@ -141,10 +142,11 @@ from creek_mcp.httpapi.jobs import (
     claim_job,
     create_job,
     finish_job,
+    requeue_unfinished,
     status_for,
 )
 from creek_mcp.httpapi.journal import journal_fragment_ids
-from creek_mcp.httpapi.vault import configured_vault, request_key_of
+from creek_mcp.httpapi.vault import configured_vault, request_key_of, resolve_vault
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.classify import CONFIG_UNAVAILABLE_PREFIX as CLASSIFY_CONFIG_PREFIX
 from creek_mcp.tools.classify import classify_tool
@@ -154,9 +156,11 @@ from creek_mcp.tools.link import link_tool
 from creek_mcp.tools.voice_profiles import voice_profiles_tool
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable, Sequence
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
+    from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import Response
 
@@ -932,10 +936,125 @@ async def _accepted_job(
     return json_response(payload.model_dump(mode="json"), HTTP_ACCEPTED)
 
 
+def _run_in_order(vault: Path, records: Sequence[StoredJob]) -> None:
+    """Execute one consumer's re-queued jobs, one after another, keyless."""
+    for record in records:
+        _execute_pipeline_job(vault, record)
+
+
+def _by_consumer(records: Sequence[StoredJob]) -> dict[str, list[StoredJob]]:
+    """Group *records* by consumer, keeping each consumer's order."""
+    grouped: dict[str, list[StoredJob]] = {}
+    for record in records:
+        grouped.setdefault(record.consumer, []).append(record)
+    return grouped
+
+
+async def _requeue_and_track(runtime: JobRuntime, configured: Path | None) -> None:
+    """Re-queue a dead worker's ``/v1`` jobs and start one task per consumer.
+
+    Runs under the admission lock, so no consumer is admitted a new pass
+    until its resumed jobs hold its slot: one active pass per consumer.
+    """
+    async with runtime.admission_lock:
+        vault = await asyncio.to_thread(resolve_vault, configured)
+        if vault is None:
+            return
+        requeued = await asyncio.to_thread(requeue_unfinished, vault, runtime.worker_id)
+        for consumer, records in _by_consumer(requeued).items():
+            task = asyncio.create_task(asyncio.to_thread(_run_in_order, vault, records))
+            runtime.track_in_order(
+                consumer, [r.job_id for r in records], task, vault_pass=True
+            )
+
+
+async def resume_unfinished_jobs(runtime: JobRuntime, configured: Path | None) -> None:
+    """Resume the ``/v1`` jobs a dead worker left unfinished (#2203).
+
+    Called once as the app starts. Each consumer's re-queued jobs run in one
+    detached task, in the order they were admitted, exactly as an admitted
+    job runs: claimed, executed, terminally recorded. A resumed job carries no
+    request-scoped key, which was never persisted (ADR-0015); it runs, or
+    refuses, exactly as a keyless one, so a pass that needed the writer's key
+    and has no other route ends ``failed`` with ``inference_unavailable``.
+
+    *runtime*'s :attr:`~creek_mcp.httpapi.job_runtime.JobRuntime.resume_pending`
+    is cleared when this returns, whatever happened: a scan that cannot run is
+    logged, and the records it would have re-queued are then recovered as
+    ``worker_lost`` by their next poll, as before #2203, rather than read
+    ``queued`` forever.
+
+    Args:
+        runtime: This process's job runtime.
+        configured: The explicitly configured vault, or ``None`` to resolve
+            it from ``creek_config.yaml``.
+    """
+    try:
+        await _requeue_and_track(runtime, configured)
+    except Exception:
+        # The start-up resume has no response boundary; a failure here must
+        # not stop the app from serving. The traceback stays in the log.
+        logger.exception("pipeline job resume at start failed")
+    finally:
+        runtime.resume_pending = False
+
+
+def resuming_lifespan(
+    runtime: JobRuntime,
+    configured: Path | None,
+    inner: Callable[[Starlette], AbstractAsyncContextManager[None]] | None,
+) -> Callable[[Starlette], AbstractAsyncContextManager[None]]:
+    """Return the ``/v1`` app's lifespan: start the job resume, then run *inner*.
+
+    The resume (:func:`resume_unfinished_jobs`) is scheduled in the
+    background, so a cold start is not held for a scan of the job directory.
+    Until it has re-queued what it found,
+    :attr:`~creek_mcp.httpapi.job_runtime.JobRuntime.resume_pending` is set
+    and a status read reports such a job ``queued``, never ``failed`` (#2203).
+
+    Args:
+        runtime: The app's job runtime, shared with every surface it serves.
+        configured: The explicitly configured vault, or ``None`` to resolve it
+            from ``creek_config.yaml`` when the resume runs.
+        inner: The MCP surface's lifespan, or ``None`` when it is not mounted.
+
+    Returns:
+        A Starlette lifespan factory.
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        """Schedule the resume, serve, and let the resume settle on the way out.
+
+        Args:
+            app: The application, handed on to *inner*.
+
+        Yields:
+            Control, for as long as the application serves.
+        """
+        runtime.resume_pending = True
+        resume = asyncio.create_task(resume_unfinished_jobs(runtime, configured))
+        runtime.resume_task = resume
+        try:
+            if inner is None:
+                yield
+            else:
+                async with inner(app):
+                    yield
+        finally:
+            # Only the scan is awaited, never the jobs it started: those run
+            # on worker threads a stopping process does not wait for, and a
+            # job cut off here is resumed by the next start.
+            await resume
+
+    return lifespan
+
+
 def _job_status(
     request: Request,
     context: RequestContext,
     active_job_ids: frozenset[str],
+    resume_pending: bool,
 ) -> JobStatusResponse | None:
     """Resolve and read one consumer-bound job status off the event loop."""
     vault = _vault_for(request)
@@ -947,6 +1066,7 @@ def _job_status(
         consumer=context.consumer,
         worker_id=_runtime(request).worker_id,
         active_job_ids=active_job_ids,
+        resume_pending=resume_pending,
     )
 
 
@@ -1186,8 +1306,11 @@ async def handle_job_status(request: Request) -> Response:
     context = context_of(request.scope)
     # Snapshot on the event loop; the blocking job-file read receives an
     # immutable value instead of sharing the loop-owned set with a worker.
-    active_job_ids = frozenset(_runtime(request).active_job_ids)
-    status = await write_off_loop(_job_status, request, context, active_job_ids)
+    runtime = _runtime(request)
+    active_job_ids = frozenset(runtime.active_job_ids)
+    status = await write_off_loop(
+        _job_status, request, context, active_job_ids, runtime.resume_pending
+    )
     if status is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
     served_code = served_job_failure_code(request, status.failure_code)

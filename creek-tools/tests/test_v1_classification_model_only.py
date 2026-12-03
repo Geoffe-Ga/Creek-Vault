@@ -342,7 +342,11 @@ def test_a_crashed_job_records_only_the_exception_type(
 def test_a_lost_worker_is_recorded_as_lost(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A job orphaned by a restart or autostop names that, not a blank."""
+    """A job orphaned with no resume pending names that, not a blank.
+
+    An app that starts re-queues such a job (#2203); one whose lifespan never
+    ran has nothing pending, so the orphan is recorded ``worker_lost``.
+    """
     started = Event()
     release = Event()
 
@@ -358,8 +362,8 @@ def test_a_lost_worker_is_recorded_as_lost(
         )
         assert started.wait(timeout=2.0)
         job_id = accepted.json()["job_id"]
-        with client(vault_path=vault) as restarted:
-            status = restarted.get(f"/v1/jobs/{job_id}", headers=headers())
+        never_started = client(vault_path=vault)
+        status = never_started.get(f"/v1/jobs/{job_id}", headers=headers())
         release.set()
 
     assert status.json()["state"] == "failed"

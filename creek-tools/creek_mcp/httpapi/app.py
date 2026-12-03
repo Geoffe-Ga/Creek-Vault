@@ -138,6 +138,7 @@ from creek_mcp.httpapi.middleware.limits import (
     ConsumerConcurrencyLimitMiddleware,
     RequestTimeoutMiddleware,
 )
+from creek_mcp.httpapi.pipeline import resuming_lifespan
 from creek_mcp.httpapi.vault import resolve_vault
 from creek_mcp.mcp_path import is_allocation_mcp_path
 from creek_mcp.oauth_resource import ProtectedResourceMetadataMiddleware
@@ -757,7 +758,13 @@ def create_app(
             agent_verifier,
         ),
         exception_handlers=routing_exception_handlers(),
-        lifespan=None if mcp_server is None else mcp_lifespan(mcp_server),
+        # Resumes the /v1 jobs a dead worker left unfinished (#2203), around
+        # the MCP surface's own lifespan when that is mounted.
+        lifespan=resuming_lifespan(
+            job_runtime,
+            vault_path,
+            None if mcp_server is None else mcp_lifespan(mcp_server),
+        ),
     )
     app.router.redirect_slashes = REDIRECT_SLASHES
     app.state.vault_path = vault_path
