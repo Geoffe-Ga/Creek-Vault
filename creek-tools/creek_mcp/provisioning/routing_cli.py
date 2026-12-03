@@ -218,22 +218,35 @@ def _add_oauth_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the optional agent-token routing settings (#1963).
 
     Without ``--oauth-authorization-server`` the replay router routes static
-    routing credentials only, exactly as before. The two
-    ``--oauth-agent-token-status-*`` flags turn on the per-call revocation
-    check (#2005, R3-2) against Adepthood's status route, authenticated by the
-    mounted handoff bearer; without them the edge verifies agent tokens
-    offline only and warns at startup.
+    routing credentials only, exactly as before. The revocation flags come
+    from :func:`add_agent_token_status_arguments`.
 
     Args:
         parser: The parser to extend.
     """
     parser.add_argument("--oauth-authorization-server", default=None)
     parser.add_argument("--oauth-jwks-url", default=None)
+    add_agent_token_status_arguments(parser)
+    add_mcp_audience_arguments(parser)
+
+
+def add_agent_token_status_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the edge's agent-token revocation-check flags (#2005, R3-2).
+
+    The two ``--oauth-agent-token-status-*`` flags turn on the per-call
+    revocation check against Adepthood's status route, authenticated by the
+    mounted handoff bearer; without them the edge verifies agent tokens
+    offline only and warns at startup. Both default to ``None``. The router
+    and the pilot both register them here, so the pilot's namespace carries
+    every setting :func:`agent_routing` reads (#2297).
+
+    Args:
+        parser: The router or pilot parser.
+    """
     parser.add_argument("--oauth-agent-token-status-url", default=None)
     parser.add_argument(
         "--oauth-agent-token-status-bearer-file", type=Path, default=None
     )
-    add_mcp_audience_arguments(parser)
 
 
 def add_mcp_audience_arguments(parser: argparse.ArgumentParser) -> None:

@@ -74,11 +74,16 @@ _DIAG = "\n".join(_DIAG_LINES)
 _DIAG_BODY = _DIAG_LINES[1]
 
 #: Floor on how many polls a case must have made before its count assertion
-#: means anything. Deliberately loose: each poll forks bash and the stub `gh`,
-#: so the exact number is machine speed, and the distinction being drawn here
-#: is "once" versus "every poll" -- a floor of three separates those. It also
+#: means anything. The harness's poll-driven clock fixes the number per window
+#: (see ``_POLLS_PER_SECOND``), and the distinction being drawn here is "once"
+#: versus "every poll" -- a floor of three separates those. It also
 #: separates a live loop from the errexit death, which stops at exactly one.
 _MIN_POLLS = 3
+
+#: Polls per second of the harness's poll-driven clock. A window of T seconds
+#: is therefore exactly ``T * _POLLS_PER_SECOND`` polls, which clears
+#: ``_MIN_POLLS`` for every window these tests use (two seconds or more).
+_POLLS_PER_SECOND = 3
 
 
 def _install_harness(tmp_path: Path) -> Path:
@@ -137,7 +142,21 @@ esac
         encoding="utf-8",
     )
 
-    for script in (watcher, stub_ready, stub_gh):
+    # The watcher's deadline is ``date +%s``. A wall clock makes the poll count
+    # machine speed: on a loaded host a 2-second window held only two polls and
+    # failed the ``_MIN_POLLS`` floor. This clock is driven by the polls instead,
+    # one second per ``_POLLS_PER_SECOND`` calls, so every window holds the same
+    # number of polls however slow the host is.
+    stub_date = binary / "date"
+    stub_date.write_text(
+        f"""#!/usr/bin/env bash
+[[ "$*" == "+%s" ]] || exit 2
+n="$(cat "$STATE_DIR/ready-calls" 2>/dev/null || echo 0)"
+echo $(( 1700000000 + n / {_POLLS_PER_SECOND} ))
+""",
+        encoding="utf-8",
+    )
+    for script in (watcher, stub_ready, stub_gh, stub_date):
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
     return watcher
 

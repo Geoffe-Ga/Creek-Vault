@@ -9,6 +9,16 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The managed-vault pilot starts again (#2297).** `pilot_cli.compose`
+  hands its arguments to `routing_cli.compose_replay`, which reads
+  `--oauth-agent-token-status-url` and `--oauth-agent-token-status-bearer-file`
+  (#2005), but only the standalone router's parser registered them, so the
+  pilot raised `AttributeError` at startup. Both parsers now register the two
+  flags through `routing_cli.add_agent_token_status_arguments`, defaulting to
+  `None`, so the pilot also accepts them and can turn on the edge's per-call
+  revocation check. A new test runs the real `pilot_cli.compose` over the
+  unpatched replay router.
+
 - **A resized vault fleet routes (#2196).** The router built its Fly policy
   with the default Machine size whatever `--fly-cpu-kind`, `--fly-cpus`,
   `--fly-memory-mb`, `--fly-rootfs-size-gb` or `--fly-volume-size-gb` said,

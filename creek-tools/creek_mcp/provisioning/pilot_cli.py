@@ -295,6 +295,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("CREEK_PILOT_OAUTH_JWKS_URL"),
     )
     worker_cli.add_mcp_oauth_roll_argument(parser)
+    routing_cli.add_agent_token_status_arguments(parser)
     # One switch drives both halves: the worker mints each new allocation its
     # own resource (#2002) exactly when the edge routes it (#2003). Off by
     # default; enable only once Adepthood mints per-vault tokens (adepthood#3584).

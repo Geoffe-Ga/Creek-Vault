@@ -103,10 +103,6 @@ def test_a_resized_vault_provisioned_by_the_worker_is_routed_by_the_router(
     args = parser.parse_args([*_pilot_arguments(tmp_path), *_RESIZED])
     # What ``pilot_cli.compose`` derives before composing either half.
     args.routing_public_url = "https://creek-control-pilot.fly.dev"
-    # The pilot parser does not yet register the router's revocation flags;
-    # their absent defaults are what ``routing_cli.build_parser`` gives.
-    args.oauth_agent_token_status_url = None
-    args.oauth_agent_token_status_bearer_file = None
     api = FakeFlyAPI()
     transport = httpx.MockTransport(api.handle)
     worker = worker_cli.compose(
