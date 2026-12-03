@@ -9,6 +9,15 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A resized vault fleet routes (#2196).** The router built its Fly policy
+  with the default Machine size whatever `--fly-cpu-kind`, `--fly-cpus`,
+  `--fly-memory-mb`, `--fly-rootfs-size-gb` or `--fly-volume-size-gb` said,
+  so a vault the worker created at another size failed the router's exact
+  guest and volume check and every request for it answered 503. The worker,
+  the standalone router and the pilot now register those flags and read them
+  back through one helper, `creek_mcp.provisioning.fly_machine_size`, whose
+  defaults are `FlyProviderPolicy`'s own. Defaults are unchanged, so a fleet
+  at `shared-cpu-1x` / 1 GB / 5 GB behaves as before.
 - **Whole-corpus `classify` and `link` passes cost what changed, not what
   exists (#2201, #1790, epic #2188).** A whole-corpus classify pass asks the
   sidecar index (refreshed by a `stat`-only walk) which files to open: every

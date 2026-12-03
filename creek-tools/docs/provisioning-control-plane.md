@@ -202,6 +202,13 @@ creek-provisioning-router \
   --tls-key /run/creek-secrets/router.key
 ```
 
+The router takes the worker's Machine-size flags (`--fly-cpu-kind`,
+`--fly-cpus`, `--fly-memory-mb`, `--fly-rootfs-size-gb`,
+`--fly-volume-size-gb`) with the same defaults, because it routes to a
+Machine only when its guest, root filesystem and volume match that size
+exactly. Give the router and the worker the same values; the managed pilot
+passes one argument set to both, so its halves cannot disagree (#2196).
+
 The router's client to each vault ignores the proxy environment (#2045).
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` cannot move a user's
 request off Fly's private network, and the client dials the `.internal` name

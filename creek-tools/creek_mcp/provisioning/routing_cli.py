@@ -41,6 +41,10 @@ from creek_mcp.provisioning.fly import (
     FlyProviderDriver,
     FlyProviderPolicy,
 )
+from creek_mcp.provisioning.fly_machine_size import (
+    add_fly_machine_size_arguments,
+    fly_machine_size,
+)
 from creek_mcp.provisioning.models import FailureReason, McpOAuthSettings
 from creek_mcp.provisioning.production_secrets import (
     EncryptedFileRoutingCredentialVerifier,
@@ -167,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fly-api-base-url", default=_DEFAULT_FLY_API)
     parser.add_argument("--fly-region", default="iad")
     parser.add_argument("--fly-app-prefix", default="creek-vault")
+    add_fly_machine_size_arguments(parser)
     parser.add_argument("--vault-port", type=_positive_int, default=8823)
     parser.add_argument(
         "--routing-readiness-timeout-seconds",
@@ -449,6 +454,7 @@ def compose(
             api_base_url=args.fly_api_base_url,
             region=args.fly_region,
             app_prefix=args.fly_app_prefix,
+            **fly_machine_size(args),
             vault_port=args.vault_port,
             readiness_timeout_seconds=args.routing_readiness_timeout_seconds,
         )
@@ -538,6 +544,7 @@ def compose_replay(
             api_base_url=args.fly_api_base_url,
             region=args.fly_region,
             app_prefix=args.fly_app_prefix,
+            **fly_machine_size(args),
             vault_port=args.vault_port,
             readiness_timeout_seconds=args.routing_readiness_timeout_seconds,
             fly_replay_enabled=True,
