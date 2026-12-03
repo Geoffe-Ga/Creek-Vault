@@ -95,6 +95,7 @@ from creek._fsio import atomic_write_text
 from creek.derivation import DERIVED_BY_KEY, DERIVED_BY_MODEL
 from creek.models import VoiceRegister
 from creek.purge.engine import require_vault_marker
+from creek.vault.index import index_fragment_removed, index_fragment_written
 from creek.vault.mutations import hold_content_mutation
 
 if TYPE_CHECKING:
@@ -327,6 +328,7 @@ class _Pass:
         self._count(category).cleared += 1
         if not self.report.dry_run:
             path.unlink(missing_ok=True)
+            index_fragment_removed(path)
 
     def _notes(self, *parts: str) -> Iterator[tuple[Path, _Note | None]]:
         """Yield each contained note under *parts* with its parse, or ``None``."""
@@ -342,6 +344,7 @@ class _Pass:
             tally.cleared += 1
             if not self.report.dry_run:
                 atomic_write_text(path, _render(_unclassified(note)))
+                index_fragment_written(path)
 
     def praxis_pages(self) -> None:
         """Remove unstamped praxis pages still in the old writer's shape."""

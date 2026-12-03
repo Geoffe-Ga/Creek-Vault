@@ -58,6 +58,7 @@ from creek.link.embeddings import (
 )
 from creek.link.threads import ThreadDetector
 from creek.link.vector_matrix import CacheRowMeta, GrowingMatrix
+from creek.vault.index import index_fragment_written
 from creek.vault.mutations import (
     ContentMutationHold,
     Fingerprint,
@@ -1080,6 +1081,7 @@ def _rewrite_member(after: Fragment, seen: _Seen | None) -> int:
     post.metadata.update(metadata)
     try:
         atomic_rewrite_text(md_path, frontmatter.dumps(post))
+        index_fragment_written(md_path)
     except OSError as exc:
         logger.warning(
             "Failed to rewrite fragment %s at %s: %s",
