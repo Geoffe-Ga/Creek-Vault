@@ -1,6 +1,6 @@
 """Command line for the capacity harness: ``python -m creek_mcp.bench``.
 
-Three subcommands:
+Four subcommands:
 
 - ``reflect`` runs the capacity sweeps and writes a :class:`BenchReport`.
   ``--mode fake`` (the default) is hermetic; ``--mode live`` drives an
@@ -15,12 +15,18 @@ Three subcommands:
   ``--mode fake --judge hermetic`` (the defaults) is hermetic; reaching a
   provider takes ``--mode live`` or ``--judge routed`` plus named credentials.
   Its flags and refusals live in :mod:`creek_mcp.bench.eval.command`.
+- ``pipeline`` measures the classify pass and the link stages over a synthetic
+  vault of ``--fragments`` fragments, each stage in a fresh process, and
+  writes a :class:`~creek_mcp.bench.pipeline.report.PipelineReport` (#2205).
+  ``--envelope`` turns a breach of the stated bounds into exit ``3``.
 
 Exit codes: ``0`` success; ``2`` refusal — a fixed message naming the flag or
 field at fault, never the value; ``1`` any other failure, named by exception
-type only. Every refusal happens before a request is sent or a corpus is
-written. The corpus lives in a :class:`tempfile.TemporaryDirectory` that is
-removed when the run ends.
+type only; ``3`` (``pipeline --envelope``) the run finished outside the
+envelope, each breach named on stderr and the report still written. Every
+refusal happens before a request is sent or a corpus is written. The corpus
+lives in a :class:`tempfile.TemporaryDirectory` that is removed when the run
+ends.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from typing import TYPE_CHECKING, Final
 import httpx
 from pydantic import ValidationError
 
+from creek._pacing import MANAGED_VAULT_CPU_DUTY_CYCLE
 from creek_mcp.bench import HARNESS_VERSION
 from creek_mcp.bench.cost import (
     DEFAULT_MONTHLY_REFLECTION_CAP,
@@ -55,6 +62,18 @@ from creek_mcp.bench.local_only import (
 )
 from creek_mcp.bench.metadata import RunMetadata
 from creek_mcp.bench.ollama_client import BenchOllamaClient
+from creek_mcp.bench.pipeline.corpus import DEFAULT_WORDS, SHAPES
+from creek_mcp.bench.pipeline.report import (
+    DEFAULT_CLUSTER_SIZE,
+    DEFAULT_ENVELOPE,
+    Envelope,
+    RunFacts,
+    write_pipeline_report,
+)
+from creek_mcp.bench.pipeline.report import (
+    Workload as PipelineWorkload,
+)
+from creek_mcp.bench.pipeline.run import FreshProcessRunner, run_pipeline_bench
 from creek_mcp.bench.pool_client import BenchPoolClient
 from creek_mcp.bench.report import load_report, write_report
 from creek_mcp.bench.runner import Backend, BenchPlan, Workload, run_bench
@@ -63,10 +82,12 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from creek_mcp.bench.cost import PriceSheet
+    from creek_mcp.bench.pipeline.run import StageRunner
 
 EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
 EXIT_REFUSED: Final[int] = 2
+EXIT_OUTSIDE_ENVELOPE: Final[int] = 3
 
 _DEFAULT_OLLAMA_URL: Final[str] = "http://127.0.0.1:11434"
 _DEFAULT_POOL_URL: Final[str] = "http://127.0.0.1:8080"
@@ -236,6 +257,45 @@ def _add_eval(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -
     add_eval_arguments(parser)
 
 
+def _add_pipeline(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register the ``pipeline`` subcommand."""
+    parser = subparsers.add_parser(
+        "pipeline", help="measure CPU and peak memory per pipeline stage"
+    )
+    parser.add_argument("--fragments", type=int, required=True)
+    parser.add_argument("--dims", type=int, default=DEFAULT_ENVELOPE.dims)
+    parser.add_argument("--shape", choices=SHAPES, default="bunched")
+    parser.add_argument("--words", type=int, default=DEFAULT_WORDS)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--cluster-size", type=int, default=DEFAULT_CLUSTER_SIZE)
+    parser.add_argument("--duty", type=float, default=MANAGED_VAULT_CPU_DUTY_CYCLE)
+    parser.add_argument(
+        "--stage-cpu-limit",
+        type=int,
+        default=None,
+        help="stop a stage after this many CPU-seconds and report it unfinished",
+    )
+    parser.add_argument(
+        "--envelope",
+        action="store_true",
+        help="exit 3 when any stage exceeds the memory or CPU bound",
+    )
+    parser.add_argument(
+        "--max-stage-rss-mb",
+        type=int,
+        default=DEFAULT_ENVELOPE.max_stage_peak_rss_mb,
+    )
+    parser.add_argument(
+        "--max-first-pass-cpu-seconds",
+        type=int,
+        default=DEFAULT_ENVELOPE.max_first_pass_cpu_seconds,
+    )
+    parser.add_argument("--git-sha", default=None)
+    parser.add_argument("--out", type=Path, required=True)
+
+
 def _parser() -> argparse.ArgumentParser:
     """Build the argument parser."""
     parser = argparse.ArgumentParser(
@@ -245,6 +305,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_reflect(subparsers)
     _add_cost(subparsers)
     _add_eval(subparsers)
+    _add_pipeline(subparsers)
     return parser
 
 
@@ -527,6 +588,90 @@ def _write_metered(args: argparse.Namespace, sheet: PriceSheet) -> str:
     )
 
 
+def pipeline_stage_runner(cpu_limit_seconds: int | None) -> StageRunner:
+    """Return the runner ``pipeline`` measures each stage with.
+
+    A fresh interpreter per stage, so each peak RSS is the stage's own.
+    Module-level so a test can swap in the in-process runner.
+
+    Args:
+        cpu_limit_seconds: CPU a stage may use before it is stopped, or
+            ``None``.
+
+    Returns:
+        The stage runner.
+    """
+    return FreshProcessRunner(cpu_limit_seconds=cpu_limit_seconds)
+
+
+def _pipeline_facts(args: argparse.Namespace) -> RunFacts:
+    """Validate every ``pipeline`` flag before anything is built.
+
+    The workload is validated on its own first, so a refusal names the flag's
+    own field (``dims``), not the section holding it.
+    """
+    workload = PipelineWorkload(
+        fragments=args.fragments,
+        dims=args.dims,
+        shape=args.shape,
+        words=args.words,
+        seed=args.seed,
+        cluster_size=args.cluster_size,
+    )
+    return RunFacts(
+        workload=workload,
+        duty_cycle=args.duty,
+        stage_cpu_limit_seconds=args.stage_cpu_limit,
+        git_sha=args.git_sha,
+    )
+
+
+def _run_pipeline(args: argparse.Namespace) -> str:
+    """Measure the pipeline, write the report; return the summary line.
+
+    Raises:
+        _EnvelopeBreachError: When ``--envelope`` was given and the run fell
+            outside it; the report is written first.
+    """
+    facts = _pipeline_facts(args)
+    envelope = Envelope(
+        max_stage_peak_rss_mb=args.max_stage_rss_mb,
+        max_first_pass_cpu_seconds=args.max_first_pass_cpu_seconds,
+    )
+    report = run_pipeline_bench(
+        facts,
+        envelope=envelope,
+        runner=pipeline_stage_runner(facts.stage_cpu_limit_seconds),
+    )
+    write_pipeline_report(report, args.out)
+    passes = report.passes
+    line = (
+        f"first_pass_cpu_s={passes.first.cpu_seconds:.1f} "
+        f"first_pass_peak_rss_mb={passes.first.peak_rss_mb:.0f} "
+        f"unchanged_pass_cpu_s={passes.unchanged.cpu_seconds:.1f} "
+        f"within_envelope={str(report.envelope.within).lower()} "
+        f"report={args.out}"
+    )
+    if args.envelope and not report.envelope.within:
+        raise _EnvelopeBreachError(line, report.envelope.breaches)
+    return line
+
+
+class _EnvelopeBreachError(Exception):
+    """A ``pipeline --envelope`` run that finished outside the envelope.
+
+    Attributes:
+        line: The run's summary line.
+        breaches: One content-free line per breach.
+    """
+
+    def __init__(self, line: str, breaches: tuple[str, ...]) -> None:
+        """Record the summary line and the breaches."""
+        super().__init__(line)
+        self.line = line
+        self.breaches = breaches
+
+
 def _refusal_text(exc: ValueError) -> str:
     """Name what was refused without echoing any supplied value."""
     if isinstance(exc, ValidationError):
@@ -542,9 +687,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reflect": _run_reflect,
         "cost": _run_cost,
         "eval": run_eval_command,
+        "pipeline": _run_pipeline,
     }[args.command]
     try:
         line = command(args)
+    except _EnvelopeBreachError as breach:
+        print(breach.line)
+        for text in breach.breaches:
+            print(f"envelope: {text}", file=sys.stderr)
+        return EXIT_OUTSIDE_ENVELOPE
     except ValueError as exc:
         print(f"refused: {_refusal_text(exc)}", file=sys.stderr)
         return EXIT_REFUSED

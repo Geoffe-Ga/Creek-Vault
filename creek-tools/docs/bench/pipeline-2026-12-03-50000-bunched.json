@@ -1,0 +1,134 @@
+{
+  "kind": "pipeline_capacity",
+  "report_version": 1,
+  "harness_version": "1.2.0",
+  "model_latency": "excluded",
+  "run": {
+    "workload": {
+      "fragments": 50000,
+      "dims": 1024,
+      "shape": "bunched",
+      "words": 150,
+      "seed": 0,
+      "cluster_size": 40
+    },
+    "duty_cycle": 0.05,
+    "stage_cpu_limit_seconds": 1800,
+    "git_sha": "9eaaf3562d8820019888053071b54597ed95ba1a"
+  },
+  "host": {
+    "cpu_count": 4,
+    "platform": "linux",
+    "stage_threads": 1
+  },
+  "passes": {
+    "first": {
+      "stages": [
+        {
+          "stage": "classify",
+          "cpu_seconds": 194.480051048,
+          "wall_seconds": 1130.7739974880024,
+          "peak_rss_mb": 125.796875,
+          "model_calls": 50000,
+          "completed": true,
+          "wall_seconds_at_duty": 3889.60102096
+        },
+        {
+          "stage": "embeddings",
+          "cpu_seconds": 60.870332057,
+          "wall_seconds": 92.86280661100318,
+          "peak_rss_mb": 941.3203125,
+          "model_calls": 50000,
+          "completed": true,
+          "wall_seconds_at_duty": 1217.40664114
+        },
+        {
+          "stage": "eddies",
+          "cpu_seconds": 196.29647166700002,
+          "wall_seconds": 1187.9790718629956,
+          "peak_rss_mb": 1105.50390625,
+          "model_calls": 0,
+          "completed": true,
+          "wall_seconds_at_duty": 3925.9294333400003
+        },
+        {
+          "stage": "threads",
+          "cpu_seconds": 1781.75736,
+          "wall_seconds": 3668.8438023630006,
+          "peak_rss_mb": 731.65234375,
+          "model_calls": null,
+          "completed": false,
+          "wall_seconds_at_duty": 35635.1472
+        }
+      ],
+      "cpu_seconds": 2233.404214772,
+      "wall_seconds": 6080.459678325002,
+      "wall_seconds_at_duty": 44668.08429544,
+      "peak_rss_mb": 1105.50390625,
+      "completed": false
+    },
+    "unchanged": {
+      "stages": [
+        {
+          "stage": "classify",
+          "cpu_seconds": 31.392701996000003,
+          "wall_seconds": 72.53154569800245,
+          "peak_rss_mb": 126.88671875,
+          "model_calls": 0,
+          "completed": true,
+          "wall_seconds_at_duty": 627.85403992
+        },
+        {
+          "stage": "embeddings",
+          "cpu_seconds": 10.890460214,
+          "wall_seconds": 17.793080404997454,
+          "peak_rss_mb": 743.609375,
+          "model_calls": 0,
+          "completed": true,
+          "wall_seconds_at_duty": 217.80920428000002
+        },
+        {
+          "stage": "eddies",
+          "cpu_seconds": 65.39855760399999,
+          "wall_seconds": 147.06616531400505,
+          "peak_rss_mb": 1122.3828125,
+          "model_calls": 0,
+          "completed": true,
+          "wall_seconds_at_duty": 1307.9711520799997
+        },
+        {
+          "stage": "threads",
+          "cpu_seconds": 1752.527198,
+          "wall_seconds": 2053.8149525249974,
+          "peak_rss_mb": 731.53515625,
+          "model_calls": null,
+          "completed": false,
+          "wall_seconds_at_duty": 35050.543959999995
+        }
+      ],
+      "cpu_seconds": 1860.208917814,
+      "wall_seconds": 2291.2057439420023,
+      "wall_seconds_at_duty": 37204.17835628,
+      "peak_rss_mb": 1122.3828125,
+      "completed": false
+    }
+  },
+  "envelope": {
+    "bounds": {
+      "fragments": 50000,
+      "dims": 1024,
+      "machine_memory_mb": 1024,
+      "max_stage_peak_rss_mb": 800,
+      "max_first_pass_cpu_seconds": 1800
+    },
+    "within": false,
+    "breaches": [
+      "embeddings peak_rss_mb 941.3 > 800 (first pass)",
+      "eddies peak_rss_mb 1105.5 > 800 (first pass)",
+      "threads stopped at its cpu limit, cpu_seconds >= 1781.8 (first pass)",
+      "eddies peak_rss_mb 1122.4 > 800 (unchanged pass)",
+      "threads stopped at its cpu limit, cpu_seconds >= 1752.5 (unchanged pass)",
+      "first pass cpu_seconds 2233.4 > 1800 (largest stage: threads 1781.8)"
+    ]
+  }
+}

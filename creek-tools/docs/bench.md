@@ -18,7 +18,11 @@ Run it through the wrapper:
     --out pool-report.json                              # hermetic fake pool
 ./scripts/bench.sh cost --price-file prices.json --out cost.json
 ./scripts/bench.sh reflect --help                       # every flag
+./scripts/bench.sh pipeline --fragments 13000 --out pipeline.json
 ```
+
+`pipeline` is a separate measurement — the classify and link passes, not the
+model — described in [Pipeline capacity](#pipeline-capacity).
 
 Exit codes:
 
@@ -27,6 +31,7 @@ Exit codes:
 | `0` | Success. |
 | `2` | Refused. A fixed message names the flag or field; it never echoes the value. |
 | `1` | Any other failure, named by exception type only. |
+| `3` | `pipeline --envelope` only: the run finished outside the envelope. Each breach is named on stderr; the report is still written. |
 
 ## What a run does
 
@@ -819,3 +824,175 @@ There are deliberately **two** artifacts:
 
 Splitting them is the point. Putting prompts in the report would have meant
 weakening its content-free invariant to satisfy a reporting requirement.
+
+## Pipeline capacity
+
+Issue [#2205](https://github.com/Geoffe-Ga/Creek-Vault/issues/2205), the
+acceptance instrument of epic #2188. It answers "does a managed vault carry
+*N* fragments, and how long does the import take" with a command and a
+committed report. It measures; it fixes nothing, and it changes no runtime
+default.
+
+```bash
+./scripts/bench.sh pipeline --fragments N [--dims D] [--shape spread|bunched] \
+    [--words W] [--duty F] [--stage-cpu-limit S] [--envelope] \
+    [--max-stage-rss-mb M] [--max-first-pass-cpu-seconds C] --out report.json
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--fragments` | required | Fragments in the synthetic vault. |
+| `--dims` | `1024` | Embedding dimensions of the fake vectors. |
+| `--shape` | `bunched` | `bunched`: one ingest instant, no source timestamp, so every fragment shares one `threads` window. `spread`: `authored_at` evenly over two years, oldest first. `threads` costs an order of magnitude more bunched. |
+| `--words` | `150` | Words per fragment body. |
+| `--cluster-size` | `40` | Fragments per fake-embedding cluster. |
+| `--duty` | `0.05` | The share of one core `wall_seconds_at_duty` assumes: the managed vault's pacing (`MANAGED_VAULT_CPU_DUTY_CYCLE`). |
+| `--stage-cpu-limit` | none | Stop a stage after this many CPU-seconds and report it `completed: false`, its CPU a lower bound. How a size that would run for a day is answered in bounded time. |
+| `--envelope` | off | Exit `3` when the run is outside the envelope, naming each breach on stderr. Without it, breaches are recorded in the report and the exit is `0`. |
+| `--max-stage-rss-mb`, `--max-first-pass-cpu-seconds` | `800`, `1800` | The envelope's bounds. |
+| `--git-sha` | the checkout's | `bench.sh` fills it in; the report names the commit it measured. |
+
+### What a run does
+
+The harness builds a synthetic vault of `--fragments` unclassified fragments in
+a fresh temporary directory. The same refusal rules as `reflect` apply: only
+an absent or empty directory under the system temp directory, so it can never
+touch a real vault. The vault is deleted when the run ends.
+
+It then runs the four stages a managed vault runs, in order: `classify` (the
+model pass, `method=llm`), then the `embeddings`, `eddies` and `threads` link
+stages. It runs them twice: a **first pass** over the new import, and a
+**nothing-changed pass** over the same vault straight after.
+
+Each stage runs in a **fresh process**, so its peak RSS is its own. Each
+process is pinned to one core and runs numerical libraries single-threaded,
+as a `shared-cpu-1x` Machine would. Stages are called with production
+defaults (`CreekConfig()`), unpaced, through the seams a managed vault uses:
+
+- The classifier is the request-scoped provider (ADR-0015). It is replaced by
+  a deterministic fake that answers a schema-valid verdict picked by hashing
+  the prompt. No keyword or rule decides anything, and none is a fallback.
+- The embedder is the non-local route (#1904). It is replaced by a fake that
+  returns seeded vectors in clusters of about `--cluster-size`: members of a
+  cluster sit at a cosine of about 0.85, and clusters are near-orthogonal.
+- No namer is passed, so eddy and thread pages keep their structural names.
+
+No model, key or network is involved. **Model latency is excluded**, and the
+report says so (`model_latency: excluded`). The fakes count their calls; a
+nothing-changed pass that reports `model_calls: 0` asked no model anything.
+
+### The report
+
+Content-free: stage names and numbers only. No fragment text, title or path.
+
+| Field | Meaning |
+|---|---|
+| `run.workload` | `fragments`, `dims`, `shape`, `words`, `seed`, `cluster_size`. |
+| `run.duty_cycle`, `run.stage_cpu_limit_seconds`, `run.git_sha` | How it was run, and on which commit. |
+| `host` | `cpu_count`, `platform`, and `stage_threads` (always 1). |
+| `passes.first`, `passes.unchanged` | One entry per stage, plus the pass's summed `cpu_seconds`, `wall_seconds` and `wall_seconds_at_duty`, its largest `peak_rss_mb`, and `completed`. |
+| `…stages[].cpu_seconds` | CPU the stage used, all threads, imports excluded. For a stage stopped at its limit, the whole process's CPU, which is a lower bound. |
+| `…stages[].peak_rss_mb` | The stage process's peak RSS, interpreter and imports included. That is what the 1 GB Machine holds. |
+| `…stages[].wall_seconds_at_duty` | `cpu_seconds / duty_cycle`: how long the stage runs on the Machine, paced. |
+| `…stages[].wall_seconds` | Unpaced wall time on the measuring host. On a shared host this is only indicative. |
+| `…stages[].model_calls` | Classifier answers or vectors the fakes served; `null` for a stopped stage. |
+| `envelope` | The `bounds`, whether the run is `within` them, and one line per breach. |
+
+### The envelope
+
+Envelope v1 is the issue's target, from the owner's decisions of 2026-11-30
+([ADR-0019](architecture/ADR/0019-managed-vault-use-case-and-capacity-envelope.md)
+decision 1). It is 50,000 fragments at 1,024 dimensions on a 1,024 MB
+`shared-cpu-1x` Machine, with these bounds:
+
+- every stage at or under **800 MB** peak RSS, in both passes;
+- a whole first pass at or under **1,800 CPU-seconds**, which is ten hours at
+  the 5% duty cycle.
+
+A stage stopped at its CPU limit is also a breach. Breaches read like this:
+
+```text
+envelope: eddies peak_rss_mb 1065 > 800 (first pass)
+envelope: first pass cpu_seconds 2412 > 1800 (largest stage: threads 1800)
+envelope: threads stopped at its cpu limit, cpu_seconds >= 1800 (first pass)
+```
+
+The fast hermetic tests run the harness at a few hundred fragments: in
+process in the unit lane, and through `bench.sh` with real fresh processes
+in the integration lane. Large sizes are run by hand, as below.
+
+### First report: 13,000 and 50,000 fragments (2026-12-03)
+
+The four reports are committed under [`bench/`](bench/):
+`pipeline-2026-12-03-{13000,50000}-{bunched,spread}.json`. Each records
+`run.git_sha` `9eaaf3562d8820019888053071b54597ed95ba1a`: `main` at
+`5f33831b` plus #2201, so classify and link are incremental through the
+sidecar index (#2199 to #2201). Each was run as follows:
+
+```bash
+./scripts/bench.sh pipeline --fragments N --shape S --stage-cpu-limit 1800 \
+    --out pipeline-N-S.json
+```
+
+`detect-secrets` reads a full commit sha as a high-entropy hex string. Each
+report's sha is therefore recorded in `.secrets.baseline` as a known false
+positive. A new committed report needs the same entry.
+
+The defaults applied: 1,024 dimensions, 150 words, 5% duty cycle. The limit is
+the envelope's whole first-pass CPU bound. Any one stage that reaches it is
+outside the envelope, so it is stopped there rather than run for a day.
+
+**The host.** A shared 4-core Linux VM with 16 GB of memory, already loaded
+(load average 5 to 12). The four runs ran concurrently with each other and with
+the repository's own test lanes. Read the **CPU seconds and peak RSS**: they
+are per process and barely move with load. The unpaced `wall_seconds` here
+reads 2 to 6 times the CPU and means little. `wall_seconds_at_duty` is
+derived from CPU, not from this host's wall clock.
+
+CPU seconds per stage (first pass / nothing-changed pass). "≥" marks a stage
+stopped at the limit:
+
+| Fragments, shape | `classify` | `embeddings` | `eddies` | `threads` | First pass | At 5% duty |
+|---|---|---|---|---|---|---|
+| 13,000 spread | 50.1 / 5.1 | 8.6 / 2.5 | 40.7 / 6.4 | 509.5 / 448.4 | **608.9** / 462.4 | 3.4 h / 2.6 h |
+| 13,000 bunched | 49.4 / 7.3 | 7.8 / 3.0 | 42.2 / 8.4 | ≥ 1,659 / ≥ 1,737 | ≥ 1,759 / ≥ 1,756 | ≥ 9.8 h / ≥ 9.8 h |
+| 50,000 spread | 194.4 / 27.3 | 63.0 / 10.9 | 200.6 / 68.5 | ≥ 1,781 / ≥ 1,753 | ≥ 2,239 / ≥ 1,860 | ≥ 12.4 h / ≥ 10.3 h |
+| 50,000 bunched | 194.5 / 31.4 | 60.9 / 10.9 | 196.3 / 65.4 | ≥ 1,782 / ≥ 1,753 | ≥ 2,233 / ≥ 1,860 | ≥ 12.4 h / ≥ 10.3 h |
+
+Peak RSS per stage in MB (first pass / nothing-changed pass):
+
+| Fragments, shape | `classify` | `embeddings` | `eddies` | `threads` |
+|---|---|---|---|---|
+| 13,000 spread | 87 / 86 | 364 / 319 | 403 / 415 | 317 / 330 |
+| 13,000 bunched | 87 / 86 | 361 / 327 | 423 / 420 | ≥ 324 / ≥ 325 |
+| 50,000 spread | 126 / 127 | **949** / 754 | **1,116** / **1,133** | ≥ 741 / ≥ 741 |
+| 50,000 bunched | 126 / 127 | **941** / 744 | **1,106** / **1,122** | ≥ 732 / ≥ 732 |
+
+**Against envelope v1:**
+
+- **13,000 spread is within it.** The first pass takes 609 CPU-seconds, about
+  3 h 23 min at 5%. The largest stage peaks at 415 MB.
+- **13,000 bunched is outside it.** `threads` does not finish within
+  1,800 CPU-seconds. It joins every pair of fragments inside one 30-day window
+  in Python, and a bunched import is one window, so its cost grows with
+  *N*². This is the issue's own example shape. The run exits `3` on
+  `--envelope`, naming `threads`.
+- **50,000 is outside it in either shape, on memory as well as CPU.** `eddies`
+  peaks at 1,106 to 1,133 MB, above the Machine's 1,024 MB, not only above the
+  800 MB bound. The first-pass `embeddings` peaks at 941 to 949 MB. `threads`
+  does not finish within 1,800 CPU-seconds even spread.
+- **The incremental passes work for the stages #2201 made incremental.** On
+  the nothing-changed pass, `classify` makes no model call and costs 5 to 31
+  CPU-seconds, and `embeddings` computes no vector. `eddies` recomputes
+  (65 to 69 CPU-seconds at 50,000) and so does `threads`, in full, so a
+  nothing-changed pass at 13,000 spread still costs 462 CPU-seconds.
+
+The memory and CPU ceilings found here are the epic's to fix (#2188). Until
+those fixes land, the measured ceiling is lower than the stated envelope: about
+13,000 fragments for a corpus spread over time, and below 13,000 for one
+imported without dates. A smaller bunched size was not measured.
+
+One caveat on the stopped stages. Each was stopped by the kernel under an
+`RLIMIT_CPU` of 1,800 seconds, but the usage reaped afterwards reads 1,659 to
+1,782 CPU-seconds. The report records the reaped figure, which is a lower bound
+either way.
