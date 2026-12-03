@@ -65,6 +65,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from creek.audit import log as audit_log_module
+from creek.vault.index import index_path
 from creek_mcp import httpapi as httpapi_package
 from creek_mcp import remote_auth as remote_auth_module
 from creek_mcp.api.models import ERROR_MESSAGES, ERROR_STATUS, ErrorCode
@@ -2853,6 +2854,18 @@ def test_a_slow_write_route_runs_to_completion_and_answers_truthfully(
     assert response.json()["action"] == "created"
 
 
+def _vault_state(vault: Path) -> list[str]:
+    """Return :func:`snapshot` without the derived fragment index (#2200).
+
+    The retry is the first call whose overwrite gate has a ledger record to
+    resolve, so it is the one that builds ``00-Creek-Meta/index.sqlite3`` —
+    derived metadata rebuilt from the markdown on demand, not a vault state
+    #1109's "never a third state" is about.
+    """
+    derived = index_path(vault).relative_to(vault).as_posix()
+    return [path for path in snapshot(vault) if not path.startswith(derived)]
+
+
 def test_a_write_past_the_deadline_is_never_reported_created_twice(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2888,7 +2901,7 @@ def test_a_write_past_the_deadline_is_never_reported_created_twice(
         first = test_client.put(
             JOURNAL_PATH, json=VALID_JOURNAL_BODY, headers=headers(ceiling="open")
         )
-        after_first = snapshot(vault)
+        after_first = _vault_state(vault)
         second = test_client.put(
             JOURNAL_PATH, json=VALID_JOURNAL_BODY, headers=headers(ceiling="open")
         )
@@ -2897,7 +2910,7 @@ def test_a_write_past_the_deadline_is_never_reported_created_twice(
     assert first.json()["action"] == "created"
     assert second.json()["action"] != "created", "the retry minted a second entry"
     assert second.json()["fragment_id"] == first.json()["fragment_id"]
-    assert snapshot(vault) == after_first, "the retry changed the vault"
+    assert _vault_state(vault) == after_first, "the retry changed the vault"
 
 
 class _BlockedInThreadOnce:

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek.vault.index import index_path
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.wheel import TOOL_NAME, wheel_tool
@@ -182,10 +183,16 @@ def test_wheel_is_audit_logged(tmp_path: Path) -> None:
 
 
 def test_wheel_is_read_only(tmp_path: Path) -> None:
-    """Only the audit log is written; the corpus is untouched."""
+    """Only the audit log and the derived fragment index are written (#2200).
+
+    The corpus itself is untouched: no markdown file is created or changed.
+    """
     _seed_dirs(tmp_path)
     _write_fragment(tmp_path, frag_id="a", primary="F2")
-    before = {p for p in tmp_path.rglob("*") if p.is_file()}
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.md")}
+    files_before = {p for p in tmp_path.rglob("*") if p.is_file()}
     wheel_tool(vault_path=tmp_path)
-    created = {p for p in tmp_path.rglob("*") if p.is_file()} - before
-    assert all("audit" in str(p) for p in created)
+    created = {p for p in tmp_path.rglob("*") if p.is_file()} - files_before
+    derived = index_path(tmp_path).name
+    assert all("audit" in str(p) or p.name.startswith(derived) for p in created)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.md")} == before

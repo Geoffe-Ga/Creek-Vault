@@ -66,7 +66,8 @@ _STEPS: Final[int] = 40
 _STORED_SQL: Final[str] = (
     "SELECT path, id, mtime_ns, size, privacy_tier, platform, authored_at, "
     "ingested, title, source_id, classification_method, classified_at, "
-    "content_hash, frequencies, eddies, threads FROM fragments ORDER BY path"
+    "content_hash, frequencies, eddies, threads, primary_frequency, declared_tier "
+    "FROM fragments ORDER BY path"
 )
 
 
@@ -740,3 +741,40 @@ def test_ai_chat_resplit_replaces_the_merged_row(vault: Path) -> None:
     assert merged.id not in {row.id for row in stored}
     assert sorted(row.id for row in stored) == _folder_ids(vault)
     assert len(stored) == 2
+
+
+def test_find_with_source_at_and_non_fragment_paths(vault: Path) -> None:
+    """The #2200 lookups: every copy of an id, a source's rows, a path, the notes."""
+    writer = VaultWriter(vault)
+    first = writer.write_fragment(_fragment(1, origin_key="src-a"), body="b")
+    writer.write_fragment(_fragment(2, origin_key="src-b"), body="b")
+    note = vault / "01-Fragments" / "Loose" / "note.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("---\ntype: note\n---\nplain\n", encoding="utf-8")
+
+    with open_index(vault) as index:
+        assert [row.path for row in index.find("frag-idx000001")] == [
+            first.relative_to(vault).as_posix()
+        ]
+        assert [row.id for row in index.with_source("src-b")] == ["frag-idx000002"]
+        assert index.non_fragment_paths("01-Fragments") == [
+            "01-Fragments/Loose/note.md"
+        ]
+        assert index.at(first.relative_to(vault).as_posix()) is not None
+        assert index.at("01-Fragments/Loose/note.md") is None
+        assert index.at("10-Liminal/Orphaned/x.md") is None
+
+
+def test_at_reads_a_file_the_index_has_never_seen(vault: Path) -> None:
+    """A path written outside Creek after the last refresh is read, not missed."""
+    writer = VaultWriter(vault)
+    with open_index(vault) as index:
+        path = writer.write_fragment(_fragment(3), body="b")
+        index.delete("frag-idx000003")
+
+        row = index.at(path.relative_to(vault).as_posix())
+
+    assert row is not None
+    assert row.id == "frag-idx000003"
+    assert row.declared_tier == "open"
+    assert row.primary_frequency == "unclassified"

@@ -82,6 +82,7 @@ from creek_mcp.api.models import (
 from creek_mcp.httpapi.jobs import recent_pipeline_jobs
 from creek_mcp.path_confinement import resolve_within_vault
 from creek_mcp.tier_ceiling import frontmatter_tier, tier_allowed, tier_sensitivity
+from creek_mcp.vault_index import read_through_index
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
 
     from creek.audit.stage_log import StageRun
     from creek.ingest.upload_receipts import UploadReceipt
+    from creek.vault.index import VaultIndex
     from creek_mcp.tier_ceiling import TierCeiling
 
 _K = TypeVar("_K")
@@ -378,8 +380,37 @@ def _tier_of(path: Path) -> PrivacyTier:
     return tier
 
 
+def _indexed_tier(index: VaultIndex, vault: Path, path: Path) -> PrivacyTier:
+    """Return the tier of the fragment file at *path* from its index row (#2200).
+
+    The row is checked against the file before it is trusted, so an edit made
+    since is re-read, never served. A file the index holds no fragment row for
+    (a note that is not a model-valid fragment) is read the way it always was.
+    """
+    row = index.at(path.relative_to(vault).as_posix())
+    return _tier_of(path) if row is None else PrivacyTier(row.declared_tier)
+
+
+def _resolved_tiers(vault: Path, paths: dict[str, Path]) -> dict[str, PrivacyTier]:
+    """Return the tier of each resolved fragment, read from the sidecar index.
+
+    Each path's row carries the ``declared_tier`` :func:`frontmatter_tier`
+    reads off the same file's header, so no fragment file is opened. This read
+    is published as writing nothing into the vault (#2124), so it never builds
+    the index: when there is none, or it cannot answer, every header is read
+    as before.
+    """
+    return read_through_index(
+        vault,
+        lambda index: {f: _indexed_tier(index, vault, p) for f, p in paths.items()},
+        lambda: {f: _tier_of(p) for f, p in paths.items()},
+        refresh=False,
+        create=False,
+    )
+
+
 def _admitted(
-    document: _Document, paths: dict[str, Path], ceiling: TierCeiling
+    document: _Document, tiers: dict[str, PrivacyTier], ceiling: TierCeiling
 ) -> bool:
     """Return whether every fragment of *document* is within *ceiling*.
 
@@ -387,12 +418,9 @@ def _admitted(
     cannot be read, and leaving it out would judge the document on the
     fragments that happened to survive (#2136 review).
     """
-    tiers = [document.declared]
-    tiers.extend(
-        _tier_of(paths[f]) if f in paths else PrivacyTier.INTIMATE
-        for f in document.fragment_ids
-    )
-    strictest = max(tiers, key=tier_sensitivity)
+    tiers_of = [document.declared]
+    tiers_of.extend(tiers.get(f, PrivacyTier.INTIMATE) for f in document.fragment_ids)
+    strictest = max(tiers_of, key=tier_sensitivity)
     return tier_allowed(strictest, ceiling)
 
 
@@ -509,7 +537,8 @@ def _page(
         return [], 0
     wanted = {f for document in documents for f in document.fragment_ids}
     paths = _fragment_paths(vault, wanted)
-    admitted = [d for d in documents if _admitted(d, paths, ceiling)]
+    tiers = _resolved_tiers(vault, paths)
+    admitted = [d for d in documents if _admitted(d, tiers, ceiling)]
     rows = [_document_status(vault, d, paths, runs) for d in admitted]
     return rows, len(documents) - len(admitted)
 

@@ -62,19 +62,22 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime
+from itertools import starmap
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from creek.models import PraxisStatus, PraxisType, ThreadStatus
+from creek.models import PraxisStatus, PraxisType, PrivacyTier, ThreadStatus
 from creek.vault.links import read_header_meta
 from creek.vault.reader import iter_vault_fragments
 from creek_mcp.tier_ceiling import frontmatter_tier, tier_allowed, tier_sensitivity
+from creek_mcp.vault_index import read_through_index, walk_order
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
-    from creek.models import Fragment, PrivacyTier
+    from creek.models import Fragment
+    from creek.vault.index import IndexedFragment, VaultIndex
     from creek_mcp.tier_ceiling import TierCeiling
 
 logger = logging.getLogger(__name__)
@@ -222,17 +225,73 @@ def _unique(ids: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+class _Contributor(NamedTuple):
+    """What one fragment file contributes to the compiled-page provenance index."""
+
+    fragment_id: str
+    tier: PrivacyTier
+    title: str
+    origin_key: str | None
+    eddies: tuple[object, ...]
+    threads: tuple[object, ...]
+
+
+def _from_record(fragment: Fragment, raw: Mapping[str, object]) -> _Contributor:
+    """Return a parsed fragment's contribution, its tier read off *raw*."""
+    return _Contributor(
+        fragment.id,
+        frontmatter_tier(raw),
+        fragment.title,
+        fragment.source.origin_key,
+        tuple(fragment.eddies),
+        tuple(fragment.threads),
+    )
+
+
+def _from_row(row: IndexedFragment) -> _Contributor:
+    """Return an index row's contribution: the same fields, no file opened."""
+    return _Contributor(
+        row.id,
+        PrivacyTier(row.declared_tier),
+        row.title,
+        row.source_id,
+        row.eddies,
+        row.threads,
+    )
+
+
+def _indexed_contributors(index: VaultIndex) -> list[_Contributor]:
+    """Return every ``01-Fragments`` row's contribution, in walk order (#2200)."""
+    rows = {row.path: row for row in index.iter(subtree=_FRAGMENTS_SUBDIR)}
+    return [_from_row(rows[relpath]) for relpath in walk_order(rows)]
+
+
+def _walked_contributors(vault_path: Path) -> list[_Contributor]:
+    """Return every ``01-Fragments`` file's contribution by walking the subtree."""
+    return [
+        _from_record(fragment, raw)
+        for _path, fragment, _body, raw in iter_vault_fragments(
+            vault_path / _FRAGMENTS_SUBDIR
+        )
+    ]
+
+
 def read_corpus(
     vault_path: Path,
     records: Sequence[tuple[Fragment, dict[str, Any]]] | None = None,
 ) -> CompiledCorpus:
-    """Index tiers plus eddy membership from a walk or request snapshot.
+    """Index tiers plus eddy membership from the sidecar index or a snapshot.
 
-    The walk is deliberately **unfiltered**: it must see the above-ceiling
+    The read is deliberately **unfiltered**: it must see the above-ceiling
     fragments too, because an eddy compiled from one of them is exactly the
     page that has to be withheld. Filtering here would leave the selectors
     blind to the content they exist to catch — the same reasoning
     :func:`creek.author.checks._resolve_cited_tiers` records for the leak gate.
+
+    Without *records* it reads the sidecar index (#2200), whose rows carry
+    every field this needs — the fail-closed ``declared_tier`` included — so
+    no fragment file is opened; when the index cannot answer, ``01-Fragments``
+    is walked as before.
 
     A fragment id seen on two files resolves **most-restrictive-wins**, so a
     duplicate cannot be used to launder the stricter copy's tier.
@@ -246,32 +305,33 @@ def read_corpus(
     Returns:
         The tier and title indexes and the eddy and thread membership maps.
     """
+    contributors = (
+        read_through_index(
+            vault_path,
+            _indexed_contributors,
+            lambda: _walked_contributors(vault_path),
+        )
+        if records is None
+        else list(starmap(_from_record, records))
+    )
     tier_by_id: dict[str, PrivacyTier] = {}
     titles: dict[str, str] = {}
     origins: dict[str, str] = {}
     members: dict[str, list[str]] = {}
     threads: dict[str, list[str]] = {}
-    source = (
-        (
-            (fragment, raw)
-            for _path, fragment, _body, raw in iter_vault_fragments(
-                vault_path / _FRAGMENTS_SUBDIR
-            )
+    for contributor in contributors:
+        fragment_id = contributor.fragment_id
+        prior = tier_by_id.get(fragment_id)
+        tier_by_id[fragment_id] = (
+            contributor.tier
+            if prior is None
+            else max(prior, contributor.tier, key=tier_sensitivity)
         )
-        if records is None
-        else records
-    )
-    for fragment, raw in source:
-        tier = frontmatter_tier(raw)
-        prior = tier_by_id.get(fragment.id)
-        tier_by_id[fragment.id] = (
-            tier if prior is None else max(prior, tier, key=tier_sensitivity)
-        )
-        titles.setdefault(fragment.id, fragment.title)
-        if fragment.source.origin_key and fragment.id not in origins:
-            origins[fragment.id] = fragment.source.origin_key
-        _index_links(members, fragment.eddies, fragment.id)
-        _index_links(threads, fragment.threads, fragment.id)
+        titles.setdefault(fragment_id, contributor.title)
+        if contributor.origin_key and fragment_id not in origins:
+            origins[fragment_id] = contributor.origin_key
+        _index_links(members, contributor.eddies, fragment_id)
+        _index_links(threads, contributor.threads, fragment_id)
     return CompiledCorpus(
         tier_by_id, _deduplicated(members), _deduplicated(threads), titles, origins
     )

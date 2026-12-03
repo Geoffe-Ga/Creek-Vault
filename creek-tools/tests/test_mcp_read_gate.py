@@ -226,6 +226,7 @@ from creek.generate.ai_style.rating import VOICE_RATINGS_RELPATH
 from creek.generate.compile_routing import COMPILE_GAPS_RELPATH
 from creek.generate.mining import MiningStrategy
 from creek.models import Fragment, PrivacyTier
+from creek.vault.index import INDEX_FILENAME as FRAGMENT_INDEX_FILENAME
 from creek.vault.mutations import CONTENT_MUTATION_LOCK_RELPATH
 from creek.vault.writer import INDEX_FILENAME, INDEX_LOCK_FILENAME
 from creek_mcp.access_log import ACCESS_HEAD_RELPATH, ACCESS_LOG_RELPATH
@@ -5821,6 +5822,9 @@ def test_creek_classify_is_deliberately_outside_the_layer_g_derivation() -> None
 # ---------------------------------------------------------------------------
 
 _ARTIFACT_DERIVATION_CARVE_OUT_NAMES = frozenset({INDEX_FILENAME, INDEX_LOCK_FILENAME})
+
+_FRAGMENT_INDEX_RELPATH = Path("00-Creek-Meta") / FRAGMENT_INDEX_FILENAME
+"""The sidecar fragment index, carved out by exact path (#2200)."""
 """Bookkeeping filenames every tool may touch, excluded by ``name``.
 
 ``creek.vault.writer`` maintains ``.id-index.jsonl`` and its lock beside the
@@ -5861,6 +5865,12 @@ def _is_artifact_carve_out(relpath: Path) -> bool:
     The access log and its anchor (#2210) are carved out with the MCP audit
     log they mirror: every audited call writes one content-free row.
 
+    The sidecar fragment index (#2199) is carved out by its exact path. Since
+    #2200 every tool that reads fragment metadata builds it on first use and
+    refreshes it from the markdown; it is derived from what the vault already
+    holds, never from a tool's input or output, so it cannot be the channel an
+    artifact leaks through — and it is rebuilt identically from the files.
+
     Args:
         relpath: A vault-relative path.
 
@@ -5875,6 +5885,7 @@ def _is_artifact_carve_out(relpath: Path) -> bool:
             ACCESS_HEAD_RELPATH,
             CONTENT_MUTATION_LOCK_RELPATH,
             VOICE_RATINGS_RELPATH,
+            _FRAGMENT_INDEX_RELPATH,
         }
         or relpath.name in _ARTIFACT_DERIVATION_CARVE_OUT_NAMES
     )

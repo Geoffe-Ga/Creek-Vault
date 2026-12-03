@@ -117,6 +117,12 @@ from creek_mcp.tier_ceiling import (
     tier_allowed,
     to_privacy_override,
 )
+from creek_mcp.vault_index import (
+    FRAGMENTS_SUBDIR,
+    in_subtree,
+    read_through_index,
+    walk_order,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -127,6 +133,10 @@ if TYPE_CHECKING:
     from creek.classify.privacy_filter import PrivacyTierOverride
     from creek.link.embeddings import EmbeddingSpace, TextEmbedder
     from creek.models import Fragment, PrivacyTier
+    from creek.vault.index import VaultIndex
+
+    # Reads one corpus file under a root: ``_read_document``, or a memo of it.
+    _DocumentReader = Callable[[Path, Path], "_CorpusDocument | None"]
 
     GroundingRoute = Callable[[PrivacyTier], TextEmbedder | None]
     """Decides, per routing tier, which embedding route grounds a reflection.
@@ -243,80 +253,138 @@ class _CorpusDocument(NamedTuple):
     body: str
 
 
-class _CorpusFragment(NamedTuple):
-    """One model-valid fragment plus the subtree it was loaded from."""
+def _read_document(path: Path, root: Path) -> _CorpusDocument | None:
+    """Parse one corpus file, or ``None`` when it escapes *root* or cannot be read.
 
-    subdir: str
-    fragment: Fragment
-    body: str
-    metadata: dict[str, Any]
-
-
-class _ReflectionCorpus(NamedTuple):
-    """One request's tier-neutral, single-parse view of the corpus.
-
-    ``entries`` includes readable non-Fragment documents because ``entry_ref``
-    has always resolved from raw front matter. ``fragments`` is the narrower,
-    model-valid projection used by retrieval and compiled-page provenance.
-    Nothing is filtered by a caller's ceiling here; each consumer applies its
-    own admission rule to this same raw snapshot.
-    """
-
-    entries: tuple[_CorpusDocument, ...]
-    fragments: tuple[_CorpusFragment, ...]
-
-    def retrieval_records(self) -> list[tuple[Fragment, str]]:
-        """Return every model-valid corpus record, without tier filtering."""
-        return [(record.fragment, record.body) for record in self.fragments]
-
-    def compiled_records(self) -> list[tuple[Fragment, dict[str, Any]]]:
-        """Return the unfiltered ``01-Fragments`` provenance projection."""
-        return [
-            (record.fragment, record.metadata)
-            for record in self.fragments
-            if record.subdir == CORPUS_SUBDIRS[0]
-        ]
-
-
-def _load_reflection_corpus(vault_path: Path) -> _ReflectionCorpus:
-    """Parse each corpus Markdown file at most once for one reflection.
-
-    The snapshot is deliberately request-scoped: caching it on the server
-    would make edits invisible and, if filtered first, could carry one caller's
-    tier override into another.  The full raw view is safe to share only among
-    consumers in this request; admission remains independently re-decided.
+    The per-file rule every reflection corpus read shares: a leaf symlinked
+    out of its subtree is skipped with a warning, and an unreadable file is
+    skipped at debug (#847) — logging the exception's type only, for the
+    reason given at :func:`_resolve_entry`.
     """
     import frontmatter
 
-    entries: list[_CorpusDocument] = []
-    fragments: list[_CorpusFragment] = []
+    if escaping_child(path, root):
+        logger.warning("Skipping a fragment whose symlink leaves %s: %s", root, path)
+        return None
+    try:
+        post = frontmatter.load(path)
+    except Exception as exc:
+        logger.debug("Skipping unreadable fragment %s (%s)", path, type(exc).__name__)
+        return None
+    return _CorpusDocument(post.metadata.copy(), post.content)
+
+
+def _matching_entry(
+    paths: Sequence[Path], root: Path, entry_ref: str, read: _DocumentReader
+) -> _CorpusDocument | None:
+    """Return the first readable document among *paths* whose ``id`` is *entry_ref*."""
+    for path in paths:
+        document = read(path, root)
+        if document is not None and str(document.metadata.get("id", "")) == entry_ref:
+            return document
+    return None
+
+
+def _indexed_entry(
+    index: VaultIndex, entry_ref: str, read: _DocumentReader
+) -> _CorpusDocument | None:
+    """Resolve *entry_ref* opening only the files that could carry it (#2200).
+
+    Those are the fragment rows the index holds for the id and the
+    ``01-Fragments`` files that are not fragments at all — ``entry_ref`` has
+    always resolved from raw front matter, so a plain note carrying an ``id``
+    still resolves — visited in walk order, so the first match is the walk's.
+    """
+    rows = in_subtree(index.find(entry_ref), FRAGMENTS_SUBDIR)
+    others = index.non_fragment_paths(FRAGMENTS_SUBDIR)
+    vault_path = index.vault_path
+    paths = [
+        vault_path / relpath
+        for relpath in walk_order([*(r.path for r in rows), *others])
+    ]
+    root = (vault_path / FRAGMENTS_SUBDIR).resolve(strict=False)
+    return _matching_entry(paths, root, entry_ref, read)
+
+
+def _walked_entry(
+    vault_path: Path, entry_ref: str, read: _DocumentReader
+) -> _CorpusDocument | None:
+    """Resolve *entry_ref* by walking ``01-Fragments``: the index-less fallback."""
+    root = vault_path / FRAGMENTS_SUBDIR
+    if not root.exists():
+        return None
+    paths = sorted(root.rglob("*.md"))
+    return _matching_entry(paths, root.resolve(strict=False), entry_ref, read)
+
+
+def _walked_retrieval_records(
+    vault_path: Path, read: _DocumentReader
+) -> list[tuple[Fragment, str]]:
+    """Return every model-valid corpus record, parsed from every corpus file."""
+    records: list[tuple[Fragment, str]] = []
     for subdir in CORPUS_SUBDIRS:
         root = vault_path / subdir
         if not root.exists():
             continue
         resolved_root = root.resolve(strict=False)
         for path in sorted(root.rglob("*.md")):
-            if escaping_child(path, resolved_root):
-                logger.warning(
-                    "Skipping a fragment whose symlink leaves %s: %s", root, path
-                )
+            document = read(path, resolved_root)
+            if document is None:
                 continue
-            try:
-                post = frontmatter.load(path)
-            except Exception as exc:
-                logger.debug(
-                    "Skipping unreadable fragment %s (%s)", path, type(exc).__name__
-                )
-                continue
-            metadata = post.metadata.copy()
-            document = _CorpusDocument(metadata, post.content)
-            if subdir == CORPUS_SUBDIRS[0]:
-                entries.append(document)
-            fragment = try_validate_fragment(metadata, path)
-            if fragment is None:
-                continue
-            fragments.append(_CorpusFragment(subdir, fragment, post.content, metadata))
-    return _ReflectionCorpus(tuple(entries), tuple(fragments))
+            fragment = try_validate_fragment(document.metadata, path)
+            if fragment is not None:
+                records.append((fragment, document.body))
+    return records
+
+
+class _ReflectionCorpus:
+    """One request's tier-neutral, lazily read view of the corpus.
+
+    Nothing is filtered by a caller's ceiling here; each consumer applies its
+    own admission rule. Entry resolution reads the sidecar index and opens
+    only the files that could carry the id (#2200); compiled-page provenance
+    reads the index itself (:func:`creek_mcp.compiled_pages.read_corpus`).
+    Only the production grounder needs every body — its lexical ranking
+    scores each admitted fragment's text — so the full parse happens on the
+    first :meth:`retrieval_records` call. Each file is parsed at most once per
+    request: the files entry resolution opened are reused by that parse.
+
+    The view is deliberately request-scoped: caching it on the server would
+    make edits invisible and, if filtered first, could carry one caller's tier
+    override into another.
+    """
+
+    def __init__(self, vault_path: Path) -> None:
+        """Bind the view to *vault_path*; nothing is read yet."""
+        self._vault_path = vault_path
+        self._records: list[tuple[Fragment, str]] | None = None
+        self._parsed: dict[Path, _CorpusDocument | None] = {}
+
+    def _read(self, path: Path, root: Path) -> _CorpusDocument | None:
+        """Return :func:`_read_document` of *path*, parsing it once per request."""
+        if path not in self._parsed:
+            self._parsed[path] = _read_document(path, root)
+        return self._parsed[path]
+
+    def entry(self, entry_ref: str) -> _CorpusDocument | None:
+        """Return the first ``01-Fragments`` document whose ``id`` is *entry_ref*."""
+        vault_path = self._vault_path
+        return read_through_index(
+            vault_path,
+            lambda index: _indexed_entry(index, entry_ref, self._read),
+            lambda: _walked_entry(vault_path, entry_ref, self._read),
+        )
+
+    def retrieval_records(self) -> list[tuple[Fragment, str]]:
+        """Return every model-valid corpus record, without tier filtering."""
+        if self._records is None:
+            self._records = _walked_retrieval_records(self._vault_path, self._read)
+        return list(self._records)
+
+
+def _load_reflection_corpus(vault_path: Path) -> _ReflectionCorpus:
+    """Return this request's corpus view; see :class:`_ReflectionCorpus`."""
+    return _ReflectionCorpus(vault_path)
 
 
 class GroundingSession:
@@ -875,9 +943,9 @@ def _resolve_entry(
         return content, None
     if entry_ref:
         snapshot = corpus if corpus is not None else _load_reflection_corpus(vault_path)
-        for document in snapshot.entries:
-            if str(document.metadata.get("id", "")) == entry_ref:
-                return document.body, _fragment_tier(document.metadata)
+        document = snapshot.entry(entry_ref)
+        if document is not None:
+            return document.body, _fragment_tier(document.metadata)
     return "", None
 
 
@@ -1342,7 +1410,6 @@ def reflect_tool(
         vault_path,
         privacy_tier_ceiling,
         related_lookup,
-        corpus,
     )
     return _reflection_response(
         notes=notes,
@@ -1461,7 +1528,6 @@ def _related(
     vault_path: Path,
     ceiling: TierCeiling,
     lookup: Callable[[Sequence[str], Path, TierCeiling], RelatedCompiled] | None,
-    corpus: _ReflectionCorpus | None = None,
 ) -> RelatedCompiled:
     """Look up the compiled layer, degrading to nothing on any failure.
 
@@ -1491,8 +1557,7 @@ def _related(
     try:
         if lookup is not None:
             return lookup(seeds, vault_path, ceiling)
-        records = corpus.compiled_records() if corpus is not None else None
-        return related_compiled(seeds, vault_path, ceiling, corpus_records=records)
+        return related_compiled(seeds, vault_path, ceiling)
     except Exception as exc:
         logger.debug("Related compiled layer degraded to none (%s)", type(exc).__name__)
         return RelatedCompiled([], [], [])
@@ -1536,21 +1601,16 @@ def related_for_content(
     decision = _decide_route(grounding_route, tier)
     if not decision.allowed:
         return RelatedCompiled([], [], [])
-    try:
-        corpus = _load_reflection_corpus(vault_path)
-    except Exception as exc:
-        logger.debug("Related compiled layer degraded to none (%s)", type(exc).__name__)
-        return RelatedCompiled([], [], [])
     grounding = _default_retrieve(
         content,
         vault_path,
         to_privacy_override(ceiling),
         session,
-        corpus,
+        _load_reflection_corpus(vault_path),
         query_tier=decision.query_tier,
         embedder=decision.embedder,
     )
-    return _related(grounding.source_ids, vault_path, ceiling, None, corpus)
+    return _related(grounding.source_ids, vault_path, ceiling, None)
 
 
 def _default_retrieve(

@@ -157,15 +157,20 @@ from creek.vault.reader import iter_vault_fragments
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.read_gate import refuse_above_ceiling
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response
+from creek_mcp.vault_index import (
+    FRAGMENTS_SUBDIR,
+    in_subtree,
+    load_fragment_files,
+    read_through_index,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.models import Fragment, PrivacyTier
+    from creek.vault.index import VaultIndex
 
 TOOL_NAME: Final[str] = "creek.classify.entry"
-
-_FRAGMENTS_SUBDIR: Final[str] = "01-Fragments"
 
 NO_METHOD: Final[str] = "none"
 """``classification_method`` value meaning *no classify pass has run*.
@@ -219,10 +224,15 @@ def _read_entry(
     classification the answer reports cannot come from two different states
     of the file (#2068).
 
-    One **exhaustive** pass — no ``break``, no early return. The list
-    comprehension runs the whole walk before anything is decided, so the cost
-    of a call does not depend on where in the corpus the fragment sits, or on
-    whether it is there at all.
+    The files are named by the sidecar index (#2200): every row carrying
+    *entry_ref* under ``01-Fragments``, after a ``stat``-only refresh, and only
+    those files are opened and parsed — by the shared walk's own per-file
+    rules (:func:`creek_mcp.vault_index.load_fragment_files`), so the records
+    are the ones the walk would have filtered out of the whole subtree. The
+    cost still does not depend on where in the corpus the fragment sits: the
+    refresh stats every file whatever is asked, and the lookup is by id, with
+    no scan to stop early. When the index cannot answer, the exhaustive walk
+    runs instead (:func:`creek_mcp.vault_index.read_through_index`).
 
     Args:
         vault_path: Vault root; fragments are read from ``01-Fragments``.
@@ -240,15 +250,35 @@ def _read_entry(
         walk order is the same order every other consumer of the shared
         loader sees.
     """
-    matches = [
+    matches = read_through_index(
+        vault_path,
+        lambda index: _indexed_matches(index, entry_ref),
+        lambda: _walked_matches(vault_path, entry_ref),
+    )
+    tier = max_source_tier(starmap(fragment_tier, matches))
+    return tier, (matches[0] if matches else None)
+
+
+def _indexed_matches(index: VaultIndex, entry_ref: str) -> list[_Record]:
+    """Return the records of *entry_ref*, opening only the files the index names."""
+    rows = in_subtree(index.find(entry_ref), FRAGMENTS_SUBDIR)
+    loaded = load_fragment_files(index.vault_path, (row.path for row in rows))
+    return [
+        (fragment, raw)
+        for _path, fragment, _body, raw in loaded
+        if fragment.id == entry_ref
+    ]
+
+
+def _walked_matches(vault_path: Path, entry_ref: str) -> list[_Record]:
+    """Return the records of *entry_ref* from one exhaustive ``01-Fragments`` walk."""
+    return [
         (fragment, raw)
         for _path, fragment, _body, raw in iter_vault_fragments(
-            vault_path / _FRAGMENTS_SUBDIR,
+            vault_path / FRAGMENTS_SUBDIR,
         )
         if fragment.id == entry_ref
     ]
-    tier = max_source_tier(starmap(fragment_tier, matches))
-    return tier, (matches[0] if matches else None)
 
 
 def _classification_method(raw: dict[str, object]) -> str:

@@ -66,6 +66,7 @@ import frontmatter
 
 from creek._containment import escaping_child
 from creek._fslock import vault_lock
+from creek.models import PrivacyTier
 from creek.vault.reader import (
     CORPUS_SUBDIRS,
     FRONTMATTER_LOAD_ERRORS,
@@ -73,7 +74,7 @@ from creek.vault.reader import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
     from types import TracebackType
 
@@ -93,7 +94,7 @@ STALE_MARKER_SUFFIX: Final[str] = "-stale"
 INDEX_LOCK_RELPATH: Final[str] = "locks/index.lock"
 """Lock (under :data:`META_DIRNAME`) held only while discarding a corrupt index."""
 
-SCHEMA_VERSION: Final[int] = 1
+SCHEMA_VERSION: Final[int] = 2
 """Stored as ``PRAGMA user_version``; any other value triggers a rebuild."""
 
 INDEXED_SUBDIRS: Final[tuple[str, ...]] = CORPUS_SUBDIRS
@@ -131,7 +132,9 @@ CREATE TABLE fragments (
     content_hash TEXT NOT NULL,
     frequencies TEXT NOT NULL,
     eddies TEXT NOT NULL,
-    threads TEXT NOT NULL
+    threads TEXT NOT NULL,
+    primary_frequency TEXT NOT NULL,
+    declared_tier TEXT NOT NULL
 );
 CREATE INDEX fragments_by_id ON fragments (id);
 CREATE INDEX fragments_by_tier ON fragments (privacy_tier);
@@ -154,14 +157,14 @@ _UPSERT: Final[str] = (
     "INSERT OR REPLACE INTO fragments ("
     "path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested, "
     "title, source_id, classification_method, classified_at, content_hash, "
-    "frequencies, eddies, threads"
-    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "frequencies, eddies, threads, primary_frequency, declared_tier"
+    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 _SELECT_PAGE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads
+frequencies, eddies, threads, primary_frequency, declared_tier
 FROM fragments
 WHERE (:tier IS NULL OR privacy_tier = :tier)
   AND (:platform IS NULL OR platform = :platform)
@@ -175,8 +178,20 @@ LIMIT :page"""
 _SELECT_BY_ID: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads
+frequencies, eddies, threads, primary_frequency, declared_tier
 FROM fragments WHERE id = ? ORDER BY path"""
+
+_SELECT_BY_SOURCE: Final[str] = """SELECT
+path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
+title, source_id, classification_method, classified_at, content_hash,
+frequencies, eddies, threads, primary_frequency, declared_tier
+FROM fragments WHERE source_id = ? ORDER BY path"""
+
+_SELECT_BY_PATH: Final[str] = """SELECT
+path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
+title, source_id, classification_method, classified_at, content_hash,
+frequencies, eddies, threads, primary_frequency, declared_tier
+FROM fragments WHERE path = ?"""
 
 
 class _Unset(Enum):
@@ -220,6 +235,13 @@ class IndexedFragment:
             ``unclassified`` placeholder left out.
         eddies: Eddy ids the fragment belongs to.
         threads: Thread ids the fragment belongs to.
+        primary_frequency: ``frequency.primary`` exactly as the model holds
+            it, ``unclassified`` included (#2200: the wheel buckets on it).
+        declared_tier: The tier a privacy gate reads, failing closed: the
+            fragment's ``privacy_tier`` when the file declares one, else
+            ``intimate``. The model's own ``privacy_tier`` defaults to
+            ``unclassified`` for a file with the key missing, so the two
+            columns differ exactly there (#1033, #2200).
     """
 
     id: str
@@ -238,6 +260,8 @@ class IndexedFragment:
     frequencies: tuple[str, ...]
     eddies: tuple[str, ...]
     threads: tuple[str, ...]
+    primary_frequency: str
+    declared_tier: str
 
     @property
     def stamp(self) -> Stamp:
@@ -263,6 +287,8 @@ class IndexedFragment:
             json.dumps(list(self.frequencies)),
             json.dumps(list(self.eddies)),
             json.dumps(list(self.threads)),
+            self.primary_frequency,
+            self.declared_tier,
         )
 
     @classmethod
@@ -277,7 +303,7 @@ class IndexedFragment:
         """
         (path, fid, mtime_ns, size, tier, platform, authored, ingested) = record[:8]
         (title, source_id, method, classified_at, content_hash) = record[8:13]
-        frequencies, eddies, threads = record[13:16]
+        frequencies, eddies, threads, primary, declared = record[13:18]
         return cls(
             id=str(fid),
             path=str(path),
@@ -295,6 +321,8 @@ class IndexedFragment:
             frequencies=_json_tuple(frequencies),
             eddies=_json_tuple(eddies),
             threads=_json_tuple(threads),
+            primary_frequency=str(primary),
+            declared_tier=str(declared),
         )
 
 
@@ -409,6 +437,20 @@ def _embedding_hash(fragment: Fragment) -> str:
     return hashlib.sha256(fragment.title.encode("utf-8")).hexdigest()
 
 
+def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:
+    """Return the tier a privacy gate reads off this file, failing closed.
+
+    The rule of :func:`creek.classify.privacy_filter.fragment_tier` and
+    :func:`creek_mcp.tier_ceiling.frontmatter_tier` for a validated fragment
+    (a file that never wrote its tier down ranks ``intimate``), restated here
+    because ``creek.vault`` cannot import the classify stage behind every
+    vault write. ``tests/test_index_backed_routes.py`` pins all three equal.
+    """
+    if metadata.get("privacy_tier") is None:
+        return PrivacyTier.INTIMATE.value
+    return str(fragment.privacy_tier)
+
+
 def _frequencies(fragment: Fragment) -> tuple[str, ...]:
     """Return primary then secondary frequencies, placeholders dropped."""
     values = (fragment.frequency.primary, *fragment.frequency.secondary)
@@ -437,6 +479,8 @@ def _build_row(
         frequencies=_frequencies(fragment),
         eddies=tuple(fragment.eddies),
         threads=tuple(fragment.threads),
+        primary_frequency=str(fragment.frequency.primary),
+        declared_tier=_declared_tier(fragment, metadata),
     )
 
 
@@ -708,6 +752,81 @@ class VaultIndex:
             if row is not None and row.id == fragment_id:
                 return row
         return None
+
+    def find(self, fragment_id: str) -> list[IndexedFragment]:
+        """Return every fresh row carrying *fragment_id*, in path order.
+
+        Unlike :meth:`get`, every copy is returned: a privacy gate ranks the
+        strictest of them, so a duplicate cannot launder a stricter tier.
+
+        Args:
+            fragment_id: The id to look up.
+
+        Returns:
+            The rows, each checked against its file.
+        """
+        records = self._connection.execute(_SELECT_BY_ID, (fragment_id,)).fetchall()
+        return self._fresh_rows(records, lambda row: row.id == fragment_id)
+
+    def with_source(self, origin_key: str) -> list[IndexedFragment]:
+        """Return every fresh row whose ``source.origin_key`` is *origin_key*.
+
+        Args:
+            origin_key: The stable identity of a mutable source unit.
+
+        Returns:
+            The rows, in path order, each checked against its file.
+        """
+        records = self._connection.execute(_SELECT_BY_SOURCE, (origin_key,)).fetchall()
+        return self._fresh_rows(records, lambda row: row.source_id == origin_key)
+
+    def at(self, relpath: str) -> IndexedFragment | None:
+        """Return the fresh row of the file at *relpath*, reading it if unknown.
+
+        A path the index holds no row for (a file written outside Creek and
+        not yet refreshed, say) is read and stored here, so the answer is
+        always what the file holds now.
+
+        Args:
+            relpath: Vault-relative POSIX path under an indexed subtree.
+
+        Returns:
+            The row, or ``None`` when the path holds no indexable fragment.
+        """
+        if not _is_indexed_relpath(relpath):
+            return None
+        record = self._connection.execute(_SELECT_BY_PATH, (relpath,)).fetchone()
+        if record is not None:
+            return self._fresh(IndexedFragment.from_db(record))
+        return self.upsert(self.vault_path / relpath)
+
+    def non_fragment_paths(self, subtree: str) -> list[str]:
+        """Return the known markdown files under *subtree* that are not fragments.
+
+        Plain notes, unreadable files and schema-invalid ones: everything a
+        raw front-matter scan reads that the fragment rows leave out. Current
+        as of the last :meth:`refresh`.
+
+        Args:
+            subtree: A corpus subtree such as ``01-Fragments``.
+
+        Returns:
+            Vault-relative POSIX paths, in path order.
+        """
+        records = self._connection.execute(
+            "SELECT path FROM non_fragments WHERE path >= ? AND path < ? ORDER BY path",
+            (f"{subtree}/", f"{subtree}0"),
+        ).fetchall()
+        return [str(record[0]) for record in records]
+
+    def _fresh_rows(
+        self,
+        records: list[tuple[object, ...]],
+        keep: Callable[[IndexedFragment], bool],
+    ) -> list[IndexedFragment]:
+        """Return the fresh rows of *records* that still satisfy *keep*."""
+        fresh = (self._fresh(IndexedFragment.from_db(record)) for record in records)
+        return [row for row in fresh if row is not None and keep(row)]
 
     def iter(
         self,
