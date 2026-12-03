@@ -8,6 +8,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import stat
@@ -41,7 +42,7 @@ from creek_mcp.provisioning.replay_contract import REPLAY_STATE_BYTES, is_replay
 from creek_mcp.provisioning.routing import RoutingPrincipal
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from cryptography.hazmat.primitives.asymmetric.types import (
         CertificateIssuerPrivateKeyTypes,
@@ -57,6 +58,7 @@ _SAFE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
 _ALLOCATION_DIGEST_LENGTH: Final[int] = 24
 _CERTIFICATE_VALIDITY: Final[timedelta] = timedelta(days=30)
 _BUNDLE_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{24}")
+_LOGGER = logging.getLogger(__name__)
 
 
 def read_owner_only_file(path: Path, *, maximum: int = _MAX_SECRET_FILE_BYTES) -> bytes:
@@ -926,9 +928,9 @@ class EncryptedFileRoutingCredentialVerifier:
         The edge's route for an agent's OAuth access token (#1963): the token
         has already been verified, and its ``sub`` is the consumer identity
         this store issued the allocation for. Same scan, same refusals — a
-        revoked or unreadable bundle, or two owners for one consumer, answers
-        ``None`` — so the agent route can never reach a vault the static
-        credential route could not.
+        revoked or unreadable bundle matches no one, and two owners for one
+        consumer answer ``None`` — so the agent route can never reach a vault
+        the static credential route could not.
 
         Args:
             consumer_identity: A verified token's subject.
@@ -1031,28 +1033,20 @@ class EncryptedFileRoutingCredentialVerifier:
     ) -> RoutingPrincipal | None:
         """Return the one owner whose bundle *matches*, scanning every bundle.
 
+        Every usable bundle is tested on every call, match or not, so the time
+        a lookup takes does not depend on which owner the input selects.
+
         Args:
             matches: The predicate one bundle must satisfy.
 
         Returns:
-            The owner, or ``None`` on no match, a conflicting second match, or
-            any revoked or unreadable bundle.
+            The owner, or ``None`` on no match or a conflicting second match.
+            A revoked or unreadable bundle matches nothing (#2198): it fails
+            closed for its own vault without refusing every other one.
         """
         matched: RoutingPrincipal | None = None
         conflicting = False
-        for bundle_path in sorted(self._state_directory.glob("*.bundle")):
-            digest = bundle_path.stem
-            if _BUNDLE_NAME_RE.fullmatch(digest) is None:
-                return None
-            revoked_path = bundle_path.with_suffix(".revoked")
-            if revoked_path.exists():
-                return None
-            try:
-                document = _load_document(self._cipher, bundle_path, digest)
-            except ValueError:
-                return None
-            if revoked_path.exists():
-                return None
+        for document in self._usable_documents():
             if matches(document):
                 principal = RoutingPrincipal(
                     document.requester_identity,
@@ -1064,6 +1058,38 @@ class EncryptedFileRoutingCredentialVerifier:
                 )
                 matched = principal
         return None if conflicting else matched
+
+    def _usable_documents(self) -> Iterator[_BundleDocument]:
+        """Yield each readable, unrevoked bundle, skipping the rest (#2198).
+
+        A skipped bundle is logged by its file's activation digest alone, and
+        a stray file name not even by that, so no credential, identity or
+        caller input reaches the log.  The tombstone is checked again after
+        the read, so a revocation landing mid-read still removes the bundle.
+        """
+        for bundle_path in sorted(self._state_directory.glob("*.bundle")):
+            digest = bundle_path.stem
+            if _BUNDLE_NAME_RE.fullmatch(digest) is None:
+                _LOGGER.warning("routing scan skipped bundle reason=name")
+                continue
+            revoked_path = bundle_path.with_suffix(".revoked")
+            if revoked_path.exists():
+                _skip(digest, "revoked")
+                continue
+            try:
+                document = _load_document(self._cipher, bundle_path, digest)
+            except ValueError:
+                _skip(digest, "unreadable")
+                continue
+            if revoked_path.exists():
+                _skip(digest, "revoked")
+                continue
+            yield document
+
+
+def _skip(digest: str, reason: str) -> None:
+    """Log one bundle the routing scan passed over, by digest only."""
+    _LOGGER.warning("routing scan skipped bundle digest=%s reason=%s", digest, reason)
 
 
 def _shared_audience_activations(
