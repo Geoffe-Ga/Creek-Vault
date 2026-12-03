@@ -35,7 +35,7 @@ from tests.fly_support import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 _NOW = datetime(2026, 9, 13, 12, tzinfo=UTC)
@@ -684,3 +684,176 @@ async def test_routing_verifier_refuses_a_revoked_or_shared_agent_subject(
 
     manager.revoke(_ACTIVATION)
     assert await verifier.principal_for_consumer(_CONSUMER) is None
+
+
+_FLEET: tuple[tuple[str, str], ...] = (
+    ("activation-fleet-001", "consumer-fleet-001"),
+    ("activation-fleet-002", "consumer-fleet-002"),
+    ("activation-fleet-003", "consumer-fleet-003"),
+)
+
+
+def _issue_fleet(
+    manager: EncryptedFileFlySecretManager,
+) -> list[tuple[str, str, RoutingPrincipal]]:
+    """Issue three vaults and return them ordered as the scan meets their bundles.
+
+    Returns:
+        ``(digest, credential, principal)`` per vault, sorted by digest, so
+        index 0 is the bundle the scan reads first.
+    """
+    fleet = []
+    for activation, consumer in _FLEET:
+        bundle = manager.issue(activation, consumer, requester_identity=_REQUESTER)
+        fleet.append(
+            (
+                production_secrets._activation_digest(activation),
+                bundle.consumer_credential,
+                RoutingPrincipal(_REQUESTER, consumer, bundle.replay_state),
+            )
+        )
+    return sorted(fleet, key=lambda vault: vault[0])
+
+
+def _corrupt(path: Path) -> None:
+    encrypted = path.read_bytes()
+    path.write_bytes(encrypted[:-1] + bytes([encrypted[-1] ^ 1]))
+
+
+def _tombstone_without_unlink(path: Path) -> None:
+    """Leave the state a crash between ``revoke``'s tombstone and unlink leaves."""
+    _owner_file(path.with_suffix(".revoked"), b"revoked\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [(_corrupt, "unreadable"), (_tombstone_without_unlink, "revoked")],
+    ids=["corrupt", "tombstoned-not-unlinked"],
+)
+async def test_one_bad_bundle_does_not_refuse_the_other_owners(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    damage: Callable[[Path], None],
+    reason: str,
+) -> None:
+    """A bundle the scan cannot use fails closed for its own vault only (#2198)."""
+    manager = _secret_manager(tmp_path)
+    fleet = _issue_fleet(manager)
+    state = tmp_path / "runtime-secrets"
+    bad_digest, bad_credential, _ = fleet[0]
+    damage(state / f"{bad_digest}.bundle")
+    comparisons: list[bytes] = []
+    compare_digest = hmac.compare_digest
+
+    def tracked_compare(left: bytes, right: bytes) -> bool:
+        comparisons.append(right)
+        return compare_digest(left, right)
+
+    monkeypatch.setattr(production_secrets.hmac, "compare_digest", tracked_compare)
+    verifier = EncryptedFileRoutingCredentialVerifier(
+        state, master_key_file=tmp_path / "master-key"
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        owners = [
+            await verifier.verify_credential(credential)
+            for _, credential, _ in fleet[1:]
+        ]
+        refused = await verifier.verify_credential(bad_credential)
+
+    assert owners == [principal for _, _, principal in fleet[1:]]
+    assert refused is None
+    # Every readable bundle is compared on every request, match or not.
+    assert len(comparisons) == 3 * 2
+    skipped = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == production_secrets.__name__
+    ]
+    expected = f"routing scan skipped bundle digest={bad_digest} reason={reason}"
+    assert skipped == [expected] * 3
+    for _, credential, principal in fleet:
+        assert credential not in caplog.text
+        assert principal.replay_state not in caplog.text
+    for activation, consumer in _FLEET:
+        assert activation not in caplog.text
+        assert consumer not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_stray_bundle_name_does_not_refuse_a_real_owner(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A file no issuance wrote is skipped without echoing its name (#2198)."""
+    manager = _secret_manager(tmp_path)
+    issued = manager.issue(_ACTIVATION, _CONSUMER, requester_identity=_REQUESTER)
+    state = tmp_path / "runtime-secrets"
+    _owner_file(state / "0-stray-canary.bundle", b"not a bundle")
+    verifier = EncryptedFileRoutingCredentialVerifier(
+        state, master_key_file=tmp_path / "master-key"
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        owner = await verifier.verify_credential(issued.consumer_credential)
+
+    assert owner == RoutingPrincipal(_REQUESTER, _CONSUMER, issued.replay_state)
+    assert "routing scan skipped bundle reason=name" in caplog.text
+    assert "stray-canary" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_tombstoned_bundle_still_refuses_its_own_and_conflicting_owners(
+    tmp_path: Path,
+) -> None:
+    """Skipping a bad bundle authenticates no one it did not before (#2198)."""
+    manager = _secret_manager(tmp_path)
+    fleet = _issue_fleet(manager)
+    state = tmp_path / "runtime-secrets"
+    _tombstone_without_unlink(state / f"{fleet[0][0]}.bundle")
+    manager.issue("activation-shared-a", "shared-consumer", requester_identity="a")
+    manager.issue("activation-shared-b", "shared-consumer", requester_identity="b")
+    verifier = EncryptedFileRoutingCredentialVerifier(
+        state, master_key_file=tmp_path / "master-key"
+    )
+
+    assert await verifier.verify_credential(fleet[0][1]) is None
+    assert await verifier.principal_for_consumer("shared-consumer") is None
+    assert await verifier.verify_credential("unknown-routing-credential") is None
+    for _, credential, principal in fleet[1:]:
+        assert await verifier.verify_credential(credential) == principal
+        assert (
+            await verifier.principal_for_consumer(principal.consumer_identity)
+            == principal
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_revocation_landing_mid_read_still_removes_the_bundle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tombstone written while the scan decrypts its bundle wins (#2198)."""
+    manager = _secret_manager(tmp_path)
+    fleet = _issue_fleet(manager)
+    state = tmp_path / "runtime-secrets"
+    racing = state / f"{fleet[0][0]}.bundle"
+    load_document = production_secrets._load_document
+
+    def revoke_during_read(
+        cipher: AESGCM, path: Path, digest: str
+    ) -> production_secrets._BundleDocument:
+        document = load_document(cipher, path, digest)
+        if path == racing:
+            _tombstone_without_unlink(path)
+        return document
+
+    monkeypatch.setattr(production_secrets, "_load_document", revoke_during_read)
+    verifier = EncryptedFileRoutingCredentialVerifier(
+        state, master_key_file=tmp_path / "master-key"
+    )
+
+    assert await verifier.verify_credential(fleet[0][1]) is None
+    assert await verifier.verify_credential(fleet[2][1]) == fleet[2][2]
