@@ -667,6 +667,7 @@ def _scheduler_args(tmp_path: Path) -> argparse.Namespace:
         fleet_policy_file=tmp_path / "fleet.toml",
         fly_token_warning_hours=72,
         fly_token_id=None,
+        provider_timeout_seconds=10.0,
     )
 
 

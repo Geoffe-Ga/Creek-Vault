@@ -18,6 +18,7 @@ import argparse
 import dataclasses
 import json
 import logging
+import math
 import re
 import sys
 from dataclasses import dataclass, field
@@ -62,7 +63,12 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 _DEFAULT_API_BASE_URL: Final[str] = "https://api.machines.dev"
 _EXIT_CLEAN: Final[int] = 0
-_EXIT_UNAVAILABLE: Final[int] = 1
+# Public: the supervised pilot retries on this code instead of exiting (#2195).
+EXIT_PROVIDER_UNAVAILABLE: Final[int] = 1
+_EXIT_UNAVAILABLE: Final[int] = EXIT_PROVIDER_UNAVAILABLE
+# The same bound the replay router's provider calls default to: no fleet call
+# waits on Fly for longer, so a hung request cannot hold the scheduler (#2195).
+_DEFAULT_PROVIDER_TIMEOUT_SECONDS: Final[float] = 10.0
 _EXIT_ALERTS: Final[int] = 3
 # Public: the supervised pilot degrades on this code instead of exiting (#1866).
 EXIT_PROVIDER_AUTH_FAILED: Final[int] = 4
@@ -122,6 +128,11 @@ def _add_common_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--fly-image")
     command.add_argument("--fly-api-base-url", default=_DEFAULT_API_BASE_URL)
     command.add_argument("--fly-token-expires-at")
+    command.add_argument(
+        "--provider-timeout-seconds",
+        type=_positive_seconds,
+        default=_DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+    )
 
 
 def _add_report_arguments(command: argparse.ArgumentParser) -> None:
@@ -146,6 +157,14 @@ def _positive_hours(value: str) -> int:
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def _positive_seconds(value: str) -> float:
+    """Parse a finite number of seconds greater than zero."""
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number above zero")
     return parsed
 
 
@@ -199,6 +218,7 @@ def compose_fly(
         parser.error(f"--fly-token-file or Fly policy is invalid: {exc}")
     client = httpx.Client(
         base_url=policy.api_base_url,
+        timeout=httpx.Timeout(args.provider_timeout_seconds),
         transport=transport,
     )
     driver = FlyProviderDriver(policy, credential, RefusingSecretManager(), client)
@@ -401,7 +421,7 @@ def _run_report(
     except ReconcileUnavailableError:
         if emit_output:
             print(json.dumps({"error": "provider_unavailable"}), file=sys.stderr)
-        return _EXIT_UNAVAILABLE
+        return EXIT_PROVIDER_UNAVAILABLE
     if extra_alerts:
         report = dataclasses.replace(report, alerts=(*report.alerts, *extra_alerts))
     if month is not None:

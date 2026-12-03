@@ -495,6 +495,9 @@ class AlertKind(StrEnum):
     # The Fly provider refused the pilot's org token with a 401/403 (#1866):
     # the pilot is degraded *now*, unlike an expiry warning ahead of time.
     PROVIDER_CREDENTIAL_REJECTED = "provider_credential_rejected"
+    # A scheduled fleet pass could not reach the Fly Machines API (a timeout,
+    # 429 or 5xx, #2195): the pilot keeps routing and retries next interval.
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
     # The attesting pool, seen from one vault (ADR-0016 D1.12, #1896).  Each is
     # named in the vault's content-free ``creek.pool`` record by
     # ``creek.classify.llm.pool_attested.OUTCOME_ALERTS``, owed in the vault's

@@ -9,6 +9,19 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A transient Fly failure in a scheduled fleet pass no longer stops the
+  control plane (#2195, epic #2188).** A timeout, `429` or `5xx` made the
+  fleet report exit `1`, the scheduler raise, and the supervisor stop the edge
+  and the worker with it, so after Fly's three restarts no vault was reachable.
+  The pilot now logs and counts such a pass, alerts once per episode with the
+  new `provider_unavailable` kind through the R2-4 relay, skips repair, and
+  retries at the next interval; a reconcile that met it stays due. After
+  `MAX_CONSECUTIVE_UNAVAILABLE_PASSES` (two) in a row the fleet report counts
+  as stale, so health fails while routing continues. The fleet pass's
+  `httpx.Client` now has an explicit timeout from `--provider-timeout-seconds`,
+  the router's flag. Misconfiguration still fails fast. Deploy only after
+  Adepthood's alert receiver admits `provider_unavailable`.
+
 - **The embeddings pass writes each vector a bounded number of times, and a
   pass with nothing new skips the pair scan (#2193, epic #2188).** Each
   checkpoint rewrote the whole cache, so a cold pass in batches of 256 wrote

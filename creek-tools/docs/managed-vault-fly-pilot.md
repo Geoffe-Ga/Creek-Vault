@@ -102,9 +102,10 @@ the volume. The process supervises its public edge, durable worker, and fleet
 schedule: an early component exit makes `/__fly/health` return an empty `503`,
 stops its peers, and lets the reviewed Fly restart policy replace the process.
 Health remains unavailable until the edge and worker are ready and the first
-provider-authoritative fleet report has completed. A stale schedule or a
-provider-failure exit also returns `503`; report exit `3` is the expected
-alert-delivery result and remains healthy, while exit `1` is a failure.
+provider-authoritative fleet report has completed. A stale schedule also
+returns `503`; report exit `3` is the expected alert-delivery result and
+remains healthy, while exit `1` (provider unavailable) is retried as the #2195
+amendment below describes.
 `SIGTERM` closes admission to new work, lets the current bounded claim settle,
 stops all components, then releases provider transports. Mount
 `jobs.sqlite3` and the encrypted runtime-secret directory below `/data` so one
@@ -134,10 +135,28 @@ clears the state, reopens admission and claims, and restores health. The
 state is held in memory, and `fly secrets set` restarts the Machine, so
 mounting a new token starts the process clear; a token still refused is
 caught again by the first report, which runs at boot while health is still
-`503`. Every other provider failure (exit `1`) still fails the scheduler
-exactly as described above. Adepthood's alert receiver validates a closed kind
+`503`. Adepthood's alert receiver validates a closed kind
 list: deploy this build only after it admits `provider_credential_rejected`,
 or the alert is refused and stays owed, keeping admission closed until it is.
+
+**Amended by #2195 (2026-12-02): a transient provider failure is retried, not
+fatal.** Until this change every other provider failure (exit `1`: a timeout,
+`429` or `5xx` from the Fly Machines API) still raised out of the scheduler,
+so one blip in the five-minute report stopped the edge and the worker and,
+after Fly's three restarts, left every vault unreachable. Now such a pass is
+logged (`fleet pass found the provider unavailable consecutive=N`), counted,
+and the scheduler waits for its next interval; no repair runs on that pass, and
+a reconcile that met it stays due and runs after the next completed report.
+Entering an episode delivers one `provider_unavailable` alert through the same
+R2-4 relay. Admission and worker claims are not closed by it. After two
+unavailable passes in a row (`MAX_CONSECUTIVE_UNAVAILABLE_PASSES`) the report
+counts as stale and `/__fly/health` returns `503`, while the edge and the
+worker keep serving; the first completed report restores health. Every fleet
+call is bounded by `--provider-timeout-seconds`, the flag the router uses.
+Misconfiguration (an invalid policy file, an expired or unrecorded token
+expiry) still fails the scheduler exactly as described above. As with
+`provider_credential_rejected`, deploy this build only after Adepthood's alert
+receiver admits `provider_unavailable`.
 
 - The one `*.fly.dev` endpoint dispatches `/control/v1/*` to the control API
   and `/v1/*` to the replay router. It preserves the original bearer for the
@@ -568,8 +587,9 @@ stops the supervisor and no longer makes the Machine unhealthy:
   alerts on its first pass.
 
 Watch the Machine log stream for that `ERROR` line: it is the only signal an
-alert-channel outage produces while the Machine stays healthy. Provider failure
-(exit `1`) and stale reports still make the Machine unhealthy, unchanged.
+alert-channel outage produces while the Machine stays healthy. Two provider-
+unavailable passes in a row (exit `1`, #2195) and stale reports still make the
+Machine unhealthy.
 Exercise alert delivery before admitting a user: temporarily set a test budget
 below the observed non-zero estimate, confirm `monthly_budget_departure` exits
 3 and reaches the recipient, then restore USD 60.00 and confirm the next scheduled
