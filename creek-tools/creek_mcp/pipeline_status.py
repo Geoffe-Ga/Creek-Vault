@@ -523,6 +523,7 @@ def build_status(
     worker_id: str,
     active_job_ids: AbstractSet[str],
     with_totals: bool,
+    resume_pending: bool = False,
 ) -> PipelineStatusResponse:
     """Return the whole status body for one caller.
 
@@ -537,6 +538,9 @@ def build_status(
             for a caller whose minor predates
             :data:`~creek_mcp.api.models.PIPELINE_TOTALS_SINCE_MINOR`, which
             leaves the field ``None`` and the work undone.
+        resume_pending: Whether the start-up job resume (#2203) has yet to
+            re-queue what a dead worker left; such a job then reads
+            ``queued``.
 
     Returns:
         The response model.
@@ -559,6 +563,7 @@ def build_status(
             worker_id=worker_id,
             active_job_ids=active_job_ids,
             limit=PIPELINE_STATUS_MAX_JOBS,
+            resume_pending=resume_pending,
         ),
         totals=_totals(everything, runs) if with_totals else None,
     )

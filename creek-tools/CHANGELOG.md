@@ -9,6 +9,25 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A `/v1` job cut off by a restart resumes when the vault next starts
+  (contract 0.56, #2203, epic #2188).** A classification, link or voice job
+  whose process stopped mid-pass stayed `running` on disk, and the first poll
+  after the restart rewrote it `failed` with `worker_lost` and no code, so the
+  caller resubmitted a whole-corpus pass from zero. The app's lifespan now
+  re-queues every such record under the new worker
+  (`creek_mcp.httpapi.jobs.requeue_unfinished`), one task per consumer in
+  admission order (`StoredJob.admitted_ns`), and runs it as an admitted job:
+  classification skips fragments already stamped `llm`, the embeddings pass
+  starts from its checkpoint. The scan runs in the background; until it has
+  run, a poll reads such a job `queued` and writes nothing. A resumed job has
+  no request key (ADR-0015) and runs keyless, so one that needed the writer's
+  key fails `inference_unavailable`. After `MAX_JOB_RESUMES` (3) resumes a job
+  cut off again ends `failed` with the new `failure_code: "interrupted"`
+  (private reason `resume_limit_reached`), served from `0.56`. Composition
+  (`draft`/`author`) jobs are not resumed and are still recovered
+  `worker_lost`. The 2026-11-01 ADR-0015 amendment's note that a keyed job
+  lost to a restart "lands `failed` with no `failure_code`" no longer holds:
+  it is resumed keyless.
 - **A vault keeps a rebuildable index of fragment metadata beside the markdown
   (#2199, epic #2188).** `creek.vault.index` keeps
   `00-Creek-Meta/index.sqlite3` (standard-library `sqlite3`, WAL): one row per

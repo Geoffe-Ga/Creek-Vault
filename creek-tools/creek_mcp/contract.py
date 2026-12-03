@@ -20,8 +20,18 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.55.0"
+CONTRACT_VERSION: Final[str] = "0.56.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.56.0 (#2203), additive: a ``/v1`` job (classification, link or voice) cut
+off by a process restart, a deploy or a Machine stop is re-queued when the
+vault next starts and runs to a terminal state, continuing from the work it
+had finished; it is no longer recorded ``failed`` by the first poll after the
+restart. A poll that arrives before the resume has re-queued it reads
+``queued``. ``JobFailureCode`` gains ``interrupted``: a job cut off again
+after its last allowed resume is given up with it. A caller declaring
+``0.55`` or earlier is served ``failure_code: null`` for that job; ``0.55``
+stays served.
 
 0.55.0 (#2192), additive: ``POST /v1/links`` with ``eddies`` or ``threads``
 answers ``202`` with a durable job handle, as ``embeddings`` does, and the

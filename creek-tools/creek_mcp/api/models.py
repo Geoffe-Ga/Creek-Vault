@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.55",
     "0.54",
     "0.53",
     "0.52",
@@ -789,6 +790,15 @@ stages. A caller declaring an earlier minor vendored both closed vocabularies
 without it, so it is served what it always received for the same condition:
 ``failure_code: null`` on the job, ``503 unavailable`` on the link route. It
 is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
+INTERRUPTED_FAILURE_CODE_SINCE_MINOR: Final[str] = "0.56"
+"""First minor that may be served ``failure_code: "interrupted"`` on a job (#2203).
+
+A caller declaring an earlier minor vendored a closed :class:`JobFailureCode`
+without it, so a job given up after too many restarts is served to it as
+``failure_code: null``. It is a literal for the reason :data:`_UPLOAD_MINOR`
+is.
 """
 
 UPLOAD_MANIFEST_SINCE_MINOR: Final[str] = "0.33"
@@ -3414,11 +3424,22 @@ class JobFailureCode(StrEnum):
             resubmit**: the same request fails the same way. Content-free;
             the model name, cache path and loader error stay in the operator
             log. Since contract 0.41.
+        INTERRUPTED: The pass was cut off by a process restart, a deploy or a
+            Machine stop more often than the vault resumes one (#2203). A job
+            cut off by a restart is re-queued when the vault next starts and
+            continues where it stopped; this code means it was cut off again
+            after its last allowed resume, so the vault gave it up rather than
+            loop. The work it finished is kept, because both passes are
+            resumable: a resubmit continues from there. Resubmit once; if it
+            ends ``interrupted`` again, the pass itself is likely what stops
+            the process, so tell the owner rather than retrying. Since
+            contract 0.56.
     """
 
     REQUEST_KEY_REJECTED = "request_key_rejected"
     BUSY = "busy"
     INFERENCE_UNAVAILABLE = "inference_unavailable"
+    INTERRUPTED = "interrupted"
 
 
 JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
@@ -3427,6 +3448,7 @@ JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
             JobFailureCode.REQUEST_KEY_REJECTED: JOB_FAILURE_CODE_SINCE_MINOR,
             JobFailureCode.BUSY: BUSY_FAILURE_CODE_SINCE_MINOR,
             JobFailureCode.INFERENCE_UNAVAILABLE: INFERENCE_UNAVAILABLE_SINCE_MINOR,
+            JobFailureCode.INTERRUPTED: INTERRUPTED_FAILURE_CODE_SINCE_MINOR,
         }
     )
 )
