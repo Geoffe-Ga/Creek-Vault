@@ -23,10 +23,11 @@ from __future__ import annotations
 
 import importlib
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
-from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeAlias, TypeVar
 
 import frontmatter
 
@@ -49,12 +50,22 @@ from creek.link.embeddings import (
 )
 from creek.link.threads import ThreadDetector
 from creek.link.vector_matrix import CacheRowMeta, GrowingMatrix
-from creek.vault.mutations import hold_content_mutation
-from creek.vault.reader import iter_vault_fragments
+from creek.vault.mutations import (
+    ContentMutationHold,
+    Fingerprint,
+    file_fingerprint,
+    hold_content_mutation_in_batches,
+)
+from creek.vault.reader import (
+    FRONTMATTER_LOAD_ERRORS,
+    iter_vault_fragments,
+    try_load_fragment,
+)
 from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from contextlib import AbstractContextManager
 
     from creek._pacing import CpuPacer
     from creek.config import CreekConfig
@@ -96,6 +107,33 @@ vault persisted nothing until the last vector, and no retry ever converged.
 Each checkpoint rewrites the whole cache, so the batch trades rewrite cost
 against the work an interruption can lose.
 """
+
+
+LINK_REWRITE_BATCH_SIZE: Final[int] = 25
+"""Member fragments stamped per content-lock hold by the eddies/threads stages.
+
+A big cluster's members are rewritten a batch at a time, with the lock let go
+between batches (#2202), so a journal save waits for one batch of rewrites
+rather than for every member of every cluster.
+"""
+
+_Seen: TypeAlias = "tuple[Path, Fingerprint | None]"
+"""Where a fragment was loaded from, and its file's fingerprint then (#2202)."""
+
+
+def _unlocked(hold: ContentMutationHold | None) -> AbstractContextManager[None]:
+    """Let *hold* go for a block, or do nothing when there is no hold.
+
+    ``None`` is the direct caller of a stage helper (a test, or a tool that
+    owns its own boundary): it keeps whatever it holds for the whole call.
+
+    Args:
+        hold: The pass's content-lock hold, or ``None``.
+
+    Returns:
+        A context manager that releases the lock for its block.
+    """
+    return nullcontext() if hold is None else hold.released()
 
 
 @dataclass(frozen=True)
@@ -240,7 +278,16 @@ def run_link(
     pacer: CpuPacer | None = None,
     namer: ClusterNamer | None = None,
 ) -> LinkSummary:
-    """Link a vault inside its shared load-to-write mutation boundary.
+    """Link a vault, holding its mutation boundary to load and to write.
+
+    The corpus is loaded under the content lock; the embed batches, the
+    resonance scan, the clustering and the naming calls run with it let go;
+    each cache checkpoint and each batch of page writes and member rewrites
+    takes it back (#2202). Before writing, the pass re-checks what it loaded:
+    a cluster with a member withdrawn meanwhile is not written at all (its
+    name and membership came from that member), and a member rewritten
+    meanwhile is not stamped. A journal save therefore waits for one batch,
+    not for the pass, and a withdrawal still leaves no trace.
 
     Args:
         vault_path: Vault root.
@@ -270,7 +317,7 @@ def run_link(
             :class:`~creek._fslock.VaultLockTimeoutError` raised *under* the
             hold — by a lock taken while working — propagates as itself.
     """
-    with hold_content_mutation(vault_path):
+    with hold_content_mutation_in_batches(vault_path) as hold:
         return _run_link_with_content_lock_held(
             vault_path=vault_path,
             config=config,
@@ -279,6 +326,7 @@ def run_link(
             embedder=embedder,
             pacer=pacer,
             namer=namer,
+            hold=hold,
         )
 
 
@@ -291,8 +339,9 @@ def _run_link_with_content_lock_held(
     embedder: TextEmbedder | None = None,
     pacer: CpuPacer | None = None,
     namer: ClusterNamer | None = None,
+    hold: ContentMutationHold,
 ) -> LinkSummary:
-    """Implement :func:`run_link` while its content lock is held.
+    """Implement :func:`run_link`, entered with its content lock held.
 
     Args:
         vault_path: Vault root.
@@ -303,6 +352,7 @@ def _run_link_with_content_lock_held(
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: See :func:`run_link`.
         namer: See :func:`run_link`.
+        hold: The pass's content-lock hold, taken.
 
     Returns:
         A :class:`LinkSummary` capturing per-method counts.
@@ -317,7 +367,7 @@ def _run_link_with_content_lock_held(
         cache_path.unlink()
         logger.info("Removed cached embeddings parquet at %s", cache_path)
 
-    fragments = _load_fragments(vault_path)
+    fragments, seen = _load_fragments(vault_path)
 
     if not fragments:
         return LinkSummary(method=method, fragment_count=0, link_count=0)
@@ -331,6 +381,7 @@ def _run_link_with_content_lock_held(
         embedder=embedder,
         pacer=pacer,
         namer=namer,
+        stage=_StageLock(hold=hold, seen=seen),
     )
     if embedder is None:
         return summary
@@ -348,6 +399,7 @@ def _dispatch(
     embedder: TextEmbedder | None,
     pacer: CpuPacer | None,
     namer: ClusterNamer | None,
+    stage: _StageLock,
 ) -> LinkSummary:
     """Run the one stage *method* names over the loaded *fragments*.
 
@@ -360,6 +412,7 @@ def _dispatch(
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: See :func:`run_link`.
         namer: See :func:`run_link`.
+        stage: The pass's hold and what it loaded.
 
     Returns:
         The stage's :class:`LinkSummary`.
@@ -376,6 +429,7 @@ def _dispatch(
             cache_path=cache_path,
             embedder=embedder,
             pacer=pacer,
+            hold=stage.hold,
         )
         return LinkSummary(
             method=method,
@@ -394,6 +448,7 @@ def _dispatch(
             vault_path=vault_path,
             pacer=pacer,
             namer=namer,
+            stage=stage,
         )
 
     if method != "eddies":
@@ -407,7 +462,26 @@ def _dispatch(
         vault_path=vault_path,
         pacer=pacer,
         namer=namer,
+        stage=stage,
     )
+
+
+@dataclass(frozen=True)
+class _StageLock:
+    """A link pass's hold and what it loaded under it (#2202).
+
+    Attributes:
+        hold: The pass's content-lock hold.
+        seen: Every loaded fragment's file and fingerprint, by id: what the
+            write phase re-checks before it writes anything derived from them.
+    """
+
+    hold: ContentMutationHold
+    seen: Mapping[str, _Seen]
+
+    def withdrawn(self) -> set[str]:
+        """Return the loaded fragment ids whose file has gone since the load."""
+        return {fid for fid, (path, _) in self.seen.items() if not path.exists()}
 
 
 def _run_threads(
@@ -419,6 +493,7 @@ def _run_threads(
     vault_path: Path,
     pacer: CpuPacer | None = None,
     namer: ClusterNamer | None = None,
+    stage: _StageLock,
 ) -> LinkSummary:
     """Detect narrative threads and materialise one page per thread inline.
 
@@ -444,6 +519,7 @@ def _run_threads(
         vault_path: Vault root.
         pacer: See :func:`run_link`.
         namer: See :func:`run_link`.
+        stage: The pass's hold and what it loaded.
 
     Returns:
         A populated :class:`LinkSummary` for the threads method.
@@ -460,6 +536,7 @@ def _run_threads(
         cache_path=cache_path,
         embedder=embedder,
         pacer=pacer,
+        hold=stage.hold,
     )
     if not embedding_pass.vectors:
         msg = (
@@ -467,14 +544,15 @@ def _run_threads(
             "fragment(s) has one"
         )
         raise EmbeddingModelUnavailableError(msg)
-    detector = ThreadDetector.from_linking_config(
-        embedding_pass.vectors,
-        config.linking,
-    )
-    threads = detector.detect_threads(
-        fragments,
-        min_fragments=config.linking.thread_min_fragments,
-    )
+    with stage.hold.released():
+        detector = ThreadDetector.from_linking_config(
+            embedding_pass.vectors,
+            config.linking,
+        )
+        threads = detector.detect_threads(
+            fragments,
+            min_fragments=config.linking.thread_min_fragments,
+        )
 
     if not threads:
         return LinkSummary(
@@ -499,6 +577,7 @@ def _run_threads(
         fragments=fragments,
         vault_path=vault_path,
         namer=namer,
+        stage=stage,
     )
 
     return LinkSummary(
@@ -527,6 +606,7 @@ def _run_eddies(
     vault_path: Path,
     pacer: CpuPacer | None = None,
     namer: ClusterNamer | None = None,
+    stage: _StageLock,
 ) -> LinkSummary:
     """Detect eddies and materialise them inline.
 
@@ -560,6 +640,7 @@ def _run_eddies(
         vault_path: Vault root.
         pacer: See :func:`run_link`.
         namer: See :func:`run_link`.
+        stage: The pass's hold and what it loaded.
 
     Returns:
         A populated :class:`LinkSummary` for the eddies method.
@@ -570,15 +651,17 @@ def _run_eddies(
         cache_path=cache_path,
         embedder=embedder,
         pacer=pacer,
+        hold=stage.hold,
     )
-    detector = EddyDetector.from_linking_config(
-        embedding_pass.vectors,
-        config.linking,
-    )
-    eddies = detector.detect_eddies(
-        fragments,
-        min_fragments=config.linking.eddy_min_fragments,
-    )
+    with stage.hold.released():
+        detector = EddyDetector.from_linking_config(
+            embedding_pass.vectors,
+            config.linking,
+        )
+        eddies = detector.detect_eddies(
+            fragments,
+            min_fragments=config.linking.eddy_min_fragments,
+        )
 
     if not eddies:
         return LinkSummary(
@@ -603,6 +686,7 @@ def _run_eddies(
         fragments=fragments,
         vault_path=vault_path,
         namer=namer,
+        stage=stage,
     )
 
     return LinkSummary(
@@ -661,12 +745,19 @@ def _name_write_and_stamp(
     fragments: list[Fragment],
     vault_path: Path,
     namer: ClusterNamer | None,
+    stage: _StageLock,
 ) -> tuple[list[_M], int, int]:
     """Name the detected clusters, write their pages, then stamp members.
 
     Materialise first, then stamp: a member must never cite a page a failed
     write left absent from the vault (#1382). A placeholder page a model named
     this pass is replaced, and its members' links move to the new name.
+
+    The naming calls run with the content lock let go (#2202). Once it is
+    taken back, a cluster with a member withdrawn meanwhile is dropped whole:
+    its name and its membership were derived from that member, so writing it
+    would put a trace of withdrawn content back in the vault. The next pass
+    clusters what is left.
 
     Args:
         models: The detected eddies or threads.
@@ -675,6 +766,7 @@ def _name_write_and_stamp(
         fragments: The loaded corpus.
         vault_path: Vault root.
         namer: The pass's namer, or ``None``.
+        stage: The pass's hold and what it loaded.
 
     Returns:
         ``(written, fragments_updated, names_pending)``.
@@ -685,16 +777,18 @@ def _name_write_and_stamp(
         for cluster_id, ids in members_by_id.items()
     }
     pages = existing_pages(vault_path, kind.name)
-    outcome = name_clusters(
-        models,
-        members,
-        namer=None if namer is None else namer.with_bodies(_bodies(vault_path)),
-        pages=pages,
-        kind=kind.name,
-    )
+    with stage.hold.released():
+        outcome = name_clusters(
+            models,
+            members,
+            namer=None if namer is None else namer.with_bodies(_bodies(vault_path)),
+            pages=pages,
+            kind=kind.name,
+        )
+    kept, outcome = _still_whole(models, members_by_id, outcome, stage)
     drop_placeholder_pages(outcome, pages)
     written = _materialise_link_models(
-        models, vault_path, kind=kind.name, write=kind.write
+        kept, vault_path, kind=kind.name, write=kind.write
     )
     updated = _renamed_links(
         kind.assign(fragments, written), outcome, written, kind.links_field
@@ -703,10 +797,39 @@ def _name_write_and_stamp(
     fragments_updated = _persist_fragment_link_updates(
         original=fragments,
         updated=updated,
-        vault_path=vault_path,
+        stage=stage,
         changed=lambda before, after: getattr(before, field) != getattr(after, field),
     )
     return written, fragments_updated, outcome.pending
+
+
+def _still_whole(
+    models: list[_M],
+    members_by_id: Mapping[str, Sequence[str]],
+    outcome: NamingOutcome,
+    stage: _StageLock,
+) -> tuple[list[_M], NamingOutcome]:
+    """Drop every cluster that lost a member while the lock was let go (#2202).
+
+    Args:
+        models: The detected clusters, named.
+        members_by_id: Member fragment ids by cluster id.
+        outcome: The naming step's outcome.
+        stage: The pass's hold and what it loaded.
+
+    Returns:
+        The clusters with every member still on disk, and *outcome* with
+        renames for the dropped ones removed, so their placeholder pages stay.
+    """
+    withdrawn = stage.withdrawn()
+    kept = [
+        model
+        for model in models
+        if withdrawn.isdisjoint(members_by_id.get(model.id, ()))
+    ]
+    kept_ids = {model.id for model in kept}
+    renamed = {cid: pair for cid, pair in outcome.renamed.items() if cid in kept_ids}
+    return kept, replace(outcome, renamed=renamed)
 
 
 def _bodies(vault_path: Path) -> Callable[[], dict[str, str]]:
@@ -831,7 +954,7 @@ def _persist_fragment_link_updates(
     *,
     original: list[Fragment],
     updated: list[Fragment],
-    vault_path: Path,
+    stage: _StageLock,
     changed: Callable[[Fragment, Fragment], bool],
 ) -> int:
     """Rewrite fragment frontmatter when a link list (eddies/threads) changed.
@@ -842,56 +965,105 @@ def _persist_fragment_link_updates(
     fragment rewrites. Only fragments for which *changed* reports a difference
     between the loaded and the assigned copy are touched.
 
+    The rewrites go :data:`LINK_REWRITE_BATCH_SIZE` at a time with the content
+    lock let go between batches (#2202), and each is re-checked first: a
+    fragment rewritten or withdrawn since the pass loaded it is left as it is
+    now, because the stamp was computed from the copy that no longer exists
+    (and would carry that copy's other fields back with it).
+
     Args:
         original: Fragments as loaded from disk.
         updated: Fragments returned by the detector's ``assign_*`` method. Must
             be the same length as *original* and in the same order.
-        vault_path: Vault root.
+        stage: The pass's hold and what it loaded.
         changed: Predicate deciding whether a fragment's relevant link list
             (``eddies`` or ``threads``) differs and so needs rewriting.
 
     Returns:
         Number of fragment files that were successfully rewritten.
     """
-    path_by_id: dict[str, Path] = {}
-    raw_by_id: dict[str, dict[str, object]] = {}
-    body_by_id: dict[str, str] = {}
-    for path, frag, body, raw in iter_vault_fragments(vault_path / "01-Fragments"):
-        path_by_id[frag.id] = path
-        raw_by_id[frag.id] = raw
-        body_by_id[frag.id] = body
-
+    pending = [
+        after
+        for before, after in zip(original, updated, strict=True)
+        if changed(before, after)
+    ]
     written = 0
-    for before, after in zip(original, updated, strict=True):
-        if not changed(before, after):
-            continue
-        md_path = path_by_id.get(after.id)
-        if md_path is None:
-            # The fragment landed in the detector via the in-memory
-            # path but doesn't have a backing file (test scenario or
-            # the file was unlinked between load and rewrite). Skip
-            # rather than crash — there is nothing to update.
-            logger.debug(
-                "Skipping fragment frontmatter update for %s: no file on disk",
-                after.id,
-            )
-            continue
-        raw = raw_by_id.get(after.id, {}).copy()
-        raw.update(after.model_dump(mode="json"))
-        post = frontmatter.Post(content=body_by_id.get(after.id, ""))
-        post.metadata.update(raw)
-        try:
-            atomic_rewrite_text(md_path, frontmatter.dumps(post))
-        except OSError as exc:
-            logger.warning(
-                "Failed to rewrite fragment %s at %s: %s",
-                after.id,
-                md_path,
-                type(exc).__name__,
-            )
-            continue
-        written += 1
+    size = LINK_REWRITE_BATCH_SIZE
+    for start in range(0, len(pending), size):
+        if start:
+            with stage.hold.released():
+                pass
+        written += sum(
+            _rewrite_member(after, stage.seen.get(after.id))
+            for after in pending[start : start + size]
+        )
     return written
+
+
+def _reload_member(
+    md_path: Path, fragment_id: str
+) -> tuple[Fragment, str, dict[str, object]] | None:
+    """Re-read a member's file for its stamp, or ``None`` when it cannot be.
+
+    Args:
+        md_path: The member's file.
+        fragment_id: Its id, for the log line (never its path or title).
+
+    Returns:
+        ``(fragment, body, raw)``, or ``None`` when the file is unreadable or
+        no longer a Creek fragment.
+    """
+    try:
+        return try_load_fragment(md_path)
+    except FRONTMATTER_LOAD_ERRORS as exc:
+        logger.warning(
+            "Failed to re-read fragment %s: %s", fragment_id, type(exc).__name__
+        )
+        return None
+
+
+def _rewrite_member(after: Fragment, seen: _Seen | None) -> int:
+    """Stamp one member's link list onto its file, if the file is unchanged.
+
+    Args:
+        after: The member as the detector assigned it.
+        seen: Where it was loaded from and its fingerprint then, or ``None``
+            when it has no backing file (an in-memory fragment).
+
+    Returns:
+        ``1`` when the file was rewritten, ``0`` when it was skipped or the
+        write failed.
+    """
+    if seen is None:
+        # The fragment landed in the detector via the in-memory path but has
+        # no backing file. Skip rather than crash: nothing to update.
+        logger.debug(
+            "Skipping fragment frontmatter update for %s: no file on disk", after.id
+        )
+        return 0
+    md_path, fingerprint = seen
+    if file_fingerprint(md_path) != fingerprint:
+        logger.debug("Skipping %s: it changed since the pass loaded it", after.id)
+        return 0
+    record = _reload_member(md_path, after.id)
+    if record is None:
+        return 0
+    _fragment, body, raw = record
+    metadata = raw.copy()
+    metadata.update(after.model_dump(mode="json"))
+    post = frontmatter.Post(content=body)
+    post.metadata.update(metadata)
+    try:
+        atomic_rewrite_text(md_path, frontmatter.dumps(post))
+    except OSError as exc:
+        logger.warning(
+            "Failed to rewrite fragment %s at %s: %s",
+            after.id,
+            md_path,
+            type(exc).__name__,
+        )
+        return 0
+    return 1
 
 
 def _run_embeddings(
@@ -901,6 +1073,7 @@ def _run_embeddings(
     cache_path: Path,
     embedder: TextEmbedder | None = None,
     pacer: CpuPacer | None = None,
+    hold: ContentMutationHold | None = None,
 ) -> tuple[int, EmbeddingPass]:
     """Compute embeddings, optionally re-using the on-disk cache.
 
@@ -911,6 +1084,8 @@ def _run_embeddings(
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: Holds the embed batches and the scan's row-blocks to a CPU
             duty cycle (a managed vault, #2179), or ``None`` to run unpaced.
+        hold: The pass's content-lock hold, let go for the embed batches and
+            the scan (#2202); ``None`` keeps whatever the caller holds.
 
     Returns:
         ``(resonance_edges_discovered, embedding_pass)``. The edge count is
@@ -929,22 +1104,25 @@ def _run_embeddings(
         cache_path=cache_path,
         embedder=embedder,
         pacer=pacer,
+        hold=hold,
     )
 
     # FEAT-024: hierarchy-aware filtering needs both the fragment map
     # (parent/child relations) and the configured sibling skip window.
     fragments_by_id = {f.id: f for f in fragments}
-    edges = EmbeddingLinker(
-        config=config.embeddings, embedder=embedder
-    ).count_resonances(
-        embedding_pass.vectors,
-        fragments_by_id,
-        sibling_skip_window=config.linking.hierarchy_sibling_skip_window,
-        pacer=pacer,
-        # The vectors are already persisted and nothing reads them after the
-        # count, so the scan normalises them in place: one matrix, not two.
-        consume=True,
-    )
+    # Pure computation over the in-memory vectors, nothing written: unlocked.
+    with _unlocked(hold):
+        edges = EmbeddingLinker(
+            config=config.embeddings, embedder=embedder
+        ).count_resonances(
+            embedding_pass.vectors,
+            fragments_by_id,
+            sibling_skip_window=config.linking.hierarchy_sibling_skip_window,
+            pacer=pacer,
+            # The vectors are already persisted and nothing reads them after
+            # the count, so the scan normalises them in place: one matrix.
+            consume=True,
+        )
     return edges, embedding_pass
 
 
@@ -955,6 +1133,7 @@ def _load_or_compute_embeddings(
     cache_path: Path,
     embedder: TextEmbedder | None = None,
     pacer: CpuPacer | None = None,
+    hold: ContentMutationHold | None = None,
 ) -> EmbeddingPass:
     """Return embeddings for *fragments*, hitting the cache when fresh.
 
@@ -978,6 +1157,8 @@ def _load_or_compute_embeddings(
         cache_path: Embedding cache path.
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: Consulted after every embed batch, or ``None``.
+        hold: The pass's content-lock hold, let go for each embed batch
+            (#2202); ``None`` keeps whatever the caller holds.
 
     Returns:
         An :class:`EmbeddingPass` carrying the vectors, the split between
@@ -992,7 +1173,7 @@ def _load_or_compute_embeddings(
     metas = list(fresh.values())
 
     persisted = _embed_with_checkpoints(
-        linker, fragments, fresh_ids, store, metas, cache_path, pacer
+        linker, fragments, fresh_ids, store, metas, cache_path, pacer, hold
     )
     return EmbeddingPass(
         vectors=store.view(),
@@ -1066,6 +1247,7 @@ def _embed_with_checkpoints(
     metas: list[CacheRowMeta],
     cache_path: Path,
     pacer: CpuPacer | None = None,
+    hold: ContentMutationHold | None = None,
 ) -> int:
     """Embed the cache misses batch by batch, persisting after every batch.
 
@@ -1088,6 +1270,10 @@ def _embed_with_checkpoints(
         metas: Cache metadata for the rows *store* holds; extended in place.
         cache_path: Embedding cache path.
         pacer: Consulted after every batch, or ``None``.
+        hold: The pass's content-lock hold. Each batch is embedded, and paced,
+            with it let go, and each checkpoint takes it back (#2202): the
+            cache writer drops every row whose fragment was withdrawn
+            meanwhile. ``None`` keeps whatever the caller holds.
 
     Returns:
         The rows the last checkpoint landed on disk.
@@ -1095,11 +1281,12 @@ def _embed_with_checkpoints(
     persisted = 0
     computed = 0
     for batch in _checkpoint_batches(fragments, fresh_ids):
-        answered = _embed_batch(linker, batch, fresh_ids, store, metas)
+        with _unlocked(hold):
+            answered = _embed_batch(linker, batch, fresh_ids, store, metas)
+            if pacer is not None:
+                pacer.pace()
         computed += answered
         persisted = _persist_cache(linker, metas, store, cache_path)
-        if pacer is not None:
-            pacer.pace()
         if answered < linker.admitted(
             [frag for frag in batch if frag.id not in fresh_ids]
         ):
@@ -1213,7 +1400,7 @@ def _persist_cache(
         return 0
 
 
-def _load_fragments(vault_path: Path) -> list[Fragment]:
+def _load_fragments(vault_path: Path) -> tuple[list[Fragment], dict[str, _Seen]]:
     """Load every fragment file under ``<vault>/01-Fragments/``.
 
     Delegates the per-file validation chain to
@@ -1227,7 +1414,14 @@ def _load_fragments(vault_path: Path) -> list[Fragment]:
         vault_path: Vault root.
 
     Returns:
-        Sorted list of :class:`Fragment` instances.
+        The sorted :class:`Fragment` instances, and each one's file and
+        fingerprint by id: what the write phase re-checks (#2202).
     """
-    records = iter_vault_fragments(vault_path / "01-Fragments")
-    return [fragment for _path, fragment, _body, _raw in records]
+    fragments: list[Fragment] = []
+    seen: dict[str, _Seen] = {}
+    for path, fragment, _body, _raw in iter_vault_fragments(
+        vault_path / "01-Fragments"
+    ):
+        fragments.append(fragment)
+        seen[fragment.id] = (path, file_fingerprint(path))
+    return fragments, seen

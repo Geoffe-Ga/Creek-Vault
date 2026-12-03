@@ -53,6 +53,19 @@ callers can tell it from a timeout raised mid-pass.  Manual review
 (``creek.classify.review_runner``) keeps its raw acquisition on purpose: its
 save path records the timeout as an ``OSError`` and lets the session continue.
 
+A whole-vault classify or link pass does not hold the lock for its whole run
+(#2202). It takes a :class:`ContentMutationHold` through
+:func:`hold_content_mutation_in_batches`, loads one batch under it, lets go
+for the model calls (or the embed batch, or the pure clustering) with
+:meth:`ContentMutationHold.released`, and takes it back to write, re-checking
+with :func:`file_fingerprint` that each fragment is still there and unchanged.
+The linearization point a journal withdrawal needs therefore holds per batch:
+a DELETE that lands while the lock is let go is either seen by the re-check
+(nothing is written for the withdrawn fragment) or lands before the next batch
+loads (which then never sees it). When the pass takes the lock back it defers
+to any writer in this process already waiting for it, so a save waits for at
+most one batch, not for the pass.
+
 The filename is deliberately content-wide rather than journal-specific.  The
 empty lock file contains no vault-derived data, and whole-vault erasure keeps
 its inode so deleting a held pathname cannot split the critical section.
@@ -62,7 +75,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeAlias
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
 
@@ -76,6 +89,9 @@ CONTENT_MUTATION_LOCK_RELPATH: Final[Path] = Path(
 
 CONTENT_MUTATION_BUSY_REASON: Final[str] = "vault content mutation busy"
 """Content-free remote refusal for a bounded mutation-lock timeout."""
+
+Fingerprint: TypeAlias = tuple[int, int, int]
+"""A file's ``(inode, size, mtime_ns)``: what :func:`file_fingerprint` reads."""
 
 
 def content_mutation_lock_path(vault_path: Path) -> Path:
@@ -130,3 +146,140 @@ def hold_content_mutation(vault_path: Path) -> Iterator[None]:
         except VaultLockTimeoutError as exc:
             raise ContentMutationBusyError(CONTENT_MUTATION_BUSY_REASON) from exc
         yield
+
+
+def file_fingerprint(path: Path) -> Fingerprint | None:
+    """Return what tells *path*'s current contents from any later ones (#2202).
+
+    A pass records this when it loads a fragment under the lock and compares
+    it when it has taken the lock back to write: a different answer means the
+    fragment was rewritten or withdrawn while the lock was let go, and what
+    the pass computed from it must not be written. Every atomic rewrite
+    replaces the inode, and an in-place write moves the size or the
+    nanosecond mtime.
+
+    Args:
+        path: The file to fingerprint.
+
+    Returns:
+        ``(inode, size, mtime_ns)``, or ``None`` when *path* does not exist.
+    """
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+class ContentMutationHold:
+    """The content lock as a long pass holds it: let go between batches (#2202).
+
+    Built only by :func:`hold_content_mutation_in_batches`, which takes the
+    lock first. Every (re)acquisition defers to the writers already waiting
+    in this process, so a pass that lets go and takes the lock straight back
+    cannot jump the queue it just made.
+    """
+
+    def __init__(self, vault_path: Path) -> None:
+        """Bind the hold to *vault_path*'s lock; nothing is taken yet.
+
+        Args:
+            vault_path: Root of the vault the pass mutates.
+        """
+        self._lock_path = content_mutation_lock_path(vault_path)
+        self._stack: ExitStack | None = None
+
+    @property
+    def held(self) -> bool:
+        """Whether the lock is held right now."""
+        return self._stack is not None
+
+    def take(self) -> None:
+        """Take the lock, deferring to the writers already waiting for it.
+
+        The wait is the primitive's bounded default, the same every writer
+        gets, so no pass out-waits the ``/v1`` request deadline either.
+
+        Raises:
+            VaultLockTimeoutError: When the lock stayed held past the wait.
+        """
+        stack = ExitStack()
+        stack.enter_context(vault_lock(self._lock_path, defer_to_waiters=True))
+        self._stack = stack
+
+    def let_go(self) -> None:
+        """Release the lock if it is held."""
+        stack, self._stack = self._stack, None
+        if stack is not None:
+            stack.close()
+
+    @contextmanager
+    def released(self) -> Iterator[None]:
+        """Let go of the lock for the block, then take it back.
+
+        Nothing the pass loaded may be written after this without being
+        re-checked: a writer may have changed or withdrawn it meanwhile.
+
+        Yields:
+            Nothing. The block runs without the lock.
+
+        Raises:
+            VaultLockTimeoutError: When the lock could not be taken back
+                within the bounded wait: a foreground writer held it that
+                long. The pass may have written by then, so this is not a
+                busy refusal; what it wrote is complete, and a resumed pass
+                skips it.
+        """
+        self.let_go()
+        try:
+            yield
+        finally:
+            self.take()
+
+
+@contextmanager
+def hold_content_mutation_in_batches(
+    vault_path: Path,
+) -> Iterator[ContentMutationHold]:
+    """Hold *vault_path*'s content lock for a pass that lets go between batches.
+
+    The first acquisition answers exactly like :func:`hold_content_mutation`:
+    losing it is :class:`ContentMutationBusyError` and the pass never started.
+    After that the pass calls :meth:`ContentMutationHold.released` around its
+    unlocked work, and a failure to take the lock back propagates as the
+    :class:`~creek._fslock.VaultLockTimeoutError` it is.
+
+    Args:
+        vault_path: Root of the vault the pass mutates.
+
+    Yields:
+        The hold, taken.
+
+    Raises:
+        ContentMutationBusyError: If the lock was still held elsewhere when the
+            first bounded wait expired.
+    """
+    hold = _taken_or_busy(ContentMutationHold(vault_path))
+    try:
+        yield hold
+    finally:
+        hold.let_go()
+
+
+def _taken_or_busy(hold: ContentMutationHold) -> ContentMutationHold:
+    """Take *hold* for a pass's start, translating a timeout into busy.
+
+    Args:
+        hold: The pass's hold, not yet taken.
+
+    Returns:
+        *hold*, taken.
+
+    Raises:
+        ContentMutationBusyError: If the bounded wait expired.
+    """
+    try:
+        hold.take()
+    except VaultLockTimeoutError as exc:
+        raise ContentMutationBusyError(CONTENT_MUTATION_BUSY_REASON) from exc
+    return hold

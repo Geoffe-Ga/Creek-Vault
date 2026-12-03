@@ -173,6 +173,7 @@ _HELPER_BRACKETING_SITES: Final[frozenset[tuple[str, str]]] = frozenset(
         ("author/checks.py", "_raw_tiers"),
         ("classify/praxis_writer.py", "_write_one"),
         ("voice_drafts.py", "_load_path"),
+        ("link/link_engine.py", "_reload_member"),
     },
 )
 """Every site that brackets :func:`creek.vault.reader.try_load_fragment`.

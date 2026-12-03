@@ -215,7 +215,7 @@ from enum import Enum
 from functools import partial
 from itertools import islice
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeVar
 
 import frontmatter
 
@@ -233,7 +233,7 @@ from creek.classify.constants import (
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.pool_boundary import declared_pool_request, pool_wire_tier
 from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
-from creek.classify.praxis_writer import write_praxis_pages
+from creek.classify.praxis_writer import PraxisWriteSummary, write_praxis_pages
 from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
 from creek.classify.privacy_pass import (
@@ -256,7 +256,13 @@ from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
 from creek.models import Fragment, PraxisPotential, PrivacyTier
 from creek.time import now_la
-from creek.vault.mutations import hold_content_mutation
+from creek.vault.mutations import (
+    ContentMutationHold,
+    Fingerprint,
+    file_fingerprint,
+    hold_content_mutation,
+    hold_content_mutation_in_batches,
+)
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
@@ -280,13 +286,26 @@ it is serialised to disk and would go stale if a tier-only rewrite
 """
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterator
+    from collections.abc import Callable, Collection, Iterator, Sequence
 
     from creek._pacing import CpuPacer
     from creek.classify.llm.base import LLMProvider
     from creek.config import ClassificationConfig, CreekConfig, LLMConfig
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+"""What :func:`_dispatch_files` hands each worker: a file, or a staged index."""
+
+CLASSIFY_BATCH_SIZE: Final[int] = 25
+"""How many fragment files one batch of a pass loads, judges and writes (#2202).
+
+The content lock is held to load a batch and again to write it back, and let
+go between the two (while the model judges) and between batches, so a journal
+save or an upload waits for at most one batch's file work rather than for the
+whole pass. Small enough that a batch's locked work is about a second on a
+managed vault; large enough that the per-batch lock round trip is noise.
+"""
 
 
 class LLMProviderUnavailableError(RuntimeError):
@@ -500,6 +519,9 @@ class _RunCounts:
     tags_extracted: int = 0
     retiered: int = 0
     healed_unearned_llm: int = 0
+    changed_mid_pass: int = 0
+    """Verdicts dropped because their fragment changed or went away while the
+    lock was let go (#2202); each is left for the next pass."""
     errors: list[str] = field(default_factory=list)
     praxis_candidates: list[Path] = field(default_factory=list)
     """Files this pass left marked ``explicit`` — the praxis post-pass's input.
@@ -711,13 +733,16 @@ def run_classify(
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
 ) -> ClassifySummary:
-    """Classify a vault inside its shared load-to-write mutation boundary.
+    """Classify a vault in batches, each inside the shared mutation boundary.
 
-    Holding one cross-process boundary across the complete pass gives journal
-    withdrawal a linearization point: either classification finishes first
-    and DELETE purges its output, or DELETE finishes first and classification
-    loads no withdrawn source.  It cannot load plaintext before DELETE and
-    write that plaintext back after DELETE reports success.
+    The pass holds the content lock to load a batch and to write it, and lets
+    go of it for the model calls and between batches (#2202), so a journal
+    save or an upload is admitted within one batch rather than refused for the
+    whole pass. Journal withdrawal keeps its linearization point per batch:
+    a batch re-checks under the lock, before it writes, that every fragment it
+    loaded is still there and unchanged, and drops the verdict of any that is
+    not; a DELETE that lands between batches is simply not loaded by the next.
+    So the pass can never write plaintext back after DELETE reports success.
 
     Args:
         vault_path: Vault root.
@@ -754,7 +779,7 @@ def run_classify(
     if method != LLM_METHOD:
         msg = f"unknown classify method {method!r}; only {LLM_METHOD!r} exists"
         raise ValueError(msg)
-    with hold_content_mutation(vault_path):
+    with hold_content_mutation_in_batches(vault_path) as hold:
         return _run_classify_with_content_lock_held(
             vault_path=vault_path,
             config=config,
@@ -764,6 +789,7 @@ def run_classify(
             request_scoped=request_scoped,
             pacer=pacer,
             fragment_ids=fragment_ids,
+            hold=hold,
         )
 
 
@@ -803,8 +829,12 @@ def _run_classify_with_content_lock_held(
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
+    hold: ContentMutationHold,
 ) -> ClassifySummary:
-    """Implement :func:`run_classify` while its content lock is held.
+    """Implement :func:`run_classify`, entered with its content lock held.
+
+    The files are listed under the lock; each batch is then loaded and written
+    under it and judged with it let go (#2202).
 
     Args:
         vault_path: Vault root.
@@ -824,6 +854,7 @@ def _run_classify_with_content_lock_held(
         request_scoped: See :func:`run_classify`.
         pacer: See :func:`run_classify`.
         fragment_ids: See :func:`run_classify`.
+        hold: The pass's content-lock hold, taken.
 
     Returns:
         A :class:`ClassifySummary` reporting per-method counts.
@@ -880,8 +911,7 @@ def _run_classify_with_content_lock_held(
     if vault_writer is not None:
         workers = 1
 
-    process_one = partial(
-        _process_file,
+    context = _PassContext(
         method=method,
         force=force,
         retier=retier,
@@ -895,18 +925,24 @@ def _run_classify_with_content_lock_held(
         trace_log_path=trace_log_path,
         vault_writer=vault_writer,
         throttle=throttle,
-        lock=threading.Lock(),
     )
-    _dispatch_files(files, _paced(process_one, pacer), workers=workers)
-    # Post-pass (#2122), still under the content lock ``run_classify`` holds:
-    # materialise a 04-Praxis page for every explicit fragment lacking one.
-    # Vault-wide rather than per-classified-fragment, so a vault whose
-    # fragments the resume short-circuit preserved still backfills.
-    # Re-atomization writes child fragments the loop never saw, so only that
-    # opt-in run still rescans the corpus for candidates.
-    praxis = write_praxis_pages(
+    _classify_in_batches(files, context, hold=hold, pacer=pacer, workers=workers)
+    if counts.changed_mid_pass:
+        logger.info(
+            "%d fragment(s) changed or were withdrawn while their batch was "
+            "with the model; left for the next pass",
+            counts.changed_mid_pass,
+        )
+    # Post-pass (#2122), in batches under the content lock: materialise a
+    # 04-Praxis page for every explicit fragment lacking one. Vault-wide rather
+    # than per-classified-fragment, so a vault whose fragments the resume
+    # short-circuit preserved still backfills. Re-atomization writes child
+    # fragments the loop never saw, so only that opt-in run still rescans the
+    # corpus for candidates.
+    praxis = _write_praxis_in_batches(
         vault_path,
         candidates=None if vault_writer is not None else counts.praxis_candidates,
+        hold=hold,
     )
     counts.errors.extend(praxis.errors)
 
@@ -1075,7 +1111,7 @@ def _record_praxis(
     """Tally a fragment whose praxis verdict this run raised (issue #877).
 
     Kept as its own function so the ``if`` lives here rather than in
-    :func:`_process_file`, whose cyclomatic complexity is already at its
+    :func:`_commit_verdict`, whose cyclomatic complexity is already at its
     working ceiling. Comparing before/after is safe precisely because the
     model's verdict merges through :func:`~creek.classify.praxis_pass.escalate`:
     the values can only ever differ upwards, so this counts real work and
@@ -1098,7 +1134,7 @@ def _record_tags(
     """Tally a fragment this run added a tag to (issue #878).
 
     Kept as its own function for the same reason as :func:`_record_praxis`
-    — :func:`_process_file`'s cyclomatic complexity is already at its
+    — :func:`_commit_verdict`'s cyclomatic complexity is already at its
     working ceiling and does not need another ``if``. Comparing
     before/after is safe precisely because
     :func:`~creek.classify.tags_pass.apply_tags` merges as a union that
@@ -1293,13 +1329,81 @@ def _degrades(tier_classifiers: TierClassifiers, classifier: LLMClassifier) -> b
     )
 
 
+@dataclass(frozen=True)
+class _PassContext:
+    """What every batch of one classify pass shares (#2202).
+
+    Attributes:
+        method: ``"llm"``.
+        force: Whether to overwrite settled classifications.
+        retier: Whether to re-derive a concrete tier (issue #1106).
+        privacy: The shared, stateless :class:`PrivacyClassifier`.
+        tier_classifiers: Per-tier classifiers (#666).
+        classification_config: The FEAT-023-aware classification config.
+        counts: Mutable per-run counters; only ever mutated with the content
+            lock held, by the one thread that runs the batches.
+        progress_path: The LLM-progress checkpoint file (OPS-001), or ``None``.
+        trace_log_path: The FEAT-017 reasoning trace log, or ``None``.
+        vault_writer: The re-atomization writer, or ``None``.
+        throttle: Per-provider concurrency permits (#783).
+    """
+
+    method: str
+    force: bool
+    retier: bool
+    privacy: PrivacyClassifier
+    tier_classifiers: TierClassifiers
+    classification_config: ClassificationConfig
+    counts: _RunCounts
+    progress_path: Path | None
+    trace_log_path: Path | None
+    vault_writer: VaultWriter | None
+    throttle: dict[int, threading.BoundedSemaphore]
+
+
+@dataclass(frozen=True)
+class _Staged:
+    """A fragment loaded under the lock and waiting for the model (#2202).
+
+    Attributes:
+        md_file: Its file.
+        prepared: The loaded, tiered fragment and its classifier.
+        fingerprint: :func:`~creek.vault.mutations.file_fingerprint` of the
+            file as loaded, which it must still match when the verdict is
+            written.
+    """
+
+    md_file: Path
+    prepared: _PreparedFragment
+    fingerprint: Fingerprint | None
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    """What the model made of one staged fragment, not yet written (#2202).
+
+    Attributes:
+        staged: The fragment as loaded.
+        new_fragment: The classified, tagged and reassessed fragment.
+        outcome: How the model call went.
+        reasoning: The routed reasoning trace.
+        tags_before: The fragment's tags before the hashtag merge.
+    """
+
+    staged: _Staged
+    new_fragment: Fragment
+    outcome: ClassifyOutcome
+    reasoning: str
+    tags_before: list[str]
+
+
 def _paced(
     process_one: Callable[[Path], None], pacer: CpuPacer | None
 ) -> Callable[[Path], None]:
     """Return *process_one*, consulting *pacer* after every file when given.
 
     Args:
-        process_one: Callback classifying and writing one file.
+        process_one: Callback handling one file.
         pacer: The run's pacer, or ``None``.
 
     Returns:
@@ -1315,9 +1419,139 @@ def _paced(
     return _process_then_pace
 
 
-def _dispatch_files(
+def _pace(pacer: CpuPacer | None, files: int) -> None:
+    """Consult *pacer* once per file of the batch just done, when there is one.
+
+    Args:
+        pacer: The run's pacer, or ``None``.
+        files: How many files the batch covered.
+    """
+    if pacer is None:
+        return
+    for _ in range(files):
+        pacer.pace()
+
+
+def _classify_in_batches(
     files: list[Path],
-    process_one: Callable[[Path], None],
+    context: _PassContext,
+    *,
+    hold: ContentMutationHold,
+    pacer: CpuPacer | None,
+    workers: int,
+) -> None:
+    """Classify *files* :data:`CLASSIFY_BATCH_SIZE` at a time (#2202).
+
+    Entered and left with the content lock held. After every batch the lock
+    is let go (while the pacer is consulted for each file the model did not
+    judge; a judged file is paced on its worker thread, as before #2202), and
+    taken back deferring to any writer that queued meanwhile, so a writer
+    waits for at most one batch.
+
+    Args:
+        files: The files the pass visits, in order.
+        context: The pass's shared state.
+        hold: The pass's content-lock hold.
+        pacer: The run's pacer, or ``None``.
+        workers: Model-call pool width (1 = serial).
+    """
+    size = CLASSIFY_BATCH_SIZE
+    for start in range(0, len(files), size):
+        batch = files[start : start + size]
+        judged = _classify_batch(
+            batch, context, hold=hold, pacer=pacer, workers=workers
+        )
+        with hold.released():
+            _pace(pacer, len(batch) - judged)
+
+
+def _classify_batch(
+    batch: Sequence[Path],
+    context: _PassContext,
+    *,
+    hold: ContentMutationHold,
+    pacer: CpuPacer | None,
+    workers: int,
+) -> int:
+    """Load *batch* under the lock, judge it without, write it back under it.
+
+    Verdicts already in hand are written even when a later model call in the
+    batch raises (a refused key, say): they were paid for, and the re-check
+    in :func:`_commit_verdict` is what makes writing them safe. They are not
+    written if the lock could not be taken back.
+
+    Args:
+        batch: The batch's files.
+        context: The pass's shared state.
+        hold: The pass's content-lock hold, held on entry and on return.
+        pacer: Consulted on the worker after every judged file, or ``None``.
+            Concurrent workers sleep off the same CPU debt together, which is
+            how the pacer pauses the pass as a whole.
+        workers: Model-call pool width (1 = serial).
+
+    Returns:
+        How many files the model judged (and the pacer was consulted for).
+    """
+    staged = [s for s in (_stage_file(f, context) for f in batch) if s is not None]
+    if not staged:
+        return 0
+    verdicts: dict[int, _Verdict] = {}
+
+    def judge(index: int) -> None:
+        verdicts[index] = _judge(staged[index], context)
+        if pacer is not None:
+            pacer.pace()
+
+    try:
+        with hold.released():
+            _dispatch_files(list(range(len(staged))), judge, workers=workers)
+    finally:
+        if hold.held:
+            for index in sorted(verdicts):
+                _commit_verdict(verdicts[index], context)
+    return len(staged)
+
+
+def _write_praxis_in_batches(
+    vault_path: Path,
+    *,
+    candidates: list[Path] | None,
+    hold: ContentMutationHold,
+) -> PraxisWriteSummary:
+    """Run the praxis post-pass, letting the lock go between batches (#2202).
+
+    A candidate withdrawn while the lock was let go is unreadable by the time
+    its batch runs, and :func:`write_praxis_pages` skips it.
+
+    Args:
+        vault_path: Vault root.
+        candidates: The ``explicit`` files the pass left, or ``None`` to have
+            the post-pass rescan the corpus (one batch, as before).
+        hold: The pass's content-lock hold, held on entry and on return.
+
+    Returns:
+        The summed summary of every batch.
+    """
+    if candidates is None:
+        return write_praxis_pages(vault_path, candidates=None)
+    written = 0
+    errors: list[str] = []
+    size = CLASSIFY_BATCH_SIZE
+    for start in range(0, len(candidates), size):
+        if start:
+            with hold.released():
+                pass
+        part = write_praxis_pages(
+            vault_path, candidates=candidates[start : start + size]
+        )
+        written += part.written
+        errors.extend(part.errors)
+    return PraxisWriteSummary(written=written, errors=tuple(errors))
+
+
+def _dispatch_files(
+    files: list[_T],
+    process_one: Callable[[_T], None],
     *,
     workers: int,
 ) -> None:
@@ -1346,8 +1580,8 @@ def _dispatch_files(
 
 
 def _dispatch_concurrently(
-    files: list[Path],
-    process_one: Callable[[Path], None],
+    files: list[_T],
+    process_one: Callable[[_T], None],
     *,
     workers: int,
 ) -> None:
@@ -1391,7 +1625,7 @@ class _PreparedFragment:
     """A loaded, tiered fragment that still needs classifying (issue #876).
 
     The return shape of :func:`_prepare_fragment` — everything the
-    classify-and-write half of :func:`_process_file` needs, so that half
+    judge and commit halves (:func:`_judge`, :func:`_commit_verdict`) need, so that half
     never has to re-derive the tier decision.
 
     Attributes:
@@ -1497,7 +1731,7 @@ def _prepare_fragment(
 ) -> _PreparedFragment | None:
     """Load *md_file*, tier it, and resolve its classifier — or short-circuit.
 
-    Runs under :func:`_process_file`'s lock. Ordering here is load-bearing
+    Runs with the content lock held (:func:`_stage_file`). Ordering here is load-bearing
     (issue #876): the privacy tier is assigned *before*
     :meth:`TierClassifiers.for_tier` reads it, so an Intimate fragment
     routes to the local provider on its very first classification rather
@@ -1629,166 +1863,146 @@ def _prepare_fragment(
     )
 
 
-def _process_file(
-    md_file: Path,
-    *,
-    method: str,
-    force: bool,
-    retier: bool,
-    privacy: PrivacyClassifier,
-    tier_classifiers: TierClassifiers,
-    classification_config: ClassificationConfig,
-    counts: _RunCounts,
-    progress_path: Path | None,
-    trace_log_path: Path | None,
-    vault_writer: VaultWriter | None,
-    throttle: dict[int, threading.BoundedSemaphore],
-    lock: threading.Lock,
-) -> None:
-    """Classify a single fragment file and update ``counts`` in place.
+def _stage_file(md_file: Path, context: _PassContext) -> _Staged | None:
+    """Load and tier one file with the content lock held (#2202).
 
     Args:
         md_file: The file to consider.
-        method: ``"llm"``.
-        force: Whether to overwrite previously-classified fragments.
-        retier: Whether to re-derive an already-concrete privacy tier and
-            persist it when the new verdict is stricter (issue #1106).
-        privacy: Shared :class:`PrivacyClassifier`; assigns the #876
-            privacy tier before the router reads it and re-checks it once
-            classification has hardened the fragment's voice signals.
-        tier_classifiers: Per-tier :class:`LLMClassifier` set; the
-            fragment's tier selects the provider so
-            Intimate content is classified locally (#666).
-        classification_config: Full FEAT-023-aware classification config.
-            Drives the weighted-classification and ``reatomize`` opt-ins.
-        counts: Mutable per-run counters; mutated in place.
-        progress_path: Optional path to the LLM-progress checkpoint file
-            (OPS-001). When set, the fragment ID is appended after a
-            successful LLM classification. Manual and failed-call
-            paths are not appended — only paid LLM verdicts need to be
-            recovered on resume.
-        trace_log_path: Optional path to the FEAT-017 reasoning trace
-            log. When set, ``intimate``-tier fragments route their full
-            reasoning trace here instead of into frontmatter; other
-            tiers store a truncated trace in frontmatter regardless.
-        vault_writer: Shared :class:`VaultWriter` for persisting
-            FEAT-023 children. ``None`` when re-atomization is not
-            enabled for this run.
-        throttle: Per-provider concurrency permits keyed by
-            ``id(classifier)`` (#783). The classifier resolved for this
-            fragment's tier acquires its own bounded semaphore around the
-            classify call, so a mixed-tier vault never applies the cloud
-            stage's width to the local Intimate provider.
-        lock: Guards the shared-state sections (``counts`` mutation, the
-            progress/trace-log appends, and the re-atomization writer) so this
-            function is safe to run on many worker threads at once. The
-            expensive, network-bound classify call runs *outside* the lock — and
-            under the resolved provider's permit — so calls from different
-            threads overlap up to each provider's own cap (the fix for
-            #764/#783). An uncontended lock is passed on the serial path.
+        context: The pass's shared state.
+
+    Returns:
+        The fragment staged for the model, or ``None`` when there is nothing
+        to judge: the file is gone (withdrawn since the pass listed it), is
+        not a Creek fragment, is unreadable, or was preserved by the resume
+        short-circuit (whose narrow writes have already landed).
     """
-    with lock:
-        prepared = _prepare_fragment(
-            md_file=md_file,
-            force=force,
-            retier=retier,
-            privacy=privacy,
-            tier_classifiers=tier_classifiers,
-            counts=counts,
-        )
+    if not md_file.exists():
+        return None
+    prepared = _prepare_fragment(
+        md_file=md_file,
+        force=context.force,
+        retier=context.retier,
+        privacy=context.privacy,
+        tier_classifiers=context.tier_classifiers,
+        counts=context.counts,
+    )
     if prepared is None:
-        return
-    body, raw, llm = prepared.body, prepared.raw, prepared.llm
-
-    # The provider call is the expensive, network-bound step (#764). It runs
-    # WITHOUT the lock so calls from different worker threads overlap — that is
-    # what makes ``max_concurrent`` effective — but UNDER the resolved provider's
-    # own bounded semaphore (#783), so the local Intimate provider is capped by
-    # its own width, not the cloud stage's. The permit wraps only this leaf call
-    # (never the locked write block below) and is released even on error. The
-    # classifiers are pre-warmed (their availability was checked before the loop)
-    # and read-only during the run, and each fragment is an independent input, so
-    # concurrent calls are safe.
-    with _classify_permit(throttle, llm), declared_pool_request(prepared.pool_tier):
-        new_fragment, outcome, reasoning = _classify_one(
-            fragment=prepared.fragment,
-            body=body,
-            llm=llm,
-            weighted_classification=classification_config.weighted_classification,
-        )
-    if outcome is ClassifyOutcome.LLM_FAILED:
-        with lock:
-            _record_failed_call(md_file, prepared, counts)
-        return
-
-    # #878: extract the body's hashtags into ``tags``. Unconditional for the
-    # ``apply_tags`` is pure and returns the same object when the union adds
-    # nothing, so this adds no branch here. Placed after the classifier
-    # rather than in ``_prepare_fragment`` so the #876 tier-then-router
-    # ordering stays untouched; the merge is a
-    # union, so it is order-independent with respect to everything around it.
-    tags_before = new_fragment.tags.copy()
-    new_fragment = apply_tags(new_fragment, body)
-
-    # #876: classification may have hardened the fragment's voice signals
-    # (confessional + conviction is one of the INTIMATE triggers), which the
-    # pre-pass could not see. Take the stricter of the two verdicts —
-    # escalate-only, so nothing here can lower a tier.
-    #
-    # #1105: unconditional, because ``reassess`` now carries its own gate.
-    # Its ``baseline`` is the heuristic's verdict on the fragment as loaded,
-    # so it fires only where this run's classification made the heuristic
-    # strictly stricter — new evidence, which no tier on disk predates. The
-    # gate this replaces asked "does this run own the tier?", which is False
-    # for every already-tiered fragment, i.e. for the whole of a mature
-    # vault; that answer discarded exactly the verdicts it was here to catch.
-    new_fragment = reassess(
-        new_fragment,
-        body,
-        baseline=prepared.tier_baseline,
-        classifier=privacy,
+        return None
+    return _Staged(
+        md_file=md_file, prepared=prepared, fingerprint=file_fingerprint(md_file)
     )
 
-    with lock:
-        _record_praxis(
-            PraxisPotential(prepared.fragment.praxis_potential), new_fragment, counts
+
+def _judge(staged: _Staged, context: _PassContext) -> _Verdict:
+    """Ask the model about one staged fragment, with the content lock let go.
+
+    The provider call is the expensive, network-bound step (#764). It runs on
+    a worker thread so calls overlap, but under the resolved provider's own
+    bounded semaphore (#783), so the local Intimate provider is capped by its
+    own width, not the cloud stage's. Nothing here touches the vault or the
+    run's counters: the verdict is only written by :func:`_commit_verdict`,
+    after the lock is taken back and the fragment re-checked.
+
+    Args:
+        staged: The fragment as loaded under the lock.
+        context: The pass's shared state.
+
+    Returns:
+        The verdict, not yet written.
+    """
+    prepared = staged.prepared
+    with (
+        _classify_permit(context.throttle, prepared.llm),
+        declared_pool_request(prepared.pool_tier),
+    ):
+        new_fragment, outcome, reasoning = _classify_one(
+            fragment=prepared.fragment,
+            body=prepared.body,
+            llm=prepared.llm,
+            weighted_classification=context.classification_config.weighted_classification,
         )
-        _record_tags(tags_before, new_fragment, counts)
+    tags_before = new_fragment.tags.copy()
+    if outcome is not ClassifyOutcome.LLM_FAILED:
+        # #878: extract the body's hashtags into ``tags``; a union, so it is
+        # order-independent with respect to everything around it.
+        new_fragment = apply_tags(new_fragment, prepared.body)
+        # #876/#1105: classification may have hardened the voice signals the
+        # pre-pass could not see; take the stricter verdict, escalate-only and
+        # gated on the baseline taken before this run changed anything.
+        new_fragment = reassess(
+            new_fragment,
+            prepared.body,
+            baseline=prepared.tier_baseline,
+            classifier=context.privacy,
+        )
+    return _Verdict(
+        staged=staged,
+        new_fragment=new_fragment,
+        outcome=outcome,
+        reasoning=reasoning,
+        tags_before=tags_before,
+    )
 
-        # FEAT-023 wire-up (issue #318): when ``classification.reatomize`` is
-        # True we run the orchestrator on the root fragment and persist any
-        # newly-derived child fragments. The root's frontmatter still flows
-        # through the existing write path below so the per-run provenance
-        # stamps (method, classified_at, reasoning) stay consistent with the
-        # non-reatomize code path. (Re-atomization runs serially — see
-        # run_classify — so the shared VaultWriter is never touched concurrently.)
-        if vault_writer is not None:
-            _maybe_reatomize_and_persist(
-                root_fragment=new_fragment,
-                body=body,
-                # #1877: the tier may have risen since ``llm`` was picked.
-                llm=_reatomize_classifier_for(tier_classifiers, new_fragment),
-                classification_config=classification_config,
-                vault_writer=vault_writer,
-                counts=counts,
-            )
 
-        _finalise_fragment_write(
-            md_file=md_file,
-            new_fragment=new_fragment,
-            body=body,
-            raw=raw,
-            reasoning=reasoning,
-            method=method,
-            # The fragment's tier picked the classifier (#666); record its
-            # provider so a later quality-aware run can rank local-LLM vs
-            # cloud-LLM. Only an actual ``llm`` write keeps it (the writer
-            # clears it otherwise).
-            provider=llm.config.provider if llm is not None else None,
+def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
+    """Write one verdict back, with the content lock held, if still valid.
+
+    The fragment was loaded before the lock was let go for the model call, so
+    it is re-checked first (#2202): a fragment that was rewritten or withdrawn
+    meanwhile keeps what is on disk now, and the verdict computed from the old
+    text is dropped, never written. A withdrawal therefore leaves no trace in
+    the fragment, the progress log or the trace log.
+
+    Args:
+        verdict: The model's verdict on a staged fragment.
+        context: The pass's shared state.
+    """
+    staged = verdict.staged
+    counts = context.counts
+    if file_fingerprint(staged.md_file) != staged.fingerprint:
+        counts.changed_mid_pass += 1
+        return
+    prepared = staged.prepared
+    if verdict.outcome is ClassifyOutcome.LLM_FAILED:
+        _record_failed_call(staged.md_file, prepared, counts)
+        return
+    new_fragment = verdict.new_fragment
+    _record_praxis(
+        PraxisPotential(prepared.fragment.praxis_potential), new_fragment, counts
+    )
+    _record_tags(verdict.tags_before, new_fragment, counts)
+    # FEAT-023 wire-up (issue #318): when ``classification.reatomize`` is True
+    # the orchestrator runs on the root fragment and any newly-derived child
+    # fragments are persisted; the root's frontmatter still flows through the
+    # write below so the provenance stamps stay consistent. (Re-atomization
+    # runs with one worker, and commits run on the batch thread alone, so the
+    # shared VaultWriter is never touched concurrently.)
+    if context.vault_writer is not None:
+        _maybe_reatomize_and_persist(
+            root_fragment=new_fragment,
+            body=prepared.body,
+            # #1877: the tier may have risen since ``llm`` was picked.
+            llm=_reatomize_classifier_for(context.tier_classifiers, new_fragment),
+            classification_config=context.classification_config,
+            vault_writer=context.vault_writer,
             counts=counts,
-            progress_path=progress_path,
-            trace_log_path=trace_log_path,
         )
+    llm = prepared.llm
+    _finalise_fragment_write(
+        md_file=staged.md_file,
+        new_fragment=new_fragment,
+        body=prepared.body,
+        raw=prepared.raw,
+        reasoning=verdict.reasoning,
+        method=context.method,
+        # The fragment's tier picked the classifier (#666); record its
+        # provider so a later quality-aware run can rank local-LLM vs
+        # cloud-LLM. Only an actual ``llm`` write keeps it.
+        provider=llm.config.provider if llm is not None else None,
+        counts=counts,
+        progress_path=context.progress_path,
+        trace_log_path=context.trace_log_path,
+    )
 
 
 def _record_failed_call(
@@ -1800,7 +2014,7 @@ def _record_failed_call(
     ``rules``. Now the fragment keeps its previous classification — or none —
     and only the free, non-judgment passes land on it, through the narrow
     writers the resume short-circuit uses: the tier this run assigned and the
-    hashtag backfill. Runs under :func:`_process_file`'s lock.
+    hashtag backfill. Runs with the content lock held (:func:`_stage_file`).
 
     Args:
         md_file: The fragment's file.
@@ -1950,7 +2164,7 @@ def _finalise_fragment_write(
 ) -> None:
     """Persist the (re-)classified root fragment back to its source file.
 
-    Pulled out of :func:`_process_file` so the FEAT-023 wire-up does
+    Pulled out of :func:`_commit_verdict` so the FEAT-023 wire-up does
     not push that function past the cyclomatic-complexity ceiling.
 
     Only a verdict the requested classifier produced reaches here, so the
