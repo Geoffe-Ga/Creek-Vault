@@ -233,6 +233,11 @@ from creek.classify.constants import (
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.pool_boundary import declared_pool_request, pool_wire_tier
 from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
+from creek.classify.pass_scope import (
+    PassScope,
+    corpus_scope,
+    record_completed_pass,
+)
 from creek.classify.praxis_writer import PraxisWriteSummary, write_praxis_pages
 from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
@@ -521,6 +526,8 @@ class _RunCounts:
     retiered: int = 0
     healed_unearned_llm: int = 0
     changed_mid_pass: int = 0
+    unreadable: int = 0
+    """Files that could not be read; each is also one entry in :attr:`errors`."""
     """Verdicts dropped because their fragment changed or went away while the
     lock was let go (#2202); each is left for the next pass."""
     errors: list[str] = field(default_factory=list)
@@ -794,30 +801,33 @@ def run_classify(
         )
 
 
-def _fragment_files(
-    vault_path: Path, fragments_root: Path, fragment_ids: Collection[str] | None
-) -> list[Path]:
+def _pass_scope(
+    vault_path: Path, fragment_ids: Collection[str] | None, *, widen: bool
+) -> PassScope:
     """Return the fragment files one pass visits, sorted.
 
-    The whole of ``01-Fragments`` when *fragment_ids* is ``None``; otherwise
-    each id's live file through :meth:`VaultWriter.find_fragment`, which reads
-    the per-directory id index rather than parsing fragments, so a scoped pass
-    over a large corpus opens only what it names (#2182). An id with no live
-    file is dropped.
+    For a whole-corpus pass (*fragment_ids* ``None``), what the sidecar index
+    reports as unclassified or changed since the last completed pass, or every
+    fragment when *widen* (:func:`~creek.classify.pass_scope.corpus_scope`,
+    #2201). Otherwise each id's live file through
+    :meth:`VaultWriter.find_fragment`, which reads the per-directory id index
+    rather than parsing fragments, so a scoped pass over a large corpus opens
+    only what it names (#2182). An id with no live file is dropped.
 
     Args:
         vault_path: Vault root.
-        fragments_root: ``<vault>/01-Fragments``.
         fragment_ids: The ids to visit, or ``None`` for all.
+        widen: ``force`` or ``retier``: a whole-corpus pass visits every
+            fragment.
 
     Returns:
-        The distinct files to classify, in path order.
+        The pass's scope: the distinct files to classify, in path order.
     """
     if fragment_ids is None:
-        return sorted(fragments_root.rglob("*.md"))
+        return corpus_scope(vault_path, widen=widen)
     writer = VaultWriter(vault_path=vault_path)
     found = (writer.find_fragment(fragment_id) for fragment_id in set(fragment_ids))
-    return sorted({path for path in found if path is not None})
+    return PassScope(files=sorted({path for path in found if path is not None}))
 
 
 def _run_classify_with_content_lock_held(
@@ -877,11 +887,16 @@ def _run_classify_with_content_lock_held(
     # #647). Resolving here also fails the run loudly (IntimateRoutingError) when
     # classification is cloud and no local default exists to route Intimate to.
     tier_classifiers = build_tier_classifiers(config, request_scoped)
-    files = _fragment_files(vault_path, fragments_root, fragment_ids)
+    scope = _pass_scope(vault_path, fragment_ids, widen=force or retier)
+    files = scope.files
     _require_classifiers(
         tier_classifiers, files, force=force, retier=retier, pacer=pacer
     )
-    counts = _RunCounts()
+    counts = _RunCounts(
+        total=scope.settled_llm + scope.settled_manual,
+        preserved_llm=scope.settled_llm,
+        preserved_manual=scope.settled_manual,
+    )
     progress_dir = vault_path.joinpath(*_PROCESSING_LOG_SUBDIR)
     # Create the directory once, not per fragment — a 10k-fragment
     # vault would otherwise issue 10k redundant ``mkdir`` syscalls
@@ -946,6 +961,7 @@ def _run_classify_with_content_lock_held(
         hold=hold,
     )
     counts.errors.extend(praxis.errors)
+    _settle(vault_path, scope, counts)
 
     return ClassifySummary(
         total=counts.total,
@@ -964,6 +980,22 @@ def _run_classify_with_content_lock_held(
         healed_unearned_llm=counts.healed_unearned_llm,
         praxis_written=praxis.written,
     )
+
+
+def _settle(vault_path: Path, scope: PassScope, counts: _RunCounts) -> None:
+    """Record a completed whole-corpus pass's watermark, unless a write failed.
+
+    An unreadable file is no reason to hold the watermark back: the next pass
+    opens it again whatever the watermark says. A failed write is: the file
+    it was meant for is unchanged, and only the old watermark re-opens it.
+
+    Args:
+        vault_path: Vault root.
+        scope: The pass's scope.
+        counts: The pass's counters, praxis errors included.
+    """
+    if scope.whole_corpus and len(counts.errors) == counts.unreadable:
+        record_completed_pass(vault_path, scope)
 
 
 def _build_classify_throttle(
@@ -1244,8 +1276,8 @@ def tier_without_classifying(
     with hold_content_mutation(vault_path):
         if not fragments_root.exists():
             return
-        files = _fragment_files(vault_path, fragments_root, fragment_ids)
-        _tier_files(files, force=force, retier=retier, pacer=pacer)
+        scope = _pass_scope(vault_path, fragment_ids, widen=force or retier)
+        _tier_files(scope.files, force=force, retier=retier, pacer=pacer)
 
 
 def _tier_files(
@@ -2138,6 +2170,7 @@ def _load_classifiable_fragment(
         record = _read_fragment(md_file)
     except FRONTMATTER_LOAD_ERRORS as exc:
         counts.errors.append(f"unreadable fragment {md_file}: {exc}")
+        counts.unreadable += 1
         return None
     if record is None:
         # File parsed cleanly but is not a Creek fragment (no
