@@ -356,7 +356,7 @@ def test_reconcile_auth_failure_also_degrades_without_raising(
             return fleet_cli.EXIT_PROVIDER_AUTH_FAILED
         return 0
 
-    clock = iter((0.0, 10.0, 10.0, 11.0))
+    clock = iter((0.0, 10.0))
     monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
     monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
 

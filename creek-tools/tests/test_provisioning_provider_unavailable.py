@@ -286,7 +286,7 @@ def test_an_unavailable_report_skips_reconcile_until_a_report_completes(
         return next(reports)
 
     # Reconcile is already due at the first report: start 0, due at 10.
-    clock = iter((0.0, 20.0, 20.0, 20.0, 21.0))
+    clock = iter((0.0, 20.0))
     monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
     monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
 
@@ -328,9 +328,9 @@ def test_an_unavailable_reconcile_is_retried_after_the_next_report(
             return code
         return 0
 
-    # start 0 (due 10); first report at 10 reconciles (fails, 10->11); the
-    # second report at 12 finds it still due, well inside the 10 s cadence.
-    clock = iter((0.0, 10.0, 10.0, 11.0, 12.0, 12.0, 12.5))
+    # start 0 (due 10); the first report at 10 reconciles (fails); the second
+    # report at 12 finds it still due, well inside the 10 s cadence.
+    clock = iter((0.0, 10.0, 12.0))
     monkeypatch.setattr(pilot_cli, "monotonic", lambda: next(clock))
     monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
 

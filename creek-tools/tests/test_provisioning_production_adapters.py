@@ -277,7 +277,12 @@ async def test_routing_verifier_binds_exact_encrypted_owner_after_restart(
 
     assert principal == RoutingPrincipal(_REQUESTER, _CONSUMER, issued.replay_state)
     assert unknown is None
-    assert len(comparisons) == 2
+    # #2207: each lookup compares the token's keyed digest with the one
+    # bundle's; only the matching request then compares the credential itself.
+    assert len(comparisons) == 3
+    assert [pair for pair in comparisons if len(pair[0]) != 32] == [
+        (issued.consumer_credential.encode(), issued.consumer_credential.encode())
+    ]
     persisted = b"".join(
         path.read_bytes() for path in (tmp_path / "runtime-secrets").iterdir()
     )
@@ -765,15 +770,21 @@ async def test_one_bad_bundle_does_not_refuse_the_other_owners(
 
     assert owners == [principal for _, _, principal in fleet[1:]]
     assert refused is None
-    # Every readable bundle is compared on every request, match or not.
-    assert len(comparisons) == 3 * 2
+    # Every readable bundle's lookup digest is compared on every request,
+    # match or not; only the one candidate's credential is compared in full
+    # (#2207), and the damaged bundle's credential is never compared at all.
+    digests = [right for right in comparisons if len(right) == 32]
+    presented = [right for right in comparisons if len(right) != 32]
+    assert len(digests) == 3 * 2
+    assert presented == [credential.encode() for _, credential, _ in fleet[1:]]
     skipped = [
         record.getMessage()
         for record in caplog.records
         if record.name == production_secrets.__name__
     ]
     expected = f"routing scan skipped bundle digest={bad_digest} reason={reason}"
-    assert skipped == [expected] * 3
+    # Once as the verifier indexes at start (#2207), then once per request.
+    assert skipped == [expected] * (1 + 3)
     for _, credential, principal in fleet:
         assert credential not in caplog.text
         assert principal.replay_state not in caplog.text

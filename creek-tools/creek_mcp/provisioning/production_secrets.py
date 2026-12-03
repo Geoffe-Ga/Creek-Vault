@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
@@ -58,6 +59,8 @@ _SAFE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
 _ALLOCATION_DIGEST_LENGTH: Final[int] = 24
 _CERTIFICATE_VALIDITY: Final[timedelta] = timedelta(days=30)
 _BUNDLE_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{24}")
+_LOOKUP_KEY_LABEL: Final[bytes] = b"creek routing lookup key v1"
+"""Domain label deriving the in-memory lookup key from the master key (#2207)."""
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -899,22 +902,192 @@ def _pending_pool_revocations(
     )
 
 
-def _routing_cipher(master_key_file: Path) -> AESGCM:
-    """Load the bounded decryption key shared by read-only routing adapters."""
+def _routing_master_key(master_key_file: Path) -> bytes:
+    """Read the bounded master key shared by read-only routing adapters."""
     master_key = read_owner_only_file(master_key_file)
     if len(master_key) != _MASTER_KEY_BYTES:
         raise ValueError("master key file must contain exactly 32 bytes")
-    return AESGCM(master_key)
+    return master_key
+
+
+def _routing_cipher(master_key_file: Path) -> AESGCM:
+    """Load the bounded decryption key shared by read-only routing adapters."""
+    return AESGCM(_routing_master_key(master_key_file))
+
+
+_Stamp = tuple[int, int, int, int]
+"""A bundle file's identity: inode, size, and modification and change times."""
+
+
+@dataclass(frozen=True, slots=True)
+class _LookupKeys:
+    """One readable bundle's keyed digests: never a token, never an identity.
+
+    Each is ``HMAC-SHA256`` under the verifier's lookup key, which is itself
+    derived from the master key (#2207), so a digest reveals nothing about
+    its input to anyone without that key and is only ever held in memory.
+    """
+
+    credential: bytes = field(repr=False)
+    consumer: bytes = field(repr=False)
+    resource: bytes | None = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    """One indexed bundle whose lookup key matched the presented input."""
+
+    path: Path
+    digest: str
+
+
+class _RoutingIndex:
+    """The in-memory map from keyed digests to bundle files (#2207).
+
+    Before it, every lookup decrypted every bundle. The index decrypts a
+    bundle once, when it first appears or its file changes, and keeps only
+    the keyed digests of what a lookup selects by. A lookup compares the
+    presented input's digest with each entry in constant time and returns
+    the matching files; the caller then decrypts and verifies each of those
+    in full, so the index can narrow a lookup but never authenticate one.
+
+    Every lookup re-lists the directory and ``stat``\\ s each bundle, so an
+    issue, a roll or a revocation by another process is seen at once: a new
+    or replaced file (issuance links, a roll renames) has a new stamp and is
+    read again, and a tombstone removes its bundle before any comparison.
+    A damaged, tombstoned or stray bundle is skipped exactly as #2198 made it.
+    """
+
+    def __init__(
+        self, state_directory: Path, cipher: AESGCM, lookup_key: bytes
+    ) -> None:
+        """Bind the directory and keys, then index every bundle once."""
+        self._state_directory = state_directory
+        self._cipher = cipher
+        self._lookup_key = lookup_key
+        self._lock = Lock()
+        self._entries: dict[str, tuple[_Stamp, _LookupKeys | None]] = {}
+        with self._lock:
+            for _ in self._refresh():
+                pass
+
+    def digest(self, kind: str, value: str) -> bytes:
+        """Return the keyed lookup digest of *value* as a *kind* field."""
+        message = kind.encode() + b"\x00" + value.encode()
+        return hmac.new(self._lookup_key, message, hashlib.sha256).digest()
+
+    def candidates(self, kind: str, presented: bytes) -> tuple[_Candidate, ...]:
+        """Refresh the index and return every bundle whose *kind* key matches.
+
+        Every usable entry is compared, match or not, with
+        :func:`hmac.compare_digest` over equal-length digests.
+        """
+        matched: list[_Candidate] = []
+        with self._lock:
+            for path, digest, keys in self._refresh():
+                held = _lookup_field(keys, kind)
+                if held is not None and hmac.compare_digest(held, presented):
+                    matched.append(_Candidate(path, digest))
+        return tuple(matched)
+
+    def _refresh(self) -> Iterator[tuple[Path, str, _LookupKeys]]:
+        """Yield each usable bundle's keys, re-reading only changed files."""
+        seen: set[str] = set()
+        for bundle_path in sorted(self._state_directory.glob("*.bundle")):
+            digest = bundle_path.stem
+            if _BUNDLE_NAME_RE.fullmatch(digest) is None:
+                _LOGGER.warning("routing scan skipped bundle reason=name")
+                continue
+            seen.add(digest)
+            keys = self._usable_keys(bundle_path, digest)
+            if keys is not None:
+                yield bundle_path, digest, keys
+        for gone in self._entries.keys() - seen:
+            del self._entries[gone]
+
+    def _usable_keys(self, bundle_path: Path, digest: str) -> _LookupKeys | None:
+        """Return one bundle's keys, or ``None`` after logging why it is skipped."""
+        revoked_path = bundle_path.with_suffix(".revoked")
+        if revoked_path.exists():
+            _skip(digest, "revoked")
+            return None
+        stamp = _stamp(bundle_path)
+        cached = self._entries.get(digest)
+        if cached is None or cached[0] != stamp:
+            cached = (stamp, self._read_keys(bundle_path, digest))
+            self._entries[digest] = cached
+        if revoked_path.exists():
+            _skip(digest, "revoked")
+            return None
+        if cached[1] is None:
+            _skip(digest, "unreadable")
+        return cached[1]
+
+    def _read_keys(self, bundle_path: Path, digest: str) -> _LookupKeys | None:
+        """Decrypt one bundle and keep only its keyed lookup digests."""
+        try:
+            document = _load_document(self._cipher, bundle_path, digest)
+        except ValueError:
+            return None
+        oauth = document.mcp_oauth
+        return _LookupKeys(
+            credential=self.digest("credential", document.consumer_credential),
+            consumer=self.digest("consumer", document.consumer_identity),
+            resource=(
+                None
+                if oauth is None
+                else self.digest(
+                    "resource",
+                    _resource_key(oauth.resource_url, oauth.authorization_server),
+                )
+            ),
+        )
+
+
+def _lookup_field(keys: _LookupKeys, kind: str) -> bytes | None:
+    """Return the digest of *keys* that a *kind* lookup selects by."""
+    if kind == "credential":
+        return keys.credential
+    if kind == "consumer":
+        return keys.consumer
+    return keys.resource
+
+
+def _resource_key(resource_url: str, authorization_server: str) -> str:
+    """Encode one (resource, issuer) pair unambiguously for its lookup digest."""
+    return json.dumps([resource_url, authorization_server])
+
+
+def _stamp(path: Path) -> _Stamp:
+    """Return *path*'s file identity, or an impossible one once it is gone."""
+    try:
+        metadata = path.stat()
+    except OSError:
+        return (-1, -1, -1, -1)
+    return (
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
 
 
 class EncryptedFileRoutingCredentialVerifier:
-    """Verify issued routing credentials without holding issuance authority."""
+    """Verify issued routing credentials without holding issuance authority.
+
+    A lookup decrypts at most the bundles its keyed digest selects, normally
+    one, and a token that selects none decrypts nothing (#2207); see
+    :class:`_RoutingIndex`.
+    """
 
     def __init__(self, state_directory: Path, *, master_key_file: Path) -> None:
         """Bind the encrypted bundle directory and its mounted decryption key."""
         self._state_directory = state_directory.resolve()
         _require_owner_only_directory(self._state_directory)
-        self._cipher = _routing_cipher(master_key_file)
+        master_key = _routing_master_key(master_key_file)
+        self._cipher = AESGCM(master_key)
+        lookup_key = hmac.new(master_key, _LOOKUP_KEY_LABEL, hashlib.sha256).digest()
+        self._index = _RoutingIndex(self._state_directory, self._cipher, lookup_key)
 
     async def verify_credential(self, credential: str) -> RoutingPrincipal | None:
         """Return the one exact owner bound to *credential*, or fail closed."""
@@ -990,7 +1163,7 @@ class EncryptedFileRoutingCredentialVerifier:
     def _principal_for_resource(
         self, resource_url: str, authorization_server: str, consumer_identity: str
     ) -> RoutingPrincipal | None:
-        """Scan every active bundle for the one record naming *resource_url*.
+        """Find the one record naming *resource_url*, by its lookup digest.
 
         Only a per-allocation resource selects a record: the shared edge
         resource is many records' at once and so names no owner here.
@@ -998,11 +1171,13 @@ class EncryptedFileRoutingCredentialVerifier:
         if not is_allocation_mcp_path(urlsplit(resource_url).path):
             return None
         owner = self._unique_owner(
+            "resource",
+            _resource_key(resource_url, authorization_server),
             lambda document: (
                 document.mcp_oauth is not None
                 and document.mcp_oauth.resource_url == resource_url
                 and document.mcp_oauth.authorization_server == authorization_server
-            )
+            ),
         )
         if owner is None or owner.consumer_identity != consumer_identity:
             return None
@@ -1011,80 +1186,86 @@ class EncryptedFileRoutingCredentialVerifier:
     def _principal_for_consumer(
         self, consumer_identity: str
     ) -> RoutingPrincipal | None:
-        """Scan every active bundle for the one issued to *consumer_identity*."""
+        """Find the one bundle issued to *consumer_identity*, by its digest."""
         return self._unique_owner(
-            lambda document: document.consumer_identity == consumer_identity
+            "consumer",
+            consumer_identity,
+            lambda document: document.consumer_identity == consumer_identity,
         )
 
     def _verify_credential(self, credential: str) -> RoutingPrincipal | None:
-        """Scan every active bundle so comparison timing does not select an owner."""
+        """Find the bundle *credential* selects, then compare it in full."""
         try:
             presented = credential.encode()
         except UnicodeError:
             return None
         return self._unique_owner(
+            "credential",
+            credential,
             lambda document: hmac.compare_digest(
                 document.consumer_credential.encode(), presented
-            )
+            ),
         )
 
     def _unique_owner(
-        self, matches: Callable[[_BundleDocument], bool]
+        self, kind: str, value: str, matches: Callable[[_BundleDocument], bool]
     ) -> RoutingPrincipal | None:
-        """Return the one owner whose bundle *matches*, scanning every bundle.
+        """Return the one owner whose bundle *matches*, decrypting only candidates.
 
-        Every usable bundle is tested on every call, match or not, so the time
-        a lookup takes does not depend on which owner the input selects.
+        The index narrows the lookup to the bundles whose *kind* digest equals
+        *value*'s; each candidate is then decrypted and tested with *matches*
+        exactly as the full scan tested every bundle, so the index can only
+        ever remove a bundle from consideration, never vouch for one (#2207).
 
         Args:
-            matches: The predicate one bundle must satisfy.
+            kind: Which lookup digest selects candidates.
+            value: The presented input, digested under the lookup key.
+            matches: The predicate one decrypted bundle must satisfy.
 
         Returns:
             The owner, or ``None`` on no match or a conflicting second match.
             A revoked or unreadable bundle matches nothing (#2198): it fails
             closed for its own vault without refusing every other one.
         """
+        presented = self._index.digest(kind, value)
         matched: RoutingPrincipal | None = None
         conflicting = False
-        for document in self._usable_documents():
-            if matches(document):
-                principal = RoutingPrincipal(
-                    document.requester_identity,
-                    document.consumer_identity,
-                    document.replay_state,
-                )
+        for candidate in self._index.candidates(kind, presented):
+            principal = self._verified(candidate, matches)
+            if principal is not None:
                 conflicting = conflicting or (
                     matched is not None and matched != principal
                 )
                 matched = principal
         return None if conflicting else matched
 
-    def _usable_documents(self) -> Iterator[_BundleDocument]:
-        """Yield each readable, unrevoked bundle, skipping the rest (#2198).
+    def _verified(
+        self, candidate: _Candidate, matches: Callable[[_BundleDocument], bool]
+    ) -> RoutingPrincipal | None:
+        """Decrypt one candidate bundle and return its owner if it *matches*.
 
-        A skipped bundle is logged by its file's activation digest alone, and
-        a stray file name not even by that, so no credential, identity or
-        caller input reaches the log.  The tombstone is checked again after
-        the read, so a revocation landing mid-read still removes the bundle.
+        The tombstone is checked before and again after the read, so a
+        revocation landing mid-read still removes the bundle (#2198).
         """
-        for bundle_path in sorted(self._state_directory.glob("*.bundle")):
-            digest = bundle_path.stem
-            if _BUNDLE_NAME_RE.fullmatch(digest) is None:
-                _LOGGER.warning("routing scan skipped bundle reason=name")
-                continue
-            revoked_path = bundle_path.with_suffix(".revoked")
-            if revoked_path.exists():
-                _skip(digest, "revoked")
-                continue
-            try:
-                document = _load_document(self._cipher, bundle_path, digest)
-            except ValueError:
-                _skip(digest, "unreadable")
-                continue
-            if revoked_path.exists():
-                _skip(digest, "revoked")
-                continue
-            yield document
+        revoked_path = candidate.path.with_suffix(".revoked")
+        if revoked_path.exists():
+            _skip(candidate.digest, "revoked")
+            return None
+        try:
+            document = _load_document(self._cipher, candidate.path, candidate.digest)
+        except ValueError:
+            _skip(candidate.digest, "unreadable")
+            return None
+        if revoked_path.exists():
+            _skip(candidate.digest, "revoked")
+            return None
+        if not matches(document):
+            return None
+        return RoutingPrincipal(
+            document.requester_identity,
+            document.consumer_identity,
+            document.replay_state,
+        )
 
 
 def _skip(digest: str, reason: str) -> None:

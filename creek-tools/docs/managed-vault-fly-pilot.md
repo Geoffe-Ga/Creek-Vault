@@ -158,6 +158,31 @@ expiry) still fails the scheduler exactly as described above. As with
 `provider_credential_rejected`, deploy this build only after Adepthood's alert
 receiver admits `provider_unavailable`.
 
+**Amended by #2207 (2026-12-03): a slow fleet pass is reported, not fatal, and
+its window scales with the fleet.** A pass inventories every vault serially
+(an app read, a Machines read and a volumes read per vault, after one
+organization listing: 301 Fly calls at 100 vaults), and until this change a
+reconcile that took longer than the 120-second window raised, which stopped
+the edge and the worker as an exit `1` does. Now both the report and the
+reconcile are timed against a window of `FLEET_PASS_BASE_SECONDS` (30 s) plus
+`FLEET_PASS_SECONDS_PER_ALLOCATION` (3 s) per active allocation
+(`creek_mcp/provisioning/fleet_pass_timing.py`). The reconcile keeps
+`CREEK_PILOT_RECONCILE_WINDOW_SECONDS` as its floor, so at the release cap of
+15 vaults (75 s) the reviewed 120 s still governs. A pass that overruns is
+logged (`fleet <report|reconcile> overran its window elapsed=… window=…
+consecutive=N`), counted, and the scheduler carries on at its next interval.
+Entering a run of overruns delivers one `fleet_pass_overran` alert through the
+same R2-4 relay; after two in a row (`MAX_CONSECUTIVE_OVERRUN_PASSES`)
+`/__fly/health` returns `503` while the edge and the worker keep serving, and
+the first pass back inside its window restores it. As with
+`provider_unavailable`, deploy this build only after Adepthood's alert
+receiver admits `fleet_pass_overran`. The same change makes routing
+authentication decrypt one bundle per request rather than every bundle: the
+router holds, in memory only, a keyed HMAC of each bundle's credential under a
+key derived from the secret master key, and decrypts and verifies in full
+only the bundle that digest selects. Nothing derived from a token is written
+to disk or logged.
+
 - The one `*.fly.dev` endpoint dispatches `/control/v1/*` to the control API
   and `/v1/*` to the replay router. It preserves the original bearer for the
   selected authentication realm and never tries either token against the
@@ -267,8 +292,10 @@ receiver admits `provider_unavailable`.
   again; see [section 4](#4-configure-reporting-and-alert-delivery). The
   reviewed Fly config also enables
   serialized `reconcile` passes every 3,600 seconds with a 120-second accepted
-  interruption window. Report and reconcile never overlap, and an over-window
-  reconcile makes health fail closed. Omitting both schedule values disables
+  interruption window. Report and reconcile never overlap. Since #2207 an
+  over-window pass is alerted and counted rather than fatal, and two in a row
+  make health fail closed; see the #2207 amendment above. Omitting both
+  schedule values disables
   repair; configuring only one or a window at least as long as its cadence is
   a startup refusal.
 
@@ -670,9 +697,10 @@ drill is `tests/test_vault_alert_pull.py`.
 
 The supervised schedule runs reconcile less frequently than report because it
 may stop a Machine and interrupt background work. The reviewed config pins a
-3,600-second cadence and a 120-second accepted interruption window; the single
-scheduler thread makes overlap impossible and fails health if the pass returns
-late. Record the observed duration and prove that retryable stuck deletion is
+3,600-second cadence and a 120-second accepted interruption window, which the
+fleet-scaled window of #2207 can only widen; the single scheduler thread makes
+overlap impossible, and a pass that returns late is alerted
+(`fleet_pass_overran`) and fails health after two in a row. Record the observed duration and prove that retryable stuck deletion is
 requeued while non-retryable and orphan resources remain report-only.
 
 ## 5. Reviewed bounded fault drills
