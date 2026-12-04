@@ -33,6 +33,7 @@ from pydantic import BaseModel
 
 from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
+from creek.link.thread_windows import border_band
 from creek.link.vector_matrix import (
     CACHE_ROW_GROUP_ROWS,
     CachedVectors,
@@ -131,10 +132,10 @@ def _resonance_block_rows(n: int) -> int:
     """Return the rows per similarity block for an *n*-row scan.
 
     :data:`_RESONANCE_BLOCK_ROWS` while ``block x n`` fits in
-    :data:`_RESONANCE_BLOCK_ELEMENTS`, fewer beyond, never fewer than two:
-    numpy hands a one-row product to ``gemv`` rather than ``gemm``, whose
-    sums can round differently, while every ``gemm`` block height yields
-    the same similarities.
+    :data:`_RESONANCE_BLOCK_ELEMENTS`, fewer beyond, never fewer than two,
+    so a block stays a ``gemm`` product. The height never changes a pair:
+    :func:`_settle_row` decides every similarity that could reach the
+    threshold from its two vectors alone.
 
     Args:
         n: Rows in the scan.
@@ -144,6 +145,44 @@ def _resonance_block_rows(n: int) -> int:
     """
     fitting = _RESONANCE_BLOCK_ELEMENTS // max(n, 1)
     return max(_MIN_RESONANCE_BLOCK_ROWS, min(_RESONANCE_BLOCK_ROWS, fitting))
+
+
+_SETTLE_CHUNK_ROWS: Final[int] = 4096
+"""Most candidates :func:`_settle_row` widens to float64 at once: 12 MB at 384 dims."""
+
+
+def _settle_row(
+    scan: _ResonanceScan, i: int, row: NDArray[np.float32], first: int
+) -> None:
+    """Give each similarity in ``row[first:]`` near the threshold its canonical value.
+
+    A float32 matrix product's rounding depends on the BLAS kernel, and some
+    CPUs pick the kernel by the product's shape, so one block height can put a
+    similarity an ulp away from another's (#2300). The canonical cosine is the
+    float64 sum of the two unit vectors' elementwise products, rounded once to
+    float32: numpy reduces each row along its own axis, so the value depends on
+    the two vectors alone, never on the block, the kernel or how many
+    candidates are settled together. A block value more than
+    :func:`~creek.link.thread_windows.border_band` below the threshold cannot
+    have a canonical value at or above it, so only the rest are recomputed.
+
+    Args:
+        scan: The prepared scan.
+        i: The row's fragment index.
+        row: Fragment *i*'s block similarities, rewritten in place.
+        first: The first column that matters to the caller.
+    """
+    import numpy as np  # lazy: numpy lives in the [embeddings] extra
+
+    unit = scan.normalized
+    floor = np.float64(scan.threshold - border_band(int(unit.shape[1])))
+    near = np.nonzero(row[first:] >= floor)[0] + first
+    anchor = unit[i].astype(np.float64)
+    for start in range(0, len(near), _SETTLE_CHUNK_ROWS):
+        chunk = near[start : start + _SETTLE_CHUNK_ROWS]
+        row[chunk] = (
+            (unit[chunk].astype(np.float64) * anchor).sum(axis=1).astype(np.float32)
+        )
 
 
 LOCAL_EMBEDDING_ROUTE: Final[str] = "local"
@@ -1071,6 +1110,7 @@ def _resonances_exact(
         block_sims = scan.normalized[start:stop] @ scan.normalized.T
         for local_index, i in enumerate(range(start, stop)):
             row = block_sims[local_index]
+            _settle_row(scan, i, row, i + 1)
             # Upper triangle only: fragment i against each j > i.
             above = np.nonzero(row[i + 1 :] >= scan.threshold)[0]
             for offset in above:
@@ -1126,6 +1166,7 @@ def _resonances_topk(
         block_sims = scan.normalized[start:stop] @ scan.normalized.T
         for local_index, i in enumerate(range(start, stop)):
             row = block_sims[local_index]
+            _settle_row(scan, i, row, 0)
             for j in _top_k_neighbours(row, i, scan.threshold, top_k):
                 lo, hi = (i, j) if i < j else (j, i)
                 if (lo, hi) in seen:

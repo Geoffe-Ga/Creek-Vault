@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gc
 import tracemalloc
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -224,21 +225,28 @@ class TestMatrixPositions:
             matrix.positions(["z"])
 
 
-def _old_exact_pairs(
-    matrix: NDArray[np.float32], threshold: float, block_rows: int = 512
+def _canonical_pairs(
+    unit: NDArray[np.float32], threshold: float
 ) -> list[tuple[int, int, float]]:
-    """The pre-#2300 exact resonance scan, verbatim: a full ``512 x n`` block."""
-    unit = matrix / np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-10)
-    n = int(unit.shape[0])
+    """Every ``i < j`` pair whose canonical cosine reaches *threshold*.
+
+    The canonical cosine is the float64 sum of the float32 unit vectors'
+    elementwise products, rounded once to float32: a function of the two
+    vectors alone, whatever the BLAS kernel, block shape or CPU.
+    """
+    wide = unit.astype(np.float64)
     pairs: list[tuple[int, int, float]] = []
-    for start in range(0, n, block_rows):
-        stop = min(start + block_rows, n)
-        block_sims = unit[start:stop] @ unit.T
-        for local_index, i in enumerate(range(start, stop)):
-            row = block_sims[local_index]
-            above = np.nonzero(row[i + 1 :] >= threshold)[0]
-            pairs.extend((i, i + 1 + int(j), float(row[i + 1 + int(j)])) for j in above)
+    for i in range(int(unit.shape[0])):
+        sims = (wide[i + 1 :] * wide[i]).sum(axis=1).astype(np.float32)
+        above = np.nonzero(sims >= threshold)[0]
+        pairs.extend((i, i + 1 + int(j), float(sims[j])) for j in above)
     return pairs
+
+
+def _scan(rows: NDArray[np.float32]) -> embeddings_module._ResonanceScan:
+    scan = _exact_linker()._prepare_scan(_as_matrix(rows.copy()), None, 2)
+    assert scan is not None
+    return scan
 
 
 def _exact_linker() -> EmbeddingLinker:
@@ -252,11 +260,17 @@ def _as_matrix(rows: NDArray[np.float32]) -> EmbeddingMatrix:
 
 
 class TestTheResonanceScanIsUnchanged:
-    """The embeddings stage's exact scan finds the same pairs, tile by tile."""
+    """The embeddings stage's scan finds the same pairs whatever its block height.
+
+    A float32 matrix product's rounding depends on the BLAS kernel, which some
+    CPUs pick by the product's shape, so a block's raw similarities can move by
+    an ulp with its height. Every similarity that could reach the threshold is
+    therefore settled canonically, from its two vectors alone.
+    """
 
     @pytest.mark.parametrize("elements", [1, 97 * 1100, 4 * 1024 * 1024])
     @pytest.mark.parametrize("method", ["exact", "topk"])
-    def test_pairs_match_the_512_row_scan(
+    def test_the_block_height_never_changes_a_pair(
         self, elements: int, method: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Same pairs, same similarities, whatever the block height."""
@@ -272,16 +286,59 @@ class TestTheResonanceScanIsUnchanged:
         assert [r.model_dump() for r in produced] == [r.model_dump() for r in expected]
         assert len(expected) > 1000
 
-    def test_the_exact_pairs_are_the_old_scans(self) -> None:
-        """The default scan finds exactly the pre-#2300 pairs and similarities."""
+    @pytest.mark.parametrize("elements", [1, 4 * 1024 * 1024])
+    def test_the_exact_pairs_are_the_canonical_cosines(
+        self, elements: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Every pair at or above the threshold, each with its canonical cosine."""
         rows = _clustered(1100)
+        monkeypatch.setattr(embeddings_module, "_RESONANCE_BLOCK_ELEMENTS", elements)
+        scan = _scan(rows)
 
-        stats = embeddings_module._ScanStats()
-        scan = _exact_linker()._prepare_scan(_as_matrix(rows.copy()), None, 2)
-        assert scan is not None
-        produced = list(embeddings_module._resonances_exact(scan, stats))
+        produced = list(
+            embeddings_module._resonances_exact(scan, embeddings_module._ScanStats())
+        )
 
-        assert produced == _old_exact_pairs(rows, 0.55)
+        assert produced == _canonical_pairs(scan.normalized, 0.55)
+
+    def test_the_topk_similarities_are_the_canonical_cosines(self) -> None:
+        """A top-k pick reports the same canonical cosine the exact scan does."""
+        rows = _clustered(1100)
+        scan = _scan(rows)
+        canonical = {
+            (i, j): sim for i, j, sim in _canonical_pairs(scan.normalized, 0.55)
+        }
+
+        produced = list(
+            embeddings_module._resonances_topk(
+                scan, embeddings_module._ScanStats(), top_k=5
+            )
+        )
+
+        assert produced
+        assert all(canonical[(i, j)] == sim for i, j, sim in produced)
+
+    def test_a_pair_within_an_ulp_of_the_threshold_is_decided_canonically(self) -> None:
+        """The threshold is compared with the canonical cosine, not a block's."""
+        rows = _clustered(200)
+        scan = _scan(rows)
+        i, j, sim = _canonical_pairs(scan.normalized, 0.55)[0]
+        beyond_sim = float(np.nextafter(np.float32(sim), np.float32(2)))
+        above = [
+            (a, b)
+            for a, b, _ in embeddings_module._resonances_exact(
+                replace(scan, threshold=sim), embeddings_module._ScanStats()
+            )
+        ]
+        beyond = [
+            (a, b)
+            for a, b, _ in embeddings_module._resonances_exact(
+                replace(scan, threshold=beyond_sim), embeddings_module._ScanStats()
+            )
+        ]
+
+        assert (i, j) in above
+        assert (i, j) not in beyond
 
     def test_block_rows_shrink_as_the_corpus_grows(self) -> None:
         """512 rows while they fit the budget, fewer beyond, never under two."""
@@ -293,12 +350,14 @@ class TestTheResonanceScanIsUnchanged:
         assert embeddings_module._resonance_block_rows(0) == 512
 
     def test_the_count_matches_the_full_row_scan(self) -> None:
-        """``count_resonances`` counts exactly the old scan's pairs."""
+        """``count_resonances`` counts exactly the canonical pairs."""
         rows = _clustered(1300)
+
+        unit = _scan(rows).normalized
 
         count = _exact_linker().count_resonances(_as_matrix(rows.copy()), consume=True)
 
-        assert count == len(_old_exact_pairs(rows, 0.55))
+        assert count == len(_canonical_pairs(unit, 0.55))
 
 
 class TestTheResonanceScanIsBounded:

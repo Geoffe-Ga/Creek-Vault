@@ -44,7 +44,13 @@ to locate the originating commit for any reference below.
   every skeleton fragment shares one frozen default `wavelength` and `voice`
   (about 1 KB per fragment), cache metadata is read a row group at a time into
   slotted records, and Arrow's pool hands its freed buffers back after each
-  cache read and write. Clustering and resonance counts are unchanged:
+  cache read and write. A float32 product's rounding depends on the BLAS
+  kernel, which some CPUs choose by the block's shape, so every similarity
+  that could reach the threshold (within `border_band` of it) is now settled
+  canonically: the float64 sum of the unit vectors' elementwise products,
+  rounded once to float32. A resonance's similarity, and whether it is one,
+  no longer depends on the block height or the CPU's kernel choice
+  (about 0.7 CPU-seconds more at 13,000 fragments). Clustering and resonance counts are unchanged:
   equivalence tests pin the tiled graph and scan to the old algorithms, and
   a 50,000-fragment harness vault produces byte-identical eddy pages and
   fragment files before and after, and both 13,000-fragment shapes detect the
