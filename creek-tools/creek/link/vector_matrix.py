@@ -21,8 +21,8 @@ cache checkpointed part-way by #2173, loads unchanged in both directions.
 that read single vectors (the thread detector, the eddy detector's temporal
 filter) keep their exact float64 arithmetic: a lookup returns that row as a
 fresh ``list[float]``, allocated per lookup and dropped by the caller, never
-retained. Eddy clustering takes its rows as one block through
-:func:`stack_rows` instead (#2189).
+retained. Eddy clustering reads its rows straight from the matrix by row
+number instead, through :func:`row_source` (#2189, #2300).
 """
 
 from __future__ import annotations
@@ -90,21 +90,27 @@ class EmbeddingMatrix(Mapping[str, list[float]]):
         vector: list[float] = self.matrix[self._index[key]].tolist()
         return vector
 
-    def rows(self, keys: Sequence[str]) -> NDArray[np.float32]:
-        """Return *keys*' rows as one fresh ``(len(keys), d)`` float32 array.
-
-        One gather, no per-row ``list[float]`` (#2189): the copy is the
-        caller's to normalise in place.
+    def positions(self, keys: Sequence[str]) -> NDArray[np.intp]:
+        """Return *keys*' row numbers, in *keys* order, reading no vector.
 
         Raises:
             KeyError: When a key has no row.
         """
         import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
 
-        index = np.fromiter(
+        return np.fromiter(
             (self._index[key] for key in keys), dtype=np.intp, count=len(keys)
         )
-        gathered: NDArray[np.float32] = self.matrix[index]
+
+    def rows(self, keys: Sequence[str]) -> NDArray[np.float32]:
+        """Return *keys*' rows as one fresh ``(len(keys), d)`` float32 array.
+
+        One gather, no per-row ``list[float]`` (#2189).
+
+        Raises:
+            KeyError: When a key has no row.
+        """
+        gathered: NDArray[np.float32] = self.matrix[self.positions(keys)]
         return gathered
 
     def __iter__(self) -> Iterator[str]:
@@ -141,6 +147,71 @@ def stack_rows(
     if isinstance(vectors, EmbeddingMatrix):
         return vectors.rows(keys)
     return np.array([vectors[key] for key in keys], dtype=np.float32)
+
+
+ROW_NORM_BLOCK_ROWS: Final[int] = 1024
+"""Rows per norm computation in :func:`clamped_row_norms`."""
+
+ZERO_NORM_FLOOR: Final[float] = 1e-10
+"""Divisor floor for a zero-norm row, so its cosine to anything is ``0.0``."""
+
+
+def clamped_row_norms(
+    matrix: NDArray[np.float32],
+    rows: NDArray[np.intp] | None = None,
+    *,
+    block: int = ROW_NORM_BLOCK_ROWS,
+) -> NDArray[np.float32]:
+    """Return each row's L2 norm, floored at :data:`ZERO_NORM_FLOOR`, as ``(n, 1)``.
+
+    ``np.linalg.norm(matrix, axis=1)`` squares the whole matrix into a
+    temporary as large as the matrix itself — 205 MB at 50,000 rows of 1,024
+    dimensions (#2300). Here the rows are taken a block at a time, so the
+    temporary is one block. Each row's norm is reduced exactly as the
+    whole-matrix call reduces it, so the values are identical.
+
+    Args:
+        matrix: ``(m, d)`` float32 vectors; only read.
+        rows: The rows wanted, in order, or ``None`` for every row.
+        block: Rows per norm computation (positive).
+
+    Returns:
+        A fresh ``(n, 1)`` float32 array, ``n`` the number of rows wanted.
+    """
+    import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
+
+    n = int(matrix.shape[0]) if rows is None else int(rows.shape[0])
+    norms = np.empty((n, 1), dtype=np.float32)
+    for start in range(0, n, block):
+        stop = min(start + block, n)
+        part = matrix[start:stop] if rows is None else matrix[rows[start:stop]]
+        norms[start:stop] = np.maximum(
+            np.linalg.norm(part, axis=1, keepdims=True), ZERO_NORM_FLOOR
+        )
+    return norms
+
+
+def row_source(
+    vectors: Mapping[str, list[float]], keys: Sequence[str]
+) -> tuple[NDArray[np.float32], NDArray[np.intp] | None]:
+    """Return a matrix holding *keys*' vectors and which of its rows they are.
+
+    An :class:`EmbeddingMatrix` answers with its own matrix and the keys' row
+    numbers, so a reader that only reads (the neighbour graph, #2300) never
+    copies the vectors; any other mapping is stacked once into a fresh
+    matrix, whose rows are the keys in order.
+
+    Args:
+        vectors: Fragment ID to vector.
+        keys: The IDs wanted; every one must be in *vectors*.
+
+    Returns:
+        The matrix, and the row of each key in *keys* order, or ``None``
+        when the matrix's rows are exactly the keys in order.
+    """
+    if isinstance(vectors, EmbeddingMatrix):
+        return vectors.matrix, vectors.positions(keys)
+    return stack_rows(vectors, keys), None
 
 
 @dataclass(frozen=True, eq=False)
@@ -190,7 +261,7 @@ class CachedVectors:
         return self.vectors[fragment_id]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CacheRowMeta:
     """Everything one cache row records except its vector.
 
@@ -226,13 +297,18 @@ a multi-row-group file exactly as it reads a single-group one.
 """
 
 
-def read_cache_meta(path: Path) -> list[dict[str, Any]]:
-    """Read every row's metadata columns, leaving ``embedding`` on disk.
+def read_cache_meta(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield every row's metadata columns, leaving ``embedding`` on disk.
+
+    Streamed one row group at a time (#2300): reading the columns whole
+    decoded them into one Arrow table and then one Python dict per row, both
+    alive at once, about 60 MB at 50,000 rows, for a caller that keeps a
+    compact record per row and drops the dict.
 
     Args:
         path: An existing cache parquet.
 
-    Returns:
+    Yields:
         One plain row per cache row, in file order; columns a legacy parquet
         lacks are simply absent from its rows.
     """
@@ -243,10 +319,24 @@ def read_cache_meta(path: Path) -> list[dict[str, Any]]:
     # The direct reader, single-threaded: the dataset reader behind
     # ``read_table`` and per-thread decode buffers both cost far more than
     # these few short columns (#2179).
-    rows: list[dict[str, Any]] = parquet.read(
-        columns=names, use_threads=False
-    ).to_pylist()
-    return rows
+    for batch in parquet.iter_batches(
+        batch_size=CACHE_ROW_GROUP_ROWS, columns=names, use_threads=False
+    ):
+        yield from batch.to_pylist()
+
+
+def release_arrow_memory() -> None:
+    """Hand the pages Arrow's pool has freed back to the operating system.
+
+    Arrow's default allocator keeps freed pages for its next allocation, so
+    the decode buffers of a cache read and the encode buffers of a cache write
+    stayed resident through the clustering that followed them, about 40 and
+    70 MB at 50,000 rows of 1,024 dimensions (#2300). Called once after each
+    whole read or write, never per batch.
+    """
+    import pyarrow as pa  # lazy: pyarrow lives in [embeddings-cache]
+
+    pa.default_memory_pool().release_unused()
 
 
 def iter_cache_vectors(path: Path) -> Iterator[tuple[int, NDArray[np.float32]]]:

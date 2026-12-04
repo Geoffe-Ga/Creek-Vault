@@ -54,7 +54,7 @@ from creek.link import naming
 from creek.link.cluster_limits import SplitPolicy, Tightening, split_oversized
 from creek.link.neighbours import cosine_neighbour_graph
 from creek.link.segments import partition
-from creek.link.vector_matrix import stack_rows
+from creek.link.vector_matrix import row_source
 from creek.models import Eddy
 from creek.time import effective_authored_at, effective_authored_date
 
@@ -533,12 +533,13 @@ class EddyDetector:
         import numpy as np  # lazy: numpy lives in the [embeddings] extra
 
         radius = self.eps if eps is None else eps
-        # Vectorised neighbour discovery (issue #790) over one gathered
-        # float32 block, normalised in place and packed as a sparse graph
-        # (#2189): no row becomes a Python list, so the stage holds about
-        # one float32 copy of the vectors plus four bytes per neighbour.
+        # Vectorised neighbour discovery (issue #790) read straight from the
+        # pass's float32 matrix (#2300): the graph normalises one bounded
+        # tile at a time and never copies or modifies the matrix, so the
+        # stage holds one copy of its vectors plus four bytes per neighbour.
+        matrix, rows = row_source(self.embeddings, ids)
         graph = cosine_neighbour_graph(
-            stack_rows(self.embeddings, ids), 1.0 - radius, pacer=self.pacer
+            matrix, 1.0 - radius, rows=rows, pacer=self.pacer
         )
         core = graph.degrees() + 1 >= self.min_samples
         labels = np.full(len(ids), _UNVISITED, dtype=np.int64)

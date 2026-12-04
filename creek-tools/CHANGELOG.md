@@ -26,6 +26,37 @@ to locate the originating commit for any reference below.
   harness: 50,000 bunched `threads` 198 CPU-seconds first pass (was stopped at
   1,800) and 14 nothing-changed (was ≥ 1,753); `docs/bench.md`.
 
+- **The `eddies` and `embeddings` link stages fit envelope v1's 800 MB at
+  50,000 fragments (#2300, epic #2188).** The capacity harness measured
+  `eddies` at 1,106 to 1,133 MB and the first-pass `embeddings` at 941 to
+  949 MB, above the managed vault Machine's 1,024 MB in the first case.
+  Profiling the 50,000-fragment stage showed what it held at its peak: the
+  vectors (205 MB), plus a second full float32 copy that DBSCAN gathered and
+  normalised in place (205 MB), plus a `512 x n` similarity block (100 MB of
+  float32 and its mask). The neighbour graph now reads the pass's matrix
+  without copying or modifying it, normalising one `1,024 x 4,096` tile at a
+  time (`cosine_neighbour_graph(..., rows=, block_columns=)`,
+  `EmbeddingMatrix.positions`, `vector_matrix.row_source`). The resonance
+  scan's row block shrinks with the corpus so it holds at most 32 MB of
+  similarities, and its norms, like the graph's, are taken a block at a time
+  (`clamped_row_norms`): a whole-matrix `np.linalg.norm` squared every vector
+  into a temporary as large as the matrix. Smaller, shared costs went too:
+  every skeleton fragment shares one frozen default `wavelength` and `voice`
+  (about 1 KB per fragment), cache metadata is read a row group at a time into
+  slotted records, and Arrow's pool hands its freed buffers back after each
+  cache read and write. A float32 product's rounding depends on the BLAS
+  kernel, which some CPUs choose by the block's shape, so every similarity
+  that could reach the threshold (within `border_band` of it) is now settled
+  canonically: the float64 sum of the unit vectors' elementwise products,
+  rounded once to float32. A resonance's similarity, and whether it is one,
+  no longer depends on the block height or the CPU's kernel choice
+  (about 0.7 CPU-seconds more at 13,000 fragments). Clustering and resonance counts are unchanged:
+  equivalence tests pin the tiled graph and scan to the old algorithms, and
+  a 50,000-fragment harness vault produces byte-identical eddy pages and
+  fragment files before and after, and both 13,000-fragment shapes detect the
+  same eddies and count the same resonances. Measurements are in
+  `docs/bench.md`.
+
 - **The managed-vault pilot starts again (#2297).** `pilot_cli.compose`
   hands its arguments to `routing_cli.compose_replay`, which reads
   `--oauth-agent-token-status-url` and `--oauth-agent-token-status-bearer-file`

@@ -65,10 +65,16 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Self
 from urllib.request import pathname2url
 
 import frontmatter
+from pydantic import ConfigDict
 
 from creek._containment import escaping_child
 from creek._fslock import vault_lock
-from creek.models import Fragment, PrivacyTier
+from creek.models import (
+    Fragment,
+    PrivacyTier,
+    VoiceClassification,
+    WavelengthClassification,
+)
 from creek.time import LA_TZ
 from creek.vault.reader import (
     CORPUS_SUBDIRS,
@@ -134,6 +140,31 @@ SKELETON_FIELDS: Final[dict[str, IncEx | bool]] = {
 The embeddings pass reads the title, tier and hierarchy; the eddy and thread
 detectors add the dates, primary frequency, source series and link lists
 (#2201). The body is never kept.
+"""
+
+
+class _SkeletonWavelength(WavelengthClassification):
+    """The default wavelength, frozen so one instance can serve every skeleton."""
+
+    model_config = ConfigDict(use_enum_values=True, frozen=True)
+
+
+class _SkeletonVoice(VoiceClassification):
+    """The default voice, frozen so one instance can serve every skeleton."""
+
+    model_config = ConfigDict(use_enum_values=True, frozen=True)
+
+
+_SKELETON_DEFAULTS: Final[dict[str, object]] = {
+    "wavelength": _SkeletonWavelength(),
+    "voice": _SkeletonVoice(),
+}
+"""Values of fields outside :data:`SKELETON_FIELDS` that every skeleton shares.
+
+No link stage reads a skeleton's wavelength or voice, yet each skeleton used
+to build its own default pair: about 1 KB per fragment, 50 MB of a
+50,000-fragment link pass (#2300). Frozen, so a write that would reach every
+skeleton at once raises instead.
 """
 
 _COMPLETE_KEY: Final[str] = "complete"
@@ -327,12 +358,16 @@ class IndexedFragment:
 
         Only :data:`SKELETON_FIELDS` carry the file's values; every other
         field holds the model's default, so the result is for reading those
-        fields and never for writing back to the file.
+        fields and never for writing back to the file. The default
+        ``wavelength`` and ``voice`` are one frozen instance shared by every
+        skeleton (:data:`_SKELETON_DEFAULTS`).
 
         Returns:
             The validated skeleton fragment.
         """
-        return Fragment.model_validate(json.loads(self.skeleton))
+        return Fragment.model_validate(
+            {**json.loads(self.skeleton), **_SKELETON_DEFAULTS}
+        )
 
     @classmethod
     def from_db(cls, record: tuple[object, ...]) -> IndexedFragment:

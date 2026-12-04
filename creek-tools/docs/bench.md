@@ -1056,3 +1056,105 @@ Whole passes after the fix, CPU seconds (first / nothing-changed), and
   `eddies`). `threads` peaks at 771 to 785 MB, inside the 800 MB bound; its
   scan adds about 20 MB at 13,000 fragments (341 against 317 MB), the
   per-tile buffers and the row digests.
+
+### After #2300: `eddies` and `embeddings` at 50,000 fragments (2026-12-03)
+
+Issue [#2300](https://github.com/Geoffe-Ga/Creek-Vault/issues/2300) brought
+the two link stages that broke the memory bound back under it. The four new
+reports are committed beside the first ones:
+`pipeline-2026-12-03-{13000,50000}-{bunched,spread}-2300.json`. Each records
+`run.git_sha` `0012ee79d36767f374c045b9a29a0264b9656a94`, a snapshot of this
+change's working tree before its documentation was written. Its `creek/` code
+is the code the change commits. Each was run as follows, and the
+`.secrets.baseline` entries were added as described above:
+
+```bash
+./scripts/bench.sh pipeline --fragments N --shape S --stage-cpu-limit 1800 \
+    --envelope --out pipeline-N-S-2300.json
+```
+
+**What held the memory.** A phase profile of the 50,000-fragment spread
+`eddies` stage, before the change, read 66 MB after imports, 423 MB with the
+fragments loaded and about 730 MB with the vector cache loaded and folded. The
+peak, 1,121 MB, came inside clustering. DBSCAN gathered and normalised a second
+full float32 copy of the vectors (about 195 MB), then held a `512 x n`
+similarity block and its mask (about 100 MB). The first-pass `embeddings`
+stage peaked at 957 MB in the resonance scan. Its row block was also
+`512 x n`, and a whole-matrix `np.linalg.norm` built a temporary as large as
+the matrix.
+
+**What changed.**
+
+- The cosine neighbour graph reads the pass's own matrix without copying or
+  modifying it. It normalises one `1,024 x 4,096` tile at a time, using norms
+  computed a block at a time.
+- The resonance scan's row block shrinks as the corpus grows, so it holds at
+  most 32 MB of similarities: 167 rows at 50,000 fragments, still 512 at
+  13,000.
+- Every skeleton fragment shares one frozen default `wavelength` and `voice`,
+  which saves about 1 KB per fragment.
+- Cache metadata is read a row group at a time into slotted records, and
+  Arrow's pool returns its freed buffers after each cache read and write.
+
+After the change, the same profile peaks at 740 MB, in the graph phase.
+
+**Results are unchanged.** Equivalence tests pin the tiled graph and the
+adaptive scan to the old algorithms (`tests/test_link_stage_memory_envelope.py`).
+The 50,000-fragment graph equals the old one exactly: the same 1,996,338
+edges. A 50,000-fragment spread vault run through `eddies` before and after
+writes byte-identical eddy pages (1,152) and fragment files. Both
+13,000-fragment shapes detect the same 296 eddies and count the same
+260,029 resonances.
+
+**The host.** As for the first report: the same shared 4-core VM, loaded by
+other work. The two 50,000-fragment runs ran concurrently with each other.
+
+Peak RSS in MB, first pass / nothing-changed pass, before (the first report)
+and after:
+
+| Fragments, shape | `embeddings` before | `embeddings` after | `eddies` before | `eddies` after |
+|---|---|---|---|---|
+| 13,000 spread | 364 / 319 | 304 / 304 | 403 / 415 | 308 / 310 |
+| 13,000 bunched | 361 / 327 | 301 / 309 | 423 / 420 | 306 / 308 |
+| 50,000 spread | 949 / 754 | **692** / **704** | 1,116 / 1,133 | **691** / **695** |
+| 50,000 bunched | 941 / 744 | **682** / **685** | 1,106 / 1,122 | **683** / **694** |
+
+CPU seconds, first pass / nothing-changed pass, before and after:
+
+| Fragments, shape | `embeddings` before | `embeddings` after | `eddies` before | `eddies` after |
+|---|---|---|---|---|
+| 13,000 spread | 8.6 / 2.5 | 9.2 / 2.8 | 40.7 / 6.4 | 45.3 / 6.8 |
+| 13,000 bunched | 7.8 / 3.0 | 9.4 / 2.9 | 42.2 / 8.4 | 47.1 / 7.8 |
+| 50,000 spread | 63.0 / 10.9 | 75.5 / 11.2 | 200.6 / 68.5 | 208.4 / 77.6 |
+| 50,000 bunched | 60.9 / 10.9 | 75.3 / 12.4 | 196.3 / 65.4 | 205.0 / 75.8 |
+
+The other stages, after (CPU seconds and peak RSS in MB, first pass /
+nothing-changed pass):
+
+| Fragments, shape | `classify` CPU | `classify` RSS | `threads` CPU | `threads` RSS | First pass CPU |
+|---|---|---|---|---|---|
+| 13,000 spread | 58.0 / 7.0 | 87 / 85 | 554.7 / 507.9 | 311 / 310 | **667.1** |
+| 13,000 bunched | 54.6 / 9.5 | 85 / 86 | ≥ 1,662 / ≥ 1,775 | ≥ 308 / ≥ 308 | ≥ 1,774 |
+| 50,000 spread | 193.8 / 25.7 | 126 / 127 | ≥ 1,800 / ≥ 1,800 | ≥ 704 / ≥ 695 | ≥ 2,278 |
+| 50,000 bunched | 191.9 / 23.7 | 126 / 127 | ≥ 1,800 / ≥ 1,800 | ≥ 694 / ≥ 694 | ≥ 2,272 |
+
+**Against envelope v1:**
+
+- **Every stage is now at or under 800 MB at 50,000 fragments, in both shapes
+  and both passes.** The largest is 704 MB. That includes `threads`, as far as
+  it ran: it fell from 732 to 741 MB to 694 to 704 MB with the shared
+  skeleton defaults.
+- **The cost is CPU.** Smaller tiles and blocks mean more, smaller matrix
+  products. At 50,000 fragments the first-pass `embeddings` costs about
+  13 CPU-seconds more and `eddies` about 8 more, plus about 10 more on the
+  nothing-changed pass. The first-pass gains are under 2% of the
+  1,800-second bound.
+- **13,000 spread is still within the envelope**: 667 CPU-seconds, about
+  3 h 42 min at 5%.
+- **50,000 is still outside it, on `threads` CPU alone.** `threads` reaches
+  its 1,800-second limit in both shapes, so the first pass exceeds
+  1,800 CPU-seconds. That is the epic's remaining work (#2188), and the runs
+  exit `3` on `--envelope` naming only `threads` and the first-pass total.
+  These runs were measured on a tree without #2299, which landed first and
+  vectorised `threads` (section above); the two changes touch different
+  stages.

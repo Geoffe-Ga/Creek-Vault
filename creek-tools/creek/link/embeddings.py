@@ -33,6 +33,7 @@ from pydantic import BaseModel
 
 from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
+from creek.link.thread_windows import border_band
 from creek.link.vector_matrix import (
     CACHE_ROW_GROUP_ROWS,
     CachedVectors,
@@ -40,8 +41,10 @@ from creek.link.vector_matrix import (
     EmbeddingMatrix,
     GrowingMatrix,
     cache_table,
+    clamped_row_norms,
     iter_cache_vectors,
     read_cache_meta,
+    release_arrow_memory,
 )
 
 # FragmentLevel is a Literal alias that Pydantic resolves at class-creation
@@ -108,7 +111,78 @@ _RESONANCE_BLOCK_ROWS: Final[int] = 512
 
 Similarities are computed one block of rows at a time so peak memory is
 ``block_rows x N`` floats rather than the full ``N x N`` matrix — keeping
-resonance discovery tractable at ≥50k fragments."""
+resonance discovery tractable at ≥50k fragments. The block is shorter on a
+large corpus: see :func:`_resonance_block_rows` (#2300)."""
+
+_RESONANCE_BLOCK_ELEMENTS: Final[int] = 8 * 1024 * 1024
+"""Most similarities one row block may hold: 32 MB of float32 (#2300).
+
+A fixed 512-row block is ``512 x N`` similarities, 100 MB of float32 at
+50,000 fragments, which with the vectors themselves put the embeddings stage
+past envelope v1's 800 MB. :func:`_resonance_block_rows` shrinks the block as
+the corpus grows so it never holds more than this many.
+"""
+
+
+_MIN_RESONANCE_BLOCK_ROWS: Final[int] = 2
+"""The smallest block :func:`_resonance_block_rows` returns: a ``gemm`` product."""
+
+
+def _resonance_block_rows(n: int) -> int:
+    """Return the rows per similarity block for an *n*-row scan.
+
+    :data:`_RESONANCE_BLOCK_ROWS` while ``block x n`` fits in
+    :data:`_RESONANCE_BLOCK_ELEMENTS`, fewer beyond, never fewer than two,
+    so a block stays a ``gemm`` product. The height never changes a pair:
+    :func:`_settle_row` decides every similarity that could reach the
+    threshold from its two vectors alone.
+
+    Args:
+        n: Rows in the scan.
+
+    Returns:
+        A positive row count.
+    """
+    fitting = _RESONANCE_BLOCK_ELEMENTS // max(n, 1)
+    return max(_MIN_RESONANCE_BLOCK_ROWS, min(_RESONANCE_BLOCK_ROWS, fitting))
+
+
+_SETTLE_CHUNK_ROWS: Final[int] = 4096
+"""Most candidates :func:`_settle_row` widens to float64 at once: 12 MB at 384 dims."""
+
+
+def _settle_row(
+    scan: _ResonanceScan, i: int, row: NDArray[np.float32], first: int
+) -> None:
+    """Give each similarity in ``row[first:]`` near the threshold its canonical value.
+
+    A float32 matrix product's rounding depends on the BLAS kernel, and some
+    CPUs pick the kernel by the product's shape, so one block height can put a
+    similarity an ulp away from another's (#2300). The canonical cosine is the
+    float64 sum of the two unit vectors' elementwise products, rounded once to
+    float32: numpy reduces each row along its own axis, so the value depends on
+    the two vectors alone, never on the block, the kernel or how many
+    candidates are settled together. A block value more than
+    :func:`~creek.link.thread_windows.border_band` below the threshold cannot
+    have a canonical value at or above it, so only the rest are recomputed.
+
+    Args:
+        scan: The prepared scan.
+        i: The row's fragment index.
+        row: Fragment *i*'s block similarities, rewritten in place.
+        first: The first column that matters to the caller.
+    """
+    import numpy as np  # lazy: numpy lives in the [embeddings] extra
+
+    unit = scan.normalized
+    floor = np.float64(scan.threshold - border_band(int(unit.shape[1])))
+    near = np.nonzero(row[first:] >= floor)[0] + first
+    anchor = unit[i].astype(np.float64)
+    for start in range(0, len(near), _SETTLE_CHUNK_ROWS):
+        chunk = near[start : start + _SETTLE_CHUNK_ROWS]
+        row[chunk] = (
+            (unit[chunk].astype(np.float64) * anchor).sum(axis=1).astype(np.float32)
+        )
 
 
 LOCAL_EMBEDDING_ROUTE: Final[str] = "local"
@@ -1030,11 +1104,13 @@ def _resonances_exact(
 
     ids = scan.ids
     n = len(ids)
-    for start in range(0, n, _RESONANCE_BLOCK_ROWS):
-        stop = min(start + _RESONANCE_BLOCK_ROWS, n)
+    block_rows = _resonance_block_rows(n)
+    for start in range(0, n, block_rows):
+        stop = min(start + block_rows, n)
         block_sims = scan.normalized[start:stop] @ scan.normalized.T
         for local_index, i in enumerate(range(start, stop)):
             row = block_sims[local_index]
+            _settle_row(scan, i, row, i + 1)
             # Upper triangle only: fragment i against each j > i.
             above = np.nonzero(row[i + 1 :] >= scan.threshold)[0]
             for offset in above:
@@ -1084,11 +1160,13 @@ def _resonances_topk(
     n = len(ids)
     seen: set[tuple[int, int]] = set()
     picked: list[tuple[int, int, float]] = []
-    for start in range(0, n, _RESONANCE_BLOCK_ROWS):
-        stop = min(start + _RESONANCE_BLOCK_ROWS, n)
+    block_rows = _resonance_block_rows(n)
+    for start in range(0, n, block_rows):
+        stop = min(start + block_rows, n)
         block_sims = scan.normalized[start:stop] @ scan.normalized.T
         for local_index, i in enumerate(range(start, stop)):
             row = block_sims[local_index]
+            _settle_row(scan, i, row, 0)
             for j in _top_k_neighbours(row, i, scan.threshold, top_k):
                 lo, hi = (i, j) if i < j else (j, i)
                 if (lo, hi) in seen:
@@ -1168,6 +1246,7 @@ def _write_rows_locked(
             compression="snappy",
             row_group_size=CACHE_ROW_GROUP_ROWS,
         )
+    release_arrow_memory()
     logger.info("Saved %d embedding cache row(s) to %s", len(rows), path)
     return len(rows)
 
@@ -1693,6 +1772,7 @@ class EmbeddingLinker:
                     block[[i - first for i in rows]],
                 )
                 taken.update((metas[i].fragment_id, metas[i]) for i in rows)
+        release_arrow_memory()
         return taken
 
     def _admitted_rows(
@@ -2053,8 +2133,9 @@ class EmbeddingLinker:
             if isinstance(embeddings, EmbeddingMatrix)
             else np.array([embeddings[id_] for id_ in ids], dtype=np.float32)
         )
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-        norms = np.maximum(norms, 1e-10)
+        # Block by block: a whole-matrix norm squares every vector into a
+        # temporary as large as the matrix (#2300).
+        norms = clamped_row_norms(vectors)
         if consume and isinstance(embeddings, EmbeddingMatrix):
             # Same float32 division, written over the caller's own rows.
             normalized = np.divide(vectors, norms, out=vectors)
