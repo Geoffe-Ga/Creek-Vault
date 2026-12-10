@@ -26,6 +26,7 @@ import logging
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 from pydantic import BaseModel
@@ -190,6 +191,53 @@ LOCAL_EMBEDDING_ROUTE: Final[str] = "local"
 
 POOL_EMBEDDING_ROUTE: Final[str] = "pool"
 """Route label for vectors served by the attested shared pool (#1904)."""
+
+REQUEST_KEY_EMBEDDING_ROUTE_PREFIX: Final[str] = "request_key:"
+"""Route-label prefix of the writer's own key; the vendor follows (#2154).
+
+E.g. ``request_key:openai``: the spelling ``inference_source`` uses for a
+request-keyed answer.
+
+Defined here, beside the other route labels, so :func:`recipe_for_route`
+names every route without importing the request-key route behind the link
+stage; :mod:`creek.classify.llm.request_key_embeddings` imports it.
+"""
+
+_ROUTE_RECIPES: Final[Mapping[str, EmbeddingRecipe]] = MappingProxyType(
+    {
+        LOCAL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE,
+        # Hosted: titles until the owner decides what may leave a vault (#2314).
+        POOL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE,
+    }
+)
+"""The text recipe of each named route (#2311). A changed row is a reviewed edit."""
+
+_REQUEST_KEY_RECIPE: Final[EmbeddingRecipe] = EmbeddingRecipe.TITLE
+"""The recipe of every ``request_key:*`` route: titles until #2314 decides."""
+
+
+def recipe_for_route(route: str) -> EmbeddingRecipe:
+    """Return the text recipe a route embeds (#2311).
+
+    Args:
+        route: A route label: :data:`LOCAL_EMBEDDING_ROUTE`,
+            :data:`POOL_EMBEDDING_ROUTE`, or one starting with
+            :data:`REQUEST_KEY_EMBEDDING_ROUTE_PREFIX`.
+
+    Returns:
+        The route's :class:`~creek.embedding_text.EmbeddingRecipe`.
+
+    Raises:
+        ValueError: For a route the table does not name. No route is given a
+            recipe by default: what leaves a vault is decided per route.
+    """
+    recipe = _ROUTE_RECIPES.get(route)
+    if recipe is not None:
+        return recipe
+    if route.startswith(REQUEST_KEY_EMBEDDING_ROUTE_PREFIX):
+        return _REQUEST_KEY_RECIPE
+    msg = f"no embedding text recipe for route {route!r}"
+    raise ValueError(msg)
 
 
 @dataclass(frozen=True)
@@ -486,6 +534,11 @@ def fragment_embedding_text(fragment: Fragment) -> str:
         The exact string passed to the embedder.
     """
     return embedding_text(fragment.title, "", EmbeddingRecipe.TITLE)
+
+
+def _text_of(fragment: Fragment, texts: Mapping[str, str] | None) -> str:
+    """Return *fragment*'s embedding text: the caller's, or the title recipe's."""
+    return fragment_embedding_text(fragment) if texts is None else texts[fragment.id]
 
 
 def embeddings_cache_path(vault_path: Path) -> Path:
@@ -1406,16 +1459,21 @@ class EmbeddingLinker:
         fragments: list[Fragment],
         *,
         existing_ids: set[str] | None = None,
+        texts: Mapping[str, str] | None = None,
     ) -> dict[str, list[float]]:
         """Generate vector embeddings for a list of fragments.
 
-        Encodes each fragment's title using the configured
+        Encodes each fragment's text using the configured
         sentence-transformer model.  Fragments whose IDs appear in
         *existing_ids* are skipped (incremental mode).
 
         Args:
             fragments: List of fragments to generate embeddings for.
             existing_ids: Fragment IDs to skip (already embedded).
+            texts: Each fragment's embedding text by id, built by the caller
+                through :func:`creek.embedding_text.embedding_text` (#2311),
+                or ``None`` for :func:`fragment_embedding_text`. When given,
+                it must hold every fragment not skipped.
 
         Returns:
             A mapping of fragment IDs to their embedding vectors.
@@ -1437,15 +1495,14 @@ class EmbeddingLinker:
         )
 
         if self._embedder is not None:
-            return self._route_embeddings(to_embed)
+            return self._route_embeddings(to_embed, texts)
 
         import numpy as np  # lazy: numpy lives in the [embeddings] extra
 
         model = self.load_model()
-        texts = [fragment_embedding_text(f) for f in to_embed]
         show_progress = logger.isEnabledFor(logging.INFO)
         raw = model.encode(
-            texts,
+            [_text_of(f, texts) for f in to_embed],
             show_progress_bar=show_progress,
             batch_size=self.config.batch_size,
         )
@@ -1469,12 +1526,35 @@ class EmbeddingLinker:
         Returns:
             The number of vectors a route that did not stop would return.
         """
-        if self._embedder is None:
-            return len(fragments)
-        embedder = self._embedder
-        return sum(not embedder.refuses(f.privacy_tier) for f in fragments)
+        return sum(not self.refuses(fragment) for fragment in fragments)
 
-    def _route_embeddings(self, fragments: list[Fragment]) -> dict[str, list[float]]:
+    def refuses(self, fragment: Fragment) -> bool:
+        """Return whether this linker's route may never be sent *fragment*.
+
+        Args:
+            fragment: A fragment about to be embedded.
+
+        Returns:
+            ``False`` on the local route, which sends nothing; on a non-local
+            route, whether its chokepoint refuses the fragment's own tier.
+        """
+        return self.refuses_tier(fragment.privacy_tier)
+
+    def refuses_tier(self, tier: object) -> bool:
+        """Return whether this linker's route may never be sent content of *tier*.
+
+        Args:
+            tier: A privacy tier, as a member or its value.
+
+        Returns:
+            ``False`` on the local route; on a non-local route, its
+            chokepoint's answer for *tier*.
+        """
+        return self._embedder is not None and self._embedder.refuses(tier)
+
+    def _route_embeddings(
+        self, fragments: list[Fragment], texts: Mapping[str, str] | None = None
+    ) -> dict[str, list[float]]:
         """Embed *fragments* through the non-local route, each with its own tier.
 
         The fragment's own ``privacy_tier`` is what reaches the chokepoint —
@@ -1485,11 +1565,13 @@ class EmbeddingLinker:
 
         Args:
             fragments: Fragments still needing a vector.
+            texts: Their embedding texts by id, or ``None`` for
+                :func:`fragment_embedding_text`.
 
         Returns:
             Fragment ID to vector, for every fragment the route answered.
         """
-        items = [(fragment_embedding_text(f), f.privacy_tier) for f in fragments]
+        items = [(_text_of(f, texts), f.privacy_tier) for f in fragments]
         vectors = self.embed_texts(items)
         embedded = {
             frag.id: vector
@@ -1915,6 +1997,7 @@ class EmbeddingLinker:
         *,
         dimensions: int,
         computed_at: datetime,
+        hashes: Mapping[str, str] | None = None,
     ) -> list[CacheRowMeta]:
         """Return the cache metadata for vectors just computed for *fragments*.
 
@@ -1924,6 +2007,8 @@ class EmbeddingLinker:
             fragments: The fragments embedded, in the vectors' row order.
             dimensions: The vectors' length, recorded on every row.
             computed_at: When the vectors were produced.
+            hashes: The hash of the text each fragment was embedded from, by
+                id (#2311), or ``None`` for :func:`fragment_embedding_text`'s.
 
         Returns:
             One :class:`CacheRowMeta` per fragment.
@@ -1932,7 +2017,11 @@ class EmbeddingLinker:
         return [
             CacheRowMeta(
                 fragment_id=frag.id,
-                content_hash=content_hash_for_text(fragment_embedding_text(frag)),
+                content_hash=(
+                    content_hash_for_text(fragment_embedding_text(frag))
+                    if hashes is None
+                    else hashes[frag.id]
+                ),
                 model_name=space.model,
                 computed_at=computed_at,
                 route=space.route,
