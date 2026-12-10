@@ -20,7 +20,6 @@ recorded reads as the local route, which is the only route that existed.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
 import logging
@@ -33,6 +32,7 @@ from pydantic import BaseModel
 
 from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
 from creek.link.thread_windows import border_band
 from creek.link.vector_matrix import (
     CACHE_ROW_GROUP_ROWS,
@@ -456,7 +456,10 @@ def _cache_row_meta(row: Mapping[str, Any]) -> CacheRowMeta:
 
 
 def content_hash_for_text(text: str) -> str:
-    """Return a stable SHA-256 hex digest of the embedding source text.
+    """Return the freshness hash of the embedding source text.
+
+    A name kept for this stage's callers; the hash itself is defined once,
+    by :func:`creek.embedding_text.embedding_hash`.
 
     Args:
         text: The exact string the embedding will (or did) consume.
@@ -464,23 +467,25 @@ def content_hash_for_text(text: str) -> str:
     Returns:
         Lowercase 64-character hex digest used as the freshness key.
     """
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return embedding_hash(text)
 
 
 def fragment_embedding_text(fragment: Fragment) -> str:
-    """Return the canonical text encoded by the embedding model.
+    """Return the text the embedding model encodes for *fragment* today.
 
-    Centralising this keeps the freshness hash and the embedding input
-    in lockstep — if the embedding text ever expands beyond the title,
-    the hash automatically follows.
+    Every route still embeds the :attr:`~creek.embedding_text.EmbeddingRecipe.TITLE`
+    recipe, defined once in :func:`creek.embedding_text.embedding_text`; the
+    vault index records the same hash as each row's ``content_hash``. A
+    :class:`~creek.models.Fragment` carries no body, so the body-aware recipe
+    is not built here (#2206; the link pass takes it on in #2311).
 
     Args:
         fragment: The fragment whose embedding text is requested.
 
     Returns:
-        The exact string passed to the sentence-transformer.
+        The exact string passed to the embedder.
     """
-    return fragment.title
+    return embedding_text(fragment.title, "", EmbeddingRecipe.TITLE)
 
 
 def embeddings_cache_path(vault_path: Path) -> Path:

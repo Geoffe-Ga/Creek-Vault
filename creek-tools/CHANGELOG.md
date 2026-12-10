@@ -9,6 +9,19 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **One definition of a fragment's embedding text, and a body-aware hash in
+  the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`
+  holds `EmbeddingRecipe` (`TITLE`, `TITLE_AND_BODY`), `embedding_text`,
+  `embedding_hash` and `EMBEDDING_BODY_MAX_CHARS = 1000`; it imports no stage
+  and no optional dependency. `TITLE_AND_BODY` is the title, a blank line and
+  the body with whitespace collapsed, cut at 1,000 characters on a word
+  boundary. `creek.link.embeddings` and the vault index both call it, so the
+  index's hand-kept mirror of the hash is gone. The index (schema version 4,
+  rebuilt once on first open) stores a second hash per row,
+  `body_text_hash`, from the body it already reads when it parses a file;
+  the body itself is never stored. Nothing is embedded differently yet:
+  every route still embeds the title.
+
 - **A folder of loose documents goes up as one request (contract 0.58,
   #2309).** New capability `upload-bundle` and `POST /v1/upload-bundles`
   (`creek_mcp.tools.upload_bundle.upload_bundle_tool`): one base64 ZIP with
