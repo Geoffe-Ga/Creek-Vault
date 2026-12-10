@@ -363,7 +363,9 @@ def test_the_fly_runtime_meters_into_the_vault_volume(
     monkeypatch.setattr(runtime, "agent_verifier_for", lambda *_a: None)
     monkeypatch.setattr(runtime, "create_app", lambda **_kwargs: object())
     monkeypatch.setattr(
-        runtime, "serve", lambda _app, _args: observed.append(active_pool_meter())
+        runtime,
+        "serve_until_idle",
+        lambda _app, _args: observed.append(active_pool_meter()),
     )
 
     runtime.run(settings)

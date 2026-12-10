@@ -537,6 +537,40 @@ snapshot the run took first (`fly volumes snapshots list <vol-id> -a <app>`).
 Re-dispatching an older `ref` is not a rollback: it rebuilds the image under a
 new digest.
 
+### Machine lifetime (#2204)
+
+A vault Machine runs one main process, `creek-fly-vault`. That process decides
+when it is done and exits by itself.
+
+**What keeps a vault up.** Any one of these:
+
+- a request in flight on the public listener, including a long-lived `/mcp`
+  stream and a synchronous write still on its thread;
+- a durable job running or queued, or an MCP `draft` or `author` composition
+  running;
+- the start-up resume (#2203) not yet finished re-queuing what an earlier
+  process left;
+- less than five minutes (`IDLE_EXIT_SECONDS`, 300 s) since the latest of
+  process start, the last request, and the last job ending.
+
+A job keeps the vault up for as long as it runs, with no request arriving at
+all. Nobody has to poll it.
+
+**What stops it.** When none of those holds at a check (every 15 s), the
+process logs one content-free line, `idle exit after <n>s`, shuts the public
+listener down gracefully, stops the private alerts listener and exits 0. With
+restart policy `no`, Fly leaves the Machine `stopped`. The next replayed
+request starts it again: the router starts a stopped Machine itself, and the
+proxy's `autostart` does too. Pulls of owed alerts on the private listener
+are not activity, so a vault that is only being pulled for alerts still
+stops.
+
+**This release does not change the proxy setting.** Vault Machines keep
+`autostop: "stop"`, so the proxy can still stop a Machine whose job has no
+traffic, as before. A job cut off that way resumes at the next start (#2203),
+so it costs time, never work. Turning the proxy's autostop off, so that only
+the process decides, is #2310. The reconcile backstop is unchanged.
+
 ## 4. Configure reporting and alert delivery
 
 The pilot policy file uses `currency = "USD"` and

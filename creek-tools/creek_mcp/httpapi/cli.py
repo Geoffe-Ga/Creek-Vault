@@ -60,6 +60,7 @@ from creek_mcp.transport_posture import require_transport_confidentiality
 
 if TYPE_CHECKING:
     from starlette.applications import Starlette
+    from starlette.types import ASGIApp
 
     from creek_mcp.agent_tokens import JwtAgentTokenVerifier
     from creek_mcp.remote_auth import ConsumerTokenVerifier
@@ -210,7 +211,7 @@ def _agent_verifier_or_exit(
         parser.error(str(exc))
 
 
-def build_uvicorn_config(app: Starlette, args: argparse.Namespace) -> uvicorn.Config:
+def build_uvicorn_config(app: ASGIApp, args: argparse.Namespace) -> uvicorn.Config:
     """Build the uvicorn configuration this CLI serves *app* under.
 
     Extracted from :func:`serve` so the one decision in it that is a security
@@ -238,7 +239,8 @@ def build_uvicorn_config(app: Starlette, args: argparse.Namespace) -> uvicorn.Co
     log, and it is the audited one.
 
     Args:
-        app: The built application.
+        app: The built application, or the managed runtime's activity wrapper
+            around it (:mod:`creek_mcp.httpapi.idle_exit`).
         args: The parsed arguments, carrying host, port and TLS material.
 
     Returns:

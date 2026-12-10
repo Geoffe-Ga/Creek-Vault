@@ -59,6 +59,10 @@ class JobRuntime:
             rather than recording it lost.
         resume_task: The start-up resume, once scheduled, so a caller can
             wait for it; ``None`` until the app starts.
+        finished: How many tracked tasks have ended in this process. A
+            managed vault's idle watchdog (#2204) compares it between checks,
+            so a job that starts and ends between two of them still restarts
+            the idle window.
     """
 
     worker_id: str = field(default_factory=_new_worker_id)
@@ -69,6 +73,17 @@ class JobRuntime:
     vault_pass_by_consumer: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
     resume_pending: bool = False
     resume_task: asyncio.Task[None] | None = None
+    finished: int = 0
+
+    @property
+    def quiescent(self) -> bool:
+        """Whether nothing is running, queued or waiting to resume here (#2204).
+
+        Returns:
+            ``True`` only when no task is held, no job id is active and the
+            start-up resume has settled.
+        """
+        return not (self.tasks or self.active_job_ids or self.resume_pending)
 
     def busy(self, consumer: str) -> bool:
         """Return whether *consumer* already has a job running here.
@@ -171,6 +186,7 @@ class JobRuntime:
         if not task.cancelled():
             task.exception()
         self.tasks.discard(task)
+        self.finished += 1
         self.active_job_ids.difference_update(job_ids)
         if self.active_job_by_consumer.get(consumer) == job_ids[0]:
             del self.active_job_by_consumer[consumer]
