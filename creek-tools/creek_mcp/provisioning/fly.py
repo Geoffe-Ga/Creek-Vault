@@ -62,6 +62,20 @@ DEFAULT_CPUS: Final[int] = 1
 DEFAULT_MEMORY_MB: Final[int] = 1024
 DEFAULT_ROOTFS_GB: Final[int] = 1
 DEFAULT_VOLUME_GB: Final[int] = 5
+MIN_VOLUME_SNAPSHOT_RETENTION_DAYS: Final[int] = 1
+"""The shortest daily-snapshot retention Fly accepts, in days."""
+MAX_VOLUME_SNAPSHOT_RETENTION_DAYS: Final[int] = 60
+"""The longest daily-snapshot retention Fly accepts, in days."""
+DEFAULT_VOLUME_SNAPSHOT_RETENTION_DAYS: Final[int] = MIN_VOLUME_SNAPSHOT_RETENTION_DAYS
+"""How long Fly keeps each vault volume's daily snapshot (#2215).
+
+A snapshot is a full copy of the vault that outlives the vault: Fly has no
+snapshot delete, so after a vault is deleted its last snapshot remains until
+it ages out. The default is the shortest retention Fly allows; a lost host
+still costs at most the last day's imports.
+"""
+_SNAPSHOT_RETENTION_DRIFT: Final[str] = "volume.snapshot_retention"
+_AUTO_BACKUP_DRIFT: Final[str] = "volume.auto_backup_enabled"
 _DEFAULT_VAULT_PORT: Final[int] = 8823
 _DEFAULT_READINESS_TIMEOUT_SECONDS: Final[int] = 20
 READINESS_WAIT_MARGIN_SECONDS: Final[float] = 5.0
@@ -144,6 +158,7 @@ FLY_API_ENDPOINTS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("DELETE", "/v1/apps/{app}/machines/{machine}"),
         ("POST", "/v1/apps/{app}/volumes"),
         ("GET", "/v1/apps/{app}/volumes"),
+        ("PUT", "/v1/apps/{app}/volumes/{volume}"),
         ("DELETE", "/v1/apps/{app}/volumes/{volume}"),
     }
 )
@@ -155,7 +170,9 @@ restore volume snapshots. None of that is on this list, and
 :meth:`FlyProviderDriver._request` refuses anything not on it before a byte is
 sent, so calling a new endpoint is an edit here that a reviewer sees — and that
 ``tests/test_fly_endpoint_allowlist.py`` pins against its own copy. Query
-strings are not part of a template.
+strings are not part of a template. The one volume update (``PUT``, #2215)
+changes only a volume's snapshot settings; ``snapshots`` stays a reserved
+segment, so no snapshot can be listed, taken or restored through it.
 """
 
 _FLY_PATH_PARAMETER: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -378,6 +395,7 @@ class FlyProviderPolicy:
     memory_mb: int = DEFAULT_MEMORY_MB
     rootfs_size_gb: int = DEFAULT_ROOTFS_GB
     volume_size_gb: int = DEFAULT_VOLUME_GB
+    volume_snapshot_retention_days: int = DEFAULT_VOLUME_SNAPSHOT_RETENTION_DAYS
     vault_port: int = _DEFAULT_VAULT_PORT
     readiness_timeout_seconds: int = _DEFAULT_READINESS_TIMEOUT_SECONDS
     discover_organization_apps: bool = False
@@ -414,6 +432,7 @@ class FlyProviderPolicy:
         )
         if any(value <= 0 for value in positive):
             raise ValueError("Fly provider numeric policy values must be positive")
+        _validate_snapshot_retention(self.volume_snapshot_retention_days)
         if not isinstance(self.discover_organization_apps, bool):
             raise ValueError("Fly organization discovery flag must be boolean")
         if not isinstance(self.fly_replay_enabled, bool):
@@ -424,6 +443,41 @@ class FlyProviderPolicy:
             # Only the replay runtime's root bootstrap can launch the sidecar
             # and keep its key from the vault's user (#1896).
             raise ValueError("the pool sidecar requires the Fly replay runtime")
+
+
+def _validate_snapshot_retention(days: object) -> None:
+    """Refuse a snapshot retention Fly would not accept (#2215).
+
+    Raises:
+        ValueError: When *days* is not an integer from 1 to 60.
+    """
+    if (
+        not isinstance(days, int)
+        or isinstance(days, bool)
+        or not MIN_VOLUME_SNAPSHOT_RETENTION_DAYS
+        <= days
+        <= MAX_VOLUME_SNAPSHOT_RETENTION_DAYS
+    ):
+        raise ValueError(
+            "Fly volume snapshot retention must be from "
+            f"{MIN_VOLUME_SNAPSHOT_RETENTION_DAYS} to "
+            f"{MAX_VOLUME_SNAPSHOT_RETENTION_DAYS} days"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class VaultVolumePlan:
+    """One vault volume's snapshot settings against policy (#2215).
+
+    Attributes:
+        volume_id: The Fly volume id.
+        drift: Sorted names of the snapshot settings that differ from policy
+            (``volume.snapshot_retention``, ``volume.auto_backup_enabled``);
+            empty when the volume is current.
+    """
+
+    volume_id: str
+    drift: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -770,6 +824,72 @@ class FlyProviderDriver:
             allocation: The store-owned allocation.
         """
         self._prepare_machine(allocation)
+
+    def plan_vault_volume(self, allocation: RoutableAllocation) -> VaultVolumePlan:
+        """Compare one allocation's volume snapshot settings with policy (#2215).
+
+        Read-only. The volume must still pass the custody checks a route
+        applies; only its snapshot settings are compared here, so a stale
+        setting never refuses a route.
+
+        Args:
+            allocation: The store-owned allocation to inspect.
+
+        Returns:
+            The volume's content-free plan.
+        """
+        volume = self._require_volume(self._owned_reference(allocation))
+        return VaultVolumePlan(
+            self._identifier(volume, "volume"), self._snapshot_drift(volume)
+        )
+
+    def converge_vault_volume(
+        self, allocation: RoutableAllocation, plan: VaultVolumePlan
+    ) -> None:
+        """Put one volume's snapshot settings on policy, then verify the answer.
+
+        Only the snapshot settings are sent: the volume is not detached,
+        resized or replaced, and its Machine is neither stopped nor restarted.
+        A new retention applies to snapshots taken after the change; Fly keeps
+        each earlier snapshot for the retention it was taken under.
+
+        Args:
+            allocation: The store-owned allocation.
+            plan: The plan from :meth:`plan_vault_volume`.
+        """
+        reference = self._owned_reference(allocation)
+        volume = self._require_volume(reference)
+        if self._identifier(volume, "volume") != plan.volume_id:
+            self._unavailable("Fly volume changed since it was planned")
+        if not self._snapshot_drift(volume):
+            return
+        response = self._request(
+            "PUT",
+            f"/v1/apps/{reference.app_name}/volumes/{plan.volume_id}",
+            expected=(200,),
+            payload=self._snapshot_settings(),
+        )
+        if self._snapshot_drift(self._object(response, "Fly volume")):
+            self._rejected("Fly volume did not take the snapshot policy")
+
+    def _snapshot_settings(self) -> dict[str, Any]:
+        """Return the snapshot fields every vault volume carries (#2215)."""
+        return {
+            "snapshot_retention": self._policy.volume_snapshot_retention_days,
+            "auto_backup_enabled": True,
+        }
+
+    def _snapshot_drift(self, volume: Mapping[str, Any]) -> tuple[str, ...]:
+        """Name each snapshot setting of *volume* that differs from policy."""
+        drift: list[str] = []
+        if volume.get("auto_backup_enabled") is not True:
+            drift.append(_AUTO_BACKUP_DRIFT)
+        retention = volume.get("snapshot_retention")
+        if isinstance(retention, bool) or retention != (
+            self._policy.volume_snapshot_retention_days
+        ):
+            drift.append(_SNAPSHOT_RETENTION_DRIFT)
+        return tuple(drift)
 
     def restore_vault_machine(
         self,
@@ -1235,7 +1355,8 @@ class FlyProviderDriver:
                     "size_gb": self._policy.volume_size_gb,
                     "encrypted": True,
                     "require_unique_zone": False,
-                },
+                }
+                | self._snapshot_settings(),
             )
             matches = (
                 self._matching_volumes(reference)

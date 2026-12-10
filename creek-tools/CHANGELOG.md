@@ -62,6 +62,21 @@ to locate the originating commit for any reference below.
   `creek link` report how many served vectors are due. Nothing is embedded
   differently in production.
 
+- **Vault volumes keep a 1-day snapshot retention, and the docs say what
+  outlives a deleted vault (#2215).** `FlyProviderPolicy` gains
+  `volume_snapshot_retention_days` (1 to 60, default 1; flag
+  `--fly-volume-snapshot-retention-days`), and `_ensure_volume` creates each
+  vault volume with `snapshot_retention` and `auto_backup_enabled: true`
+  instead of Fly's 5-day default. The Fly allowlist gains exactly one
+  endpoint, `PUT /v1/apps/{app}/volumes/{volume}`; `snapshots` stays reserved.
+  The operator converge batch (`--converge-vault-machines`) reports a drifted
+  volume as `volume.snapshot_retention` / `volume.auto_backup_enabled`,
+  updates it on `--converge-apply`, verifies Fly's answer, and records it in
+  the journal's new `volumes` section (journals without one still load).
+  Routing still checks only region, size, encryption and state, and deletion
+  calls nothing to do with snapshots. `provisioning-control-plane.md` and the
+  pilot runbook state the residual: a destroyed volume restorable for 24
+  hours, and its snapshots until they age out.
 - **One definition of a fragment's embedding text, and a body-aware hash in
   the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`
   holds `EmbeddingRecipe` (`TITLE`, `TITLE_AND_BODY`), `embedding_text`,

@@ -61,6 +61,7 @@ _INVENTORY: Final[frozenset[tuple[str, str]]] = frozenset(
         ("DELETE", "/v1/apps/{app}/machines/{machine}"),
         ("POST", "/v1/apps/{app}/volumes"),
         ("GET", "/v1/apps/{app}/volumes"),
+        ("PUT", "/v1/apps/{app}/volumes/{volume}"),
         ("DELETE", "/v1/apps/{app}/volumes/{volume}"),
     }
 )
@@ -111,6 +112,9 @@ def test_driver_calls_only_the_pinned_fly_endpoints() -> None:
     [
         ("POST", "/v1/apps/creek-vault-a/machines/m1/exec"),
         ("GET", "/v1/apps/creek-vault-a/volumes/v1/snapshots"),
+        ("POST", "/v1/apps/creek-vault-a/volumes/v1/snapshots"),
+        ("PUT", "/v1/apps/creek-vault-a/volumes/snapshots"),
+        ("PUT", "/v1/apps/creek-vault-a/volumes/v1/snapshots"),
         ("POST", "/v1/apps/creek-vault-a/volumes/v1/fork"),
         ("POST", "/v1/apps/creek-vault-a/secrets"),
         ("GET", "/v1/apps/creek-vault-a/machines/m1/ssh"),

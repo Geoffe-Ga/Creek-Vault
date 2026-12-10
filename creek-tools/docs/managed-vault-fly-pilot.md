@@ -398,8 +398,11 @@ mutator. Its safety rule:
   may differ. The update writes exactly what a new provision would write.
 - **Stopped Machines only.** A running vault is `skipped-running`, untouched.
   Re-run once it has scaled to zero.
-- **No volume or credential change.** The volume is never detached, replaced
-  or recreated. The run reads activation records through the read-only
+- **No volume or credential change**, except the volume's snapshot settings.
+  The volume is never detached, replaced or recreated. A volume whose
+  snapshot retention or automatic backup differs from policy is updated to
+  it, as described in [Snapshot retention](#snapshot-retention-2215). The
+  run reads activation records through the read-only
   reader the router uses, so it cannot issue, rotate or revoke the consumer
   credential.
 
@@ -834,6 +837,25 @@ it performs no drill and contacts no network.
 
 ## 6. Backup, restore, and stop drills
 
+### Snapshot retention (#2215)
+
+Every vault volume carries a snapshot retention from policy: 1 day by default
+(`--fly-volume-snapshot-retention-days`, 1 to 60), with Fly's daily automatic
+snapshots left on. New volumes are created with it. Existing volumes take it
+from the [converge batch](#upgrade-existing-vault-machines-1869), which reports
+a drifted volume as `volume.snapshot_retention` or `volume.auto_backup_enabled`
+and updates it on `--converge-apply`. After deploying a release that changes
+the retention, run the batch so every existing volume takes it.
+
+Fly has no snapshot delete. After a vault is deleted, Fly keeps the destroyed
+volume restorable for 24 hours, and each snapshot taken before the deletion
+until it reaches the volume's retention. A snapshot taken before a retention
+change keeps the lifetime it was taken under, so a volume that had Fly's
+5-day default keeps those snapshots for up to 5 days after it converges.
+Snapshots are stored encrypted in object storage in one US region, whatever
+the volume's region. The full statement, with its source, is in
+[provisioning-control-plane.md](provisioning-control-plane.md#volume-snapshots-and-what-outlives-a-deleted-vault-2215).
+
 ### Atomic SQLite/runtime-state snapshot
 
 Quiesce the API, worker, and router, wait for the current bounded worker claim
@@ -855,9 +877,13 @@ equal-or-larger test volume in the same region. Fly documents the sequence in
 [Create and manage volumes](https://fly.io/docs/volumes/volume-manage/).
 Attach the restored volume only to a temporary Machine pinned to the reviewed
 immutable digest, verify a pre-authorized content-free sentinel through the
-authenticated API, then remove the temporary Machine and restored volume after
-separate destructive cleanup authorization. Never destroy the original volume
-as part of the restore proof.
+authenticated API. End the drill by destroying the temporary Machine and the
+restored volume, after separate destructive cleanup authorization, and
+confirming both are gone from the app's inventory. Never destroy the original
+volume as part of the restore proof. The on-demand snapshot cannot be deleted:
+it ages out on the original volume's retention (1 day by default). Record the
+drill content-free: the date, the outcome and digests of the private
+evidence, never a volume, snapshot, Machine or app id.
 
 Run `creek-provisioning-fleet emergency-stop` against the live pilot. It stops
 each owned Machine, continues past a single failure, and destroys no volume,
