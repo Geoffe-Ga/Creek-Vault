@@ -80,6 +80,7 @@ from creek_mcp.api.routes import (
     OP_REFLECTIONS,
     OP_STAND_IN_RESET,
     OP_UPLOAD,
+    OP_UPLOAD_BUNDLE,
     OP_VOICE_DRAFT_DELETE,
     OP_VOICE_DRAFT_READ,
     OP_VOICE_DRAFT_UPSERT,
@@ -116,6 +117,7 @@ from creek_mcp.httpapi.reading_recommendations import handle_reading_recommendat
 from creek_mcp.httpapi.reflect import handle_reflection
 from creek_mcp.httpapi.stand_ins import handle_stand_in_reset
 from creek_mcp.httpapi.upload import handle_upload
+from creek_mcp.httpapi.upload_bundle import handle_upload_bundle
 from creek_mcp.httpapi.voice_drafts import (
     handle_voice_draft_delete,
     handle_voice_draft_read,
@@ -244,6 +246,7 @@ _IMPLEMENTED_HANDLERS: Final[dict[str, Handler]] = {
     OP_READING_RECOMMENDATIONS: handle_reading_recommendations,
     OP_STAND_IN_RESET: handle_stand_in_reset,
     OP_UPLOAD: handle_upload,
+    OP_UPLOAD_BUNDLE: handle_upload_bundle,
     OP_VOICE_DRAFT_DELETE: handle_voice_draft_delete,
     OP_VOICE_DRAFT_READ: handle_voice_draft_read,
     OP_VOICE_DRAFT_UPSERT: handle_voice_draft_upsert,

@@ -126,6 +126,11 @@ from creek_mcp.api.models import (
     RetryDisposition,
     ThreadLifecycle,
     TierModel,
+    UploadBundleMember,
+    UploadBundleMemberResult,
+    UploadBundleOutcome,
+    UploadBundleRequest,
+    UploadBundleResponse,
     UploadIfExists,
     UploadManifestResponse,
     UploadRequest,
@@ -260,6 +265,33 @@ UPLOAD_RESPONSE_PAYLOAD: dict[str, Any] = {
     "affected_fragment_ids": ["frag-2026-07-31-ridge-notes"],
     "action": "created",
     "source_type": "markdown",
+}
+
+UPLOAD_BUNDLE_MEMBER_PAYLOAD: dict[str, Any] = {
+    "path": "ridge/Ridge Notes.md",
+    "external_id": "adepthood:doc:2026-12-10T06:12:00Z",
+}
+
+UPLOAD_BUNDLE_REQUEST_PAYLOAD: dict[str, Any] = {
+    # Schema-level only: the model never opens the ZIP, so any base64 serves.
+    "content_base64": base64.b64encode(b"PK\x05\x06").decode("ascii"),
+    "tier": "personal",
+    "timestamp": "2026-12-10T06:12:00Z",
+    "members": [UPLOAD_BUNDLE_MEMBER_PAYLOAD],
+}
+
+UPLOAD_BUNDLE_MEMBER_RESULT_PAYLOAD: dict[str, Any] = {
+    "path": "ridge/Ridge Notes.md",
+    "external_id": "adepthood:doc:2026-12-10T06:12:00Z",
+    "outcome": "created",
+    "fragment_id": "frag-2026-12-10-ridge-notes",
+    "affected_fragment_ids": ["frag-2026-12-10-ridge-notes"],
+}
+
+UPLOAD_BUNDLE_RESPONSE_PAYLOAD: dict[str, Any] = {
+    "status": "ok",
+    "tier_ceiling": "personal",
+    "members": [UPLOAD_BUNDLE_MEMBER_RESULT_PAYLOAD],
 }
 
 UPLOAD_MANIFEST_RESPONSE_PAYLOAD: dict[str, Any] = {
@@ -779,6 +811,10 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     RelatedThread.__name__: RELATED_THREAD_PAYLOAD,
     RelatedPraxis.__name__: RELATED_PRAXIS_PAYLOAD,
     TierModel.__name__: TIER_MODEL_PAYLOAD,
+    UploadBundleMember.__name__: UPLOAD_BUNDLE_MEMBER_PAYLOAD,
+    UploadBundleMemberResult.__name__: UPLOAD_BUNDLE_MEMBER_RESULT_PAYLOAD,
+    UploadBundleRequest.__name__: UPLOAD_BUNDLE_REQUEST_PAYLOAD,
+    UploadBundleResponse.__name__: UPLOAD_BUNDLE_RESPONSE_PAYLOAD,
     UploadManifestResponse.__name__: UPLOAD_MANIFEST_RESPONSE_PAYLOAD,
     UploadRequest.__name__: UPLOAD_REQUEST_PAYLOAD,
     UploadResponse.__name__: UPLOAD_RESPONSE_PAYLOAD,
@@ -897,6 +933,7 @@ EXPECTED_UNREACHABLE_CELLS: frozenset[tuple[str, str]] = frozenset(
         ("praxis", "care-escalation"),
         ("stand-in-reset", "care-escalation"),
         ("access-log", "care-escalation"),
+        ("upload-bundle", "care-escalation"),
     }
 )
 
@@ -1161,6 +1198,10 @@ def test_wire_tier_ceiling_rejects_non_remote_values(value: str) -> None:
         (PraxisLifecycle, {"active", "integrated", "proposed", "released"}),
         (ThreadLifecycle, {"active", "dormant", "resolved"}),
         (UploadIfExists, {"replace", "refuse"}),
+        (
+            UploadBundleOutcome,
+            {"created", "updated", "unchanged", "refused", "deferred"},
+        ),
     ],
     ids=[
         "WireTierCeiling",
@@ -1172,6 +1213,7 @@ def test_wire_tier_ceiling_rejects_non_remote_values(value: str) -> None:
         "PraxisLifecycle",
         "ThreadLifecycle",
         "UploadIfExists",
+        "UploadBundleOutcome",
     ],
 )
 def test_enum_membership_is_pinned(
@@ -1368,7 +1410,7 @@ def test_bundle_root_name_matches_the_declared_dir_name() -> None:
 
 
 def test_capability_and_state_axes_are_pinned() -> None:
-    """The fixture matrix is 17 capabilities x 7 states = 119 cells."""
+    """The fixture matrix is 18 capabilities x 7 states = 126 cells."""
     assert CAPABILITIES == (
         "capabilities",
         "journal-upsert",
@@ -1387,6 +1429,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "praxis",
         "stand-in-reset",
         "access-log",
+        "upload-bundle",
     )
     assert EXAMPLE_STATES == (
         "success",
@@ -1397,7 +1440,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "incompatible-version",
         "unavailable-service",
     )
-    assert len(_matrix()) == 119
+    assert len(_matrix()) == 126
 
 
 @pytest.mark.parametrize(("capability", "state"), _matrix())

@@ -20,8 +20,31 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.57.0"
+CONTRACT_VERSION: Final[str] = "0.58.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.58.0 (#2309), additive: an eighteenth capability, ``upload-bundle``,
+publishes ``POST /v1/upload-bundles`` (``UploadBundleRequest``: a base64 ZIP
+under the upload's 10 MiB decoded cap, a required ``tier``, an optional
+``timestamp`` and 1 to 500 ``members`` of ``{path, external_id}``, no path or
+id repeated; ``UploadBundleResponse``: ``status``, ``tier_ceiling`` and one
+``{path, external_id, outcome, fragment_id?, affected_fragment_ids?, code?}``
+row per member in declared order). The ZIP's file entries must be exactly the
+declared paths, else ``422 invalid_request`` with nothing written, as is an
+unreadable or unsafe ZIP. Each member runs the code path a lone
+``POST /v1/uploads`` of ``{filename: basename(path), external_id, tier}``
+takes — same gates, staged path, ledger, receipt and audit entry — so a
+re-sent member answers ``unchanged`` or ``updated`` under its first
+``fragment_id``; a member that would leave the single-document path (an
+export archive, a loose export ``.json``, a Substack manifest or subscriber
+list, an unsupported extension) is ``refused`` with the code the lone upload
+would answer (``unsupported_source``), alone. Members run in order under one
+content-mutation lock hold (busy: ``503 temporarily_unavailable``, nothing
+written) and a 45-second soft budget read between members; members not
+started when it is spent are ``deferred``, nothing of them written. The
+bundle is never ingested as a directory, so nothing outside its members is
+tombed. ``0.57`` stays served; a caller below ``0.58`` is neither told about
+nor served the route.
 
 0.57.0 (#2308), additive: ``POST /v1/uploads`` takes an optional
 ``if_exists`` (``UploadIfExists``: ``replace``, the default and today's

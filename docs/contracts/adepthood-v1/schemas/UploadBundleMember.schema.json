@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "description": "One declared member of an upload bundle (#2309).\n\nAttributes:\n    path: The member's entry name inside the bundle's ZIP, exactly as the\n        archive spells it. Its basename plays a lone upload's\n        ``filename``: only its extension is trusted, and only to choose\n        an ingestor. The staged file's name derives from *external_id*.\n    external_id: The member's stable id and idempotency key, exactly as\n        on :class:`UploadRequest`: a document uploaded alone and later\n        inside a bundle under the same id is one fragment.",
+  "properties": {
+    "external_id": {
+      "description": "Consumer-side stable id; the idempotency key.",
+      "maxLength": 512,
+      "title": "External Id",
+      "type": "string"
+    },
+    "path": {
+      "description": "The member's entry name inside the ZIP.",
+      "maxLength": 1024,
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "external_id"
+  ],
+  "title": "UploadBundleMember",
+  "type": "object"
+}

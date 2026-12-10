@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.57",
     "0.56",
     "0.55",
     "0.54",
@@ -466,6 +467,10 @@ class Capability(StrEnum):
             so the owner's side can copy it off the vault and check it has not
             changed. Since contract 0.53 (#2210). Served only to the vault's
             sole configured consumer.
+        UPLOAD_BUNDLE: One ZIP of loose documents, each under its own
+            declared ``external_id`` and ingested exactly as a lone upload of
+            it would be, answered one outcome per member. Since contract 0.58
+            (#2309).
     """
 
     CAPABILITIES = "capabilities"
@@ -485,6 +490,7 @@ class Capability(StrEnum):
     PRAXIS = "praxis"
     STAND_IN_RESET = "stand-in-reset"
     ACCESS_LOG = "access-log"
+    UPLOAD_BUNDLE = "upload-bundle"
 
 
 _FOUNDING_MINOR: Final[str] = "0.2"
@@ -573,6 +579,13 @@ _STAND_IN_RESET_MINOR: Final[str] = "0.51"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.51.
+"""
+
+UPLOAD_BUNDLE_SINCE_MINOR: Final[str] = "0.58"
+"""The minor ``upload-bundle`` and ``POST /v1/upload-bundles`` arrive at (#2309).
+
+A caller declaring an earlier minor is neither told about nor served the
+route. A literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 UPLOAD_IF_EXISTS_SINCE_MINOR: Final[str] = "0.57"
@@ -987,6 +1000,7 @@ CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {
     Capability.PRAXIS: _PRAXIS_MINOR,
     Capability.STAND_IN_RESET: _STAND_IN_RESET_MINOR,
     Capability.ACCESS_LOG: ACCESS_LOG_SINCE_MINOR,
+    Capability.UPLOAD_BUNDLE: UPLOAD_BUNDLE_SINCE_MINOR,
 }
 """The contract minor each capability was first published at.
 
@@ -1602,6 +1616,16 @@ than a second entry body.
 
 LETTER_NOTE_KIND_PATTERN: Final[str] = r"^[a-z][a-z-]{0,31}$"
 """What a margin-note kind may look like on the wire: a short lowercase token."""
+
+MAX_BUNDLE_MEMBERS: Final[int] = 500
+"""Most members one ``POST /v1/upload-bundles`` may declare (#2309).
+
+Sized so a bundle of small notes finishes inside the route's soft time budget
+on a small Machine, and so the declared list stays a small part of the body.
+"""
+
+MAX_BUNDLE_PATH_CHARS: Final[int] = 1024
+"""Longest member ``path`` a bundle may declare: a ZIP entry name, folders and all."""
 
 MAX_FILENAME_CHARS: Final[int] = 255
 """Inclusive upper bound on the uploaded ``filename``.
@@ -3536,6 +3560,175 @@ JobId: TypeAlias = UUID
 """An opaque server-generated identifier for one durable pipeline job."""
 
 
+class UploadBundleMember(_WireModel):
+    """One declared member of an upload bundle (#2309).
+
+    Attributes:
+        path: The member's entry name inside the bundle's ZIP, exactly as the
+            archive spells it. Its basename plays a lone upload's
+            ``filename``: only its extension is trusted, and only to choose
+            an ingestor. The staged file's name derives from *external_id*.
+        external_id: The member's stable id and idempotency key, exactly as
+            on :class:`UploadRequest`: a document uploaded alone and later
+            inside a bundle under the same id is one fragment.
+    """
+
+    path: str = Field(
+        max_length=MAX_BUNDLE_PATH_CHARS,
+        description="The member's entry name inside the ZIP.",
+    )
+    external_id: str = Field(
+        max_length=MAX_EXTERNAL_ID_CHARS,
+        description="Consumer-side stable id; the idempotency key.",
+    )
+
+    @field_validator("path", "external_id")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        """Refuse a whitespace-only path or id.
+
+        Args:
+            value: The submitted field value.
+
+        Returns:
+            *value* unchanged when it carries a non-space character.
+
+        Raises:
+            ValueError: When *value* is empty or whitespace-only.
+        """
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class UploadBundleRequest(_WireModel):
+    """One ZIP of loose documents, each under its own declared id (#2309).
+
+    Attributes:
+        content_base64: The ZIP's bytes, base64-encoded, under the same
+            decoded cap as one upload. Its file entries must be exactly the
+            declared member paths.
+        tier: The tier every member is filed at. Required and typed
+            :class:`WireTierCeiling`, as on :class:`UploadRequest`.
+        timestamp: Optional ISO-8601 upload time, echoed nowhere on disk.
+        members: 1 to :data:`MAX_BUNDLE_MEMBERS` members, processed in this
+            order, with no path and no ``external_id`` repeated. There is no
+            ``if_exists``: a folder member's identity includes its path, and
+            replacing in place is the intent.
+    """
+
+    content_base64: str = Field(description="The bundle ZIP's bytes, base64.")
+    tier: WireTierCeiling = Field(description="Tier to file every member at.")
+    timestamp: str | None = Field(
+        default=None,
+        description="Optional client-supplied upload time.",
+    )
+    members: list[UploadBundleMember] = Field(
+        min_length=1,
+        max_length=MAX_BUNDLE_MEMBERS,
+        description="The ZIP's members, in processing order; paths and ids distinct.",
+    )
+
+    @field_validator("content_base64")
+    @classmethod
+    def _reject_blank_payload(cls, value: str) -> str:
+        """Refuse a whitespace-only payload.
+
+        Args:
+            value: The submitted payload.
+
+        Returns:
+            *value* unchanged when it carries a non-space character.
+
+        Raises:
+            ValueError: When *value* is empty or whitespace-only.
+        """
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _reject_repeats(self) -> UploadBundleRequest:
+        """Refuse a member list that repeats a path or an ``external_id``.
+
+        Returns:
+            The request unchanged.
+
+        Raises:
+            ValueError: When a path or an id appears twice.
+        """
+        paths = [member.path for member in self.members]
+        ids = [member.external_id for member in self.members]
+        if len(set(paths)) != len(paths) or len(set(ids)) != len(ids):
+            raise ValueError("member paths and external_ids must be distinct")
+        return self
+
+
+class UploadBundleOutcome(StrEnum):
+    """What happened to one bundle member (#2309).
+
+    Attributes:
+        CREATED: Written as a new fragment.
+        UPDATED: An existing fragment under its id was updated in place.
+        UNCHANGED: The same bytes were already held; nothing was written.
+        REFUSED: Refused, with the code a lone upload would have answered;
+            nothing of it was written. The other members are unaffected.
+        DEFERRED: The bundle's time budget was spent before this member
+            started; nothing of it was written. Send it again.
+    """
+
+    CREATED = "created"
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"
+    REFUSED = "refused"
+    DEFERRED = "deferred"
+
+
+class UploadBundleMemberResult(_WireModel):
+    """One member's outcome, in declared order. Content-free (#2309).
+
+    Attributes:
+        path: The declared path, echoed.
+        external_id: The declared id, echoed.
+        outcome: What happened to it.
+        fragment_id: The fragment it is, when written or unchanged.
+        affected_fragment_ids: Every fragment it is, when written or
+            unchanged.
+        code: The :class:`ErrorCode` a lone upload would have answered, when
+            refused.
+    """
+
+    path: str = Field(description="The declared path.")
+    external_id: str = Field(description="The declared id.")
+    outcome: UploadBundleOutcome = Field(description="What happened to it.")
+    fragment_id: str | None = Field(
+        default=None, description="The fragment it is; absent unless ingested."
+    )
+    affected_fragment_ids: list[str] | None = Field(
+        default=None,
+        description="Every fragment it is; absent unless ingested.",
+    )
+    code: ErrorCode | None = Field(
+        default=None, description="The lone upload's error code; only when refused."
+    )
+
+
+class UploadBundleResponse(_WireModel):
+    """The answer to ``POST /v1/upload-bundles``: one row per member (#2309).
+
+    Attributes:
+        status: Always ``ok``; a whole-bundle refusal is an error envelope.
+        tier_ceiling: The admitted ceiling, as on :class:`UploadResponse`.
+        members: One row per declared member, in declared order.
+    """
+
+    status: Literal["ok"] = Field(description="Always ok.")
+    tier_ceiling: WireTierCeiling = Field(description="The admitted ceiling.")
+    members: list[UploadBundleMemberResult] = Field(
+        description="One outcome per declared member, in declared order."
+    )
+
+
 class UploadManifestResponse(_WireModel):
     """A loose Substack ``posts.csv`` recognised as its export manifest (#2123).
 
@@ -4943,6 +5136,10 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "StandInResetRequest": StandInResetRequest,
     "StandInResetResponse": StandInResetResponse,
     "TierModel": TierModel,
+    "UploadBundleMember": UploadBundleMember,
+    "UploadBundleMemberResult": UploadBundleMemberResult,
+    "UploadBundleRequest": UploadBundleRequest,
+    "UploadBundleResponse": UploadBundleResponse,
     "UploadManifestResponse": UploadManifestResponse,
     "UploadRequest": UploadRequest,
     "UploadResponse": UploadResponse,

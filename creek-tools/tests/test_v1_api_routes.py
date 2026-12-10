@@ -74,6 +74,8 @@ from creek_mcp.api.models import (
     ReflectionResponse,
     StandInResetRequest,
     StandInResetResponse,
+    UploadBundleRequest,
+    UploadBundleResponse,
     UploadManifestResponse,
     UploadRequest,
     UploadResponse,
@@ -89,6 +91,7 @@ from creek_mcp.api.routes import (
     PUBLISHED_SUCCESS_STATUSES,
     ROUTE_BODY_CAPS,
     ROUTES,
+    UPLOAD_BUNDLE_MAX_BODY_BYTES,
     UPLOAD_MAX_BODY_BYTES,
     RouteSpec,
     published_success_statuses,
@@ -158,6 +161,15 @@ _EXPECTED: Final[
         Capability.UPLOAD,
         UploadRequest,
         UploadResponse,
+        True,
+    ),
+    (
+        "/v1/upload-bundles",
+        "POST",
+        "uploadBundle",
+        Capability.UPLOAD_BUNDLE,
+        UploadBundleRequest,
+        UploadBundleResponse,
         True,
     ),
     (
@@ -367,6 +379,7 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "reflections",
     "wheel",
     "upload",
+    "upload-bundle",
     "voice-draft-upsert",
     "voice-draft-read",
     "voice-draft-delete",
@@ -391,7 +404,7 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "health",
 )
 
-_EXPECTED_ROUTE_COUNT: Final[int] = 28
+_EXPECTED_ROUTE_COUNT: Final[int] = 29
 
 
 def _by_operation(operation_id: str) -> RouteSpec:
@@ -666,6 +679,7 @@ _VERSION_GATED_OPERATIONS: Final[tuple[str, ...]] = (
     "createReflection",
     "getWheel",
     "uploadDocument",
+    "uploadBundle",
     "getDriveConnector",
     "syncDriveConnector",
     "disconnectDriveConnector",
@@ -752,6 +766,7 @@ def test_implemented_capabilities_is_exactly_the_published_eleven() -> None:
                 Capability.REFLECTIONS,
                 Capability.WHEEL,
                 Capability.UPLOAD,
+                Capability.UPLOAD_BUNDLE,
                 Capability.DRIVE_CONNECTOR,
                 Capability.PIPELINE,
                 Capability.VOICE_DRAFTS,
@@ -882,6 +897,7 @@ def test_only_the_upload_route_declares_its_own_body_cap() -> None:
     """
     assert ROUTE_BODY_CAPS == {
         "/v1/uploads": UPLOAD_MAX_BODY_BYTES,
+        "/v1/upload-bundles": UPLOAD_BUNDLE_MAX_BODY_BYTES,
         "/v1/reading-recommendations": 64 * 1024,
     }
 

@@ -60,6 +60,24 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## Many loose documents in one request (`upload-bundle`, contract `0.58`)
+
+`POST /v1/upload-bundles` takes one base64 ZIP and its declared members,
+`[{path, external_id}]` (1 to 500, no path or id repeated), with the `tier`
+every member is filed at. The ZIP's file entries must be exactly the declared
+paths, or the request is `422 invalid_request` and nothing is written. Each
+member is processed exactly as `POST /v1/uploads` of
+`{filename: basename(path), external_id, tier}` would be, so use the same
+`external_id` you would have sent alone: a member and a lone upload of the same
+id and bytes are one fragment, and re-sending answers `unchanged`. The answer
+is one row per member, in declared order (`examples/upload-bundle/`). A
+`refused` row carries the `code` a lone upload would have answered — an export
+archive, a loose export `.json`, a Substack manifest or a subscriber list is
+`unsupported_source` here, so send those alone to `/v1/uploads`. A `deferred`
+row was not started before the 45-second budget ran out and nothing of it was
+written: re-send just the deferred members. `if_exists` is not accepted on a
+bundle. A caller below `0.58` is neither told about nor served the route.
+
 ## Refusing to replace a different document (contract `0.57`)
 
 `POST /v1/uploads` takes an optional `if_exists`: `replace` (the default, and

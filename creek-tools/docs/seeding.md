@@ -341,7 +341,7 @@ here:
 ## Seeding over the network
 
 The `/v1` API is how an application seeds a vault it does not share a
-filesystem with. It publishes exactly twenty-eight routes:
+filesystem with. It publishes exactly twenty-nine routes:
 
 <!-- capability-set: v1-routes -->
 
@@ -357,6 +357,7 @@ filesystem with. It publishes exactly twenty-eight routes:
 | `POST` | `/v1/reflections` |
 | `GET` | `/v1/wheel` |
 | `POST` | `/v1/uploads` |
+| `POST` | `/v1/upload-bundles` |
 | `GET` | `/v1/connectors/drive` |
 | `POST` | `/v1/connectors/drive/syncs` |
 | `POST` | `/v1/connectors/drive/authorizations` |
@@ -378,7 +379,7 @@ filesystem with. It publishes exactly twenty-eight routes:
 
 <!-- /capability-set -->
 
-Two of those twenty-eight were observed writing a fragment into `01-Fragments/`
+Two of those routes were observed writing a fragment into `01-Fragments/`
 here — `POST /v1/uploads` and `PUT /v1/journal-entries/{external_id}`:
 
 ```console
@@ -503,6 +504,36 @@ Its **contents** are read before extension routing: a ChatGPT
 is handed to that export's ingestor and answers like an archive
 (`source_type` is `chatgpt`, `claude` or `discord`). The filename decides
 nothing. Any other `.json` reaches the refusal unchanged.
+
+### `POST /v1/upload-bundles` — many loose documents in one request
+
+Since contract `0.58` a folder of loose documents can go up as one ZIP
+instead of one request per file. Declare every file entry with its own
+`external_id`; the ZIP's file entries must be exactly the declared paths, or
+the whole request is `422 invalid_request` and nothing is written:
+
+```json
+{
+  "content_base64": "…",
+  "tier": "personal",
+  "members": [
+    {"path": "notes/a.md", "external_id": "up-md-a"},
+    {"path": "notes/b.md", "external_id": "up-md-b"}
+  ]
+}
+```
+
+Each member is processed exactly as `POST /v1/uploads` of
+`{filename: basename(path), external_id, tier}` would be — same staged path,
+ledger entry and fragment — so re-sending a bundle answers `unchanged` per
+member, and a later lone upload of one member's id updates that member. The
+answer is one row per member, in declared order, with an `outcome` of
+`created`, `updated`, `unchanged`, `refused` (with the `code` a lone upload
+would answer) or `deferred`. Export archives, Substack manifests and
+subscriber lists cannot be members: they are `refused` with
+`unsupported_source`, so send them alone to `/v1/uploads`. Members run in
+order under a 45-second soft budget; the ones not started when it runs out
+come back `deferred` with nothing written, so re-send just those.
 
 ### Tier is checked before anything is read
 

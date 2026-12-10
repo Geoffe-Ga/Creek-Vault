@@ -1,0 +1,15 @@
+{
+  "members": [
+    {
+      "affected_fragment_ids": [
+        "frag-6b2e47a0c913"
+      ],
+      "external_id": "adepthood-upload-bbb",
+      "fragment_id": "frag-6b2e47a0c913",
+      "outcome": "unchanged",
+      "path": "Daily/2024-01-02.md"
+    }
+  ],
+  "status": "ok",
+  "tier_ceiling": "personal"
+}

@@ -17,10 +17,11 @@
     "voice-profiles",
     "praxis",
     "stand-in-reset",
-    "access-log"
+    "access-log",
+    "upload-bundle"
   ],
-  "contract_minor": "0.57",
-  "contract_version": "0.57.0",
+  "contract_minor": "0.58",
+  "contract_version": "0.58.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -34,6 +35,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.58",
     "0.57",
     "0.56",
     "0.55",

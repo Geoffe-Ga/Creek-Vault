@@ -9,6 +9,21 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A folder of loose documents goes up as one request (contract 0.58,
+  #2309).** New capability `upload-bundle` and `POST /v1/upload-bundles`
+  (`creek_mcp.tools.upload_bundle.upload_bundle_tool`): one base64 ZIP with
+  1 to 500 declared `{path, external_id}` members. The ZIP's entries must be
+  exactly the declared paths, else `invalid_request` with nothing written.
+  Each member runs the lone-upload code path
+  (`creek_mcp.tools.upload.bundle_member_outcome`) with the same gates,
+  staged path, ledger, receipt and audit entry, and is answered with its own
+  row (`created`, `updated`, `unchanged`, `refused` with the lone upload's
+  code, or `deferred` once a 45-second soft budget between members is spent).
+  Export archives, loose export `.json`, Substack manifests and subscriber
+  lists are refused per member with `unsupported_source`. The ZIP is unpacked
+  into a per-request scratch directory under
+  `00-Creek-Meta/adepthood/bundle-unpack/`, always removed, and never
+  ingested as a directory, so nothing outside the members is tombed.
 - **An upload can refuse to replace a different document under its id
   (contract 0.57, #2308).** `POST /v1/uploads` (and `creek.upload`'s
   `upload_tool`) takes an optional `if_exists`: `replace`, the default and
