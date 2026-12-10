@@ -9,6 +9,20 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **An upload can refuse to replace a different document under its id
+  (contract 0.57, #2308).** `POST /v1/uploads` (and `creek.upload`'s
+  `upload_tool`) takes an optional `if_exists`: `replace`, the default and
+  today's behaviour, or `refuse`. With `refuse`, a single document whose
+  `external_id` already holds different bytes is refused with the new
+  `409 document_exists` (terminal, content-free; the tool's reason is
+  `creek_mcp.tools.upload.DOCUMENT_EXISTS_REASON`), audited, and nothing is
+  staged, ledgered or rewritten. The decision compares the decoded bytes with
+  those already staged for the id, inside the content-mutation lock, below the
+  tier, #970 and one-id-one-extension gates; a ledgered id whose staged bytes
+  are gone counts as different. `created` and `unchanged` answer as before. The
+  archive, loose-export and Substack-manifest paths accept it and change
+  nothing. A caller below `0.57` that sends `if_exists` is refused
+  `invalid_request`.
 - **The threads stage compares a tile at a time and reuses unchanged windows
   (#2299, epic #2188).** `ThreadDetector` no longer measures each in-window
   pair in Python (a row listed by `EmbeddingMatrix.__getitem__`, then

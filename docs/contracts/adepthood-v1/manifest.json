@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.56.0",
+  "contract_version": "0.57.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "4a954a51db5e12976f13574216d925f45bc7ef8754ee8077f0b96527369a864e",
+      "sha256": "d36860b01abbe815a5e6b7323245c8cb4edd39225b38effd61a2bda3d0d23fa6",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "088a60cc4483c2c6b059f9be016fe8339ec854c732044a93373966fd83e6435d",
+      "sha256": "c793fa96b595d8386bd9e593e919feab7c54871f574289654b26befe8a2eaeb8",
       "state": null
     },
     {
@@ -125,7 +125,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "68b29751f1e9ac6c99939d17c67bc303b1d1f5ddc225dd7c8e2c0182d9cb5338",
+      "sha256": "c4b3974672bbf92bb5349a63c79353b22399115ed270457e52404b26a09e0159",
       "state": "empty"
     },
     {
@@ -153,7 +153,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "4a954a51db5e12976f13574216d925f45bc7ef8754ee8077f0b96527369a864e",
+      "sha256": "d36860b01abbe815a5e6b7323245c8cb4edd39225b38effd61a2bda3d0d23fa6",
       "state": "success"
     },
     {
@@ -867,7 +867,7 @@
       "capability": null,
       "model": null,
       "path": "retry-policy.json",
-      "sha256": "6a6db0053e298f7136b58eb68df18f4e35643b1076fcb4ddeeb3483ba0892a18",
+      "sha256": "7db3966e56c858d2bef831be5e9a5cd4d9c08a6a0df93ca67c67baa32ff8c6f2",
       "state": null
     },
     {
@@ -1014,7 +1014,7 @@
       "capability": null,
       "model": "ErrorEnvelope",
       "path": "schemas/ErrorEnvelope.schema.json",
-      "sha256": "af6f9de5642a65ae3bbfb10634fcd140601d6b0b459cb038af35a7680f5e5b3e",
+      "sha256": "f7645b49530611de74d06840c0c7c692a9628573acc4960aac93b4a9f9778f0d",
       "state": null
     },
     {
@@ -1336,7 +1336,7 @@
       "capability": null,
       "model": "UploadRequest",
       "path": "schemas/UploadRequest.schema.json",
-      "sha256": "fe5b52dc44f8de0bf940dda6520494073d808630b2a2beea3a1ec3630eb233e4",
+      "sha256": "c0cc261c6de146a9a3b493e5f88707bfc50eec11247239a243e4e7fda75f89ad",
       "state": null
     },
     {

@@ -105,6 +105,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.56",
     "0.55",
     "0.54",
     "0.53",
@@ -572,6 +573,18 @@ _STAND_IN_RESET_MINOR: Final[str] = "0.51"
 
 Literal so a later contract bump cannot hide the capability from clients that
 correctly vendored 0.51.
+"""
+
+UPLOAD_IF_EXISTS_SINCE_MINOR: Final[str] = "0.57"
+"""First minor whose ``POST /v1/uploads`` takes an ``if_exists`` (#2308).
+
+From it, :class:`UploadRequest` accepts an optional ``if_exists`` of
+``replace`` (the default) or ``refuse``, and a ``refuse`` that would replace a
+different document is answered ``409 document_exists``. A caller declaring an
+earlier minor that sends ``if_exists`` — either value — is refused
+``invalid_request``, because its vendored schema has no such key, and is never
+served the code. A request with no ``if_exists`` is served exactly as before
+at every minor. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 ACCESS_LOG_SINCE_MINOR: Final[str] = "0.53"
@@ -1167,7 +1180,7 @@ class ThreadLifecycle(StrEnum):
 
 
 class ErrorCode(StrEnum):
-    """The fourteen wire error codes: nine from 0.2, five added since 0.8.
+    """The fifteen wire error codes: nine from 0.2, six added since 0.8.
 
     There is deliberately **no** ``care_escalation`` member: an escalation is a
     successful, 200-shaped :class:`CareEscalationResponse`, because a person in
@@ -1253,6 +1266,16 @@ class ErrorCode(StrEnum):
             contract 0.52 and reachable only by a caller that sent a
             ``revision``, which only a caller declaring
             :data:`JOURNAL_REVISION_SINCE_MINOR` or later may do.
+        DOCUMENT_EXISTS: An upload sent with ``if_exists: "refuse"`` was
+            refused because its ``external_id`` already holds a different
+            document (#2308). Nothing was written; the vault still holds the
+            first document, byte for byte. Content-free: it names neither the
+            id nor the existing document. **Do not resubmit** the same bytes
+            under the same id with ``refuse``; it fails the same way. Ask the
+            writer, then send again with ``replace`` or under a new id. Added
+            at contract 0.57 and reachable only by a caller that sent
+            ``if_exists``, which only a caller declaring
+            :data:`UPLOAD_IF_EXISTS_SINCE_MINOR` or later may do.
         INTERNAL_ERROR: An unexpected server fault.
     """
 
@@ -1269,6 +1292,7 @@ class ErrorCode(StrEnum):
     REQUEST_KEY_REJECTED = "request_key_rejected"
     INFERENCE_UNAVAILABLE = "inference_unavailable"
     STALE_REVISION = "stale_revision"
+    DOCUMENT_EXISTS = "document_exists"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -1306,6 +1330,7 @@ ERROR_STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.REQUEST_KEY_REJECTED: 424,
     ErrorCode.INFERENCE_UNAVAILABLE: 503,
     ErrorCode.STALE_REVISION: 409,
+    ErrorCode.DOCUMENT_EXISTS: 409,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 """HTTP status for each wire error code.
@@ -1326,6 +1351,9 @@ precisely, with the same disposition, and the caller below 0.41 that is served
 ``STALE_REVISION`` (contract 0.52, #2233) is a second ``409``: the request
 conflicts with the entry's revision state, as ``INCOMPATIBLE_VERSION`` conflicts
 with the server's version window. Sharing the status adds none to the document.
+
+``DOCUMENT_EXISTS`` (contract 0.57, #2308) is a third ``409``: the upload
+conflicts with the document already held under its id. Again no status moves.
 
 ``415`` is the one status contract 0.8 added to the published set, and it is a
 status of its own rather than a second ``422`` on purpose: the OpenAPI document
@@ -1405,6 +1433,11 @@ ERROR_MESSAGES: Final[dict[ErrorCode, str]] = {
     ErrorCode.STALE_REVISION: (
         "this entry has already been written or withdrawn at this revision or later"
     ),
+    # About the id's state and nothing else: not the id, not a filename, not
+    # a hash, not which bytes differ.
+    ErrorCode.DOCUMENT_EXISTS: (
+        "a different document is already held under this upload id"
+    ),
     ErrorCode.INTERNAL_ERROR: "the server failed to complete this request",
 }
 """The one message per error code, and the only text an envelope may carry.
@@ -1435,6 +1468,7 @@ RETRY_POLICY: Final[dict[ErrorCode, RetryDisposition]] = {
     ErrorCode.REQUEST_KEY_REJECTED: RetryDisposition.TERMINAL,
     ErrorCode.INFERENCE_UNAVAILABLE: RetryDisposition.RETRY_AFTER_OPERATOR_ACTION,
     ErrorCode.STALE_REVISION: RetryDisposition.TERMINAL,
+    ErrorCode.DOCUMENT_EXISTS: RetryDisposition.TERMINAL,
     ErrorCode.INTERNAL_ERROR: RetryDisposition.RETRY_WITH_BACKOFF,
 }
 """Retryability, keyed on the code alone — the #1082 answer.
@@ -2394,6 +2428,24 @@ class LetterResponse(_WireModel):
     )
 
 
+class UploadIfExists(StrEnum):
+    """What an upload does when its ``external_id`` holds a different document.
+
+    Contract 0.57 (#2308). Mirrors
+    :data:`creek_mcp.tools.upload.IF_EXISTS_CHOICES`, which a test pins it to.
+
+    Attributes:
+        REPLACE: Update the held document in place; the default, and every
+            upload's behaviour before 0.57.
+        REFUSE: Refuse with ``409 document_exists`` and write nothing, so the
+            consumer can ask its writer before one file replaces another.
+            ``created`` and ``unchanged`` are answered as under ``replace``.
+    """
+
+    REPLACE = "replace"
+    REFUSE = "refuse"
+
+
 class UploadRequest(_WireModel):
     """One document's bytes, handed to the vault under a stable id (#1524).
 
@@ -2420,7 +2472,8 @@ class UploadRequest(_WireModel):
             the encoded-length guard — before an oversize payload is ever
             turned into memory.
         external_id: The consumer-side stable id, and the idempotency key. The
-            same id updates in place; a new id creates a new fragment.
+            same id updates in place (unless *if_exists* is ``refuse``); a new
+            id creates a new fragment.
         timestamp: Optional ISO-8601 upload time, accepted for symmetry with
             :class:`JournalUpsertRequest` and echoed nowhere on disk — a binary
             document has no frontmatter to put it in, so the fragment's
@@ -2431,6 +2484,14 @@ class UploadRequest(_WireModel):
             field's ``open`` default from ``creek.upload`` precisely because
             only the caller knows what the document holds, and a default filed
             intimate-derived bytes in the clear.
+        if_exists: What to do when *external_id* already holds a different
+            document (#2308): ``replace`` (absent means ``replace``) updates
+            it in place; ``refuse`` answers ``409 document_exists`` and
+            writes nothing. Re-sending identical bytes is never a conflict.
+            Honoured on a single document only: an export archive, a loose
+            export ``.json`` and a Substack manifest never replace anything,
+            so there it is accepted and changes nothing. Served from
+            :data:`UPLOAD_IF_EXISTS_SINCE_MINOR`.
     """
 
     filename: str = Field(
@@ -2447,6 +2508,15 @@ class UploadRequest(_WireModel):
         description="Optional client-supplied upload time.",
     )
     tier: WireTierCeiling = Field(description="Tier to file the document at.")
+    if_exists: UploadIfExists | None = Field(
+        default=None,
+        description=(
+            "replace (absent means replace) updates a different document held "
+            "under external_id; refuse answers 409 document_exists and writes "
+            "nothing. Single documents only; an archive, loose export or "
+            "manifest never replaces. Since 0.57."
+        ),
+    )
 
     @field_validator("filename", "content_base64", "external_id")
     @classmethod

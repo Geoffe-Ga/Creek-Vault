@@ -20,8 +20,22 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.56.0"
+CONTRACT_VERSION: Final[str] = "0.57.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.57.0 (#2308), additive: ``POST /v1/uploads`` takes an optional
+``if_exists`` (``UploadIfExists``: ``replace``, the default and today's
+behaviour, or ``refuse``). With ``refuse``, a single document whose
+``external_id`` already holds different bytes — or a ledger record whose
+staged bytes are gone — is refused under the content-mutation lock with the
+new ``409 document_exists`` (terminal, content-free), audited, and nothing is
+written; ``created`` and ``unchanged`` are answered as before. The check runs
+below the write-ceiling gate, the #970 overwrite gate and the
+one-id-one-extension rule. An archive, a loose export ``.json`` and a
+Substack manifest never replace, so there it is accepted and changes nothing.
+A request with no ``if_exists`` is served exactly as before; a caller below
+``0.57`` that sends one is refused ``invalid_request`` and is never served the
+code. ``0.56`` stays served.
 
 0.56.0 (#2203), additive: a ``/v1`` job (classification, link or voice) cut
 off by a process restart, a deploy or a Machine stop is re-queued when the

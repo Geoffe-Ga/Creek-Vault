@@ -60,6 +60,22 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## Refusing to replace a different document (contract `0.57`)
+
+`POST /v1/uploads` takes an optional `if_exists`: `replace` (the default, and
+the only behaviour before `0.57`) or `refuse`. Send `refuse` when a second
+file might share the first one's `external_id` — two different `notes.md`
+files, say. If the id already holds different bytes, Creek answers
+`409 document_exists` (terminal: do not resend the same bytes with `refuse`)
+and writes nothing; the vault still holds the first document, byte for byte.
+Ask the writer, then send again with `replace`, or under a new id. A first
+upload still answers `created`, and identical bytes still answer `unchanged`:
+re-sending is never a conflict. The refusal names neither the id nor the
+document. An export archive, a loose export `.json` and a Substack `posts.csv`
+never replace anything, so `if_exists` is accepted there and changes nothing.
+A caller below `0.57` that sends `if_exists`, either value, is refused
+`invalid_request`; without it every minor is served exactly as before.
+
 ## Jobs resume after a restart (contract `0.56`)
 
 A job whose vault process stopped mid-pass — a restart, a deploy, a Machine

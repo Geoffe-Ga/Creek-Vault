@@ -74,6 +74,7 @@ from creek.ingest.archive import (
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
     OK_STATUS,
+    UPLOAD_IF_EXISTS_SINCE_MINOR,
     UPLOAD_MANIFEST_SINCE_MINOR,
     ErrorCode,
     JournalAction,
@@ -93,8 +94,11 @@ from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
 from creek_mcp.tools.upload import (
     ARCHIVE_NO_FRAGMENTS_REASON,
+    DOCUMENT_EXISTS_REASON,
+    IF_EXISTS_REPLACE,
     MANIFEST_STATUS,
     SUBSCRIBER_DATA_REASON,
+    UNKNOWN_IF_EXISTS_REASON,
     upload_tool,
 )
 
@@ -220,7 +224,11 @@ def upload_refusal_code(reason: str) -> ErrorCode:
     turn a retryable ``503 temporarily_unavailable`` into a ``500``. It is
     matched by exact equality, as ``pipeline_refusal_code`` matches it
     (#2066): a reason that merely *contains* the phrase is a composed string
-    this adapter must not narrate, and stays ``internal_error``.
+    this adapter must not narrate, and stays ``internal_error``. So is
+    :data:`~creek_mcp.tools.upload.DOCUMENT_EXISTS_REASON` (#2308), whose
+    drift would turn a terminal ``409 document_exists`` into a ``500`` a
+    caller retries, and the unreachable-from-here
+    :data:`~creek_mcp.tools.upload.UNKNOWN_IF_EXISTS_REASON`, a caller error.
 
     Args:
         reason: The ``reason`` field of a structured tool refusal.
@@ -233,7 +241,9 @@ def upload_refusal_code(reason: str) -> ErrorCode:
         or reason in _UNSUPPORTED_ARCHIVE_REASONS
     ):
         return ErrorCode.UNSUPPORTED_SOURCE
-    if reason in _MALFORMED_ARCHIVE_REASONS:
+    if reason == DOCUMENT_EXISTS_REASON:
+        return ErrorCode.DOCUMENT_EXISTS
+    if reason in _MALFORMED_ARCHIVE_REASONS or reason == UNKNOWN_IF_EXISTS_REASON:
         return ErrorCode.INVALID_REQUEST
     if (
         reason in (_BLANK_CALL_REASON, TIER_REQUIRED_REASON, _NOT_BASE64_REASON)
@@ -310,6 +320,9 @@ def _upload(
         tier=parsed.tier.value,
         privacy_tier_ceiling=context.ceiling,
         consumer=context.consumer,
+        if_exists=(
+            IF_EXISTS_REPLACE if parsed.if_exists is None else parsed.if_exists.value
+        ),
     )
 
 
@@ -405,6 +418,28 @@ def _render(
     return json_response(payload.model_dump(mode="json", exclude_none=True), HTTP_OK)
 
 
+def _if_exists_admitted(request: Request, parsed: UploadRequest) -> bool:
+    """Return whether this caller's minor published the ``if_exists`` it sent.
+
+    An absent ``if_exists`` is served at every minor, exactly as before. A
+    present one — ``replace`` included — only from
+    :data:`~creek_mcp.api.models.UPLOAD_IF_EXISTS_SINCE_MINOR` (#2308): an
+    earlier caller's vendored schema has no such key, so honouring it would
+    serve a request that contract never described. The journal route's
+    ``revision`` gate (#2233) is the precedent.
+
+    Args:
+        request: The request in flight.
+        parsed: The validated request body.
+
+    Returns:
+        ``True`` when the request may proceed.
+    """
+    return parsed.if_exists is None or declared_minor_at_least(
+        request, UPLOAD_IF_EXISTS_SINCE_MINOR
+    )
+
+
 async def handle_upload(request: Request) -> Response:
     """Ingest one uploaded document as a vault fragment, idempotently.
 
@@ -435,7 +470,11 @@ async def handle_upload(request: Request) -> Response:
     if memory_headroom_low():
         return error_response(ErrorCode.TEMPORARILY_UNAVAILABLE, context)
     parsed = await _parsed_body(request)
-    if parsed is None or not admissible_external_id(parsed.external_id):
+    if (
+        parsed is None
+        or not admissible_external_id(parsed.external_id)
+        or not _if_exists_admitted(request, parsed)
+    ):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     result = await write_off_loop(_upload, request, parsed, context)
     if result is None:

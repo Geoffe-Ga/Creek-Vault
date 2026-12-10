@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.56.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.57.0.json"
 )
-"""The published document at contract 0.56.0.
+"""The published document at contract 0.57.0.
+
+0.57.0 (#2308) moves ``info.version``, adds the optional ``if_exists`` to
+``UploadRequest`` (the ``UploadIfExists`` enum) and ``document_exists`` to
+``ErrorCode``. The new code shares ``409``, so no status moves.
 
 0.56.0 (#2203) moves ``info.version`` and adds ``interrupted`` to the
 ``JobFailureCode`` enum only: a job cut off after its last allowed resume is

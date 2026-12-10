@@ -25,6 +25,8 @@ import io
 import json
 import shutil
 import tarfile
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import frontmatter
@@ -37,7 +39,10 @@ from creek.ingest import route_to_ingestor
 from creek.ingest.journal_staging import UPLOAD_STAGING_RELDIR
 from creek.ingest.pipeline import IngestRunResult, run_ingest
 from creek.purge import PurgeEngine
-from creek.vault.mutations import content_mutation_lock_path
+from creek.vault.mutations import (
+    CONTENT_MUTATION_BUSY_REASON,
+    content_mutation_lock_path,
+)
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
 from creek_mcp.staged_names import MAX_SUFFIX_CHARS, safe_stem
@@ -45,11 +50,16 @@ from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools import upload as upload_mod
 from creek_mcp.tools.upload import (
     _MAX_ENCODED_CHARS,
+    DOCUMENT_EXISTS_REASON,
+    IF_EXISTS_REFUSE,
+    IF_EXISTS_REPLACE,
     MAX_UPLOAD_BYTES,
     TOOL_NAME,
+    UNKNOWN_IF_EXISTS_REASON,
     _upload_staged_path,
     upload_tool,
 )
+from tests.archive_export_support import chatgpt_archive, chatgpt_conversations
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -1713,3 +1723,282 @@ def test_the_970_gate_and_the_ingest_share_one_content_lock_hold(
     assert result["action"] == "updated"
     assert events == ["enter", "gate", "run", "exit"]
     assert held == [True, True]
+
+
+# --------------------------------------------------------------------------- #
+# #2308 — ``if_exists="refuse"``: never replace a different document by id
+# --------------------------------------------------------------------------- #
+
+_FIRST_TEXT = b"the first document that lives under this upload id"
+_SECOND_TEXT = b"a different document that happens to share the name"
+
+
+def _send_doc(
+    vault: Path,
+    payload: bytes,
+    *,
+    external_id: str = "u-2308",
+    filename: str = "notes.md",
+    if_exists: str | None = None,
+    tier: str = "open",
+    ceiling: TierCeiling = TierCeiling.OPEN,
+) -> dict[str, Any]:
+    """Upload *payload*, passing ``if_exists`` only when one is given."""
+    extra: dict[str, Any] = {} if if_exists is None else {"if_exists": if_exists}
+    return upload_tool(
+        vault_path=vault,
+        filename=filename,
+        content_base64=_b64(payload),
+        external_id=external_id,
+        timestamp=_TS,
+        tier=tier,
+        privacy_tier_ceiling=ceiling,
+        **extra,
+    )
+
+
+def _vault_state(vault: Path) -> dict[str, bytes]:
+    """Return every file's bytes under *vault*, except the audit trail.
+
+    The audit trail is excluded because a refusal is audited like any other;
+    everything else — staged bytes, ledger, fragment, index — must not move.
+    """
+    audit_dir = vault / MCP_AUDIT_RELPATH.parent
+    return {
+        path.relative_to(vault).as_posix(): path.read_bytes()
+        for path in sorted(vault.rglob("*"))
+        if path.is_file() and audit_dir not in path.parents
+    }
+
+
+def test_refuse_turns_a_would_be_update_into_a_refusal(tmp_path: Path) -> None:
+    """Different bytes under a held id are refused, and nothing moves (#2308)."""
+    vault = _vault(tmp_path)
+    first = _send_doc(vault, _FIRST_TEXT)
+    assert first["action"] == "created"
+    before = _vault_state(vault)
+
+    refused = _send_doc(vault, _SECOND_TEXT, if_exists=IF_EXISTS_REFUSE)
+
+    assert set(refused) == _REFUSAL_KEYS
+    assert refused["status"] == "refused"
+    assert refused["reason"] == DOCUMENT_EXISTS_REASON
+    assert _vault_state(vault) == before
+    assert _FIRST_TEXT in _fragments(vault)[0].read_bytes()
+    assert not _leaking_files(vault, _SECOND_TEXT)
+
+
+def test_the_document_exists_reason_is_content_free(tmp_path: Path) -> None:
+    """The refusal names neither the id, the filename nor the bytes."""
+    vault = _vault(tmp_path)
+    _send_doc(vault, _FIRST_TEXT, external_id="u-secret-id", filename="private.md")
+
+    refused = _send_doc(
+        vault,
+        _SECOND_TEXT,
+        external_id="u-secret-id",
+        filename="private.md",
+        if_exists=IF_EXISTS_REFUSE,
+    )
+
+    rendered = json.dumps(refused)
+    assert "u-secret-id" not in rendered
+    assert "private" not in rendered
+    assert "notes" not in DOCUMENT_EXISTS_REASON
+
+
+def test_a_document_exists_refusal_is_audited_with_the_callers_own_args(
+    tmp_path: Path,
+) -> None:
+    """The refusal leaves one audit entry: no created tier, no fragment ids."""
+    vault = _vault(tmp_path)
+    _send_doc(vault, _FIRST_TEXT)
+    entries_before = len(_audit(vault))
+
+    _send_doc(vault, _SECOND_TEXT, if_exists=IF_EXISTS_REFUSE)
+
+    entries = _audit(vault)
+    assert len(entries) == entries_before + 1
+    refusal = entries[-1]
+    assert refusal["tool"] == TOOL_NAME
+    assert refusal.get("created_tier") is None
+    assert not refusal.get("affected_fragment_ids")
+    assert _SECOND_TEXT.decode() not in json.dumps(refusal)
+
+
+def test_refuse_still_answers_unchanged_for_identical_bytes(tmp_path: Path) -> None:
+    """Re-sending the same bytes is never a conflict."""
+    vault = _vault(tmp_path)
+    first = _send_doc(vault, _FIRST_TEXT)
+
+    again = _send_doc(vault, _FIRST_TEXT, if_exists=IF_EXISTS_REFUSE)
+
+    assert again["status"] == "ok"
+    assert again["action"] == "unchanged"
+    assert again["fragment_id"] == first["fragment_id"]
+
+
+def test_refuse_still_creates_under_a_new_id(tmp_path: Path) -> None:
+    """A first upload under ``refuse`` answers ``created``, as ``replace`` does."""
+    vault = _vault(tmp_path)
+
+    created = _send_doc(vault, _FIRST_TEXT, if_exists=IF_EXISTS_REFUSE)
+
+    assert created["status"] == "ok"
+    assert created["action"] == "created"
+    assert len(_fragments(vault)) == 1
+
+
+def test_an_explicit_replace_updates_in_place(tmp_path: Path) -> None:
+    """``replace`` is today's behaviour, spelled out."""
+    vault = _vault(tmp_path)
+    first = _send_doc(vault, _FIRST_TEXT)
+
+    second = _send_doc(vault, _SECOND_TEXT, if_exists=IF_EXISTS_REPLACE)
+
+    assert second["action"] == "updated"
+    assert second["fragment_id"] == first["fragment_id"]
+
+
+def test_an_unknown_if_exists_is_refused_unaudited_and_unwritten(
+    tmp_path: Path,
+) -> None:
+    """Only ``replace`` and ``refuse`` exist; anything else is a malformed call."""
+    vault = _vault(tmp_path)
+
+    refused = _send_doc(vault, _FIRST_TEXT, if_exists="sideways")
+
+    assert refused["status"] == "refused"
+    assert refused["reason"] == UNKNOWN_IF_EXISTS_REASON
+    assert not _fragments(vault)
+    assert not (vault / MCP_AUDIT_RELPATH).exists()
+
+
+def test_a_ledgered_id_whose_staged_bytes_are_gone_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A record without its staged bytes counts as a different document."""
+    vault = _vault(tmp_path)
+    _send_doc(vault, _FIRST_TEXT)
+    _upload_staged_path(vault, "u-2308", "notes.md").unlink()
+    before = _vault_state(vault)
+
+    refused = _send_doc(vault, _FIRST_TEXT, if_exists=IF_EXISTS_REFUSE)
+
+    assert refused["reason"] == DOCUMENT_EXISTS_REASON
+    assert _vault_state(vault) == before
+
+
+def test_the_970_gate_answers_before_the_document_exists_check(
+    tmp_path: Path,
+) -> None:
+    """A caller not admitted to the id's content learns nothing new."""
+    vault = _vault(tmp_path)
+    _send_doc(
+        vault, _FIRST_TEXT + b" " + _SECRET, tier="intimate", ceiling=TierCeiling.ALL
+    )
+
+    refused = _send_doc(vault, _SECOND_TEXT, if_exists=IF_EXISTS_REFUSE)
+
+    assert refused["reason"] == GENERIC_ABOVE_CEILING_REASON
+
+
+def test_the_extension_rule_answers_before_the_document_exists_check(
+    tmp_path: Path,
+) -> None:
+    """The one-id-one-extension refusal keeps its precedence."""
+    vault = _vault(tmp_path)
+    _send_doc(vault, _FIRST_TEXT, filename="notes.md")
+
+    refused = _send_doc(
+        vault, _SECOND_TEXT, filename="notes.txt", if_exists=IF_EXISTS_REFUSE
+    )
+
+    assert refused["reason"].startswith("external_id is already bound to ")
+
+
+def test_two_concurrent_refuse_uploads_never_both_write(tmp_path: Path) -> None:
+    """Under the content lock, an empty id takes exactly one of two documents."""
+    vault = _vault(tmp_path)
+    payloads = (_FIRST_TEXT, _SECOND_TEXT)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                partial(_send_doc, vault, if_exists=IF_EXISTS_REFUSE),
+                payloads,
+            )
+        )
+
+    created = [result for result in results if result["status"] == "ok"]
+    refused = [result for result in results if result["status"] == "refused"]
+    assert [result["action"] for result in created] == ["created"]
+    assert len(refused) == 1
+    assert refused[0]["reason"] in {
+        DOCUMENT_EXISTS_REASON,
+        CONTENT_MUTATION_BUSY_REASON,
+    }
+    assert len(_fragments(vault)) == 1
+    staged = _upload_staged_path(vault, "u-2308", "notes.md").read_bytes()
+    assert staged == payloads[results.index(created[0])]
+
+
+def test_refuse_changes_nothing_on_the_archive_path(tmp_path: Path) -> None:
+    """An export archive never replaces, so ``refuse`` is accepted and inert."""
+    vault = _vault(tmp_path)
+    archive = chatgpt_archive()
+
+    first = _send_doc(vault, archive, filename="export.zip", if_exists=IF_EXISTS_REFUSE)
+    second = _send_doc(
+        vault, archive, filename="export.zip", if_exists=IF_EXISTS_REFUSE
+    )
+
+    assert first["status"] == "ok", first
+    assert second["status"] == "ok", second
+
+
+def test_refuse_changes_nothing_on_the_loose_export_path(tmp_path: Path) -> None:
+    """A loose export ``.json`` takes the archive path; ``refuse`` is inert."""
+    vault = _vault(tmp_path)
+    export = json.dumps(chatgpt_conversations()).encode("utf-8")
+
+    first = _send_doc(
+        vault, export, filename="conversations.json", if_exists=IF_EXISTS_REFUSE
+    )
+    second = _send_doc(
+        vault,
+        export + b"\n",
+        filename="conversations.json",
+        if_exists=IF_EXISTS_REFUSE,
+    )
+
+    assert first["status"] == "ok", first
+    assert second["status"] == "ok", second
+
+
+def test_refuse_changes_nothing_on_the_substack_manifest_path(
+    tmp_path: Path,
+) -> None:
+    """A ``posts.csv`` manifest is metadata, never replaced; ``refuse`` is inert."""
+    vault = _vault(tmp_path)
+    header = (
+        "post_id,post_date,is_published,email_sent_at,inbox_sent_at,type,"
+        "audience,title,subtitle,podcast_url\n"
+    )
+    row_one = "171234567,2024-03-15T08:30:00.000Z,true,,,newsletter,everyone,A,B,\n"
+    row_two = "171234568,2025-01-02T12:00:00.000Z,true,,,newsletter,everyone,C,D,\n"
+
+    first = _send_doc(
+        vault,
+        (header + row_one).encode(),
+        filename="posts.csv",
+        if_exists=IF_EXISTS_REFUSE,
+    )
+    second = _send_doc(
+        vault,
+        (header + row_one + row_two).encode(),
+        filename="posts.csv",
+        if_exists=IF_EXISTS_REFUSE,
+    )
+
+    assert first["status"] == "manifest", first
+    assert second["status"] == "manifest", second
