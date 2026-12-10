@@ -183,6 +183,14 @@ what stops a remote caller forcing a 100 MB allocation to learn that its
 upload was too big.
 """
 
+MAX_ENCODED_UPLOAD_CHARS: Final[int] = _MAX_ENCODED_CHARS
+"""The pre-decode guard on a base64 payload, for the bundle route (#2309).
+
+The same bound :func:`upload_tool` applies, published so
+:mod:`creek_mcp.tools.upload_bundle` refuses an oversize bundle by exactly the
+rule an oversize document meets, rather than by a restated formula.
+"""
+
 # Where uploaded fragments are routed by the writer — recorded as the audit
 # ``created_path``. Deliberately dir-level (matching ingest_tool) rather than
 # per-platform: a per-platform table here would duplicate and drift from
@@ -224,6 +232,60 @@ The archive twin of the single-file ``produced no fragment`` backstop, and a
 a caller-fixable outcome (an export that was emptied, or truncated before it
 was zipped), not the server fault the single-file backstop's fall-through
 treats it as.
+"""
+
+IF_EXISTS_REPLACE: Final[str] = "replace"
+"""``if_exists`` default: a different document under a held id replaces it (#2308).
+
+Today's behaviour, and the only one before contract 0.57: the same
+``external_id`` updates its fragment in place.
+"""
+
+IF_EXISTS_REFUSE: Final[str] = "refuse"
+"""``if_exists`` value that refuses to replace a different document (#2308).
+
+On the single-document path, an upload that would have answered ``updated``
+is refused with :data:`DOCUMENT_EXISTS_REASON` instead, and nothing is
+written. ``created`` and ``unchanged`` are answered exactly as under
+:data:`IF_EXISTS_REPLACE`. The archive, loose-export and Substack-manifest
+paths never replace anything, so there it changes nothing.
+"""
+
+IF_EXISTS_CHOICES: Final[frozenset[str]] = frozenset(
+    {IF_EXISTS_REPLACE, IF_EXISTS_REFUSE}
+)
+"""Every ``if_exists`` this tool accepts; anything else is a malformed call."""
+
+DOCUMENT_EXISTS_REASON: Final[str] = (
+    "a different document is already held under this external_id"
+)
+"""Refusal for ``if_exists="refuse"`` over a held, different document (#2308).
+
+A *constant*, naming neither the id, the filename, a hash nor which bytes
+differ, so the HTTP adapter recognises it by exact equality and answers
+``409 document_exists``. Reached only below the write-ceiling gate, the #970
+overwrite gate and the one-id-one-extension rule, so it tells a caller only
+what a caller admitted to that id's content could already learn.
+"""
+
+UNKNOWN_IF_EXISTS_REASON: Final[str] = "if_exists must be replace or refuse"
+"""Refusal for an ``if_exists`` outside :data:`IF_EXISTS_CHOICES` (#2308).
+
+A malformed call, refused unaudited before anything is decoded, exactly as an
+unknown ``tier`` is.
+"""
+
+NOT_A_LOOSE_DOCUMENT_REASON: Final[str] = (
+    "this bundle member is an export or a manifest, not a loose document; "
+    "send it alone to /v1/uploads"
+)
+"""Refusal for a bundle member a lone upload would not ingest as a document (#2309).
+
+An export archive, a loose export ``.json`` or a Substack ``posts.csv``
+manifest takes a ledger-free or metadata path on ``/v1/uploads``, never the
+single-document one a bundle member must take. A *constant*, naming nothing
+about the member, so the bundle route answers it ``unsupported_source`` by
+exact equality.
 """
 
 _ARCHIVE_PARTIAL_TEMPLATE: Final[str] = (
@@ -1209,6 +1271,7 @@ def _admitted_upload_outcome(
     consumer: str,
     timestamp: str | None,
     run: _Runner | None,
+    if_exists: str,
 ) -> dict[str, Any]:
     """Run gates 4-7 and the ingest for a decoded upload; call under the lock.
 
@@ -1239,38 +1302,23 @@ def _admitted_upload_outcome(
         timestamp: The caller's upload time, echoed only.
         run: Ingest-runner seam; ``None`` selects
             :func:`creek.ingest.pipeline.run_ingest`.
+        if_exists: :data:`IF_EXISTS_REPLACE` or :data:`IF_EXISTS_REFUSE`;
+            honoured on the single-document path only, because the archive,
+            loose-export and manifest paths never replace anything (#2308).
 
     Returns:
         :func:`upload_tool`'s success response, or a structured refusal.
     """
-    # The #970 overwrite gate, above the staging write below it: a refusal
-    # must leave the previously staged bytes intact as well as the fragment.
-    # Its audit entry carries the caller's own arguments and nothing else —
-    # no created_tier, no ids — because the resolved fragment id and the
-    # protected tier must not enter a trail served onward through other
-    # surfaces.
-    refusal = _refuse_unadmitted_overwrite(vault_path, external_id, filename, ceiling)
+    refusal = _id_gate_refusal(
+        vault_path=vault_path,
+        audit_args=audit_args,
+        external_id=external_id,
+        filename=filename,
+        ceiling=ceiling,
+        consumer=consumer,
+    )
     if refusal is not None:
-        MCPAuditLog(vault_path).append(
-            tool=TOOL_NAME,
-            args=audit_args,
-            tier_ceiling=ceiling,
-            consumer=consumer,
-        )
         return refusal
-
-    # Below the #970 gate, so a conflicting extension is disclosed only to a
-    # caller already admitted to this id's content; above the staging write,
-    # so the refusal leaves no second staged file behind.
-    conflict = _refuse_extension_conflict(vault_path, external_id, filename, ceiling)
-    if conflict is not None:
-        MCPAuditLog(vault_path).append(
-            tool=TOOL_NAME,
-            args=audit_args,
-            tier_ceiling=ceiling,
-            consumer=consumer,
-        )
-        return conflict
 
     # The archive fork (#1525), below every privacy gate above it and above
     # the single-document format gate below it. Placed here, not earlier, so
@@ -1343,6 +1391,244 @@ def _admitted_upload_outcome(
             consumer=consumer,
             timestamp=timestamp,
         )
+    return _single_document_outcome(
+        vault_path=vault_path,
+        audit_args=audit_args,
+        external_id=external_id,
+        filename=filename,
+        raw=raw,
+        upload_tier=upload_tier,
+        ceiling=ceiling,
+        consumer=consumer,
+        timestamp=timestamp,
+        run=run,
+        if_exists=if_exists,
+    )
+
+
+def _id_gate_refusal(
+    *,
+    vault_path: Path,
+    audit_args: dict[str, Any],
+    external_id: str,
+    filename: str,
+    ceiling: TierCeiling,
+    consumer: str,
+) -> dict[str, Any] | None:
+    """Run gate 4 — the #970 overwrite gate, then the extension rule — audited.
+
+    Shared by :func:`_admitted_upload_outcome` and
+    :func:`bundle_member_outcome`, so a bundle member is admitted to its id by
+    exactly what a lone upload is.
+
+    Args:
+        vault_path: Vault root.
+        audit_args: The sanitised argument summary for the audit trail.
+        external_id: The caller's idempotency key.
+        filename: The caller's original filename.
+        ceiling: The caller's admission ceiling.
+        consumer: Free-form consumer id for the audit log.
+
+    Returns:
+        ``None`` when both gates admit the write, otherwise the refusal.
+    """
+    # The #970 overwrite gate, above the staging write below it: a refusal
+    # must leave the previously staged bytes intact as well as the fragment.
+    # Its audit entry carries the caller's own arguments and nothing else —
+    # no created_tier, no ids — because the resolved fragment id and the
+    # protected tier must not enter a trail served onward through other
+    # surfaces. Then, below it so a conflicting extension is disclosed only
+    # to a caller already admitted to this id's content, and above the
+    # staging write so the refusal leaves no second staged file behind, the
+    # one-id-one-extension rule.
+    refusal = _refuse_unadmitted_overwrite(
+        vault_path, external_id, filename, ceiling
+    ) or _refuse_extension_conflict(vault_path, external_id, filename, ceiling)
+    if refusal is not None:
+        MCPAuditLog(vault_path).append(
+            tool=TOOL_NAME,
+            args=audit_args,
+            tier_ceiling=ceiling,
+            consumer=consumer,
+        )
+    return refusal
+
+
+def _not_a_loose_document_reason(filename: str, raw: bytes) -> str | None:
+    """Return why a bundle member may not take the document path, or ``None``.
+
+    The forks :func:`_admitted_upload_outcome` takes *instead of* the
+    single-document path, decided by the same predicates: a Substack
+    subscriber list is refused as a lone upload refuses it; an export archive,
+    a loose export ``.json`` and a Substack manifest are refused with
+    :data:`NOT_A_LOOSE_DOCUMENT_REASON`.
+
+    Args:
+        filename: The member's basename.
+        raw: The member's bytes.
+
+    Returns:
+        The refusal reason, or ``None`` for a loose document.
+    """
+    if is_subscriber_csv(Path(filename)):
+        return SUBSCRIBER_DATA_REASON
+    loose_export = is_loose_json(filename) and detect_document_export_type(raw)
+    if (
+        is_supported_archive(filename)
+        or loose_export
+        or is_substack_manifest(filename, raw)
+    ):
+        return NOT_A_LOOSE_DOCUMENT_REASON
+    return None
+
+
+def bundle_member_outcome(
+    *,
+    vault_path: Path,
+    audit_args: dict[str, Any],
+    external_id: str,
+    filename: str,
+    raw: bytes,
+    upload_tier: PrivacyTier,
+    ceiling: TierCeiling,
+    consumer: str,
+    timestamp: str | None,
+    run: _Runner | None,
+) -> dict[str, Any]:
+    """Ingest one bundle member exactly as a lone upload of it would be (#2309).
+
+    **Must be called under the vault content-mutation lock**, which
+    :func:`creek_mcp.tools.upload_bundle.upload_bundle_tool` takes once for
+    the whole bundle, as :func:`upload_tool` does for one document. The
+    member's payload is already admitted (write-tier gate, size caps); from
+    here it meets gates 4-7 in the lone order: the #970 overwrite gate and the
+    one-id-one-extension rule, then — where a lone upload would fork to the
+    archive, loose-export or manifest path — a refusal for this member alone,
+    then the single-document path with ``if_exists`` ``replace``, so a re-sent
+    member updates in place. A landed member is receipted for
+    ``GET /v1/pipeline/status`` as a lone upload is.
+
+    Args:
+        vault_path: Vault root.
+        audit_args: The member's sanitised argument summary.
+        external_id: The member's idempotency key.
+        filename: The member's basename; only its extension is trusted.
+        raw: The member's bytes.
+        upload_tier: The declared tier.
+        ceiling: The caller's admission ceiling.
+        consumer: Free-form consumer id for the audit log.
+        timestamp: The caller's upload time, echoed only.
+        run: Ingest-runner seam; ``None`` selects
+            :func:`creek.ingest.pipeline.run_ingest`.
+
+    Returns:
+        :func:`upload_tool`'s single-document success, or a structured
+        refusal.
+    """
+    refusal = _id_gate_refusal(
+        vault_path=vault_path,
+        audit_args=audit_args,
+        external_id=external_id,
+        filename=filename,
+        ceiling=ceiling,
+        consumer=consumer,
+    )
+    if refusal is not None:
+        return refusal
+    reason = _not_a_loose_document_reason(filename, raw)
+    if reason is not None:
+        return _refuse_with_audit(
+            vault_path=vault_path,
+            audit_args=audit_args,
+            ceiling=ceiling,
+            consumer=consumer,
+            reason=reason,
+        )
+    outcome = _single_document_outcome(
+        vault_path=vault_path,
+        audit_args=audit_args,
+        external_id=external_id,
+        filename=filename,
+        raw=raw,
+        upload_tier=upload_tier,
+        ceiling=ceiling,
+        consumer=consumer,
+        timestamp=timestamp,
+        run=run,
+        if_exists=IF_EXISTS_REPLACE,
+    )
+    _record_receipts(vault_path, outcome, consumer)
+    return outcome
+
+
+def _holds_a_different_document(
+    vault_path: Path, external_id: str, filename: str, raw: bytes
+) -> bool:
+    """Return whether *external_id* already holds a document other than *raw*.
+
+    Called only after the one-id-one-extension rule has passed, so the only
+    ledgered name this id can have is the staged path *filename* maps to. An
+    id the ledger knows nothing about holds nothing — the upload is a
+    creation. One it knows holds a different document when the staged bytes
+    differ from *raw*, or are gone altogether (a sibling's purge can remove a
+    staged file whose ledger record outlives it): the ingest is never run to
+    find out whether the extracted text would have come out the same.
+
+    Args:
+        vault_path: Vault root.
+        external_id: The caller's idempotency key.
+        filename: The caller's original filename.
+        raw: The decoded upload bytes.
+
+    Returns:
+        ``True`` when sending *raw* would replace a different document.
+    """
+    if not _ledgered_names_for_id(vault_path, external_id):
+        return False
+    staged = _upload_staged_path(vault_path, external_id, filename)
+    return not staged.is_file() or staged.read_bytes() != raw
+
+
+def _single_document_outcome(
+    *,
+    vault_path: Path,
+    audit_args: dict[str, Any],
+    external_id: str,
+    filename: str,
+    raw: bytes,
+    upload_tier: PrivacyTier,
+    ceiling: TierCeiling,
+    consumer: str,
+    timestamp: str | None,
+    run: _Runner | None,
+    if_exists: str,
+) -> dict[str, Any]:
+    """Route, stage and ingest one document; call under the content lock.
+
+    The single-document tail of :func:`_admitted_upload_outcome`: the
+    unsupported-format gate, then — under ``if_exists="refuse"`` — the
+    replacement refusal (#2308), then staging, ingest, the unreferenced-bytes
+    discard and the success audit. The replacement refusal sits below every
+    gate above it and above the staging write, so a refused upload leaves the
+    staged bytes, ledger, fragment and index exactly as they were.
+
+    Args:
+        vault_path: Vault root.
+        audit_args: The sanitised argument summary for the audit trail.
+        external_id: The caller's idempotency key.
+        filename: The caller's original filename.
+        raw: The decoded document bytes.
+        upload_tier: The parsed tier the caller declared.
+        ceiling: The caller's admission ceiling.
+        consumer: Free-form consumer id for the audit log.
+        timestamp: The caller's upload time, echoed only.
+        run: Ingest-runner seam; ``None`` selects
+            :func:`creek.ingest.pipeline.run_ingest`.
+        if_exists: :data:`IF_EXISTS_REPLACE` or :data:`IF_EXISTS_REFUSE`.
+
+    Returns:
+        :func:`upload_tool`'s success response, or a structured refusal.
+    """
     route = _document_route(
         vault_path=vault_path,
         audit_args=audit_args,
@@ -1356,6 +1642,17 @@ def _admitted_upload_outcome(
     if isinstance(route, dict):
         return route
     source_type, ingestor_cls = route
+
+    if if_exists == IF_EXISTS_REFUSE and _holds_a_different_document(
+        vault_path, external_id, filename, raw
+    ):
+        return _refuse_with_audit(
+            vault_path=vault_path,
+            audit_args=audit_args,
+            ceiling=ceiling,
+            consumer=consumer,
+            reason=DOCUMENT_EXISTS_REASON,
+        )
 
     staged = _stage_upload(vault_path, external_id, filename, raw)
     result = _ingest_outcome(
@@ -1587,6 +1884,7 @@ def upload_tool(
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     run: _Runner | None = None,
+    if_exists: str = IF_EXISTS_REPLACE,
 ) -> dict[str, Any]:
     """Ingest one uploaded document — or one export ARCHIVE — as fragments.
 
@@ -1631,7 +1929,8 @@ def upload_tool(
             which passes any string of 64 characters or fewer through
             verbatim, so a small document handed to it would be logged whole.
         external_id: The Adepthood-side stable id — the idempotency key. The
-            same id updates in place; a new id creates a new fragment. One id
+            same id updates in place (unless *if_exists* refuses it); a new id
+            creates a new fragment. One id
             maps to exactly one fragment: because the ingestor is chosen from
             the staged file's extension, re-sending an id under a *different*
             extension is refused rather than allowed to fork into a second
@@ -1651,6 +1950,21 @@ def upload_tool(
         consumer: Free-form consumer id for the audit log.
         run: Ingest-runner seam; production passes ``None`` and gets
             :func:`creek.ingest.pipeline.run_ingest`.
+        if_exists: What to do when *external_id* already holds a different
+            document (#2308). :data:`IF_EXISTS_REPLACE`, the default, updates
+            it in place, as every upload always has. :data:`IF_EXISTS_REFUSE`
+            refuses with :data:`DOCUMENT_EXISTS_REASON`, audited, and leaves
+            the staged bytes, ledger, fragment and index exactly as they were;
+            a first upload still answers ``created`` and identical bytes still
+            answer ``unchanged``. "Different" is decided on the decoded bytes
+            against those already staged for the id, before anything is
+            staged, so differing bytes are refused without an ingest. The
+            check runs below the write-ceiling gate, the #970 overwrite gate
+            and the one-id-one-extension rule, inside the same content lock
+            as the write. On the archive, loose-export and Substack-manifest
+            paths it is accepted and changes nothing: they never replace.
+            Any other value is refused unaudited with
+            :data:`UNKNOWN_IF_EXISTS_REASON`.
 
     Returns:
         For an archive or a recognised loose export, the same keys plus
@@ -1682,6 +1996,12 @@ def upload_tool(
     # ``upload_tier`` is narrowed to the parsed tier.
     if not isinstance(upload_tier, PrivacyTier):
         return upload_tier
+    if if_exists not in IF_EXISTS_CHOICES:
+        return refusal_response(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            reason=UNKNOWN_IF_EXISTS_REASON,
+        )
 
     # A missing vault is refused BEFORE anything can recreate it. ``run_ingest``
     # would eventually raise ``FileNotFoundError`` and yield the same refusal,
@@ -1742,6 +2062,7 @@ def upload_tool(
             consumer=consumer,
             timestamp=timestamp,
             run=run,
+            if_exists=if_exists,
         )
         _record_receipts(vault_path, outcome, consumer)
         return outcome

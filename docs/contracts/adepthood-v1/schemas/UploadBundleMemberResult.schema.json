@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "The fifteen wire error codes: nine from 0.2, six added since 0.8.\n\nThere is deliberately **no** ``care_escalation`` member: an escalation is a\nsuccessful, 200-shaped :class:`CareEscalationResponse`, because a person in\nacute distress must not have their response swallowed by a client's error\npath.\n\nAttributes:\n    UNAUTHENTICATED: No valid consumer credential accompanied the request.\n    INVALID_REQUEST: The body does not satisfy the published schema.\n    INCOMPATIBLE_VERSION: The requested contract minor is not served here.\n    PRIVACY_REFUSED: The single answer for every vault-object non-answer.\n        Above the ceiling, purged, orphaned, schema-invalid and deleted out\n        of band all collapse to this one code with this one message.\n    NOT_FOUND: A **routing** code only \u2014 no such endpoint or path on this\n        server. Never emitted for a vault object. Emitting it for a\n        fragment would reintroduce the existence oracle that #846 / #970 /\n        #972 / #1090 collapsed: the difference between \"no such id\" and\n        \"not for you\" is a corpus enumeration primitive.\n    UNSUPPORTED_CAPABILITY: A published capability this server does not\n        implement.\n    UNSUPPORTED_SOURCE: The uploaded file's **extension** names a format\n        Creek must not ingest as one document \u2014 a conversation export, an\n        archive, a legacy binary Office file (#1526). A statement about\n        the caller's own filename and nothing else, so it discloses\n        nothing about the vault. Added at contract 0.8 (#1524), and\n        reachable only on ``POST /v1/uploads``.\n    UNAVAILABLE: The vault is absent or unreadable; a human must act.\n    TEMPORARILY_UNAVAILABLE: A transient condition; backoff will clear it.\n    RATE_LIMITED: The destination this call would have reached refused to\n        admit it (ADR-0016 Decision 1 items 4 and 8). **Relayed, never\n        minted**: this server keeps no hourly or in-flight counter, so the\n        refusal is the shared pool's own ``429`` or one from whichever\n        vendor the call reached \u2014 the writer's request key, or an\n        operator's cloud key on a self-hosted vault. A cap, **not** an\n        outage: it clears by waiting, which is the whole reason it is not\n        ``temporarily_unavailable``. The two concurrency limits in front of\n        every route are a different thing and still shed as\n        ``temporarily_unavailable``. Added at contract 0.19 (#1894) and\n        served only to callers declaring :data:`PROVENANCE_SINCE_MINOR` or\n        later; an older caller receives ``temporarily_unavailable``, which\n        is what it has always received for a shed request and the only\n        spelling its vendored vocabulary has. Reachable on\n        ``POST /v1/reflections`` from 0.19 and on\n        ``POST /v1/letters/{external_id}`` from\n        :data:`LETTER_RATE_LIMITED_SINCE_MINOR` (0.21) \u2014 **one** budget\n        either way, and that much is provable here: both routes dial the\n        single ``generation`` chokepoint, and the request this server sends\n        the pool carries no route, verb or capability, so a per-route\n        budget cannot exist even in principle. Whether the budget is scoped\n        per vault or per account is a pool-side fact this contract does not\n        publish.\n    REQUEST_KEY_REJECTED: The vendor refused the writer's own\n        request-scoped provider key (ADR-0015) with ``401``/``403``. A\n        statement about the key the caller sent on this request and\n        nothing else \u2014 never about the vault, the pool or the operator's\n        key, whose refusal stays ``temporarily_unavailable``. Retrying with\n        the same key fails the same way, so it is terminal: the writer\n        must replace the key. Added at contract 0.28 and served only to\n        callers declaring :data:`REQUEST_KEY_REJECTED_SINCE_MINOR` or\n        later; an older caller receives ``temporarily_unavailable``, which\n        is what it has always received for the same refusal. Reachable on\n        ``POST /v1/reflections`` and ``POST /v1/letters/{external_id}``;\n        the asynchronous classification pass reports the same fact as\n        :attr:`JobFailureCode.REQUEST_KEY_REJECTED` (0.26) instead.\n    INFERENCE_UNAVAILABLE: This vault has no inference route that can run\n        the request: the embedding model cannot load and no pool is live\n        (#2152). A narrower ``unavailable``: the vault itself is readable,\n        and what is missing is a model. Final for this vault until its\n        operator adds a model or a pool, so **do not resubmit**; a client\n        should say the vault cannot do this yet, never that it will try\n        again. Content-free: the model name, cache path and loader error\n        stay in the operator log. Added at contract 0.41 and served only to\n        callers declaring :data:`INFERENCE_UNAVAILABLE_SINCE_MINOR` or\n        later; an older caller receives ``unavailable``, which is what it\n        has always received for the same refusal. Reachable on the\n        synchronous ``POST /v1/links`` stages; a durable job reports the\n        same fact as :attr:`JobFailureCode.INFERENCE_UNAVAILABLE`.\n    STALE_REVISION: A revisioned journal write was refused because the\n        entry has already been written or withdrawn at that revision or a\n        later one (#2233). Nothing was written. Content-free: it names\n        neither the entry nor which of the two marks it met. **Do not\n        resubmit** the same revision; it fails the same way. Added at\n        contract 0.52 and reachable only by a caller that sent a\n        ``revision``, which only a caller declaring\n        :data:`JOURNAL_REVISION_SINCE_MINOR` or later may do.\n    DOCUMENT_EXISTS: An upload sent with ``if_exists: \"refuse\"`` was\n        refused because its ``external_id`` already holds a different\n        document (#2308). Nothing was written; the vault still holds the\n        first document, byte for byte. Content-free: it names neither the\n        id nor the existing document. **Do not resubmit** the same bytes\n        under the same id with ``refuse``; it fails the same way. Ask the\n        writer, then send again with ``replace`` or under a new id. Added\n        at contract 0.57 and reachable only by a caller that sent\n        ``if_exists``, which only a caller declaring\n        :data:`UPLOAD_IF_EXISTS_SINCE_MINOR` or later may do.\n    INTERNAL_ERROR: An unexpected server fault.",
+      "enum": [
+        "unauthenticated",
+        "invalid_request",
+        "incompatible_version",
+        "privacy_refused",
+        "not_found",
+        "unsupported_capability",
+        "unsupported_source",
+        "unavailable",
+        "temporarily_unavailable",
+        "rate_limited",
+        "request_key_rejected",
+        "inference_unavailable",
+        "stale_revision",
+        "document_exists",
+        "internal_error"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "UploadBundleOutcome": {
+      "description": "What happened to one bundle member (#2309).\n\nAttributes:\n    CREATED: Written as a new fragment.\n    UPDATED: An existing fragment under its id was updated in place.\n    UNCHANGED: The same bytes were already held; nothing was written.\n    REFUSED: Refused, with the code a lone upload would have answered;\n        nothing of it was written. The other members are unaffected.\n    DEFERRED: The bundle's time budget was spent before this member\n        started; nothing of it was written. Send it again.",
+      "enum": [
+        "created",
+        "updated",
+        "unchanged",
+        "refused",
+        "deferred"
+      ],
+      "title": "UploadBundleOutcome",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One member's outcome, in declared order. Content-free (#2309).\n\nAttributes:\n    path: The declared path, echoed.\n    external_id: The declared id, echoed.\n    outcome: What happened to it.\n    fragment_id: The fragment it is, when written or unchanged.\n    affected_fragment_ids: Every fragment it is, when written or\n        unchanged.\n    code: The :class:`ErrorCode` a lone upload would have answered, when\n        refused.",
+  "properties": {
+    "affected_fragment_ids": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Every fragment it is; absent unless ingested.",
+      "title": "Affected Fragment Ids"
+    },
+    "code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The lone upload's error code; only when refused."
+    },
+    "external_id": {
+      "description": "The declared id.",
+      "title": "External Id",
+      "type": "string"
+    },
+    "fragment_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The fragment it is; absent unless ingested.",
+      "title": "Fragment Id"
+    },
+    "outcome": {
+      "$ref": "#/$defs/UploadBundleOutcome",
+      "description": "What happened to it."
+    },
+    "path": {
+      "description": "The declared path.",
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "external_id",
+    "outcome"
+  ],
+  "title": "UploadBundleMemberResult",
+  "type": "object"
+}

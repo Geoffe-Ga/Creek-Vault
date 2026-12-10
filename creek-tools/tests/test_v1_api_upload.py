@@ -61,11 +61,14 @@ from creek_mcp.api.models import (
     ERROR_MESSAGES,
     ERROR_STATUS,
     RETRY_AFTER_ON_TEMPORARILY_UNAVAILABLE_SINCE_MINOR,
+    RETRY_POLICY,
     UPLOAD_MANIFEST_SINCE_MINOR,
     Capability,
     ErrorCode,
     ErrorEnvelope,
     JournalAction,
+    RetryDisposition,
+    UploadIfExists,
     UploadManifestResponse,
     UploadResponse,
     minor_at_least,
@@ -75,7 +78,13 @@ from creek_mcp.httpapi.errors import RETRY_AFTER_HEADER, TRANSIENT_RETRY_AFTER_S
 from creek_mcp.httpapi.upload import upload_refusal_code
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
-from creek_mcp.tools.upload import MAX_UPLOAD_BYTES, SUBSCRIBER_DATA_REASON
+from creek_mcp.tools.upload import (
+    DOCUMENT_EXISTS_REASON,
+    IF_EXISTS_CHOICES,
+    MAX_UPLOAD_BYTES,
+    SUBSCRIBER_DATA_REASON,
+    UNKNOWN_IF_EXISTS_REASON,
+)
 from tests.archive_export_support import (
     CHATGPT_KEPT_ANSWER,
     CLAUDE_QUESTION,
@@ -1749,3 +1758,183 @@ def test_the_route_records_no_host_path_on_the_seeded_fragment(
     assert not re.match(r"^[A-Za-z]:[\\/]", recorded), recorded
     assert str(vault) not in recorded, recorded
     assert recorded.startswith("00-Creek-Meta/adepthood/uploads/"), recorded
+
+
+# --------------------------------------------------------------------------- #
+# #2308 — ``if_exists``: refuse to replace a different document by id
+# --------------------------------------------------------------------------- #
+
+_PRE_IF_EXISTS_MINOR: Final[str] = "0.56"
+"""The last minor before ``if_exists`` was published, and still served."""
+
+_DOCUMENT_EXISTS_STATUS: Final[int] = 409
+"""The pinned status of ``document_exists``: a third ``409``."""
+
+_REPLACEMENT_BODY: Final[bytes] = b"# Ridge notes\n\nA different file, same name.\n"
+"""A second document sent under the first one's id."""
+
+
+def _vault_bytes(vault: Path) -> dict[str, bytes]:
+    """Return every file's bytes under *vault*, except the audit trail.
+
+    Args:
+        vault: The vault root.
+
+    Returns:
+        Vault-relative path to bytes. The audit directory is excluded because
+        a refusal is audited, as every refusal is.
+    """
+    audit_dir = vault / MCP_AUDIT_RELPATH.parent
+    return {
+        path.relative_to(vault).as_posix(): path.read_bytes()
+        for path in sorted(vault.rglob("*"))
+        if path.is_file() and audit_dir not in path.parents
+    }
+
+
+def _with_if_exists(value: str, **overrides: Any) -> dict[str, Any]:
+    """Return a valid upload body carrying ``if_exists``.
+
+    Args:
+        value: The ``if_exists`` value.
+        **overrides: Passed through to :func:`_body`.
+
+    Returns:
+        The request body.
+    """
+    return {**_body(**overrides), "if_exists": value}
+
+
+def test_refuse_over_a_different_document_is_409_and_writes_nothing(
+    vault: Path,
+) -> None:
+    """The example from #2308: the vault still holds the first document."""
+    first = _post(vault, _body())
+    assert first.status_code == _OK_STATUS, first.text
+    before = _vault_bytes(vault)
+
+    response = _post(vault, _with_if_exists("refuse", content=_REPLACEMENT_BODY))
+
+    assert response.status_code == _DOCUMENT_EXISTS_STATUS
+    payload = envelope(response)
+    assert payload["code"] == ErrorCode.DOCUMENT_EXISTS.value
+    assert payload["message"] == ERROR_MESSAGES[ErrorCode.DOCUMENT_EXISTS]
+    assert set(payload) == set(ErrorEnvelope.model_fields)
+    assert _vault_bytes(vault) == before
+    assert b"The fog lifted at seven." in _fragments(vault)[0].read_bytes()
+
+
+def test_the_document_exists_body_names_neither_id_nor_document(
+    vault: Path,
+) -> None:
+    """The refusal is content-free: no id, no filename, no text."""
+    _post(vault, _body())
+
+    response = _post(vault, _with_if_exists("refuse", content=_REPLACEMENT_BODY))
+
+    assert "adepthood:doc:1524" not in response.text
+    assert "ridge-notes" not in response.text
+    assert "different file" not in response.text
+    assert not contains_a_path(response.text)
+
+
+def test_refuse_with_the_same_bytes_answers_unchanged(vault: Path) -> None:
+    """Re-sending identical bytes is never a conflict."""
+    first = _post(vault, _body())
+
+    again = _post(vault, _with_if_exists("refuse"))
+
+    assert again.status_code == _OK_STATUS, again.text
+    assert again.json()["action"] == JournalAction.UNCHANGED.value
+    assert again.json()["fragment_id"] == first.json()["fragment_id"]
+
+
+def test_refuse_on_a_fresh_id_answers_created(vault: Path) -> None:
+    """A first upload with ``refuse`` is a creation, as it is with ``replace``."""
+    response = _post(vault, _with_if_exists("refuse"))
+
+    assert response.status_code == _OK_STATUS, response.text
+    assert response.json()["action"] == JournalAction.CREATED.value
+
+
+@pytest.mark.parametrize("value", [None, "replace"])
+def test_absent_or_replace_still_updates_in_place(
+    vault: Path, value: str | None
+) -> None:
+    """Without ``refuse`` a different document replaces the first, as today.
+
+    Args:
+        vault: A seeded vault.
+        value: ``if_exists``, or ``None`` to send none.
+    """
+    first = _post(vault, _body())
+    body = (
+        _body(content=_REPLACEMENT_BODY)
+        if value is None
+        else _with_if_exists(value, content=_REPLACEMENT_BODY)
+    )
+
+    second = _post(vault, body)
+
+    assert second.status_code == _OK_STATUS, second.text
+    assert second.json()["action"] == JournalAction.UPDATED.value
+    assert second.json()["fragment_id"] == first.json()["fragment_id"]
+
+
+@pytest.mark.parametrize("value", ["replace", "refuse"])
+def test_a_pre_if_exists_minor_that_sends_it_is_invalid_request(
+    vault: Path, value: str
+) -> None:
+    """A caller declaring 0.56 never vendored the key, so it is refused.
+
+    Args:
+        vault: A seeded vault.
+        value: Either published ``if_exists`` value.
+    """
+    before = snapshot(vault)
+
+    response = _post(vault, _with_if_exists(value), minor=_PRE_IF_EXISTS_MINOR)
+
+    assert response.status_code == _INVALID_REQUEST_STATUS
+    assert envelope(response)["code"] == ErrorCode.INVALID_REQUEST.value
+    assert snapshot(vault) == before
+
+
+def test_a_pre_if_exists_minor_without_it_is_served_as_before(vault: Path) -> None:
+    """The previous minor stays served, and updates in place as it always did."""
+    first = _post(vault, _body(), minor=_PRE_IF_EXISTS_MINOR)
+    second = _post(vault, _body(content=_REPLACEMENT_BODY), minor=_PRE_IF_EXISTS_MINOR)
+
+    assert first.status_code == _OK_STATUS, first.text
+    assert second.json()["action"] == JournalAction.UPDATED.value
+
+
+def test_an_unknown_if_exists_value_is_invalid_request(vault: Path) -> None:
+    """Only ``replace`` and ``refuse`` are published."""
+    before = snapshot(vault)
+
+    response = _post(vault, _with_if_exists("merge"))
+
+    assert response.status_code == _INVALID_REQUEST_STATUS
+    assert snapshot(vault) == before
+
+
+def test_document_exists_is_a_terminal_409() -> None:
+    """The pinned status and disposition from the issue."""
+    assert ERROR_STATUS[ErrorCode.DOCUMENT_EXISTS] == _DOCUMENT_EXISTS_STATUS
+    assert RETRY_POLICY[ErrorCode.DOCUMENT_EXISTS] is RetryDisposition.TERMINAL
+
+
+def test_the_document_exists_reason_maps_by_exact_equality() -> None:
+    """The imported constant maps; a composed string around it fails closed."""
+    assert upload_refusal_code(DOCUMENT_EXISTS_REASON) is ErrorCode.DOCUMENT_EXISTS
+    assert (
+        upload_refusal_code(f"{DOCUMENT_EXISTS_REASON}: u-1")
+        is ErrorCode.INTERNAL_ERROR
+    )
+    assert upload_refusal_code(UNKNOWN_IF_EXISTS_REASON) is ErrorCode.INVALID_REQUEST
+
+
+def test_the_wire_enum_mirrors_the_tools_choices() -> None:
+    """``UploadIfExists`` and the tool accept exactly the same two values."""
+    assert {member.value for member in UploadIfExists} == IF_EXISTS_CHOICES

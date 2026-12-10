@@ -1,4 +1,5 @@
 {
+  "document_exists": "terminal",
   "incompatible_version": "terminal",
   "inference_unavailable": "retry_after_operator_action",
   "internal_error": "retry_with_backoff",

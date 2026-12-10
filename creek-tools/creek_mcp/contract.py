@@ -20,8 +20,45 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.56.0"
+CONTRACT_VERSION: Final[str] = "0.58.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.58.0 (#2309), additive: an eighteenth capability, ``upload-bundle``,
+publishes ``POST /v1/upload-bundles`` (``UploadBundleRequest``: a base64 ZIP
+under the upload's 10 MiB decoded cap, a required ``tier``, an optional
+``timestamp`` and 1 to 500 ``members`` of ``{path, external_id}``, no path or
+id repeated; ``UploadBundleResponse``: ``status``, ``tier_ceiling`` and one
+``{path, external_id, outcome, fragment_id?, affected_fragment_ids?, code?}``
+row per member in declared order). The ZIP's file entries must be exactly the
+declared paths, else ``422 invalid_request`` with nothing written, as is an
+unreadable or unsafe ZIP. Each member runs the code path a lone
+``POST /v1/uploads`` of ``{filename: basename(path), external_id, tier}``
+takes — same gates, staged path, ledger, receipt and audit entry — so a
+re-sent member answers ``unchanged`` or ``updated`` under its first
+``fragment_id``; a member that would leave the single-document path (an
+export archive, a loose export ``.json``, a Substack manifest or subscriber
+list, an unsupported extension) is ``refused`` with the code the lone upload
+would answer (``unsupported_source``), alone. Members run in order under one
+content-mutation lock hold (busy: ``503 temporarily_unavailable``, nothing
+written) and a 45-second soft budget read between members; members not
+started when it is spent are ``deferred``, nothing of them written. The
+bundle is never ingested as a directory, so nothing outside its members is
+tombed. ``0.57`` stays served; a caller below ``0.58`` is neither told about
+nor served the route.
+
+0.57.0 (#2308), additive: ``POST /v1/uploads`` takes an optional
+``if_exists`` (``UploadIfExists``: ``replace``, the default and today's
+behaviour, or ``refuse``). With ``refuse``, a single document whose
+``external_id`` already holds different bytes — or a ledger record whose
+staged bytes are gone — is refused under the content-mutation lock with the
+new ``409 document_exists`` (terminal, content-free), audited, and nothing is
+written; ``created`` and ``unchanged`` are answered as before. The check runs
+below the write-ceiling gate, the #970 overwrite gate and the
+one-id-one-extension rule. An archive, a loose export ``.json`` and a
+Substack manifest never replace, so there it is accepted and changes nothing.
+A request with no ``if_exists`` is served exactly as before; a caller below
+``0.57`` that sends one is refused ``invalid_request`` and is never served the
+code. ``0.56`` stays served.
 
 0.56.0 (#2203), additive: a ``/v1`` job (classification, link or voice) cut
 off by a process restart, a deploy or a Machine stop is re-queued when the

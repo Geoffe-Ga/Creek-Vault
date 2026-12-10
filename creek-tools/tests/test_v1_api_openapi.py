@@ -118,9 +118,18 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.56.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.58.0.json"
 )
-"""The published document at contract 0.56.0.
+"""The published document at contract 0.58.0.
+
+0.58.0 (#2309) moves ``info.version`` and adds the ``POST /v1/upload-bundles``
+operation (``uploadBundle``) with its request, member, member-result and
+response schemas, the ``UploadBundleOutcome`` enum, and ``upload-bundle`` to
+the ``Capability`` enum. No existing route, status or parameter moves.
+
+0.57.0 (#2308) moves ``info.version``, adds the optional ``if_exists`` to
+``UploadRequest`` (the ``UploadIfExists`` enum) and ``document_exists`` to
+``ErrorCode``. The new code shares ``409``, so no status moves.
 
 0.56.0 (#2203) moves ``info.version`` and adds ``interrupted`` to the
 ``JobFailureCode`` enum only: a job cut off after its last allowed resume is
@@ -558,6 +567,7 @@ def test_every_published_route_is_documented() -> None:
         "/v1/praxis/{praxis_id}",
         "/v1/stand-ins/reset",
         "/v1/access-log",
+        "/v1/upload-bundles",
     }
 
 

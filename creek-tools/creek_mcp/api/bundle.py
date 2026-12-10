@@ -466,6 +466,56 @@ the payload is spread from the success cell rather than written out with a new
 id.
 """
 
+_UPLOAD_BUNDLE_SUCCESS: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "tier_ceiling": WireTierCeiling.PERSONAL.value,
+    "members": [
+        {
+            "path": "Daily/2024-01-01.md",
+            "external_id": "adepthood-upload-aaa",
+            "outcome": "created",
+            "fragment_id": "frag-3f9a01c2d4e5",
+            "affected_fragment_ids": ["frag-3f9a01c2d4e5"],
+        },
+        {
+            "path": "Daily/2024-01-02.md",
+            "external_id": "adepthood-upload-bbb",
+            "outcome": "unchanged",
+            "fragment_id": "frag-6b2e47a0c913",
+            "affected_fragment_ids": ["frag-6b2e47a0c913"],
+        },
+        {
+            "path": "export.zip",
+            "external_id": "adepthood-upload-ccc",
+            "outcome": "refused",
+            "code": ErrorCode.UNSUPPORTED_SOURCE.value,
+        },
+        {
+            "path": "Index.md",
+            "external_id": "adepthood-upload-ddd",
+            "outcome": "deferred",
+        },
+    ],
+}
+"""A bundle of four (#2309): one new note, one re-sent unchanged, one member
+that is an export rather than a loose document, and one the time budget
+deferred. Each row is a lone upload's answer; nothing is content."""
+
+_UPLOAD_BUNDLE_EMPTY: Final[dict[str, Any]] = {
+    "status": OK_STATUS,
+    "tier_ceiling": WireTierCeiling.PERSONAL.value,
+    "members": [
+        {
+            "path": "Daily/2024-01-02.md",
+            "external_id": "adepthood-upload-bbb",
+            "outcome": "unchanged",
+            "fragment_id": "frag-6b2e47a0c913",
+            "affected_fragment_ids": ["frag-6b2e47a0c913"],
+        },
+    ],
+}
+"""A bundle re-sent whole: every member already held, nothing written."""
+
 _DRIVE_READONLY_SCOPE: Final[str] = "https://www.googleapis.com/auth/drive.readonly"
 """The single scope the connector may hold, spelled as it appears on the wire.
 
@@ -1236,6 +1286,10 @@ _SUCCESS_EXAMPLES: Final[dict[str, _Example]] = {
         model="AccessLogResponse",
         payload=_ACCESS_LOG_SUCCESS,
     ),
+    Capability.UPLOAD_BUNDLE.value: _Example(
+        model="UploadBundleResponse",
+        payload=_UPLOAD_BUNDLE_SUCCESS,
+    ),
 }
 """The ``success`` column: one canonical happy response per capability.
 
@@ -1315,6 +1369,10 @@ _EMPTY_EXAMPLES: Final[dict[str, _Example]] = {
     Capability.ACCESS_LOG.value: _Example(
         model="AccessLogResponse",
         payload=_ACCESS_LOG_EMPTY,
+    ),
+    Capability.UPLOAD_BUNDLE.value: _Example(
+        model="UploadBundleResponse",
+        payload=_UPLOAD_BUNDLE_EMPTY,
     ),
 }
 """The ``empty`` column. Every cell is a success envelope, not an error."""

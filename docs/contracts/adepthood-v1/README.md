@@ -60,6 +60,40 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## Many loose documents in one request (`upload-bundle`, contract `0.58`)
+
+`POST /v1/upload-bundles` takes one base64 ZIP and its declared members,
+`[{path, external_id}]` (1 to 500, no path or id repeated), with the `tier`
+every member is filed at. The ZIP's file entries must be exactly the declared
+paths, or the request is `422 invalid_request` and nothing is written. Each
+member is processed exactly as `POST /v1/uploads` of
+`{filename: basename(path), external_id, tier}` would be, so use the same
+`external_id` you would have sent alone: a member and a lone upload of the same
+id and bytes are one fragment, and re-sending answers `unchanged`. The answer
+is one row per member, in declared order (`examples/upload-bundle/`). A
+`refused` row carries the `code` a lone upload would have answered — an export
+archive, a loose export `.json`, a Substack manifest or a subscriber list is
+`unsupported_source` here, so send those alone to `/v1/uploads`. A `deferred`
+row was not started before the 45-second budget ran out and nothing of it was
+written: re-send just the deferred members. `if_exists` is not accepted on a
+bundle. A caller below `0.58` is neither told about nor served the route.
+
+## Refusing to replace a different document (contract `0.57`)
+
+`POST /v1/uploads` takes an optional `if_exists`: `replace` (the default, and
+the only behaviour before `0.57`) or `refuse`. Send `refuse` when a second
+file might share the first one's `external_id` — two different `notes.md`
+files, say. If the id already holds different bytes, Creek answers
+`409 document_exists` (terminal: do not resend the same bytes with `refuse`)
+and writes nothing; the vault still holds the first document, byte for byte.
+Ask the writer, then send again with `replace`, or under a new id. A first
+upload still answers `created`, and identical bytes still answer `unchanged`:
+re-sending is never a conflict. The refusal names neither the id nor the
+document. An export archive, a loose export `.json` and a Substack `posts.csv`
+never replace anything, so `if_exists` is accepted there and changes nothing.
+A caller below `0.57` that sends `if_exists`, either value, is refused
+`invalid_request`; without it every minor is served exactly as before.
+
 ## Jobs resume after a restart (contract `0.56`)
 
 A job whose vault process stopped mid-pass — a restart, a deploy, a Machine

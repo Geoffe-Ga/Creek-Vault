@@ -1,0 +1,35 @@
+{
+  "members": [
+    {
+      "affected_fragment_ids": [
+        "frag-3f9a01c2d4e5"
+      ],
+      "external_id": "adepthood-upload-aaa",
+      "fragment_id": "frag-3f9a01c2d4e5",
+      "outcome": "created",
+      "path": "Daily/2024-01-01.md"
+    },
+    {
+      "affected_fragment_ids": [
+        "frag-6b2e47a0c913"
+      ],
+      "external_id": "adepthood-upload-bbb",
+      "fragment_id": "frag-6b2e47a0c913",
+      "outcome": "unchanged",
+      "path": "Daily/2024-01-02.md"
+    },
+    {
+      "code": "unsupported_source",
+      "external_id": "adepthood-upload-ccc",
+      "outcome": "refused",
+      "path": "export.zip"
+    },
+    {
+      "external_id": "adepthood-upload-ddd",
+      "outcome": "deferred",
+      "path": "Index.md"
+    }
+  ],
+  "status": "ok",
+  "tier_ceiling": "personal"
+}

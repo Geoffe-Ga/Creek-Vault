@@ -31,6 +31,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from creek_mcp.api.models import (
+    MAX_BUNDLE_MEMBERS,
+    MAX_BUNDLE_PATH_CHARS,
+    MAX_EXTERNAL_ID_CHARS,
     PIPELINE_STATUS_SINCE_MINOR,
     AccessLogQuery,
     AccessLogResponse,
@@ -65,6 +68,8 @@ from creek_mcp.api.models import (
     ReflectionResponse,
     StandInResetRequest,
     StandInResetResponse,
+    UploadBundleRequest,
+    UploadBundleResponse,
     UploadManifestResponse,
     UploadRequest,
     UploadResponse,
@@ -226,6 +231,9 @@ OP_STAND_IN_RESET: Final[str] = "resetStandIns"
 OP_ACCESS_LOG: Final[str] = "getAccessLog"
 """``operation_id`` of ``GET /v1/access-log``."""
 
+OP_UPLOAD_BUNDLE: Final[str] = "uploadBundle"
+"""``operation_id`` of ``POST /v1/upload-bundles``."""
+
 OP_HEALTH: Final[str] = "getHealth"
 """``operation_id`` of ``GET /v1/health``.
 
@@ -284,6 +292,30 @@ Derived, never typed as a number: base64 of *N* bytes is exactly
 ``4 * ceil(N / 3)`` characters, so this is the encoding of the tool's own
 decoded cap plus envelope slack. A literal here would drift the day either the
 document cap or the encoding assumption moved.
+"""
+
+
+_BUNDLE_MEMBER_JSON_SLACK_BYTES: Final[int] = 128
+"""Keys, quotes, braces and the comma around one declared member's two strings."""
+
+_BUNDLE_MEMBER_ENVELOPE_BYTES: Final[int] = (
+    MAX_BUNDLE_PATH_CHARS + MAX_EXTERNAL_ID_CHARS + _BUNDLE_MEMBER_JSON_SLACK_BYTES
+)
+"""The most one declared bundle member can add to the body.
+
+Its longest ``path`` and ``external_id`` plus the keys, quotes, braces and
+comma around them, with room to spare; JSON escaping can only lengthen the two
+strings by what the per-member slack covers for ordinary names.
+"""
+
+UPLOAD_BUNDLE_MAX_BODY_BYTES: Final[int] = (
+    UPLOAD_MAX_BODY_BYTES + MAX_BUNDLE_MEMBERS * _BUNDLE_MEMBER_ENVELOPE_BYTES
+)
+"""The request-body cap ``POST /v1/upload-bundles`` is served under (#2309).
+
+One upload's cap — the base64 of the 10 MiB decoded payload plus its envelope
+— and room for :data:`~creek_mcp.api.models.MAX_BUNDLE_MEMBERS` declared
+members. Derived, never typed, for the reason :data:`UPLOAD_MAX_BODY_BYTES` is.
 """
 
 
@@ -570,6 +602,18 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         summary="Ingest one uploaded document as a fragment, idempotently.",
         returns_content=False,
         max_body_bytes=UPLOAD_MAX_BODY_BYTES,
+    ),
+    RouteSpec(
+        path="/v1/upload-bundles",
+        method="POST",
+        operation_id=OP_UPLOAD_BUNDLE,
+        capability=Capability.UPLOAD_BUNDLE,
+        request_model=UploadBundleRequest,
+        response_model=UploadBundleResponse,
+        requires_contract_version=True,
+        summary="Ingest a ZIP of loose documents, each as one upload would be.",
+        returns_content=False,
+        max_body_bytes=UPLOAD_BUNDLE_MAX_BODY_BYTES,
     ),
     RouteSpec(
         path="/v1/voice-drafts/{external_id}",

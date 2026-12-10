@@ -2690,6 +2690,7 @@ _WRITE_DISPATCH_MODULES: Final[frozenset[str]] = frozenset(
         "provisioning",
         "stand_ins",
         "upload",
+        "upload_bundle",
         "vault_alerts",
         "voice_drafts",
     }

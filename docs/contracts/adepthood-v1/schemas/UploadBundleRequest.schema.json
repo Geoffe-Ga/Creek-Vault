@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "UploadBundleMember": {
+      "additionalProperties": false,
+      "description": "One declared member of an upload bundle (#2309).\n\nAttributes:\n    path: The member's entry name inside the bundle's ZIP, exactly as the\n        archive spells it. Its basename plays a lone upload's\n        ``filename``: only its extension is trusted, and only to choose\n        an ingestor. The staged file's name derives from *external_id*.\n    external_id: The member's stable id and idempotency key, exactly as\n        on :class:`UploadRequest`: a document uploaded alone and later\n        inside a bundle under the same id is one fragment.",
+      "properties": {
+        "external_id": {
+          "description": "Consumer-side stable id; the idempotency key.",
+          "maxLength": 512,
+          "title": "External Id",
+          "type": "string"
+        },
+        "path": {
+          "description": "The member's entry name inside the ZIP.",
+          "maxLength": 1024,
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "external_id"
+      ],
+      "title": "UploadBundleMember",
+      "type": "object"
+    },
+    "WireTierCeiling": {
+      "description": "The only two tier ceilings expressible on ``/v1``.\n\n``/v1`` is remote by construction, and\n:func:`creek_mcp.policy.admitted_ceiling` refuses any remote call declaring\na ceiling outside :data:`creek_mcp.policy.REMOTE_ADMITTED_CEILINGS` *before\ndispatch*. Since #1073 that decision is transport-neutral, so every adapter\nis meant to reach it the same way; the MCP surface does so today through\n:meth:`creek_mcp.server._BoundedFastMCP.call_tool`, and #1074 mounts the\n``/v1`` handlers that will. This enum mirrors that frozenset, so\n``intimate`` and ``all`` are not merely refused at runtime \u2014 they cannot be\nconstructed at all, which is the half of the guarantee that does not depend\non a handler remembering to ask.\n\nThe same two values double as the wire's *tier* vocabulary (see\n:class:`JournalUpsertRequest`, :class:`JournalUpsertResponse` and\n:class:`ReflectionResponse`). The two vocabularies coincide by\nconstruction: the set of tiers a remote caller may name is exactly the set\nof ceilings a remote caller may declare, because a tier above the remote\ncap is one no remote request can reach in either direction.\n\nAttributes:\n    OPEN: Openly publishable content only (ontology \u00a713.2).\n    PERSONAL: Adds personal \u2014 and, per #961, ``unclassified`` \u2014 content.",
+      "enum": [
+        "open",
+        "personal"
+      ],
+      "title": "WireTierCeiling",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One ZIP of loose documents, each under its own declared id (#2309).\n\nAttributes:\n    content_base64: The ZIP's bytes, base64-encoded, under the same\n        decoded cap as one upload. Its file entries must be exactly the\n        declared member paths.\n    tier: The tier every member is filed at. Required and typed\n        :class:`WireTierCeiling`, as on :class:`UploadRequest`.\n    timestamp: Optional ISO-8601 upload time, echoed nowhere on disk.\n    members: 1 to :data:`MAX_BUNDLE_MEMBERS` members, processed in this\n        order, with no path and no ``external_id`` repeated. There is no\n        ``if_exists``: a folder member's identity includes its path, and\n        replacing in place is the intent.",
+  "properties": {
+    "content_base64": {
+      "description": "The bundle ZIP's bytes, base64.",
+      "title": "Content Base64",
+      "type": "string"
+    },
+    "members": {
+      "description": "The ZIP's members, in processing order; paths and ids distinct.",
+      "items": {
+        "$ref": "#/$defs/UploadBundleMember"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "title": "Members",
+      "type": "array"
+    },
+    "tier": {
+      "$ref": "#/$defs/WireTierCeiling",
+      "description": "Tier to file every member at."
+    },
+    "timestamp": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional client-supplied upload time.",
+      "title": "Timestamp"
+    }
+  },
+  "required": [
+    "content_base64",
+    "tier",
+    "members"
+  ],
+  "title": "UploadBundleRequest",
+  "type": "object"
+}
