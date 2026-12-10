@@ -9,6 +9,23 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Readers of the embeddings cache follow the route's text recipe (#2312, 3
+  of 4 under epic #2188).** The Writing Desk's retrieval, and reflection
+  grounding and letters through it, judge a cached row and embed a miss
+  through `creek.link.recipe_rows.ReaderRecipe`, by the link pass's own rules:
+  a row is served when it holds the hash of the text the pass embeds for the
+  fragment, or, under title plus body, its title hash (a due row), so a recipe
+  change alone spends no live embed. A true miss is embedded from exactly the
+  pass's text, with the body the retrieval record carries; on a non-local
+  route a body goes only with a declared tier the route accepts
+  (`declared_tier`, pinned equal to the index's), and the session-only map
+  keys on the same hash. `creek.embedding_text.fragment_text` is now the one
+  place a title becomes embedding text, guarded by a test over `creek/` and
+  `creek_mcp/`. The synchronicity and paradox readers, which check no hash,
+  and the unnamed-cluster digest, which embeds titles with no cache, are
+  unchanged and say so. Every route still embeds titles, so nothing changes
+  in production.
+
 - **The link pass can embed title plus body, and keeps title vectors in use
   until it replaces them (#2311, 2 of 4 under epic #2188).**
   `creek.link.embeddings.recipe_for_route` names each route's text recipe

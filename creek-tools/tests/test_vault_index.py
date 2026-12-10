@@ -196,10 +196,15 @@ def test_the_index_and_the_link_stage_share_one_definition() -> None:
     """Both callers bind the very functions of :mod:`creek.embedding_text`.
 
     There is no mirror to keep equal: the vault index and the embeddings pass
-    each import the one text definition and the one hash.
+    each import the one text definition and the one hash. Since #2312 each
+    builds a fragment's text through the module's own fragment readers.
     """
+    assert index_module.fragment_text is embedding_text_module.fragment_text
+    assert (
+        embeddings_module.fragment_embedding_text
+        is embedding_text_module.fragment_embedding_text
+    )
     for caller in (index_module, embeddings_module):
-        assert caller.embedding_text is embedding_text_module.embedding_text
         assert caller.embedding_hash is embedding_text_module.embedding_hash
     assert not hasattr(index_module, "hashlib")
 

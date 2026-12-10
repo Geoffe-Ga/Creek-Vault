@@ -20,6 +20,7 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass
+from itertools import starmap
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar, runtime_checkable
 
 from creek.author.lexical import bm25_scores, fuse_rankings
@@ -53,9 +54,9 @@ from creek.link.embeddings import (
     EmbeddingRefusedError,
     content_hash_for_text,
     embeddings_cache_path,
-    fragment_embedding_text,
 )
 from creek.link.naming import STOPWORDS
+from creek.link.recipe_rows import ReaderRecipe
 from creek.models import (
     Dosage,
     Frequency,
@@ -295,17 +296,20 @@ def _cosine_pure(left: list[float], right: list[float]) -> float:
 
 def _cached_vector(
     fragment: Fragment,
+    body: str,
     cache: CachedVectors,
+    recipe: ReaderRecipe,
 ) -> list[float] | None:
-    """Return *fragment*'s cached embedding, or ``None`` when none is fresh.
+    """Return *fragment*'s cached embedding, or ``None`` when none is served.
 
     A cached vector is trusted only when the fragment id is in *cache* and its
-    stored ``content_hash`` still equals the SHA-256 of the fragment's current
-    :func:`fragment_embedding_text` — the exact freshness key
-    :meth:`EmbeddingLinker.build_cache_entries` writes. A miss or a stale hash
-    yields ``None``, and the caller falls back to a live
-    :meth:`EmbeddingLinker.generate_embedding`, so the result is identical to
-    embedding from scratch.
+    stored ``content_hash`` is one :meth:`ReaderRecipe.served` names: the hash
+    of the text the link pass embeds for the fragment on this route (#2312),
+    or, under the title-and-body recipe, its title hash — a due row, served
+    until the pass replaces it, so a recipe change alone never spends a live
+    embed. Under the title recipe that is the title hash alone, byte for byte
+    the key before #2312. A miss or a stale hash yields ``None``, and the
+    caller falls back to a live embed of :meth:`ReaderRecipe.text`.
 
     **Why this returns ``None`` instead of embedding.** Deciding to spend a live
     embed is the caller's call, because only :func:`_rank_fragments` knows how
@@ -314,57 +318,69 @@ def _cached_vector(
 
     Args:
         fragment: The corpus fragment whose vector is wanted.
+        body: The fragment's body, as its retrieval record carries it.
         cache: Persisted, model-filtered cache keyed by fragment id.
+        recipe: The route's recipe, as a reader follows it.
 
     Returns:
         The fragment's cached vector, or ``None`` on a miss or a stale hash.
     """
     if fragment.id not in cache:
         return None
-    return cache.fresh_vector(
-        fragment.id, content_hash_for_text(fragment_embedding_text(fragment))
-    )
+    for content_hash in recipe.served(fragment, body):
+        vector = cache.fresh_vector(fragment.id, content_hash)
+        if vector is not None:
+            return vector
+    return None
 
 
 def _live_cached_vector(
     fragment: Fragment,
+    body: str,
     cache: dict[str, tuple[str, list[float]]],
+    recipe: ReaderRecipe,
 ) -> list[float] | None:
     """Return a fresh session-only vector, evicting a stale one.
 
-    The key and freshness rule deliberately match the persisted parquet cache,
-    but the value is kept small: only the content hash and vector needed by a
-    later request.  A stale row is removed so a changed fragment can spend the
-    freed bounded slot again.
+    The key and freshness rule deliberately match the persisted parquet cache:
+    a row is fresh when it holds the hash of :meth:`ReaderRecipe.text`, the
+    text it was embedded from (#2312). The value is kept small: only the
+    content hash and vector needed by a later request.  A stale row is removed
+    so a changed fragment can spend the freed bounded slot again.
     """
     cached = cache.get(fragment.id)
     if cached is None:
         return None
     content_hash, vector = cached
-    fresh_hash = content_hash_for_text(fragment_embedding_text(fragment))
-    if content_hash != fresh_hash:
+    if content_hash != recipe.target(fragment, body):
         del cache[fragment.id]
         return None
     return vector
 
 
 def _fragment_vector(
-    fragment: Fragment,
+    record: tuple[Fragment, str],
     linker: EmbeddingLinker,
     persisted_cache: CachedVectors,
     live_cache: dict[str, tuple[str, list[float]]] | None,
+    recipe: ReaderRecipe,
     *,
     may_embed: bool,
 ) -> tuple[list[float] | None, bool]:
-    """Resolve one fragment vector and report whether it was embedded live."""
-    vector = _cached_vector(fragment, persisted_cache)
+    """Resolve one fragment vector and report whether it was embedded live.
+
+    A miss is embedded from :meth:`ReaderRecipe.text`, the text the link pass
+    embeds for it, with the fragment's own tier handed to a non-local route.
+    """
+    fragment, body = record
+    vector = _cached_vector(fragment, body, persisted_cache, recipe)
     if vector is None and live_cache is not None:
-        vector = _live_cached_vector(fragment, live_cache)
+        vector = _live_cached_vector(fragment, body, live_cache, recipe)
     if vector is not None or not may_embed or live_cache is not None:
         return vector, False
 
-    embedding_text = fragment_embedding_text(fragment)
-    vector = _embed_one(linker, embedding_text, fragment.privacy_tier)
+    text = recipe.text(fragment, body)
+    vector = _embed_one(linker, text, fragment.privacy_tier)
     return vector, True
 
 
@@ -384,17 +400,21 @@ def _live_cache_targets(
     corpus: list[tuple[Fragment, str]],
     persisted_cache: CachedVectors,
     max_entries: int,
-) -> list[Fragment]:
+    recipe: ReaderRecipe,
+) -> list[tuple[Fragment, str]]:
     """Return the tier-blind, deterministic prefix the live cache may hold."""
     if max_entries <= 0:
         return []
-    targets: list[Fragment] = []
+    targets: list[tuple[Fragment, str]] = []
     seen: set[str] = set()
-    for fragment, _body in sorted(corpus, key=lambda record: record[0].id):
-        if fragment.id in seen or _cached_vector(fragment, persisted_cache) is not None:
+    for fragment, body in sorted(corpus, key=lambda record: record[0].id):
+        if (
+            fragment.id in seen
+            or _cached_vector(fragment, body, persisted_cache, recipe) is not None
+        ):
             continue
         seen.add(fragment.id)
-        targets.append(fragment)
+        targets.append((fragment, body))
         if len(targets) == max_entries:
             break
     return targets
@@ -417,6 +437,8 @@ def _refresh_live_cache(
     first prevents a previous ceiling from reserving capacity.  Freshness is
     checked before the embed budget, so a stale target frees and refills its own
     deterministic slot in the same call rather than letting a later id take it.
+    A persisted row the route's recipe serves, fresh or due, is no target
+    (#2312), and each target is embedded from :meth:`ReaderRecipe.text`.
 
     Every live embed goes through :meth:`EmbeddingLinker.embed_texts` as one
     call, each fragment with its **own** tier (#1904): on the pool route that is
@@ -433,19 +455,22 @@ def _refresh_live_cache(
         EmbeddingRefusedError: When *query* was given and no vector came back
             for it; the fragment vectors that did come back are kept.
     """
-    targets = _live_cache_targets(corpus, persisted_cache, max_entries)
-    _evict_non_targets(live_cache, targets)
+    recipe = ReaderRecipe.of(linker)
+    targets = _live_cache_targets(corpus, persisted_cache, max_entries, recipe)
+    _evict_non_targets(live_cache, [fragment for fragment, _body in targets])
 
-    pending = _pending_live_embeds(targets, live_cache, max_live_embeds)
-    texts = [fragment_embedding_text(fragment) for fragment in pending]
+    pending = _pending_live_embeds(targets, live_cache, max_live_embeds, recipe)
+    texts = list(starmap(recipe.text, pending))
     items: list[tuple[str, object]] = [] if query is None else [query]
     items.extend(
         (text, fragment.privacy_tier)
-        for text, fragment in zip(texts, pending, strict=True)
+        for text, (fragment, _body) in zip(texts, pending, strict=True)
     )
     vectors = linker.embed_texts(items) if items else []
     query_vector = vectors.pop(0) if query is not None else None
-    embedded = _store_live_vectors(live_cache, pending, texts, vectors)
+    embedded = _store_live_vectors(
+        live_cache, [fragment for fragment, _body in pending], texts, vectors
+    )
     if query is not None and query_vector is None:
         raise EmbeddingRefusedError(_QUERY_NOT_EMBEDDED)
     return embedded, query_vector
@@ -478,18 +503,19 @@ def _store_live_vectors(
 
 
 def _pending_live_embeds(
-    targets: list[Fragment],
+    targets: list[tuple[Fragment, str]],
     live_cache: dict[str, tuple[str, list[float]]],
     max_live_embeds: int | None,
-) -> list[Fragment]:
+    recipe: ReaderRecipe,
+) -> list[tuple[Fragment, str]]:
     """Return the targets this call will embed, in order, within the budget."""
-    pending: list[Fragment] = []
-    for fragment in targets:
-        if _live_cached_vector(fragment, live_cache) is not None:
+    pending: list[tuple[Fragment, str]] = []
+    for fragment, body in targets:
+        if _live_cached_vector(fragment, body, live_cache, recipe) is not None:
             continue
         if max_live_embeds is not None and len(pending) >= max_live_embeds:
             continue
-        pending.append(fragment)
+        pending.append((fragment, body))
     return pending
 
 
@@ -580,17 +606,20 @@ def _rank_fragments(
     """
     if query_vec is None:
         query_vec = _embed_one(linker, query, query_tier)
+    recipe = ReaderRecipe.of(linker)
     remaining = max_live_embeds
     embedded = 0
     skipped = 0
     scored: list[tuple[float, str, Fragment]] = []
-    for fragment, _body in sorted(corpus, key=lambda record: record[0].id):
+    for record in sorted(corpus, key=lambda record: record[0].id):
+        fragment = record[0]
         has_budget = remaining is None or remaining > 0
         vector, embedded_live = _fragment_vector(
-            fragment,
+            record,
             linker,
             cache,
             live_cache,
+            recipe,
             may_embed=has_budget,
         )
         if vector is None:
@@ -915,7 +944,8 @@ def _relevance_order(
 ) -> list[Fragment]:
     """Order the embedding-scored fragments by fused embedding + lexical relevance.
 
-    The embedding scores a fragment by its title alone, so fragments sharing a
+    Under the title recipe every route still embeds (#2312), the embedding
+    scores a fragment by its title alone, so fragments sharing a
     generic title tie and would otherwise be ordered by id, the same few for
     every query. A BM25 score over each admitted fragment's title and body
     breaks those ties by what the fragment says (:mod:`creek.author.lexical`).
@@ -1328,6 +1358,10 @@ def _cached_vectors(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
     because :class:`_SharedVectors` keeps them for the specialist's lifetime.
     A lookup still returns the row as a ``list[float]``, so the paradox
     candidates are exactly the ones the list map gave.
+
+    **Either recipe during a refill (#2312).** No freshness check is made, so
+    while the link pass replaces title vectors with title-and-body ones the
+    paradox pairs are drawn from a mix of both, in one vector space.
 
     Args:
         vault: The vault whose embeddings cache is read.

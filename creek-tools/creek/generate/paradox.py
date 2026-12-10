@@ -609,6 +609,12 @@ def generate_paradoxes(
     written into ``10-Liminal/Paradoxes/``. A pair already recorded is not
     sent again.
 
+    **Either recipe during a refill (#2312).** The cache is read with no
+    freshness check, so while the link pass replaces title vectors with
+    title-and-body ones the pairs are drawn from a mix of both. They share one
+    vector space, so the mix costs quality and nothing else, and the pass
+    leaves a single recipe once it has caught up.
+
     **Idempotent**: a fragment pair already captured by an existing note is
     skipped, so re-running never duplicates and never rewrites — the key is
     the note's ``fragments:`` frontmatter, read back from the folder (#1320).

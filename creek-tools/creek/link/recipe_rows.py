@@ -33,6 +33,12 @@ the route accepts. An untiered fragment the route still accepts by its model
 tier is embedded from its title, as today, with the title hash as its target;
 an INTIMATE one is refused by the route's chokepoint, as today. The local
 route sends nothing and reads every body.
+
+**Readers outside the pass** (#2312) — the Writing Desk's retrieval, and
+reflection grounding and letters through it — judge a row and embed a miss
+through :class:`ReaderRecipe`, by the same rules: a due row is served, so a
+recipe change alone never spends a live embed, and a miss is embedded from the
+text the pass would embed, a body only with a declared tier the route accepts.
 """
 
 from __future__ import annotations
@@ -40,9 +46,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
-from creek.embedding_text import EmbeddingRecipe, embedding_text
-from creek.link.embeddings import content_hash_for_text, fragment_embedding_text
+from creek.embedding_text import (
+    EmbeddingRecipe,
+    embedding_hash,
+    fragment_embedding_text,
+    fragment_text,
+)
+from creek.link.embeddings import content_hash_for_text, recipe_for_route
 from creek.link.vector_matrix import GrowingMatrix
+from creek.models import PrivacyTier
 from creek.vault.index import read_fragment_text
 
 if TYPE_CHECKING:
@@ -200,7 +212,7 @@ class EmbeddingInputs:
             text = (
                 self._read_text(frag.id, source)
                 if self._reads_body(linker, source)
-                else embedding_text(frag.title, "", EmbeddingRecipe.TITLE)
+                else fragment_embedding_text(frag)
             )
             if text is not None:
                 texts[frag.id] = text
@@ -212,7 +224,7 @@ class EmbeddingInputs:
         read = read_fragment_text(vault_path, source.relpath)
         if read is None or read.id != fragment_id:
             return None
-        return embedding_text(read.title, read.body, self.recipe)
+        return fragment_text(read, read.body, self.recipe)
 
 
 TITLE_INPUTS = EmbeddingInputs(recipe=EmbeddingRecipe.TITLE)
@@ -288,3 +300,102 @@ class PassRows:
     def row_hashes(self) -> dict[str, str]:
         """Return the ``content_hash`` of the row each served vector came from."""
         return {meta.fragment_id: meta.content_hash for meta in self.metas}
+
+
+_TIER_KEY = "privacy_tier"
+"""The front-matter key whose absence makes a fragment's declared tier INTIMATE."""
+
+
+def declared_tier(fragment: Fragment) -> PrivacyTier:
+    """Return the tier *fragment*'s file declared, failing closed (#2312).
+
+    The index row's ``declared_tier`` for a fragment loaded whole: a file that
+    never wrote its tier down counts as INTIMATE. The model defaults a missing
+    tier to ``unclassified``, so the rule reads whether the tier was among the
+    fields the file set. Pinned equal to the index's reading by
+    ``tests/test_embedding_recipe_readers.py``.
+
+    Args:
+        fragment: A fragment validated from its file's front matter.
+
+    Returns:
+        Its own tier when its file set one, INTIMATE otherwise.
+    """
+    if _TIER_KEY not in fragment.model_fields_set:
+        return PrivacyTier.INTIMATE
+    return fragment.privacy_tier
+
+
+@dataclass(frozen=True)
+class ReaderRecipe:
+    """How a reader of the cache outside the pass follows its recipe (#2312).
+
+    Attributes:
+        recipe: The recipe of the reader's route.
+        linker: The reader's linker: whether its route may be sent a body.
+    """
+
+    recipe: EmbeddingRecipe
+    linker: EmbeddingLinker
+
+    @classmethod
+    def of(cls, linker: EmbeddingLinker) -> ReaderRecipe:
+        """Return the recipe of *linker*'s route.
+
+        Args:
+            linker: The reader's linker.
+
+        Returns:
+            The reader's recipe, from :func:`recipe_for_route`.
+        """
+        return cls(recipe_for_route(linker.space.route), linker)
+
+    def _reads_body(self, fragment: Fragment) -> bool:
+        """Return whether the pass embeds *fragment*'s body on this route."""
+        return self.recipe is EmbeddingRecipe.TITLE_AND_BODY and not (
+            self.linker.refuses_tier(declared_tier(fragment))
+        )
+
+    def text(self, fragment: Fragment, body: str) -> str:
+        """Return the text the pass embeds for *fragment*: what a miss embeds.
+
+        Args:
+            fragment: The fragment.
+            body: Its body, as the reader's record carries it.
+
+        Returns:
+            Its title and *body* under the body recipe when the route may be
+            sent the body; its title otherwise.
+        """
+        if self._reads_body(fragment):
+            return fragment_text(fragment, body, self.recipe)
+        return fragment_embedding_text(fragment)
+
+    def target(self, fragment: Fragment, body: str) -> str:
+        """Return the hash a fresh row for *fragment* holds.
+
+        Args:
+            fragment: The fragment.
+            body: Its body, as the reader's record carries it.
+
+        Returns:
+            The hash of :meth:`text`.
+        """
+        return embedding_hash(self.text(fragment, body))
+
+    def served(self, fragment: Fragment, body: str) -> tuple[str, ...]:
+        """Return the hashes of the rows a reader serves for *fragment*.
+
+        Args:
+            fragment: The fragment.
+            body: Its body, as the reader's record carries it.
+
+        Returns:
+            The target first. Under ``TITLE_AND_BODY`` the title hash follows
+            it: a due row is served until the pass replaces it, so a recipe
+            change alone never spends a live embed.
+        """
+        target = self.target(fragment, body)
+        if self.recipe is EmbeddingRecipe.TITLE:
+            return (target,)
+        return target, embedding_hash(fragment_embedding_text(fragment))

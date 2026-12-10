@@ -33,7 +33,11 @@ from pydantic import BaseModel
 
 from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
-from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
+from creek.embedding_text import (
+    EmbeddingRecipe,
+    embedding_hash,
+    fragment_embedding_text,
+)
 from creek.link.thread_windows import border_band
 from creek.link.vector_matrix import (
     CACHE_ROW_GROUP_ROWS,
@@ -516,24 +520,6 @@ def content_hash_for_text(text: str) -> str:
         Lowercase 64-character hex digest used as the freshness key.
     """
     return embedding_hash(text)
-
-
-def fragment_embedding_text(fragment: Fragment) -> str:
-    """Return the text the embedding model encodes for *fragment* today.
-
-    Every route still embeds the :attr:`~creek.embedding_text.EmbeddingRecipe.TITLE`
-    recipe, defined once in :func:`creek.embedding_text.embedding_text`; the
-    vault index records the same hash as each row's ``content_hash``. A
-    :class:`~creek.models.Fragment` carries no body, so the body-aware recipe
-    is not built here (#2206; the link pass takes it on in #2311).
-
-    Args:
-        fragment: The fragment whose embedding text is requested.
-
-    Returns:
-        The exact string passed to the embedder.
-    """
-    return embedding_text(fragment.title, "", EmbeddingRecipe.TITLE)
 
 
 def _text_of(fragment: Fragment, texts: Mapping[str, str] | None) -> str:
@@ -1471,9 +1457,11 @@ class EmbeddingLinker:
             fragments: List of fragments to generate embeddings for.
             existing_ids: Fragment IDs to skip (already embedded).
             texts: Each fragment's embedding text by id, built by the caller
-                through :func:`creek.embedding_text.embedding_text` (#2311),
-                or ``None`` for :func:`fragment_embedding_text`. When given,
-                it must hold every fragment not skipped.
+                through :mod:`creek.embedding_text` (#2311), or ``None`` for
+                the title recipe's
+                :func:`~creek.embedding_text.fragment_embedding_text`, as a
+                caller with no body in hand embeds (#2312). When given, it
+                must hold every fragment not skipped.
 
         Returns:
             A mapping of fragment IDs to their embedding vectors.
@@ -2037,6 +2025,12 @@ class EmbeddingLinker:
         vectors: Mapping[str, list[float]],
     ) -> dict[str, CachedEmbedding]:
         """Pair freshly-computed vectors with their freshness metadata.
+
+        Each row's hash is of the title recipe's text, built by
+        :func:`creek.embedding_text.fragment_embedding_text` (#2312): this is
+        the twin of :meth:`generate_embeddings` called without ``texts``. A
+        pass embedding another recipe records its hashes through
+        :meth:`cache_metas` instead.
 
         Args:
             fragments: Fragments whose embeddings were just computed.

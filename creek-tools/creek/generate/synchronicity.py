@@ -399,6 +399,12 @@ def generate_synchronicities(
     meaningful coincidences (#2238). One note per coincidence is written into
     ``10-Liminal/Synchronicities/``, carrying the model's one-sentence meaning.
 
+    **Either recipe during a refill (#2312).** The cache is read with no
+    freshness check, so while the link pass replaces title vectors with
+    title-and-body ones the pairs are drawn from a mix of both. They share one
+    vector space, so the mix costs quality and nothing else, and the pass
+    leaves a single recipe once it has caught up.
+
     **Idempotent**: a fragment pair already captured by an existing note is
     neither sent again nor rewritten — necessary because
     :attr:`Synchronicity.id` is a fresh ``uuid`` per record, so the filename

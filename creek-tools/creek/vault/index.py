@@ -69,7 +69,7 @@ from pydantic import ConfigDict
 
 from creek._containment import escaping_child
 from creek._fslock import vault_lock
-from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, fragment_text
 from creek.models import (
     Fragment,
     PrivacyTier,
@@ -545,7 +545,7 @@ def _embedding_hash(fragment: Fragment, body: str, recipe: EmbeddingRecipe) -> s
     Built from :mod:`creek.embedding_text`, the one definition the link stage
     also calls, so the index and the embeddings pass cannot disagree.
     """
-    return embedding_hash(embedding_text(fragment.title, body, recipe))
+    return embedding_hash(fragment_text(fragment, body, recipe))
 
 
 def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:

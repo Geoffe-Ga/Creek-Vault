@@ -287,6 +287,10 @@ class UnnamedDigestGenerator:
             Clusters as a list of fragment lists. Each cluster
             preserves input order. Outer list is sorted by descending
             cluster size, then by the first member's ID for stability.
+
+        Embeds each fragment's title, the ``TITLE`` recipe, whatever its
+        route's recipe (#2312): it has no body in hand and writes no cache,
+        so no row of its could ever be judged against the link pass's.
         """
         if len(fragments) < 2:
             return []
