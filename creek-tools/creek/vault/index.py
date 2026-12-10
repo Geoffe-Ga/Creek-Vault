@@ -47,13 +47,13 @@ inside the vault, is never logged (messages here name no path, id or title),
 is swept by ``creek purge vault`` and is never part of ``/v1/export``, which
 exports ``*.md`` only. ``secure_delete`` is on, and a removal checkpoints and
 truncates the WAL, so a purged fragment's title does not linger in freed pages.
-Bodies are not stored; vectors stay in ``embeddings.parquet``.
+Bodies are not stored, only the hash of each fragment's title-plus-body embedding
+text (``body_text_hash``, #2206); vectors stay in ``embeddings.parquet``.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import logging
 import sqlite3
@@ -69,6 +69,7 @@ from pydantic import ConfigDict
 
 from creek._containment import escaping_child
 from creek._fslock import vault_lock
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
 from creek.models import (
     Fragment,
     PrivacyTier,
@@ -103,8 +104,11 @@ STALE_MARKER_SUFFIX: Final[str] = "-stale"
 INDEX_LOCK_RELPATH: Final[str] = "locks/index.lock"
 """Lock (under :data:`META_DIRNAME`) held only while discarding a corrupt index."""
 
-SCHEMA_VERSION: Final[int] = 3
-"""Stored as ``PRAGMA user_version``; any other value triggers a rebuild."""
+SCHEMA_VERSION: Final[int] = 4
+"""Stored as ``PRAGMA user_version``; any other value triggers a rebuild.
+
+Version 4 added ``body_text_hash`` (#2206).
+"""
 
 INDEXED_SUBDIRS: Final[tuple[str, ...]] = CORPUS_SUBDIRS
 """The vault subtrees whose fragments are indexed: the whole corpus."""
@@ -185,6 +189,7 @@ CREATE TABLE fragments (
     classification_method TEXT,
     classified_at TEXT,
     content_hash TEXT NOT NULL,
+    body_text_hash TEXT NOT NULL,
     frequencies TEXT NOT NULL,
     eddies TEXT NOT NULL,
     threads TEXT NOT NULL,
@@ -213,14 +218,16 @@ _UPSERT: Final[str] = (
     "INSERT OR REPLACE INTO fragments ("
     "path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested, "
     "title, source_id, classification_method, classified_at, content_hash, "
-    "frequencies, eddies, threads, primary_frequency, declared_tier, skeleton"
-    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "body_text_hash, frequencies, eddies, threads, primary_frequency, "
+    "declared_tier, skeleton"
+    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 _SELECT_PAGE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
+body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
+skeleton
 FROM fragments
 WHERE (:tier IS NULL OR privacy_tier = :tier)
   AND (:platform IS NULL OR platform = :platform)
@@ -234,19 +241,22 @@ LIMIT :page"""
 _SELECT_BY_ID: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
+body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
+skeleton
 FROM fragments WHERE id = ? ORDER BY path"""
 
 _SELECT_BY_SOURCE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
+body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
+skeleton
 FROM fragments WHERE source_id = ? ORDER BY path"""
 
 _SELECT_BY_PATH: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
-frequencies, eddies, threads, primary_frequency, declared_tier, skeleton
+body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
+skeleton
 FROM fragments WHERE path = ?"""
 
 
@@ -285,8 +295,14 @@ class IndexedFragment:
         classification_method: The ``classification_method`` stamp, or
             ``None`` for an unclassified fragment.
         classified_at: The ``classified_at`` stamp as text, or ``None``.
-        content_hash: SHA-256 of the text the embeddings pass encodes, the
-            freshness key :mod:`creek.link.embeddings` compares.
+        content_hash: The freshness hash of the fragment's
+            :attr:`~creek.embedding_text.EmbeddingRecipe.TITLE` text, the key
+            :mod:`creek.link.embeddings` compares today.
+        body_text_hash: The freshness hash of the fragment's
+            :attr:`~creek.embedding_text.EmbeddingRecipe.TITLE_AND_BODY`
+            text, taken from the body read when the file was parsed (#2206),
+            so a pass can tell a stale body-aware vector from a fresh one
+            without opening the file. The body itself is never stored.
         frequencies: The primary frequency, then the secondaries, with the
             ``unclassified`` placeholder left out.
         eddies: Eddy ids the fragment belongs to.
@@ -317,6 +333,7 @@ class IndexedFragment:
     classification_method: str | None
     classified_at: str | None
     content_hash: str
+    body_text_hash: str
     frequencies: tuple[str, ...]
     eddies: tuple[str, ...]
     threads: tuple[str, ...]
@@ -345,6 +362,7 @@ class IndexedFragment:
             self.classification_method,
             self.classified_at,
             self.content_hash,
+            self.body_text_hash,
             json.dumps(list(self.frequencies)),
             json.dumps(list(self.eddies)),
             json.dumps(list(self.threads)),
@@ -381,7 +399,8 @@ class IndexedFragment:
         """
         (path, fid, mtime_ns, size, tier, platform, authored, ingested) = record[:8]
         (title, source_id, method, classified_at, content_hash) = record[8:13]
-        frequencies, eddies, threads, primary, declared, skeleton = record[13:19]
+        body_text_hash = record[13]
+        frequencies, eddies, threads, primary, declared, skeleton = record[14:20]
         return cls(
             id=str(fid),
             path=str(path),
@@ -396,6 +415,7 @@ class IndexedFragment:
             classification_method=_optional_text(method),
             classified_at=_optional_text(classified_at),
             content_hash=str(content_hash),
+            body_text_hash=str(body_text_hash),
             frequencies=_json_tuple(frequencies),
             eddies=_json_tuple(eddies),
             threads=_json_tuple(threads),
@@ -464,6 +484,20 @@ class _Read(NamedTuple):
     row: IndexedFragment | None
 
 
+class _Loaded(NamedTuple):
+    """One parsed fragment file, held only while its row is built.
+
+    Attributes:
+        fragment: The validated fragment.
+        metadata: The raw frontmatter.
+        body: The body text: hashed into ``body_text_hash``, never stored.
+    """
+
+    fragment: Fragment
+    metadata: dict[str, object]
+    body: str
+
+
 def _optional_text(value: object) -> str | None:
     """Return *value* as text, keeping ``None``."""
     return None if value is None else str(value)
@@ -505,15 +539,13 @@ def _stale_marker(db_path: Path) -> Path:
     return db_path.with_name(db_path.name + STALE_MARKER_SUFFIX)
 
 
-def _embedding_hash(fragment: Fragment) -> str:
-    """Return the embeddings pass's freshness hash for *fragment*.
+def _embedding_hash(fragment: Fragment, body: str, recipe: EmbeddingRecipe) -> str:
+    """Return the freshness hash of *fragment*'s embedding text under *recipe*.
 
-    Mirrors ``content_hash_for_text(fragment_embedding_text(fragment))`` in
-    :mod:`creek.link.embeddings`, which this package cannot import without
-    pulling the whole link stage in behind every vault write. The two are
-    pinned equal by ``tests/test_vault_index.py``.
+    Built from :mod:`creek.embedding_text`, the one definition the link stage
+    also calls, so the index and the embeddings pass cannot disagree.
     """
-    return hashlib.sha256(fragment.title.encode("utf-8")).hexdigest()
+    return embedding_hash(embedding_text(fragment.title, body, recipe))
 
 
 def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:
@@ -559,10 +591,12 @@ def _skeleton(fragment: Fragment) -> str:
     return json.dumps(fields, sort_keys=True, ensure_ascii=False)
 
 
-def _build_row(
-    relpath: str, stamp: Stamp, fragment: Fragment, metadata: dict[str, object]
-) -> IndexedFragment:
-    """Project one validated fragment into its index row."""
+def _build_row(relpath: str, stamp: Stamp, loaded: _Loaded) -> IndexedFragment:
+    """Project one parsed fragment into its index row.
+
+    The body is read only to hash it; the row keeps the hash, never the text.
+    """
+    fragment, metadata, body = loaded
     authored = fragment.authored_at
     return IndexedFragment(
         id=fragment.id,
@@ -577,7 +611,8 @@ def _build_row(
         source_id=fragment.source.origin_key,
         classification_method=_stamp_text(metadata.get("classification_method")),
         classified_at=_stamp_text(metadata.get("classified_at")),
-        content_hash=_embedding_hash(fragment),
+        content_hash=_embedding_hash(fragment, body, EmbeddingRecipe.TITLE),
+        body_text_hash=_embedding_hash(fragment, body, EmbeddingRecipe.TITLE_AND_BODY),
         frequencies=_frequencies(fragment),
         eddies=tuple(fragment.eddies),
         threads=tuple(fragment.threads),
@@ -604,15 +639,15 @@ def _is_indexed_relpath(relpath: str) -> bool:
     return len(parts) > 1 and parts[0] in INDEXED_SUBDIRS and relpath.endswith(".md")
 
 
-def _load_fragment(path: Path) -> tuple[Fragment, dict[str, object]] | None:
+def _load_fragment(path: Path) -> _Loaded | None:
     """Parse *path* the way :func:`creek.vault.reader.iter_vault_fragments` does.
 
     Args:
         path: The file to parse.
 
     Returns:
-        The validated fragment and its raw frontmatter, or ``None`` for an
-        unreadable file or one that is not a fragment.
+        The validated fragment, its raw frontmatter and its body, or ``None``
+        for an unreadable file or one that is not a fragment.
     """
     try:
         post = frontmatter.load(str(path))
@@ -622,7 +657,7 @@ def _load_fragment(path: Path) -> tuple[Fragment, dict[str, object]] | None:
     fragment = try_validate_fragment(metadata, path)
     if fragment is None:
         return None
-    return fragment, metadata
+    return _Loaded(fragment, metadata, post.content)
 
 
 def _read_file(vault_path: Path, relpath: str) -> _Read:
@@ -649,8 +684,7 @@ def _read_file(vault_path: Path, relpath: str) -> _Read:
     loaded = _load_fragment(path)
     if loaded is None:
         return _Read(relpath, stamp, None)
-    fragment, metadata = loaded
-    return _Read(relpath, stamp, _build_row(relpath, stamp, fragment, metadata))
+    return _Read(relpath, stamp, _build_row(relpath, stamp, loaded))
 
 
 def _connect(db_path: Path, *, create: bool) -> sqlite3.Connection:

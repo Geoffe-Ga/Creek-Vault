@@ -27,12 +27,15 @@ import frontmatter
 import pytest
 from typer.testing import CliRunner
 
+from creek import embedding_text as embedding_text_module
 from creek.classify.classify_engine import _rewrite_frontmatter, _write_fragment
 from creek.classify.review_runner import _persist_manual, _read_entry
 from creek.cli import app
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
 from creek.ingest.pin_ids import _stamp_origin_key
 from creek.ingest.refresh import _rewrite_frontmatter as refresh_rewrite
 from creek.ingest.refresh import resplit_merged_ai_chat
+from creek.link import embeddings as embeddings_module
 from creek.link.embeddings import content_hash_for_text, fragment_embedding_text
 from creek.link.link_engine import _rewrite_member
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
@@ -66,8 +69,8 @@ _STEPS: Final[int] = 40
 _STORED_SQL: Final[str] = (
     "SELECT path, id, mtime_ns, size, privacy_tier, platform, authored_at, "
     "ingested, title, source_id, classification_method, classified_at, "
-    "content_hash, frequencies, eddies, threads, primary_frequency, declared_tier, "
-    "skeleton FROM fragments ORDER BY path"
+    "content_hash, body_text_hash, frequencies, eddies, threads, primary_frequency, "
+    "declared_tier, skeleton FROM fragments ORDER BY path"
 )
 
 
@@ -155,16 +158,143 @@ def test_open_builds_the_index_from_existing_markdown(vault: Path) -> None:
     assert row.stamp == (paths[1].stat().st_mtime_ns, paths[1].stat().st_size)
 
 
-def test_row_content_hash_is_the_embeddings_freshness_hash(vault: Path) -> None:
-    """The index's ``content_hash`` is exactly what the embeddings pass compares."""
+def _hashes_of(path: Path) -> tuple[str, str]:
+    """Return the title and title-plus-body hashes of the file at *path*."""
+    post = frontmatter.load(path)
+    title = str(post["title"])
+    return (
+        embedding_hash(embedding_text(title, post.content, EmbeddingRecipe.TITLE)),
+        embedding_hash(
+            embedding_text(title, post.content, EmbeddingRecipe.TITLE_AND_BODY)
+        ),
+    )
+
+
+def test_row_hashes_are_the_one_definition_of_both_recipes(vault: Path) -> None:
+    """``content_hash`` is the title recipe's hash, ``body_text_hash`` the body's."""
     fragment = _fragment(7)
-    VaultWriter(vault).write_fragment(fragment, body="body")
+    path = VaultWriter(vault).write_fragment(
+        fragment, body="**ana**: the  river\nwas high today"
+    )
 
     with open_index(vault) as index:
         row = index.get(fragment.id)
 
     assert row is not None
+    assert (row.content_hash, row.body_text_hash) == _hashes_of(path)
     assert row.content_hash == content_hash_for_text(fragment_embedding_text(fragment))
+    assert row.body_text_hash != row.content_hash
+
+
+def test_the_index_and_the_link_stage_share_one_definition() -> None:
+    """Both callers bind the very functions of :mod:`creek.embedding_text`.
+
+    There is no mirror to keep equal: the vault index and the embeddings pass
+    each import the one text definition and the one hash.
+    """
+    for caller in (index_module, embeddings_module):
+        assert caller.embedding_text is embedding_text_module.embedding_text
+        assert caller.embedding_hash is embedding_text_module.embedding_hash
+    assert not hasattr(index_module, "hashlib")
+
+
+def test_the_hashes_go_through_the_one_function(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Indexing a row and hashing for the link stage each call ``embedding_hash``."""
+    seen: list[str] = []
+
+    def spy(text: str) -> str:
+        seen.append(text)
+        return embedding_text_module.embedding_hash(text)
+
+    monkeypatch.setattr(index_module, "embedding_hash", spy)
+    monkeypatch.setattr(embeddings_module, "embedding_hash", spy)
+    fragment = _fragment(8)
+    VaultWriter(vault).write_fragment(fragment, body="body words")
+
+    with open_index(vault):
+        pass
+    indexed = len(seen)
+    content_hash_for_text(fragment_embedding_text(fragment))
+
+    assert indexed == len(("title", "title and body"))
+    assert seen[-1] == fragment.title
+    assert len(seen) == indexed + 1
+
+
+def test_editing_only_the_body_changes_only_the_body_hash(vault: Path) -> None:
+    """A body edit moves ``body_text_hash`` and leaves ``content_hash`` alone."""
+    path = VaultWriter(vault).write_fragment(_fragment(9), body="the river was high")
+    with open_index(vault) as index:
+        before = index.get("frag-idx000009")
+
+    post = frontmatter.load(path)
+    post.content = "the bridge was out, and much longer than before"
+    path.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+    with open_index(vault) as index:
+        after = index.get("frag-idx000009")
+    assert before is not None
+    assert after is not None
+    assert after.content_hash == before.content_hash
+    assert after.body_text_hash != before.body_text_hash
+    assert (after.content_hash, after.body_text_hash) == _hashes_of(path)
+
+
+def test_editing_frontmatter_other_than_the_title_changes_neither_hash(
+    vault: Path,
+) -> None:
+    """Tier and thread edits re-read the row but move no embedding hash."""
+    path = VaultWriter(vault).write_fragment(_fragment(10), body="the river was high")
+    with open_index(vault) as index:
+        before = index.get("frag-idx000010")
+
+    post = frontmatter.load(path)
+    post["privacy_tier"] = "personal"
+    post["threads"] = ["thread-other", "thread-more"]
+    path.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+    with open_index(vault) as index:
+        after = index.get("frag-idx000010")
+    assert before is not None
+    assert after is not None
+    assert after.privacy_tier == "personal"
+    assert after.content_hash == before.content_hash
+    assert after.body_text_hash == before.body_text_hash
+
+
+def test_the_body_never_enters_the_index(vault: Path) -> None:
+    """Only the body's hash is stored: no row, skeleton or WAL frame holds it."""
+    marker = "riverbody-sentinel-text"
+    VaultWriter(vault).write_fragment(_fragment(13), body=f"{marker} more words")
+
+    with open_index(vault) as index:
+        row = index.get("frag-idx000013")
+        files = _index_file_bytes(vault)
+
+    assert row is not None
+    assert marker not in row.skeleton
+    assert all(marker.encode() not in data for data in files.values())
+
+
+def test_a_version_three_index_is_rebuilt_with_body_hashes(vault: Path) -> None:
+    """An index from before ``body_text_hash`` is rebuilt on first open."""
+    path = VaultWriter(vault).write_fragment(_fragment(14), body="the river was high")
+    with open_index(vault):
+        pass
+    connection = sqlite3.connect(index_path(vault))
+    connection.execute("UPDATE fragments SET body_text_hash = 'from-version-3'")
+    connection.execute("PRAGMA user_version = 3")
+    connection.commit()
+    connection.close()
+
+    with open_index(vault) as index:
+        row = index.get("frag-idx000014")
+
+    assert SCHEMA_VERSION == 4
+    assert row is not None
+    assert row.body_text_hash == _hashes_of(path)[1]
 
 
 def test_deleting_the_index_loses_nothing(tmp_path: Path, vault: Path) -> None:
@@ -648,14 +778,22 @@ def _index_file_bytes(vault_path: Path) -> dict[str, bytes]:
 
 
 def test_redaction_leaves_no_old_title_in_the_index(vault: Path) -> None:
-    """``creek redact --apply`` scrubs the old title out of the db and its WAL."""
+    """``creek redact --apply`` scrubs the old title and hashes from the db and WAL."""
     fragment = _fragment(11).model_copy(
         update={"title": "Mail alice@example.com about the plan"}
     )
-    path = VaultWriter(vault).write_fragment(fragment, body="see the title")
-    with open_index(vault):
-        pass
+    path = VaultWriter(vault).write_fragment(
+        fragment, body="see the title, or write to alice@example.com"
+    )
+    with open_index(vault) as index:
+        original = index.get(fragment.id)
+    assert original is not None
+    old_hashes = (
+        original.content_hash.encode(),
+        original.body_text_hash.encode(),
+    )
     assert any(_OLD_TEXT in data for data in _index_file_bytes(vault).values())
+    assert any(old_hashes[1] in data for data in _index_file_bytes(vault).values())
 
     result = CliRunner().invoke(
         app,
@@ -674,7 +812,11 @@ def test_redaction_leaves_no_old_title_in_the_index(vault: Path) -> None:
     assert _OLD_TEXT not in path.read_bytes()
     files = _index_file_bytes(vault)
     assert INDEX_FILENAME in files
-    leaking = sorted(name for name, data in files.items() if _OLD_TEXT in data)
+    leaking = sorted(
+        name
+        for name, data in files.items()
+        if _OLD_TEXT in data or any(digest in data for digest in old_hashes)
+    )
     assert leaking == []
     (row,) = _stored(vault)
     assert row.stamp == (path.stat().st_mtime_ns, path.stat().st_size)
