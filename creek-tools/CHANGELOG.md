@@ -38,6 +38,19 @@ to locate the originating commit for any reference below.
   archive, loose-export and Substack-manifest paths accept it and change
   nothing. A caller below `0.57` that sends `if_exists` is refused
   `invalid_request`.
+- **A managed vault exits by itself when it is idle (#2204, epic #2188).** The
+  Fly runtime now builds its own `uvicorn.Server` and runs a watchdog beside
+  it (`creek_mcp/httpapi/idle_exit.py`). Every 15 s it checks that no request
+  is in flight on the public app (an open `/mcp` stream counts), that the app's
+  `JobRuntime` holds no task, no active job id and no pending start-up resume,
+  and that `IDLE_EXIT_SECONDS` (300) have passed since the latest of process
+  start, the last request and the last job ending. Then it logs
+  `idle exit after <n>s`, sets `should_exit` for uvicorn's graceful shutdown,
+  stops the private alerts listener and exits 0. A running or resumable job
+  keeps the vault up with no traffic; alert pulls are not activity. `creek
+  serve` and the self-hosted container are unchanged, and so is the Machine
+  config: the proxy autostop flip is #2310.
+
 - **The threads stage compares a tile at a time and reuses unchanged windows
   (#2299, epic #2188).** `ThreadDetector` no longer measures each in-window
   pair in Python (a row listed by `EmbeddingMatrix.__getitem__`, then

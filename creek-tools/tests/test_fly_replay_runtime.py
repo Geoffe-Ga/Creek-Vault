@@ -233,7 +233,7 @@ def test_fly_runtime_uses_plaintext_only_with_replay_and_bearer_guards(
         observed["vault_env"] = os.environ.get("CREEK_VAULT_PATH")
 
     monkeypatch.setattr(runtime, "create_app", fake_app)
-    monkeypatch.setattr(runtime, "serve", fake_serve)
+    monkeypatch.setattr(runtime, "serve_until_idle", fake_serve)
     monkeypatch.delenv(CONFIG_PATH_ENV_VAR, raising=False)
     monkeypatch.delenv("CREEK_VAULT_PATH", raising=False)
     monkeypatch.setenv(CONSUMER_TOKENS_ENV, _TOKEN)
@@ -305,7 +305,7 @@ def test_fly_runtime_restores_existing_environment_when_server_fails(
         assert CONSUMER_TOKENS_ENV not in os.environ
         raise RuntimeError("server failed")
 
-    monkeypatch.setattr(runtime, "serve", failing_serve)
+    monkeypatch.setattr(runtime, "serve_until_idle", failing_serve)
 
     with pytest.raises(RuntimeError, match="server failed"):
         runtime.run(settings)
@@ -421,7 +421,7 @@ def test_fly_runtime_pins_consent_off_while_serving(
         monkeypatch.setenv(CLOUD_CONSENT_ENV, "1")
         observed["consent"] = has_cloud_consent()
 
-    monkeypatch.setattr(runtime, "serve", fake_serve)
+    monkeypatch.setattr(runtime, "serve_until_idle", fake_serve)
 
     runtime.run(settings)
 
@@ -479,7 +479,9 @@ def test_the_served_fly_app_answers_a_replayed_mcp_handshake(
     )
     monkeypatch.setattr(runtime, "announce_rotation_window", lambda _verifier: None)
     served: list[Starlette] = []
-    monkeypatch.setattr(runtime, "serve", lambda app, _args: served.append(app))
+    monkeypatch.setattr(
+        runtime, "serve_until_idle", lambda app, _args: served.append(app)
+    )
 
     runtime.run(settings)
 
@@ -543,7 +545,9 @@ def test_fly_runtime_announces_an_ungated_consumer_before_serving(
         "create_app",
         lambda *, verifier, fly_replay_state, **_kwargs: (verifier, fly_replay_state),
     )
-    monkeypatch.setattr(runtime, "serve", lambda app, _args: served.append(app))
+    monkeypatch.setattr(
+        runtime, "serve_until_idle", lambda app, _args: served.append(app)
+    )
 
     runtime.run(settings)
 
@@ -608,7 +612,7 @@ def test_fly_runtime_serves_the_owed_alert_listener_on_6pn_only(
         assert active_vault_alert_outbox() is not None
         owe_vault_alert("pool_quota_exhausted")
 
-    monkeypatch.setattr(runtime, "serve", serving)
+    monkeypatch.setattr(runtime, "serve_until_idle", serving)
 
     runtime.run(settings)
 
@@ -660,7 +664,7 @@ def test_fly_runtime_serves_with_content_free_logs(
     observed: list[bool] = []
     monkeypatch.setattr(
         runtime,
-        "serve",
+        "serve_until_idle",
         lambda _app, _args: observed.append(records_are_content_free_now()),
     )
 
@@ -668,3 +672,114 @@ def test_fly_runtime_serves_with_content_free_logs(
 
     assert observed == [True]
     assert not records_are_content_free_now()
+
+
+def _managed_settings(
+    tmp_path: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> FlyVaultSettings:
+    """Return attested settings with the mounted secrets stubbed (#2204)."""
+    from creek.config import generate_default_config
+    from creek_mcp import fly_vault_runtime as runtime
+
+    config = tmp_path / "creek.yaml"
+    generate_default_config(config, vault_path=vault)
+    replay = tmp_path / "replay-state"
+    replay.write_text(_STATE, encoding="ascii")
+    replay.chmod(0o600)
+    monkeypatch.setattr(
+        runtime,
+        "prepare_vault",
+        lambda _settings: PreparedVault(config, BootstrapState.EXISTING),
+    )
+    monkeypatch.setattr(
+        runtime,
+        "load_consumer_secret",
+        lambda _path: SingleConsumerSecret("adepthood", (_TOKEN,)),
+    )
+    monkeypatch.setattr(runtime, "announce_rotation_window", lambda _verifier: None)
+    return FlyVaultSettings.from_environ(
+        {
+            **_attested_environ(),
+            "CREEK_CONTAINER_VAULT_PATH": str(vault),
+            "CREEK_CONTAINER_FLY_REPLAY_STATE_FILE": str(replay),
+        }
+    )
+
+
+def test_an_idle_exit_stops_the_alerts_listener_and_main_returns_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2204: once the public server returns, everything unwinds to status 0.
+
+    ``main`` returning normally is the interpreter exiting 0; a startup
+    refusal is the only path that raises ``SystemExit``.
+    """
+    from creek_mcp import fly_vault_runtime as runtime
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    settings = _managed_settings(tmp_path, vault, monkeypatch)
+    events: list[str] = []
+
+    @contextmanager
+    def listener(_app: object, _host: str) -> Iterator[None]:
+        events.append("alerts up")
+        try:
+            yield
+        finally:
+            events.append("alerts down")
+
+    monkeypatch.setattr(runtime, "private_alert_listener", listener)
+    monkeypatch.setattr(runtime, "create_app", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        runtime, "serve_until_idle", lambda _app, _args: events.append("idle exit")
+    )
+    monkeypatch.setattr(FlyVaultSettings, "from_environ", lambda: settings)
+
+    assert runtime.main() is None
+
+    assert events == ["alerts up", "idle exit", "alerts down"]
+
+
+def test_pulling_owed_alerts_is_not_activity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _private_listeners: list[tuple[object, str]],
+) -> None:
+    """#2204: a vault pulled only for owed alerts still goes idle and exits."""
+    import argparse
+
+    from creek.vault_alerts import VAULT_ALERTS_PATH
+    from creek_mcp import fly_vault_runtime as runtime
+    from creek_mcp.httpapi.idle_exit import IDLE_EXIT_SECONDS, build_idle_server
+
+    vault = seed_vault(tmp_path)
+    settings = _managed_settings(tmp_path, vault, monkeypatch)
+    served: list[Starlette] = []
+    monkeypatch.setattr(
+        runtime, "serve_until_idle", lambda app, _args: served.append(app)
+    )
+    runtime.run(settings)
+    ((alerts, _host),) = _private_listeners
+    (app,) = served
+    now = [0.0]
+    args = argparse.Namespace(host="127.0.0.1", port=0, tls_cert=None, tls_key=None)
+    _server, monitor = build_idle_server(app, args, clock=lambda: now[0])
+
+    pulled = []
+    with TestClient(alerts) as listener_client:
+        for _pull in range(3):
+            now[0] += IDLE_EXIT_SECONDS / 3
+            pulled.append(
+                listener_client.get(
+                    VAULT_ALERTS_PATH,
+                    headers={
+                        "Fly-Replay-Src": f"state={_STATE}",
+                        "Authorization": f"Bearer {_TOKEN}",
+                    },
+                ).status_code
+            )
+
+    assert pulled == [200, 200, 200]
+    assert monitor.idle_for() == IDLE_EXIT_SECONDS

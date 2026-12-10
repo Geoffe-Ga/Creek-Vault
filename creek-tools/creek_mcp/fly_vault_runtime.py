@@ -7,6 +7,12 @@ the environment refuses startup, and consent is pinned off while it serves.
 Beside the replayed ``/v1`` and ``/mcp`` listener it installs the vault's
 owed-alert outbox and serves the two-route private listener the control plane
 pulls owed alerts from (#2049), bound to the Machine's 6PN address alone.
+
+The public listener exits by itself once the vault is idle (#2204): no request
+in flight, no job running, queued or waiting to resume, and nothing received
+for :data:`~creek_mcp.httpapi.idle_exit.IDLE_EXIT_SECONDS`. The shutdown is
+graceful and the process exits 0, so the Machine's lifetime follows the work
+inside it. Requests to the alerts listener are not activity.
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ from creek_mcp.container_runtime import (
 )
 from creek_mcp.content_free_logs import content_free_logging
 from creek_mcp.httpapi.app import create_app
-from creek_mcp.httpapi.cli import serve
+from creek_mcp.httpapi.idle_exit import serve_until_idle
 from creek_mcp.httpapi.vault_alerts import build_vault_alerts_app
 from creek_mcp.provisioning.pilot_control import validate_fly_runtime
 from creek_mcp.provisioning.production_secrets import read_owner_only_file
@@ -210,7 +216,9 @@ def _run(settings: FlyVaultSettings) -> None:
     ):
         announce_rotation_window(verifier)
         announce_ungated_consumers(verifier)
-        serve(
+        # Returns once the vault is idle; the blocks above then unwind, which
+        # stops the alerts listener, and the process exits 0 (#2204).
+        serve_until_idle(
             create_app(
                 verifier=verifier,
                 fly_replay_state=replay_state,
