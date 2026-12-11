@@ -23,8 +23,11 @@ promises adepthood builds its "Export my data" on:
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import logging
+import os
+import time
 from typing import TYPE_CHECKING, Any, Final
 
 import frontmatter
@@ -65,6 +68,7 @@ from tests.v1_api_support import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     import httpx
@@ -372,6 +376,7 @@ def test_the_cursor_survives_a_restart(vault: Path) -> None:
     with _owner_client(vault) as first:
         page_one = envelope(_get(first, limit="3"))
         continued = envelope(_get(first, limit="3", cursor=page_one["next_cursor"]))
+    vault_export.forget_listings(vault)  # a fresh process starts with nothing cached
     with _owner_client(vault) as second:
         restarted = envelope(_get(second, limit="3", cursor=page_one["next_cursor"]))
 
@@ -761,27 +766,28 @@ def test_a_fragment_the_wire_cannot_carry_is_counted(vault: Path) -> None:
 def test_an_unlistable_subtree_fails_the_page_rather_than_shortening_it(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``os.walk`` swallows listing errors by default; the export must not."""
+    """A directory that cannot be listed fails the page; it is never skipped."""
+    real_scandir = os.scandir
+    unlistable = vault / "01-Fragments" / "Notes"
 
-    def _walk_failing(
-        _top: object, *, onerror: Any, followlinks: bool
-    ) -> list[tuple[str, list[str], list[str]]]:
-        """Report one unreadable directory the way ``os.walk`` does.
+    def _scandir_failing(path: Any) -> Any:
+        """List every directory but the one that is unreadable.
 
         Args:
-            _top: Ignored.
-            onerror: The callback ``os.walk`` hands each listing failure.
-            followlinks: Ignored; asserted off.
+            path: The directory to list.
 
         Returns:
-            Nothing walked.
+            The real listing.
+
+        Raises:
+            PermissionError: For :data:`unlistable`.
         """
-        assert followlinks is False
-        onerror(PermissionError("unlistable"))
-        return []
+        if os.fspath(path) == os.fspath(unlistable):
+            raise PermissionError(path)
+        return real_scandir(path)
 
     _write_fragment(vault, "a.md", frag_id="frag-a")
-    monkeypatch.setattr(vault_export.os, "walk", _walk_failing)
+    monkeypatch.setattr(vault_export.os, "scandir", _scandir_failing)
 
     with pytest.raises(PermissionError):
         build_page(vault, None, limit=50, content_bytes=1024)
@@ -820,3 +826,246 @@ def test_items_that_place_nothing_never_end_the_walk_early(vault: Path) -> None:
 
     found = [f["fragment_id"] for page in pages for f in page["fragments"]]
     assert found == ["frag-last"]
+
+
+# --------------------------------------------------------------------------- #
+# Cost: a page costs what it returns, not a walk of the vault (#2038)
+# --------------------------------------------------------------------------- #
+
+_SMALL_VAULT: Final[int] = 20
+"""Fragments in the small vault of the cost comparison."""
+
+_LARGE_VAULT: Final[int] = 2000
+"""Fragments in the large vault: a hundred times the small one."""
+
+_COST_PAGE: Final[int] = 5
+"""Items per page in the cost comparison."""
+
+_AGED_SECONDS: Final[int] = 3600
+"""How far into the past :func:`_age` sets every directory's mtime.
+
+Far outside the racy window, so a listing taken now may be trusted later.
+"""
+
+
+def _age(vault: Path) -> None:
+    """Set every directory's mtime an hour back, as a vault at rest has.
+
+    Args:
+        vault: The vault root.
+    """
+    past = time.time() - _AGED_SECONDS
+    for folder, _dirs, _files in os.walk(vault):
+        os.utime(folder, (past, past))
+
+
+def _sized_vault(root: Path, count: int) -> Path:
+    """Return an aged vault holding *count* fragments and three documents.
+
+    Args:
+        root: Where to build it.
+        count: How many fragments to write, spread over three folders.
+
+    Returns:
+        The vault root.
+    """
+    vault = seed_vault(root)
+    for stem in ("c-doc", "a-doc", "b-doc"):
+        _stage_document(vault, f"{stem}.txt", f"synthetic {stem}\n".encode())
+    folders = ("01-Fragments/Notes", "01-Fragments/Journal", "09-Reference")
+    for index in range(count):
+        _write_fragment(
+            vault,
+            f"f{index:05d}.md",
+            frag_id=f"frag-{index:05d}",
+            subdir=folders[index % len(folders)],
+        )
+    _age(vault)
+    return vault
+
+
+@contextlib.contextmanager
+def _counting(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
+    """Count directory listings and order-key derivations inside the block.
+
+    Args:
+        monkeypatch: Undoes the wrapping when the test ends.
+
+    Yields:
+        ``{"listings": n, "hashes": n}``, live.
+    """
+    counts = {"listings": 0, "hashes": 0}
+    real_scandir = os.scandir
+    real_order_key = vault_export.order_key
+
+    def _scandir(path: Any) -> Any:
+        """Count one listing, then list.
+
+        Args:
+            path: The directory.
+
+        Returns:
+            The real listing.
+        """
+        counts["listings"] += 1
+        return real_scandir(path)
+
+    def _order_key(key: str) -> str:
+        """Count one order-key derivation, then derive it.
+
+        Args:
+            key: The on-disk key.
+
+        Returns:
+            The real order key.
+        """
+        counts["hashes"] += 1
+        return real_order_key(key)
+
+    monkeypatch.setattr(vault_export.os, "scandir", _scandir)
+    monkeypatch.setattr(vault_export, "order_key", _order_key)
+    yield counts
+    monkeypatch.undo()
+
+
+def _second_page_cost(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Serve two fragment pages, then count what a third one costs.
+
+    Args:
+        vault: The vault to page through.
+        monkeypatch: Scopes the counters.
+
+    Returns:
+        The listings and order-key derivations of the third page alone.
+    """
+    first = build_page(vault, None, limit=_COST_PAGE, content_bytes=1 << 20)
+    assert first.next_cursor is not None
+    second = build_page(
+        vault,
+        decode_cursor(first.next_cursor),
+        limit=_COST_PAGE,
+        content_bytes=1 << 20,
+    )
+    assert second.next_cursor is not None
+    cursor = decode_cursor(second.next_cursor)
+    with _counting(monkeypatch) as counts:
+        third = build_page(vault, cursor, limit=_COST_PAGE, content_bytes=1 << 20)
+    assert len(third.fragments) == _COST_PAGE
+    return dict(counts)
+
+
+def test_a_later_page_lists_and_hashes_nothing_the_vault_size_drives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page into an unchanged vault costs the same at 20 fragments and at 2000.
+
+    Before #2038 every page listed every corpus folder and derived the order
+    key of every file in it — 2000 hashes a page here, and N/P x N for a whole
+    export. The cost is pinned as counts, not time.
+    """
+    small = _second_page_cost(
+        _sized_vault(tmp_path / "small", _SMALL_VAULT), monkeypatch
+    )
+    large = _second_page_cost(
+        _sized_vault(tmp_path / "large", _LARGE_VAULT), monkeypatch
+    )
+
+    assert large == small
+    assert large == {"listings": 0, "hashes": 0}
+
+
+def test_a_folder_changed_between_pages_is_listed_again(vault: Path) -> None:
+    """A file written ahead of the cursor mid-export is picked up; one removed is not.
+
+    The keyset promise of the module docstring, held across the listing cache:
+    each page re-checks every folder's stamp, so a cached listing is never
+    served for a folder that has changed since.
+    """
+    for index in range(6):
+        _write_fragment(vault, f"f{index}.md", frag_id=f"frag-{index}")
+    _age(vault)
+    first = build_page(vault, None, limit=2, content_bytes=1 << 20)
+    assert first.next_cursor is not None
+    cursor = decode_cursor(first.next_cursor)
+    assert cursor is not None
+    notes = vault / "01-Fragments" / "Notes"
+    ahead = next(
+        f"new-{index}.md"
+        for index in range(1000)
+        if order_key(f"01-Fragments/Notes/new-{index}.md") > cursor.digest
+    )
+    _write_fragment(vault, ahead, frag_id="frag-new")
+    remaining = sorted(
+        (order_key(f"01-Fragments/Notes/f{index}.md"), index)
+        for index in range(6)
+        if order_key(f"01-Fragments/Notes/f{index}.md") > cursor.digest
+    )
+    removed = remaining[-1][1]
+    (notes / f"f{removed}.md").unlink()
+
+    seen: list[str] = []
+    page_cursor: ExportCursor | None = cursor
+    while page_cursor is not None:
+        page = build_page(vault, page_cursor, limit=2, content_bytes=1 << 20)
+        seen.extend(fragment.fragment_id for fragment in page.fragments)
+        page_cursor = decode_cursor(page.next_cursor) if page.next_cursor else None
+
+    assert "frag-new" in seen
+    assert f"frag-{removed}" not in seen
+    assert len(seen) == len(set(seen))
+
+
+def test_a_folder_changed_within_the_racy_window_is_never_trusted(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder modified moments ago is listed again on every page.
+
+    A filesystem clock ticks coarser than a nanosecond, so a second change in
+    the tick the stamp was read in would leave the stamp unchanged. A listing
+    is cached only once its folder's mtime is safely in the past.
+    """
+    for index in range(6):
+        _write_fragment(vault, f"f{index}.md", frag_id=f"frag-{index}")
+    first = build_page(vault, None, limit=2, content_bytes=1 << 20)
+    assert first.next_cursor is not None
+
+    with _counting(monkeypatch) as counts:
+        build_page(
+            vault, decode_cursor(first.next_cursor), limit=2, content_bytes=1 << 20
+        )
+
+    assert counts["listings"] > 0
+
+
+def test_a_cached_listing_pages_exactly_as_a_fresh_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing cache changes what a page costs, never what it returns."""
+    vault = _sized_vault(tmp_path / "vault", _SMALL_VAULT)
+    (vault / "01-Fragments" / "Notes" / "plain.md").write_text("a plain note\n")
+    _age(vault)
+
+    def _all_pages() -> list[ExportResponse]:
+        """Page through the whole export at a size that straddles both kinds.
+
+        Returns:
+            Every page.
+        """
+        pages = [build_page(vault, None, limit=3, content_bytes=1 << 20)]
+        while pages[-1].next_cursor is not None:
+            pages.append(
+                build_page(
+                    vault,
+                    decode_cursor(pages[-1].next_cursor),
+                    limit=3,
+                    content_bytes=1 << 20,
+                )
+            )
+        return pages
+
+    cached = _all_pages()
+    monkeypatch.setattr(vault_export, "_RACY_WINDOW_NS", _AGED_SECONDS * 10**10)
+    fresh = _all_pages()
+
+    assert cached == fresh
+    assert sum(len(page.fragments) for page in cached) == _SMALL_VAULT

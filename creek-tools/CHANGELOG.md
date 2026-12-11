@@ -20,6 +20,26 @@ to locate the originating commit for any reference below.
   `tests/test_index_backed_routes.py` pins the cost as a stat count,
   identical at 20 and 2,000 fragments.
 
+- **`/v1/export` no longer lists and hashes the whole vault on every page
+  (#2038).** Each directory's exportable names are listed once, ordered by
+  order key, and kept with the directory's stamp (device, inode, mtime,
+  ctime). A page re-stats every directory, lists again only a directory whose
+  stamp moved, and bisects to the cursor. So a page into an unchanged vault
+  lists nothing and hashes nothing, and its cost no longer grows with the
+  vault. A directory modified within the last two seconds is never cached, so
+  a change inside one filesystem clock tick cannot hide behind an unchanged
+  stamp. Pages, ordering, cursors and the 0.27 contract are unchanged. A
+  vault edited between pages pages exactly as before: a changed directory has
+  a new stamp. Measured over a full export at `limit=200`:
+  - 2,000 fragments: 20,000 order-key hashes and 70 listings before; 2,000
+    and 7 after.
+  - 35,000 fragments: 6,125,000 hashes and 1,225 listings before (N per
+    page); 35,000 and 7 after.
+  - Per-page time at 35k: 84 ms before, growing with the vault; 61 ms after,
+    flat across 2k-35k.
+
+  The cached names (8.6 MB at 35k) are dropped on the last page.
+
 - **The local route embeds each fragment's title and the start of its body
   (#2313, 4 of 4 under epic #2188).** `recipe_for_route("local")` is now
   `TITLE_AND_BODY`: the title, a blank line, and the first 1,000 characters of

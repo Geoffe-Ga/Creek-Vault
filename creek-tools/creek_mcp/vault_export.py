@@ -13,10 +13,20 @@ trees, in one fixed order:
    path. A file that is not a fragment (an ordinary note) is passed over; a
    file that cannot be read or validated is counted in ``skipped``.
 
-**Bounded memory.** Each page lists *names* only, keeping the smallest
-``limit + 1`` past the cursor with :func:`heapq.nsmallest`, and reads the bytes
-of just the items it returns. Nothing scales with the corpus but one pass over
-directory entries.
+**A page costs what it returns (#2038).** Each directory's exportable names
+are listed once, ordered by their order keys, and kept with the directory's
+stamp (device, inode, mtime, ctime). Every page stats every directory and
+lists again only one whose stamp moved, so a page into an unchanged vault lists
+nothing and hashes nothing: it bisects each directory's ordered names to the
+cursor, merges them, and reads the bytes of just the items it returns. Before,
+every page listed and hashed the whole corpus, so a full export cost N/P x N.
+A directory modified within :data:`_RACY_WINDOW_NS` is never trusted, because a
+second change in the same clock tick would leave its stamp unchanged.
+
+**Bounded memory.** A page holds at most ``limit`` items and its content budget.
+The cached names — one ``(order key, key)`` pair per exportable file — stay
+resident only while an export is under way: the last page drops them
+(:func:`forget_listings`), and a process that restarts simply lists again.
 
 **A restart-stable cursor that carries no content.** Items are ordered by the
 SHA-256 of their key — a staged document's name, a fragment's vault-relative
@@ -27,7 +37,9 @@ staged name embeds the caller's external id and a fragment's file name is
 often its title, so a cursor spelling either would put content into every
 access log, HTTP client log and proxy that ever sees a URL. Keyset paging also
 means an item written behind the cursor mid-walk is not revisited, and one
-written ahead of it is picked up.
+written ahead of it is picked up; the listing cache keeps that exactly, since a
+directory whose entries changed between two pages has a new stamp and is listed
+afresh. Nothing a page returns depends on what was cached.
 
 **Containment.** A staged document must be a regular file, never a link. A
 fragment is read only when its fully resolved path lies inside the vault, so a
@@ -47,7 +59,12 @@ import heapq
 import os
 import re
 import stat
+import threading
+import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
+from itertools import islice
+from operator import itemgetter
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -71,7 +88,7 @@ from creek_mcp.api.models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable
 
 CursorKind = Literal["d", "f"]
 """Which tree a cursor points into: staged documents or fragments."""
@@ -226,38 +243,251 @@ class _PageFullError(Exception):
 # --------------------------------------------------------------------------
 
 
-def _past(key: str, after: str | None) -> tuple[str, str] | None:
-    """Return ``(order key, key)`` when *key* sorts past *after*.
+@dataclass(frozen=True, slots=True)
+class _Stamp:
+    """What identifies one state of a directory's entry list.
+
+    Adding, removing or renaming an entry moves the directory's mtime and
+    ctime; replacing the directory moves its inode; a permission change moves
+    its ctime. A listing taken under one stamp holds while the stamp does.
+
+    Attributes:
+        device: ``st_dev``.
+        inode: ``st_ino``.
+        mtime_ns: ``st_mtime_ns``.
+        ctime_ns: ``st_ctime_ns``.
+    """
+
+    device: int
+    inode: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Listing:
+    """One directory's exportable entries, ordered, under the stamp they hold for.
+
+    Attributes:
+        stamp: The directory's stamp, read before it was listed.
+        entries: ``(order key, key)`` of every exportable entry, sorted.
+        subdirs: The directories to descend into, as full paths.
+    """
+
+    stamp: _Stamp
+    entries: tuple[tuple[str, str], ...]
+    subdirs: tuple[Path, ...] = ()
+
+
+_RACY_WINDOW_NS: int = 2_000_000_000
+"""How far in the past a directory's mtime must lie before its listing is kept.
+
+A filesystem stamps times at its own granularity — a kernel tick on a local
+disk, two seconds on FAT, coarser on some network mounts — so a second change
+inside the tick the stamp was read in leaves the stamp unchanged. A listing is
+therefore cached only for a directory whose mtime is at least this far behind
+the clock, where no further change can land on the same value. A directory
+modified more recently is listed afresh on every page until it settles.
+"""
+
+_listings: dict[Path, dict[Path, _Listing]] = {}
+"""Per tree root, the trusted listing of every directory under it (#2038)."""
+
+_listings_lock: Final[threading.Lock] = threading.Lock()
+"""Serialises use of :data:`_listings` across concurrent pages."""
+
+
+def _stamp(directory: Path) -> _Stamp:
+    """Return *directory*'s stamp.
 
     Args:
-        key: An item's on-disk key.
-        after: The cursor digest to start past, or ``None`` for the start.
+        directory: The directory.
 
     Returns:
-        The ordered pair, or ``None`` when the item was already visited.
+        Its stamp, from ``lstat``.
     """
-    digest = order_key(key)
-    return (digest, key) if after is None or digest > after else None
+    status = os.lstat(directory)
+    return _Stamp(
+        device=status.st_dev,
+        inode=status.st_ino,
+        mtime_ns=status.st_mtime_ns,
+        ctime_ns=status.st_ctime_ns,
+    )
 
 
-def _document_names(staging: Path, after: str | None) -> Iterator[tuple[str, str]]:
-    """Yield every staged document past *after*, unordered.
+def _is_subdir(entry: os.DirEntry[str]) -> bool:
+    """Return whether ``os.walk(followlinks=False)`` would descend into *entry*.
+
+    Args:
+        entry: A directory entry.
+
+    Returns:
+        ``True`` for a directory that is not a link to one.
+    """
+    try:
+        return entry.is_dir() and not entry.is_symlink()
+    except OSError:
+        return False
+
+
+def _is_listed_file(entry: os.DirEntry[str]) -> bool:
+    """Return whether ``os.walk`` would report *entry* among a folder's files.
+
+    Args:
+        entry: A directory entry.
+
+    Returns:
+        ``True`` for anything that is not a directory (a link to one included
+        among directories, as ``os.walk`` does).
+    """
+    try:
+        return not entry.is_dir()
+    except OSError:
+        return True
+
+
+def _scan_documents(staging: Path, stamp: _Stamp) -> _Listing:
+    """List the staging directory: regular, non-link files with a staged name.
 
     Args:
         staging: The upload staging directory.
-        after: The cursor digest to start past, or ``None`` for the start.
+        stamp: Its stamp, read before this listing.
 
-    Yields:
-        ``(order key, name)`` of regular, non-link files matching the
-        staged-name pattern.
+    Returns:
+        Its listing.
     """
     with os.scandir(staging) as entries:
+        names = [
+            entry.name
+            for entry in entries
+            if entry.is_file(follow_symlinks=False)
+            and _DOCUMENT_ID_RE.fullmatch(entry.name)
+        ]
+    return _Listing(
+        stamp=stamp, entries=tuple(sorted((order_key(name), name) for name in names))
+    )
+
+
+def _scan_corpus(vault: Path, folder: Path, stamp: _Stamp) -> _Listing:
+    """List one corpus folder: its ``*.md`` files and the folders to descend.
+
+    Args:
+        vault: The vault root, which keys are relative to.
+        folder: The folder to list.
+        stamp: Its stamp, read before this listing.
+
+    Returns:
+        Its listing.
+    """
+    base = folder.relative_to(vault).as_posix()
+    keys: list[str] = []
+    subdirs: list[Path] = []
+    with os.scandir(folder) as entries:
         for entry in entries:
-            if not entry.is_file(follow_symlinks=False):
-                continue
-            ordered = _past(entry.name, after)
-            if ordered is not None and _DOCUMENT_ID_RE.fullmatch(entry.name):
-                yield ordered
+            if _is_subdir(entry):
+                subdirs.append(folder / entry.name)
+            elif entry.name.endswith(_FRAGMENT_SUFFIX) and _is_listed_file(entry):
+                keys.append(f"{base}/{entry.name}")
+    return _Listing(
+        stamp=stamp,
+        entries=tuple(sorted((order_key(key), key) for key in keys)),
+        subdirs=tuple(subdirs),
+    )
+
+
+def _current(
+    directory: Path,
+    known: dict[Path, _Listing],
+    trusted: dict[Path, _Listing],
+    scan: Callable[[Path, _Stamp], _Listing],
+) -> _Listing:
+    """Return *directory*'s listing, reusing the known one while its stamp holds.
+
+    Args:
+        directory: The directory.
+        known: Listings trusted by the previous page.
+        trusted: Listings this page may hand on; the result is added to it when
+            the directory's mtime lies outside the racy window.
+        scan: Lists the directory under a stamp.
+
+    Returns:
+        The directory's listing as it stands.
+    """
+    now_ns = time.time_ns()
+    stamp = _stamp(directory)
+    cached = known.get(directory)
+    listing = cached if cached is not None and cached.stamp == stamp else None
+    if listing is None:
+        listing = scan(directory, stamp)
+    if stamp.mtime_ns < now_ns - _RACY_WINDOW_NS:
+        trusted[directory] = listing
+    return listing
+
+
+def _tree(root: Path, scan: Callable[[Path, _Stamp], _Listing]) -> list[_Listing]:
+    """Return the listing of every directory under *root*, *root* included.
+
+    Each directory is stamped on every call and listed again only when its stamp
+    moved or it was never trusted, so an unchanged tree costs one ``lstat`` per
+    directory and no listing and no hashing.
+
+    Args:
+        root: The tree root.
+        scan: Lists one directory under a stamp.
+
+    Returns:
+        Every directory's listing, in no particular order.
+
+    Raises:
+        OSError: When a directory cannot be listed.
+    """
+    with _listings_lock:
+        known = _listings.get(root, {})
+        trusted: dict[Path, _Listing] = {}
+        found: list[_Listing] = []
+        pending = [root]
+        while pending:
+            listing = _current(pending.pop(), known, trusted, scan)
+            found.append(listing)
+            pending.extend(listing.subdirs)
+        _listings[root] = trusted
+    return found
+
+
+def forget_listings(vault: Path) -> None:
+    """Drop every cached listing under *vault*.
+
+    Called when an export completes, so the names stay resident only while an
+    export is under way; a later export rebuilds them on its first page.
+
+    Args:
+        vault: The vault root.
+    """
+    with _listings_lock:
+        for root in [root for root in _listings if root.is_relative_to(vault)]:
+            del _listings[root]
+
+
+def _past(
+    listings: list[_Listing], after: str | None, count: int
+) -> list[tuple[str, str]]:
+    """Return the *count* earliest entries past *after* across *listings*.
+
+    Args:
+        listings: Directory listings, each sorted.
+        after: The cursor digest to start past, or ``None`` for the start.
+        count: How many to return at most.
+
+    Returns:
+        The earliest ``(order key, key)`` pairs whose order key sorts past
+        *after*, in order.
+    """
+    tails = []
+    for listing in listings:
+        entries = listing.entries
+        start = 0 if after is None else bisect_right(entries, after, key=itemgetter(0))
+        tails.append(map(entries.__getitem__, range(start, len(entries))))
+    return list(islice(heapq.merge(*tails), count))
 
 
 def _next_document_names(
@@ -276,50 +506,7 @@ def _next_document_names(
     staging = vault / UPLOAD_STAGING_RELDIR
     if staging.is_symlink() or not staging.is_dir():
         return []
-    return heapq.nsmallest(count, _document_names(staging, after))
-
-
-def _unlistable(error: OSError) -> None:
-    """Re-raise a directory listing failure ``os.walk`` would otherwise swallow.
-
-    A subtree that cannot be listed is a vault that cannot be exported whole,
-    and a page that quietly omits it would be a short export reported as a
-    complete one.
-
-    Args:
-        error: The listing failure.
-
-    Raises:
-        OSError: Always, *error* itself.
-    """
-    raise error
-
-
-def _fragment_keys(vault: Path, after: str | None) -> Iterator[tuple[str, str]]:
-    """Yield every corpus markdown file past *after*, unordered.
-
-    Args:
-        vault: The vault root.
-        after: The cursor digest to start past, or ``None``.
-
-    Yields:
-        ``(order key, vault-relative POSIX path)`` of ``*.md`` entries under
-        the corpus trees.
-    """
-    for subdir in CORPUS_SUBDIRS:
-        root = vault / subdir
-        if root.is_symlink() or not root.is_dir():
-            continue
-        for folder, _dirs, files in os.walk(
-            root, onerror=_unlistable, followlinks=False
-        ):
-            base = Path(folder).relative_to(vault).as_posix()
-            for name in files:
-                if not name.endswith(_FRAGMENT_SUFFIX):
-                    continue
-                ordered = _past(f"{base}/{name}", after)
-                if ordered is not None:
-                    yield ordered
+    return _past(_tree(staging, _scan_documents), after, count)
 
 
 def _next_fragment_keys(
@@ -334,8 +521,19 @@ def _next_fragment_keys(
 
     Returns:
         The *count* earliest ``(order key, path)`` pairs past *after*.
+
+    Raises:
+        OSError: When a corpus directory cannot be listed.
     """
-    return heapq.nsmallest(count, _fragment_keys(vault, after))
+    listings: list[_Listing] = []
+    for subdir in CORPUS_SUBDIRS:
+        root = vault / subdir
+        if root.is_symlink() or not root.is_dir():
+            continue
+        listings.extend(
+            _tree(root, lambda folder, stamp: _scan_corpus(vault, folder, stamp))
+        )
+    return _past(listings, after, count)
 
 
 # --------------------------------------------------------------------------
@@ -705,4 +903,6 @@ def build_page(
         more = _fill(page, vault, cursor, content_bytes)
     except _PageFullError:
         more = True
+    if not more:
+        forget_listings(vault)
     return page.response(more=more)
