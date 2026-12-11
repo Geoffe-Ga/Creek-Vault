@@ -9,6 +9,23 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`creek.upload`'s #970 overwrite gate no longer walks the vault on every
+  update (#2327).** `POST /v1/uploads` and `creek.upload` used to call
+  `source_tiers` directly, which stats and parses every fragment file on
+  each update and each idempotent re-send. The gate now looks the ledgered
+  ids up through the fragment index without a refresh, as the journal gate
+  has since #1081, and keeps the same strictness:
+  - rows are re-stat'd and re-read when their file changed;
+  - ids with no fresh row rank `intimate`;
+  - an unusable index falls back to the walk, never to "allow".
+
+  It never builds an index (`create=False`), so a refused upload still
+  writes nothing to the vault; a vault with no index yet is walked as
+  before. Measured per update:
+  - 35,000 fragments: 13.7 s, 35,011 stats and 35,000 file opens before;
+    0.4 ms, 3 stats and 0 opens after.
+  - 2,000 fragments: 682 ms before; 0.3 ms after.
+
 - **`creek.journal`'s #970 overwrite gate no longer walks the vault on every
   update (#1081).** The gate read the sidecar index only after a
   whole-corpus refresh, a `stat` of every fragment file on each update and
@@ -19,6 +36,26 @@ to locate the originating commit for any reference below.
   at once, and an id with no fresh row still ranks `intimate`.
   `tests/test_index_backed_routes.py` pins the cost as a stat count,
   identical at 20 and 2,000 fragments.
+
+- **`/v1/export` no longer lists and hashes the whole vault on every page
+  (#2038).** Each directory's exportable names are listed once, ordered by
+  order key, and kept with the directory's stamp (device, inode, mtime,
+  ctime). A page re-stats every directory, lists again only a directory whose
+  stamp moved, and bisects to the cursor. So a page into an unchanged vault
+  lists nothing and hashes nothing, and its cost no longer grows with the
+  vault. A directory modified within the last two seconds is never cached, so
+  a change inside one filesystem clock tick cannot hide behind an unchanged
+  stamp. Pages, ordering, cursors and the 0.27 contract are unchanged. A
+  vault edited between pages pages exactly as before: a changed directory has
+  a new stamp. Measured over a full export at `limit=200`:
+  - 2,000 fragments: 20,000 order-key hashes and 70 listings before; 2,000
+    and 7 after.
+  - 35,000 fragments: 6,125,000 hashes and 1,225 listings before (N per
+    page); 35,000 and 7 after.
+  - Per-page time at 35k: 84 ms before, growing with the vault; 61 ms after,
+    flat across 2k-35k.
+
+  The cached names (8.6 MB at 35k) are dropped on the last page.
 
 - **The local route embeds each fragment's title and the start of its body
   (#2313, 4 of 4 under epic #2188).** `recipe_for_route("local")` is now

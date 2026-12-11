@@ -268,6 +268,55 @@ def test_a_purged_queued_upload_ends_failed_purged_and_never_lands(
     assert _queue_files(vault) == []
 
 
+def test_a_purge_between_the_settle_and_the_read_still_settles_the_job(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge that lands after the drain looked for vanished items is not missed.
+
+    The drain settles vanished jobs, then reads the oldest item. A purge in
+    between empties the store, so the read finds nothing. Before the fix, the
+    drain then returned with the job never settled: ``queued`` forever, its
+    hold keeping the process from ever going idle. Seen as a flaky
+    ``test_a_staged_copy_of_a_purged_document_ends_failed_purged`` under load.
+    """
+    runtime = JobRuntime()
+    fragment_id = _land(vault)
+    queued = _queue(vault, runtime.worker_id)
+    runtime.hold_staged_upload(queued.job_id)
+    runtime.note_staged_upload(queued.job_id)
+    real_settle = staging_module._settle_all_vanished
+    purged: list[bool] = []
+
+    def _settle_then_purge(
+        vault_path: Path, worker_id: str, held: frozenset[str]
+    ) -> list[str]:
+        """Settle as the drain does, then let the purge land, once.
+
+        Args:
+            vault_path: The vault root.
+            worker_id: This process's worker id.
+            held: The held staged jobs.
+
+        Returns:
+            What the real settlement returned.
+        """
+        settled = real_settle(vault_path, worker_id, held)
+        if not purged:
+            PurgeEngine(vault_path).purge_fragment(fragment_id)
+            purged.append(True)
+        return settled
+
+    monkeypatch.setattr(staging_module, "_settle_all_vanished", _settle_then_purge)
+    asyncio.run(drain_staged_uploads(runtime, vault, projected_upload))
+
+    record = _record(vault, queued.job_id)
+    assert purged == [True]
+    assert record["state"] == JobState.FAILED.value
+    assert record["failure_code"] == JobFailureCode.PURGED.value
+    assert runtime.active_job_ids == set()
+    assert _fragment_bodies(vault) == []
+
+
 def test_a_queued_upload_gone_after_a_vault_purge_frees_its_hold(
     vault: Path,
 ) -> None:

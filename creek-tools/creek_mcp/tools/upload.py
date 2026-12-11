@@ -161,6 +161,7 @@ from creek_mcp.tier_ceiling import (
     refusal_response,
     write_tier_allowed,
 )
+from creek_mcp.vault_index import FRAGMENTS_SUBDIR, in_subtree, read_through_index
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -420,9 +421,9 @@ def _existing_tier(vault_path: Path, fragment_ids: list[str]) -> PrivacyTier:
     A deliberate local twin of :func:`creek_mcp.tools.journal._existing_tier`,
     whose docstring carries the full rationale (read the tier out of the
     vault, not off the caller's argument; reduce an empty tier set to
-    ``INTIMATE``; rely on the shared walk's constant cost so the refusal
-    cannot leak *where* the protected fragment sits through timing). It is not
-    imported from there because each tool module must itself call
+    ``INTIMATE``; look the ids up by id, so the refusal cannot leak *where*
+    the protected fragment sits through timing). It is not imported from
+    there because each tool module must itself call
     :func:`creek_mcp.read_gate.refuse_above_ceiling` for the read-gate
     manifest's AST check; de-duplicating the pair into a shared helper is a
     follow-up, not a change to make while the gate ordering is in flight.
@@ -430,6 +431,27 @@ def _existing_tier(vault_path: Path, fragment_ids: list[str]) -> PrivacyTier:
     Takes the whole set an ``external_id`` owns rather than one id, because
     the same id can hold staged files under several extensions and the gate
     must rank against the most sensitive of them.
+
+    **An id lookup, not a walk (#2327).** The tiers come from the sidecar
+    index: every fresh row carrying one of the ids under ``01-Fragments``,
+    ranked by its ``declared_tier``, without a whole-corpus refresh first.
+    This is the journal gate's reading since #1081, and its strictness is the
+    same:
+
+    * :meth:`~creek.vault.index.VaultIndex.find` stats each row carrying the
+      id and re-reads any whose file changed, so a tier raised outside Creek
+      is seen by the very next call.
+    * Ids with no fresh row add no tier, and a set with none at all reduces to
+      ``INTIMATE``.
+    * When the index cannot answer, the walk runs
+      (:func:`creek_mcp.vault_index.read_through_index`), never an "allow".
+    * The gate never builds an index (``create=False``): a refused upload
+      writes nothing into the vault, so a vault with no index yet is walked,
+      as before, until a route that may write builds one.
+
+    It used to call :func:`~creek.classify.privacy_filter.source_tiers`
+    directly, which stats and parses every fragment file on every update and
+    idempotent re-send: about 14 seconds at 35,000 fragments.
 
     Args:
         vault_path: Vault root.
@@ -440,7 +462,18 @@ def _existing_tier(vault_path: Path, fragment_ids: list[str]) -> PrivacyTier:
         The most sensitive current tier, or ``INTIMATE`` when none of the ids
         resolves to a readable fragment.
     """
-    return max_source_tier(source_tiers(vault_path, fragment_ids))
+    tiers = read_through_index(
+        vault_path,
+        lambda index: [
+            PrivacyTier(row.declared_tier)
+            for fragment_id in fragment_ids
+            for row in in_subtree(index.find(fragment_id), FRAGMENTS_SUBDIR)
+        ],
+        lambda: source_tiers(vault_path, fragment_ids),
+        refresh=False,
+        create=False,
+    )
+    return max_source_tier(tiers)
 
 
 def _ledgered_names_for_id(vault_path: Path, external_id: str) -> dict[str, list[str]]:

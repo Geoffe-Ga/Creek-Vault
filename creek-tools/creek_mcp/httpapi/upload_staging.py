@@ -328,6 +328,23 @@ def _oldest(vault: Path) -> StagedUpload | None:
     return pending[0] if pending else None
 
 
+async def _settle_vanished_jobs(runtime: JobRuntime, vault: Path) -> None:
+    """Settle and release every held job whose item an erasure removed.
+
+    Args:
+        runtime: This process's job runtime.
+        vault: The vault root.
+    """
+    vanished = await asyncio.to_thread(
+        _settle_all_vanished,
+        vault,
+        runtime.worker_id,
+        frozenset(runtime.staged_job_ids),
+    )
+    for job_id in vanished:
+        runtime.release_staged_upload(job_id)
+
+
 async def drain_staged_uploads(
     runtime: JobRuntime, vault: Path, project: UploadProjection
 ) -> None:
@@ -337,8 +354,9 @@ async def drain_staged_uploads(
     (:attr:`~creek_mcp.httpapi.job_runtime.JobRuntime.upload_generation`), so a
     newly staged upload is never left without a drain. Each pass first
     settles the held jobs whose item an erasure removed (:func:`settle_vanished`),
-    so no such job is left ``queued`` and no hold keeps the process from going
-    idle.
+    and settles them again once it finds the store empty, before it stops: an
+    erasure can land between the first settlement and that read. So no such
+    job is left ``queued`` and no hold keeps the process from going idle.
 
     Args:
         runtime: This process's job runtime.
@@ -348,16 +366,13 @@ async def drain_staged_uploads(
     claimed: set[str] = set()
     while True:
         generation = runtime.upload_generation
-        vanished = await asyncio.to_thread(
-            _settle_all_vanished,
-            vault,
-            runtime.worker_id,
-            frozenset(runtime.staged_job_ids),
-        )
-        for job_id in vanished:
-            runtime.release_staged_upload(job_id)
+        await _settle_vanished_jobs(runtime, vault)
         item = await asyncio.to_thread(_oldest, vault)
         if item is None:
+            # Settled again *after* the store read empty: an erasure that
+            # landed between the settlement above and that read would
+            # otherwise leave its job ``queued`` and held for good.
+            await _settle_vanished_jobs(runtime, vault)
             if runtime.upload_generation == generation:
                 return
             continue
