@@ -43,6 +43,16 @@ _TITLE_BODY_SEPARATOR: Final[str] = "\n\n"
 _WORD_SEPARATOR: Final[str] = " "
 """The single space every run of whitespace collapses to."""
 
+_MOST_WORDS_NEEDED: Final[int] = EMBEDDING_BODY_MAX_CHARS // 2 + 1
+"""The most leading words that can decide an excerpt.
+
+Every word is at least one character and every word after the first brings a
+separator, so this many words already collapse to more than
+:data:`EMBEDDING_BODY_MAX_CHARS` characters: the character just past the limit
+is fixed by them, and no later word can change the excerpt. Splitting off only
+these keeps a long body from becoming one string object per word (#2206).
+"""
+
 
 class Titled(Protocol):
     """Anything carrying a fragment's title: a fragment, or one read from its file."""
@@ -77,7 +87,8 @@ def body_excerpt(body: str) -> str:
         At most :data:`EMBEDDING_BODY_MAX_CHARS` characters; empty for an
         empty or whitespace-only body.
     """
-    collapsed = _WORD_SEPARATOR.join(body.split())
+    words = body.split(None, _MOST_WORDS_NEEDED)
+    collapsed = _WORD_SEPARATOR.join(words[:_MOST_WORDS_NEEDED])
     limit = EMBEDDING_BODY_MAX_CHARS
     if len(collapsed) <= limit or collapsed[limit] == _WORD_SEPARATOR:
         return collapsed[:limit]
