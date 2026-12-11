@@ -296,17 +296,23 @@ def test_a_pinned_vault_is_not_warned_about_through_a_borrowed_ledger(
     assert [msg for msg in emitted if "--pin-source-ids" in msg] == []
 
 
-def test_an_unpinned_vault_is_warned_about_through_a_borrowed_ledger(
+def test_an_unpinned_vault_is_warned_whatever_another_ledger_holds(
     tmp_path: Path,
 ) -> None:
-    """An un-pinned vault is still warned about once an unrelated ledger fills.
+    """An un-pinned vault's markdown ingest is warned once an unrelated ledger fills.
 
     The false-negative half, and the serious one: the markdown ledger is empty
     — the vault genuinely will duplicate on its next markdown re-ingest — but a
-    previous upload has put a record in the ``upload`` ledger. Reading the
-    resolved ledger's emptiness silences the advisory through this path
-    permanently, on exactly the vault that needs it. The advisory's subject is
-    the markdown ledger; nothing a run overrides may substitute another.
+    previous upload has put a record in the ``upload`` ledger. An advisory that
+    read whichever ledger was non-empty would go silent on exactly the vault
+    that needs it. The advisory's subject is the markdown ledger, so the
+    markdown run it is about is warned.
+
+    Until #2139 this drove an upload-style run and expected the warning there
+    too. An upload's identity is the upload ledger, so it cannot duplicate,
+    and the advice reached ``/v1`` callers who cannot run it; that run is now
+    quiet (``tests/test_upload_unpinned_advisory.py``). The guarantee kept is
+    this one: nothing another ledger holds silences the markdown run.
     """
     vault = _make_vault(tmp_path)
     source = _make_source(tmp_path)
@@ -316,8 +322,15 @@ def test_an_unpinned_vault_is_warned_about_through_a_borrowed_ledger(
         "frag-unrelated-upload",
         SourceLedger.content_hash("earlier"),
     )
+    emitted: list[str] = []
 
-    emitted = _upload_style_ingest(vault, source)
+    run_ingest(
+        ingestor_cls=MarkdownIngestor,
+        source_type="markdown",
+        input_path=source,
+        vault_path=vault,
+        on_warning=emitted.append,
+    )
 
     assert [msg for msg in emitted if "--pin-source-ids" in msg] != []
 

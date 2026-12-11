@@ -9,6 +9,14 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A markdown upload no longer carries the #1329 "run `creek ingest
+  --pin-source-ids`" advisory (#2139).** On a vault filled only through
+  `POST /v1/uploads` every markdown upload after the first was told its vault
+  was un-migrated, though an upload's identity is the upload ledger and a
+  re-send returns the same id. `unpinned_vault_warning` now takes the run's
+  `ledger_source` and stays quiet for a run whose identity a caller forced
+  onto another ledger (uploads, Drive). A markdown `creek ingest` of an
+  un-pinned vault still warns, whatever another ledger holds.
 - **`creek.upload`'s #970 overwrite gate no longer walks the vault on every
   update (#2327).** `POST /v1/uploads` and `creek.upload` used to call
   `source_tiers` directly, which stats and parses every fragment file on
