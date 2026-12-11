@@ -1847,6 +1847,11 @@ def test_every_job_failure_code_has_a_served_since_minor() -> None:
         JobFailureCode.BUSY: _BUSY_JOB_MINOR,
         JobFailureCode.INFERENCE_UNAVAILABLE: "0.41",
         JobFailureCode.INTERRUPTED: "0.56",
+        JobFailureCode.PRIVACY_REFUSED: "0.59",
+        JobFailureCode.DOCUMENT_EXISTS: "0.59",
+        JobFailureCode.UNSUPPORTED_SOURCE: "0.59",
+        JobFailureCode.INVALID_REQUEST: "0.59",
+        JobFailureCode.PURGED: "0.59",
     }
 
 

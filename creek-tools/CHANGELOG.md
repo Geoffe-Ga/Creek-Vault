@@ -77,6 +77,31 @@ to locate the originating commit for any reference below.
   calls nothing to do with snapshots. `provisioning-control-plane.md` and the
   pilot runbook state the residual: a destroyed volume restorable for 24
   hours, and its snapshots until they age out.
+- **An upload that meets a busy vault is staged, not refused (contract 0.59,
+  #2129).** `POST /v1/uploads` tries the content-mutation lock without
+  waiting; when a classify or link pass (or any writer) holds it, the upload
+  is answered `202 {status: "staged", tier_ceiling, external_id, job_id}`
+  (`UploadStagedResponse`; the `202` body is published as
+  `UploadAcceptedResponse`) and kept in the new store
+  `creek.ingest.staged_uploads` under `00-Creek-Meta/State/staged-uploads/`.
+  One drain per process (`creek_mcp.httpapi.upload_staging`) runs staged
+  uploads oldest first through `upload_tool` on the default executor, one
+  thread in all. `GET /v1/jobs/{job_id}` reports an `upload` job's outcome:
+  the `UploadResponse` or `UploadManifestResponse` as `result`, or one of
+  five new `JobFailureCode` members for a refusal decided under the lock.
+  `upload_tool` takes `wait_for_lock` and `staged_seq`, and refuses busy a
+  write of an id whose earlier upload is still staged; a bundle member with
+  such an id is `deferred`. Capped at 100 uploads and 100 MiB
+  (`MAX_STAGED_UPLOADS`, `MAX_STAGED_UPLOAD_BYTES`). Staged jobs resume after
+  a restart, and bytes no job owns are swept. Callers below 0.59 are
+  answered as before. A purge reaches the queue: erasing a document (any
+  `creek purge` operation that deletes it, the `creek.purge` tools, a
+  journal withdrawal) erases its queued copies under the staging lock, and
+  their jobs end `failed` with the new `purged` code; a queued copy erased
+  after the drain read it is refused under the content lock, never written.
+  The staging lock moved to `00-Creek-Meta/locks/staged-uploads.lock` and
+  survives `creek purge vault`.
+
 - **One definition of a fragment's embedding text, and a body-aware hash in
   the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`
   holds `EmbeddingRecipe` (`TITLE`, `TITLE_AND_BODY`), `embedding_text`,

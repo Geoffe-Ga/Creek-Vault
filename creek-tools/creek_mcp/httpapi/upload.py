@@ -51,11 +51,23 @@ on purpose — ``ingest failed: …``, which can carry a staged file path, and
 ``<source_type> ingest produced no fragment from this file``, which is the
 backstop for content a reader could not extract anything from. Both are server
 faults from the caller's point of view, and neither may reach a body.
+
+**A busy vault, from contract 0.59 (#2129).** For a caller declaring
+:data:`~creek_mcp.api.models.UPLOAD_STAGING_SINCE_MINOR`, the tool is run with
+no wait for the content-mutation lock. When it answers busy, the route keeps
+the upload through :mod:`creek_mcp.httpapi.upload_staging` and answers ``202
+staged`` with a job handle, instead of the ``503`` an earlier caller still
+gets; the drain later runs the same tool, and :func:`projected_upload` turns its
+return into the job's result exactly as :func:`_render` turns it into a body.
+Nothing that the tool refuses before the lock is ever staged, because the busy
+answer is only reached once those gates have passed.
 """
 
 from __future__ import annotations
 
+import base64
 from typing import TYPE_CHECKING, Any, Final
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
@@ -71,16 +83,19 @@ from creek.ingest.archive import (
     UNRECOGNISED_EXPORT_REASON,
     UNSAFE_ENTRY_REASON,
 )
+from creek.ingest.staged_uploads import StagedUpload, StagedUploadFields
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
     OK_STATUS,
     UPLOAD_IF_EXISTS_SINCE_MINOR,
     UPLOAD_MANIFEST_SINCE_MINOR,
+    UPLOAD_STAGING_SINCE_MINOR,
     ErrorCode,
     JournalAction,
     UploadManifestResponse,
     UploadRequest,
     UploadResponse,
+    UploadStagedResponse,
     WireTierCeiling,
 )
 from creek_mcp.httpapi.context import context_of
@@ -89,8 +104,10 @@ from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
 from creek_mcp.httpapi.generation import declared_minor_at_least
 from creek_mcp.httpapi.journal import admissible_external_id
 from creek_mcp.httpapi.memory_headroom import memory_headroom_low
+from creek_mcp.httpapi.upload_staging import drain_staged_uploads, stage
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
+from creek_mcp.staged_names import safe_stem
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
 from creek_mcp.tools.upload import (
     ARCHIVE_NO_FRAGMENTS_REASON,
@@ -103,13 +120,16 @@ from creek_mcp.tools.upload import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from starlette.requests import Request
     from starlette.responses import Response
 
     from creek_mcp.httpapi.context import RequestContext
+    from creek_mcp.httpapi.job_runtime import JobRuntime
 
 HTTP_ACCEPTED: Final[int] = 202
-"""The status a loose Substack manifest is answered with (#2123)."""
+"""The status a loose Substack manifest (#2123) and a staged upload (#2129) get."""
 
 _BLANK_CALL_REASON: Final[str] = "filename, external_id and content_base64 are required"
 """``_validated_upload``'s malformed-call refusal, verbatim."""
@@ -281,6 +301,7 @@ def _upload(
     request: Request,
     parsed: UploadRequest,
     context: RequestContext,
+    wait_for_lock: bool,
 ) -> dict[str, Any] | None:
     """Resolve the vault and run the upload tool, both off the event loop.
 
@@ -303,6 +324,9 @@ def _upload(
             from anything this handler re-derives: the ceiling was decided
             once, at the adapter edge, and a second derivation here would be a
             second gate.
+        wait_for_lock: ``False`` when a busy upload will be staged, so the
+            request thread is never held for the lock's bound (#2129); else
+            ``True``, the lock's ordinary wait.
 
     Returns:
         The tool's return dict, success or refusal — or ``None`` when there is
@@ -320,10 +344,14 @@ def _upload(
         tier=parsed.tier.value,
         privacy_tier_ceiling=context.ceiling,
         consumer=context.consumer,
-        if_exists=(
-            IF_EXISTS_REPLACE if parsed.if_exists is None else parsed.if_exists.value
-        ),
+        if_exists=_if_exists(parsed),
+        wait_for_lock=wait_for_lock,
     )
+
+
+def _if_exists(parsed: UploadRequest) -> str:
+    """Return the ``if_exists`` the tool runs with: ``replace`` when absent."""
+    return IF_EXISTS_REPLACE if parsed.if_exists is None else parsed.if_exists.value
 
 
 def _render_manifest(
@@ -349,8 +377,16 @@ def _render_manifest(
     """
     if not serve_manifest:
         return error_response(ErrorCode.UNSUPPORTED_SOURCE, context)
+    payload = _manifest_model(result)
+    if payload is None:
+        return error_response(ErrorCode.INTERNAL_ERROR, context)
+    return json_response(payload.model_dump(mode="json"), HTTP_ACCEPTED)
+
+
+def _manifest_model(result: dict[str, Any]) -> UploadManifestResponse | None:
+    """Return the manifest *result* as its wire model, or ``None`` if it cannot be."""
     try:
-        payload = UploadManifestResponse(
+        return UploadManifestResponse(
             status="manifest",
             tier_ceiling=WireTierCeiling(result["tier_ceiling"]),
             external_id=str(result["external_id"]),
@@ -358,8 +394,67 @@ def _render_manifest(
             manifest_posts=result["manifest_posts"],
         )
     except (ValidationError, ValueError, KeyError, TypeError):
-        return error_response(ErrorCode.INTERNAL_ERROR, context)
-    return json_response(payload.model_dump(mode="json"), HTTP_ACCEPTED)
+        return None
+
+
+def _upload_model(result: dict[str, Any]) -> UploadResponse | None:
+    """Return a success *result* as :class:`UploadResponse`, or ``None``.
+
+    ``None`` when the tool reports ``ok`` with a null ``fragment_id`` — the
+    ingest succeeded and the ledger yielded no id for the staged file, so the
+    writer and the ledger disagree about what was just written — and when the
+    success is in some *other* shape this contract cannot express: a key the
+    tool did not set, or a ``tier_ceiling``/``action`` value the wire enums
+    cannot name. Either is a server fault the caller cannot act on.
+    """
+    if result.get("fragment_id") is None:
+        # Checked before construction: `str(None)` raises nothing — it mints
+        # the literal id ``"None"``, which a caller can store, quote back and
+        # never resolve.
+        return None
+    try:
+        return UploadResponse(
+            status=OK_STATUS,
+            tier_ceiling=WireTierCeiling(result["tier_ceiling"]),
+            external_id=str(result["external_id"]),
+            fragment_id=str(result["fragment_id"]),
+            affected_fragment_ids=[
+                str(identity) for identity in result["affected_fragment_ids"]
+            ],
+            action=JournalAction(result["action"]),
+            source_type=str(result["source_type"]),
+            # ``.get``, never ``result["warnings"]``: a missing key must not
+            # land a *successful* ingest in the ``internal_error`` fallback.
+            # ``or None`` collapses the no-advisory list to absent, so a quiet
+            # upload does not put an unnegotiated key on the wire.
+            warnings=result.get("warnings") or None,
+        )
+    except (ValidationError, ValueError, KeyError, TypeError):
+        return None
+
+
+def projected_upload(
+    result: dict[str, Any],
+) -> UploadResponse | UploadManifestResponse | ErrorCode:
+    """Project ``upload_tool``'s return onto its wire model, or its refusal code.
+
+    What a staged upload's job records as its outcome (#2129): the body the
+    route would have answered had the vault been free, or the code it would
+    have refused with.
+
+    Args:
+        result: The tool's return dict.
+
+    Returns:
+        The model, or the :class:`~creek_mcp.api.models.ErrorCode`.
+    """
+    if result.get("status") == MANIFEST_STATUS:
+        manifest = _manifest_model(result)
+        return ErrorCode.INTERNAL_ERROR if manifest is None else manifest
+    if result.get("status") != OK_STATUS:
+        return upload_refusal_code(str(result.get("reason", "")))
+    payload = _upload_model(result)
+    return ErrorCode.INTERNAL_ERROR if payload is None else payload
 
 
 def _render(
@@ -384,36 +479,8 @@ def _render(
         return error_response(
             upload_refusal_code(str(result.get("reason", ""))), context
         )
-    if result.get("fragment_id") is None:
-        # The tool reports `ok` with a null `fragment_id` when the ingest
-        # succeeded and the ledger yielded no id for the staged file: the
-        # writer and the ledger disagree about what was just written. Checked
-        # before construction, never left to the guard below, because
-        # `str(None)` raises nothing — it mints the literal id ``"None"``,
-        # which a caller can store, quote back and never resolve.
-        return error_response(ErrorCode.INTERNAL_ERROR, context)
-    try:
-        payload = UploadResponse(
-            status=OK_STATUS,
-            tier_ceiling=WireTierCeiling(result["tier_ceiling"]),
-            external_id=str(result["external_id"]),
-            fragment_id=str(result["fragment_id"]),
-            affected_fragment_ids=[
-                str(identity) for identity in result["affected_fragment_ids"]
-            ],
-            action=JournalAction(result["action"]),
-            source_type=str(result["source_type"]),
-            # ``.get``, never ``result["warnings"]``: a missing key must not
-            # land a *successful* ingest in the ``internal_error`` fallback.
-            # ``or None`` collapses the no-advisory list to absent, so a quiet
-            # upload does not put an unnegotiated key on the wire.
-            warnings=result.get("warnings") or None,
-        )
-    except (ValidationError, ValueError, KeyError, TypeError):
-        # A success in some *other* shape this contract cannot express: a key
-        # the tool did not set, or a `tier_ceiling`/`action` value the wire
-        # enums cannot name. Nothing the caller can act on, so it lands in the
-        # same server-fault bucket as the unresolved id above.
+    payload = _upload_model(result)
+    if payload is None:
         return error_response(ErrorCode.INTERNAL_ERROR, context)
     return json_response(payload.model_dump(mode="json", exclude_none=True), HTTP_OK)
 
@@ -440,6 +507,92 @@ def _if_exists_admitted(request: Request, parsed: UploadRequest) -> bool:
     )
 
 
+def _runtime(request: Request) -> JobRuntime:
+    """Return the process's shared job runtime."""
+    runtime: JobRuntime = request.app.state.pipeline_jobs
+    return runtime
+
+
+def _stage(
+    request: Request,
+    parsed: UploadRequest,
+    context: RequestContext,
+    job_id: str,
+    worker_id: str,
+) -> tuple[Path, StagedUpload] | None:
+    """Keep the upload for the drain; ``None`` when no vault or a cap refused it.
+
+    The bytes decode: the tool already admitted them through its decode and
+    size gates before it met the busy lock.
+
+    Args:
+        request: The request in flight, which names the vault.
+        parsed: The validated request body.
+        context: The request's context: the admitted ceiling and the consumer.
+        job_id: The id the runtime already tracks.
+        worker_id: This process's worker id.
+
+    Returns:
+        The vault and the staged item, or ``None``.
+    """
+    vault = configured_vault(request)
+    if vault is None:
+        return None
+    fields = StagedUploadFields(
+        consumer=context.consumer,
+        ceiling=context.ceiling.value,
+        external_id=parsed.external_id,
+        filename=parsed.filename,
+        tier=parsed.tier.value,
+        timestamp=parsed.timestamp,
+        if_exists=_if_exists(parsed),
+        source_stem=safe_stem(parsed.external_id),
+    )
+    raw = base64.b64decode(parsed.content_base64, validate=True)
+    staged = stage(vault, fields, raw, job_id=job_id, worker_id=worker_id)
+    return None if staged is None else (vault, staged)
+
+
+async def _staged_response(
+    request: Request, parsed: UploadRequest, context: RequestContext
+) -> Response:
+    """Stage a busy upload and answer ``202 staged``, or the ``503`` it got before.
+
+    The job id is tracked on the event loop *before* the upload is staged, so
+    no drain can finish it before this process counts it as its own.
+
+    Args:
+        request: The request in flight.
+        parsed: The validated request body.
+        context: The request's context.
+
+    Returns:
+        ``202`` :class:`~creek_mcp.api.models.UploadStagedResponse`, or ``503
+        temporarily_unavailable`` when a staging cap is reached.
+    """
+    runtime = _runtime(request)
+    job_id = str(uuid4())
+    runtime.hold_staged_upload(job_id)
+    staged = await write_off_loop(
+        _stage, request, parsed, context, job_id, runtime.worker_id
+    )
+    if staged is None:
+        runtime.release_staged_upload(job_id)
+        return error_response(ErrorCode.TEMPORARILY_UNAVAILABLE, context)
+    vault, _item = staged
+    runtime.note_staged_upload(job_id)
+    runtime.ensure_upload_drain(
+        lambda: drain_staged_uploads(runtime, vault, projected_upload)
+    )
+    payload = UploadStagedResponse(
+        status="staged",
+        tier_ceiling=WireTierCeiling(context.ceiling.value),
+        external_id=parsed.external_id,
+        job_id=UUID(job_id),
+    )
+    return json_response(payload.model_dump(mode="json"), HTTP_ACCEPTED)
+
+
 async def handle_upload(request: Request) -> Response:
     """Ingest one uploaded document as a vault fragment, idempotently.
 
@@ -456,6 +609,9 @@ async def handle_upload(request: Request) -> Response:
     as an idempotency key", they reach the same
     :func:`creek_mcp.staged_names.safe_stem`, and two copies of that rule would
     let the same id be addressable through one surface and not the other.
+
+    From contract 0.59 a busy vault does not refuse the upload: it is staged
+    and answered ``202`` with a job handle (#2129).
 
     Args:
         request: The request in flight.
@@ -476,9 +632,18 @@ async def handle_upload(request: Request) -> Response:
         or not _if_exists_admitted(request, parsed)
     ):
         return error_response(ErrorCode.INVALID_REQUEST, context)
-    result = await write_off_loop(_upload, request, parsed, context)
+    staging = declared_minor_at_least(request, UPLOAD_STAGING_SINCE_MINOR)
+    result = await write_off_loop(
+        _upload,
+        request,
+        parsed,
+        context,
+        not staging,
+    )
     if result is None:
         return error_response(ErrorCode.UNAVAILABLE, context)
+    if staging and result.get("reason") == CONTENT_MUTATION_BUSY_REASON:
+        return await _staged_response(request, parsed, context)
     return _render(
         result,
         context,

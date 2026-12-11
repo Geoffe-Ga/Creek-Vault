@@ -112,12 +112,17 @@
       "type": "object"
     },
     "JobFailureCode": {
-      "description": "Why a ``failed`` pipeline job failed, when the caller can act on it (#1877).\n\nClosed and deliberately small: a code is published only when it changes\nwhat the caller should do or say. Until 0.41 that meant only a failure the\n*caller* can remedy, including by resubmitting the same request. #2152\nnarrows that rule rather than reversing it: ``inference_unavailable`` is\nnot remediable by the caller, but leaving it codeless made it read as an\nunknown transient fault, and a client told its user a retry would fix\nsomething no retry can. Every other operator-side fault stays\n``failure_code: null``, and every fault's detail stays in the server log.\nEach member is served only to a caller declaring at least the minor it was\npublished at, named below; an earlier caller is served ``null`` for the\nsame failure.\n\nAttributes:\n    REQUEST_KEY_REJECTED: The writer's request-scoped provider key\n        (ADR-0015) was refused by its vendor with ``401``/``403``. The\n        pass stopped at the first refusal, without retrying, and nothing\n        it had not yet started was sent. Retrying with the same key will\n        fail the same way; the writer must replace the key. Since\n        contract 0.26.\n    BUSY: Another writer held the vault content-mutation lock past its\n        bounded wait (#2075). The pass takes that lock before touching any\n        fragment, so a timeout taking it means nothing was written; and\n        both passes are idempotent and resumable, so a resubmit converges\n        either way. The condition is transient \u2014 the same one the\n        synchronous routes answer ``503 temporarily_unavailable`` \u2014 so\n        resubmit the same request, with backoff. Since contract 0.29.\n    INFERENCE_UNAVAILABLE: No inference route could run the pass (#2152):\n        the embedding model cannot load and no pool is live, or the\n        ``llm`` classifier has no reachable provider. Final for this\n        vault until its operator adds a model or a pool, so **do not\n        resubmit**: the same request fails the same way. Content-free;\n        the model name, cache path and loader error stay in the operator\n        log. Since contract 0.41.\n    INTERRUPTED: The pass was cut off by a process restart, a deploy or a\n        Machine stop more often than the vault resumes one (#2203). A job\n        cut off by a restart is re-queued when the vault next starts and\n        continues where it stopped; this code means it was cut off again\n        after its last allowed resume, so the vault gave it up rather than\n        loop. The work it finished is kept, because both passes are\n        resumable: a resubmit continues from there. Resubmit once; if it\n        ends ``interrupted`` again, the pass itself is likely what stops\n        the process, so tell the owner rather than retrying. Since\n        contract 0.56.",
+      "description": "Why a ``failed`` pipeline job failed, when the caller can act on it (#1877).\n\nClosed and deliberately small: a code is published only when it changes\nwhat the caller should do or say. Until 0.41 that meant only a failure the\n*caller* can remedy, including by resubmitting the same request. #2152\nnarrows that rule rather than reversing it: ``inference_unavailable`` is\nnot remediable by the caller, but leaving it codeless made it read as an\nunknown transient fault, and a client told its user a retry would fix\nsomething no retry can. Every other operator-side fault stays\n``failure_code: null``, and every fault's detail stays in the server log.\nEach member is served only to a caller declaring at least the minor it was\npublished at, named below; an earlier caller is served ``null`` for the\nsame failure.\n\nAttributes:\n    REQUEST_KEY_REJECTED: The writer's request-scoped provider key\n        (ADR-0015) was refused by its vendor with ``401``/``403``. The\n        pass stopped at the first refusal, without retrying, and nothing\n        it had not yet started was sent. Retrying with the same key will\n        fail the same way; the writer must replace the key. Since\n        contract 0.26.\n    BUSY: Another writer held the vault content-mutation lock past its\n        bounded wait (#2075). The pass takes that lock before touching any\n        fragment, so a timeout taking it means nothing was written; and\n        both passes are idempotent and resumable, so a resubmit converges\n        either way. The condition is transient \u2014 the same one the\n        synchronous routes answer ``503 temporarily_unavailable`` \u2014 so\n        resubmit the same request, with backoff. Since contract 0.29.\n    INFERENCE_UNAVAILABLE: No inference route could run the pass (#2152):\n        the embedding model cannot load and no pool is live, or the\n        ``llm`` classifier has no reachable provider. Final for this\n        vault until its operator adds a model or a pool, so **do not\n        resubmit**: the same request fails the same way. Content-free;\n        the model name, cache path and loader error stay in the operator\n        log. Since contract 0.41.\n    INTERRUPTED: The pass was cut off by a process restart, a deploy or a\n        Machine stop more often than the vault resumes one (#2203). A job\n        cut off by a restart is re-queued when the vault next starts and\n        continues where it stopped; this code means it was cut off again\n        after its last allowed resume, so the vault gave it up rather than\n        loop. The work it finished is kept, because both passes are\n        resumable: a resubmit continues from there. Resubmit once; if it\n        ends ``interrupted`` again, the pass itself is likely what stops\n        the process, so tell the owner rather than retrying. Since\n        contract 0.56.\n    PRIVACY_REFUSED: A staged upload (#2129) was refused when it ran,\n        for the reason a synchronous upload answers ``privacy_refused``:\n        it would overwrite a fragment above the caller's ceiling. Nothing\n        was written; do not resubmit. Since contract 0.59.\n    DOCUMENT_EXISTS: A staged upload sent with ``if_exists: refuse`` met\n        a different document already held under its ``external_id`` when\n        it ran, as ``409 document_exists`` does synchronously. Nothing was\n        written. Since contract 0.59.\n    UNSUPPORTED_SOURCE: A staged upload was not a format Creek ingests as\n        a document, as ``415 unsupported_source`` says synchronously.\n        Nothing was written; count it skipped. Since contract 0.59.\n    INVALID_REQUEST: A staged upload was refused when it ran for a reason\n        in the request itself, as ``invalid_request`` says synchronously:\n        its ``external_id`` is already bound to a different extension, or\n        the archive it carried could not be read safely. Nothing was\n        written; do not resubmit it unchanged. Since contract 0.59.\n    PURGED: A staged upload's document was erased \u2014 a purge of the\n        document it would have updated, or of the whole vault \u2014 before it\n        ran. Its queued bytes were erased with it and nothing was\n        written. The erasure is the owner's decision: **do not\n        resubmit**, and drop any local copy kept for the retry. Since\n        contract 0.59.",
       "enum": [
         "request_key_rejected",
         "busy",
         "inference_unavailable",
-        "interrupted"
+        "interrupted",
+        "privacy_refused",
+        "document_exists",
+        "unsupported_source",
+        "invalid_request",
+        "purged"
       ],
       "title": "JobFailureCode",
       "type": "string"
@@ -131,6 +136,16 @@
         "failed"
       ],
       "title": "JobState",
+      "type": "string"
+    },
+    "JournalAction": {
+      "description": "What an idempotent write actually did \u2014 journal upsert or upload.\n\n``UNCHANGED`` is a success, not an error: re-sending an unmodified entry is\nthe steady state of a continuous sync, and a client must be able to tell it\napart from a write without diffing content itself.\n\nShared by :class:`JournalUpsertResponse` and :class:`UploadResponse` rather\nthan duplicated under a second name. The three words are the same three\n:func:`creek_mcp.tools.upload._action_of` collapses an ingest tally into,\nand the ledger that decides them is one ledger. The name kept its\n``Journal`` prefix through contract 0.8 because it is a **published schema\ncomponent name**: Adepthood has vendored ``$defs/JournalAction`` since 0.2,\nand renaming it would break every consumer's schema validation to buy\nnothing a docstring cannot say.\n\nAttributes:\n    CREATED: A new fragment was written.\n    UPDATED: An existing fragment was updated in place.\n    UNCHANGED: The content hash matched; nothing was written.",
+      "enum": [
+        "created",
+        "updated",
+        "unchanged"
+      ],
+      "title": "JournalAction",
       "type": "string"
     },
     "LinkMethod": {
@@ -233,6 +248,118 @@
       "title": "LinkResponse",
       "type": "object"
     },
+    "UploadManifestResponse": {
+      "additionalProperties": false,
+      "description": "A loose Substack ``posts.csv`` recognised as its export manifest (#2123).\n\nThe ``202`` twin of :class:`UploadResponse`. adepthood's folder import\nsends an unzipped export one file at a time; the manifest among them is\nmetadata, not writing, so it is kept to date and title the posts it lists\n\u2014 those uploaded afterwards \u2014 and never written as a fragment. There is\ntherefore no ``fragment_id``, and no ``tier`` for the reason\n:class:`UploadResponse` has none.\n\nAttributes:\n    status: Always ``\"manifest\"``.\n    tier_ceiling: The ceiling the call was served under, echoed.\n    external_id: The consumer-side identity of the upload, unchanged.\n    source_type: Always ``substack``: the export the manifest belongs to.\n    manifest_posts: How many joinable post rows the manifest held.",
+      "properties": {
+        "external_id": {
+          "description": "Consumer-side upload identity.",
+          "title": "External Id",
+          "type": "string"
+        },
+        "manifest_posts": {
+          "description": "Joinable post rows the manifest held.",
+          "minimum": 0,
+          "title": "Manifest Posts",
+          "type": "integer"
+        },
+        "source_type": {
+          "const": "substack",
+          "description": "The export the manifest belongs to.",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "status": {
+          "const": "manifest",
+          "description": "The file was kept as an export manifest, not a fragment.",
+          "title": "Status",
+          "type": "string"
+        },
+        "tier_ceiling": {
+          "$ref": "#/$defs/WireTierCeiling",
+          "description": "Ceiling the call ran at."
+        }
+      },
+      "required": [
+        "status",
+        "tier_ceiling",
+        "external_id",
+        "source_type",
+        "manifest_posts"
+      ],
+      "title": "UploadManifestResponse",
+      "type": "object"
+    },
+    "UploadResponse": {
+      "additionalProperties": false,
+      "description": "The result of an idempotent document upload.\n\n**There is deliberately no ``tier`` field**, and its absence is the whole\nof this model's privacy argument. ``creek classify`` is escalate-only and\n:meth:`creek.vault.writer.VaultWriter.update_fragment` re-derives a\nfragment's tier the same way, so an uploaded ``.md`` whose own frontmatter\ndeclares ``intimate`` is filed at ``intimate`` however modest a tier the\ncaller declared. A ``tier`` field here would have exactly two possible\nvalues and both are wrong: echo the declared tier and the response asserts\nsomething about the file on disk that is false \u2014 the #1491 defect, where a\nresponse claimed a tier the bytes did not carry \u2014 or report the resolved\ntier and the response becomes a tier oracle, spelled in a vocabulary\n(:class:`WireTierCeiling`) that cannot even express the answer. So the\nresponse says only what it can say truthfully: which ceiling the call ran\nat, and which fragments now exist.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`.\n    tier_ceiling: The ceiling the call was served under \u2014 the caller's own\n        declared value, echoed for correlation and carrying no bit of the\n        vault's state.\n    external_id: The consumer-side identity of the document, unchanged.\n    fragment_id: The vault-side identity now backing it. For the\n        one-fragment-per-file majority this is simply *the* fragment; for a\n        document that splits (a multi-sheet workbook) it is the first of\n        :attr:`affected_fragment_ids` in ledger-key order, which is\n        deterministic across runs.\n    affected_fragment_ids: **Every** fragment this document produced, in\n        that same order. Published rather than left implicit because a\n        right-to-be-forgotten request answered from ``fragment_id`` alone\n        would miss the other sheets of a workbook (#1305).\n    action: Whether the upload created, updated, or changed nothing.\n    source_type: The ingestor the extension dispatched to (``markdown``,\n        ``document``, ``spreadsheet``, \u2026). Derived from the caller's own\n        filename, so it discloses nothing, and worth publishing because\n        \"which reader interpreted my bytes\" is otherwise unknowable.\n    warnings: Content-free operator advisories this ingest produced, absent\n        entirely when there were none \u2014 the same optional-and-omitted shape\n        :class:`JournalUpsertResponse` uses, and for the same reason. This\n        is the surface that most needs it: the collapsed-unit advisory\n        reports actual data loss on the multi-sheet workbook path. Every\n        entry is proven ceiling-safe at the producer (see\n        :attr:`creek.ingest.pipeline.IngestRunResult.ceiling_safe_warnings`).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/JournalAction",
+          "description": "Created, updated, or unchanged."
+        },
+        "affected_fragment_ids": {
+          "description": "Every fragment this document produced, in ledger order.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Affected Fragment Ids",
+          "type": "array"
+        },
+        "external_id": {
+          "description": "Consumer-side document identity.",
+          "title": "External Id",
+          "type": "string"
+        },
+        "fragment_id": {
+          "description": "Vault-side fragment identity.",
+          "title": "Fragment Id",
+          "type": "string"
+        },
+        "source_type": {
+          "description": "Ingestor the extension dispatched to.",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "status": {
+          "const": "ok",
+          "description": "Always ok; failure is an error.",
+          "title": "Status",
+          "type": "string"
+        },
+        "tier_ceiling": {
+          "$ref": "#/$defs/WireTierCeiling",
+          "description": "Ceiling the call ran at."
+        },
+        "warnings": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Content-free operator advisories this upload produced; absent when none.",
+          "title": "Warnings"
+        }
+      },
+      "required": [
+        "status",
+        "tier_ceiling",
+        "external_id",
+        "fragment_id",
+        "affected_fragment_ids",
+        "action",
+        "source_type"
+      ],
+      "title": "UploadResponse",
+      "type": "object"
+    },
     "VoiceProfilesResponse": {
       "additionalProperties": false,
       "description": "What one voice pass did, in counts alone (#2153).\n\nThe pass writes the per-register profiles under ``07-Voice/`` and copies\neach register's ranked exemplars, verbatim, under\n``07-Voice/Register-Samples/``, deleting the copies whose fragment left\nthe corpus. A copy's filename is a fragment id and its body is the\nfragment, so this body carries neither: no path, no register name, no\nsample text.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is a failed job.\n    tier_ceiling: The ceiling the pass ran at, which was also the corpus\n        ceiling of both halves.\n    profiles: Profiles written, one per register with exemplars.\n    samples_written: Exemplar copies written this pass.\n    samples_removed: Stale copies deleted this pass: their fragment was\n        deleted, rose above the ceiling, or no longer ranks.",
@@ -299,7 +426,7 @@
         }
       ],
       "default": null,
-      "description": "Why a failed job failed, when the code changes what the caller should do: request_key_rejected since contract 0.26 (replace the key), busy since 0.29 (resubmit), inference_unavailable since 0.41 (final until the vault's operator adds a model or pool; do not resubmit); null otherwise. Since contract 0.26."
+      "description": "Why a failed job failed, when the code changes what the caller should do: request_key_rejected since contract 0.26 (replace the key), busy since 0.29 (resubmit), inference_unavailable since 0.41 (final until the vault's operator adds a model or pool; do not resubmit), interrupted since 0.56, and for a staged upload privacy_refused, document_exists, unsupported_source and invalid_request since 0.59; null otherwise. Since contract 0.26."
     },
     "job_id": {
       "description": "Opaque server-generated job identifier.",
@@ -319,11 +446,17 @@
           "$ref": "#/$defs/VoiceProfilesResponse"
         },
         {
+          "$ref": "#/$defs/UploadResponse"
+        },
+        {
+          "$ref": "#/$defs/UploadManifestResponse"
+        },
+        {
           "type": "null"
         }
       ],
       "default": null,
-      "description": "Counts-only result, present only after successful completion. A voice-profiles job (0.45+) carries VoiceProfilesResponse.",
+      "description": "Counts-only result, present only after successful completion. A voice-profiles job (0.45+) carries VoiceProfilesResponse; a staged upload (0.59+) carries UploadResponse or UploadManifestResponse.",
       "title": "Result"
     },
     "state": {

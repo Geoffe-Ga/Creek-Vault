@@ -146,6 +146,8 @@ from creek_mcp.httpapi.jobs import (
     status_for,
 )
 from creek_mcp.httpapi.journal import journal_fragment_ids
+from creek_mcp.httpapi.upload import projected_upload
+from creek_mcp.httpapi.upload_staging import resume_staged_uploads
 from creek_mcp.httpapi.vault import configured_vault, request_key_of, resolve_vault
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.classify import CONFIG_UNAVAILABLE_PREFIX as CLASSIFY_CONFIG_PREFIX
@@ -954,7 +956,9 @@ async def _requeue_and_track(runtime: JobRuntime, configured: Path | None) -> No
     """Re-queue a dead worker's ``/v1`` jobs and start one task per consumer.
 
     Runs under the admission lock, so no consumer is admitted a new pass
-    until its resumed jobs hold its slot: one active pass per consumer.
+    until its resumed jobs hold its slot: one active pass per consumer. A
+    staged upload's job is resumed by the upload drain instead (#2129), which
+    also removes staged bytes no job will run.
     """
     async with runtime.admission_lock:
         vault = await asyncio.to_thread(resolve_vault, configured)
@@ -966,6 +970,7 @@ async def _requeue_and_track(runtime: JobRuntime, configured: Path | None) -> No
             runtime.track_in_order(
                 consumer, [r.job_id for r in records], task, vault_pass=True
             )
+        await resume_staged_uploads(runtime, vault, projected_upload)
 
 
 async def resume_unfinished_jobs(runtime: JobRuntime, configured: Path | None) -> None:

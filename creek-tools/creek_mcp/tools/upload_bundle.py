@@ -27,7 +27,10 @@ What this module adds is only what a bundle has and a document does not:
 3. **A soft time budget.** Members run in declared order, and the budget is
    checked *between* members: a member that has started always finishes, and
    every member not yet started when the budget is spent is answered
-   ``deferred`` with nothing of it written. Re-send those.
+   ``deferred`` with nothing of it written. Re-send those. A member whose id
+   has an earlier upload still staged by ``POST /v1/uploads`` is answered
+   ``deferred`` the same way (#2129), so it never lands before that older
+   copy and is then overwritten by it.
 4. **One lock hold, one scratch directory.** The whole bundle runs inside the
    vault content-mutation lock an upload takes (busy answers
    :data:`~creek.vault.mutations.CONTENT_MUTATION_BUSY_REASON`, nothing
@@ -58,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
 from creek.ingest.archive import ArchiveRefusedError, extract_archive
+from creek.ingest.staged_uploads import staged_uploads
 from creek.models import PrivacyTier
 from creek.vault.mutations import (
     CONTENT_MUTATION_BUSY_REASON,
@@ -373,6 +377,11 @@ def _members_outcome(
 ) -> list[dict[str, Any]]:
     """Run every member in declared order until the soft budget is spent.
 
+    A member whose ``external_id`` has an earlier upload staged by
+    ``POST /v1/uploads`` and not yet run is ``deferred`` too, nothing of it
+    written (#2129): written now, it would be overwritten by that older copy.
+    Send it again, as any deferred member.
+
     Args:
         vault_path: Vault root.
         root: The unpacked bundle.
@@ -389,9 +398,12 @@ def _members_outcome(
         One row per declared member, in order.
     """
     started = clock()
+    # Read once, under the bundle's lock hold: every upload staged before the
+    # bundle started. One staged during it is newer than the bundle (#2129).
+    waiting = {item.external_id for item in staged_uploads(vault_path)}
     rows: list[dict[str, Any]] = []
     for path, external_id in members:
-        if clock() - started >= budget_seconds:
+        if clock() - started >= budget_seconds or external_id in waiting:
             rows.append(
                 {"path": path, "external_id": external_id, "outcome": OUTCOME_DEFERRED}
             )

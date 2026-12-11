@@ -124,6 +124,15 @@ META_PURGE_KEEP: Final[tuple[MetaKeep, ...]] = (
         "contains no vault-derived content; the index it guards is swept.",
     ),
     MetaKeep(
+        PurePosixPath("locks/staged-uploads.lock"),
+        "Empty cross-process coordination file serialising the staged-upload "
+        "queue (#2129): staging decides its caps and order under it, and "
+        "erasure removes a purged document's queued copies under it. Deleting "
+        "a held advisory-lock path lets a second process create and lock a "
+        "different inode, so two stagers could decide the caps at once. It "
+        "contains no vault-derived content; the queue it guards is swept.",
+    ),
+    MetaKeep(
         PurePosixPath("Processing-Log/purge-log.json"),
         "The pre-Batch-C spelling of `audit/purge.jsonl`, kept on the same "
         "compliance grounds. `PurgeAuditLog` migrates it into the new log at "

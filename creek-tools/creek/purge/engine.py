@@ -36,6 +36,7 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
@@ -46,9 +47,17 @@ from pydantic import BaseModel, Field
 from creek._containment import escaping_child
 from creek.classify.praxis_writer import praxis_page_sources
 from creek.clean.hygiene import is_external_target
-from creek.ingest.journal_staging import ADEPTHOOD_STAGING_RELDIRS
+from creek.ingest.journal_staging import (
+    ADEPTHOOD_STAGING_RELDIRS,
+    UPLOAD_STAGING_RELDIR,
+)
 from creek.ingest.ledger import forget_fragment_ids
 from creek.ingest.source_unit import split_source_unit
+from creek.ingest.staged_uploads import (
+    StagedUpload,
+    purge_staged,
+    staged_record_path,
+)
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.meta import META_RELDIR, prune_empty_meta_dirs, sweep_unkept_meta
@@ -2163,6 +2172,7 @@ class PurgeEngine:
         origin_key = _extract_source_origin_key(post)
         if not origin_key:
             return
+        self._purge_queued_uploads(origin_key, result)
         staged_path = self._resolve_staged_source(origin_key)
         if staged_path is None:
             return
@@ -2184,6 +2194,44 @@ class PurgeEngine:
         # erasure record that over-claims a destruction is the one error
         # this subsystem must never make (#1340).
         result.journal_staged_removed += 1
+
+    def _purge_queued_uploads(self, origin_key: str, result: PurgeResult) -> None:
+        """Erase the copies of a purged upload still queued to be written (#2129).
+
+        An upload that met a busy vault waits in
+        :mod:`creek.ingest.staged_uploads` until the vault frees; left there,
+        a newer copy of the document this purge erases would be written back
+        a moment later. Each queued copy whose source file is the one
+        *origin_key* names is erased, with its bytes, by
+        :func:`~creek.ingest.staged_uploads.purge_staged`. Matched by name
+        alone, before :meth:`_resolve_staged_source`: the landed copy's own
+        staged file may already be gone, and its queued copies still must go.
+
+        A queued copy is staged source material too, so it is counted on
+        ``journal_staged_removed``, after the removal, as its landed twin is
+        (#1481); a dry run marks its record path, so a document split into
+        several fragments is counted once.
+
+        Args:
+            origin_key: The purged fragment's ``source.origin_key``.
+            result: Result accumulator; ``journal_staged_removed`` is
+                incremented per queued copy erased.
+        """
+        source = PurePosixPath(origin_key.partition("#")[0])
+        if source.parent != PurePosixPath(UPLOAD_STAGING_RELDIR.as_posix()):
+            return
+        erased = purge_staged(
+            self.vault_path,
+            matches=partial(_queues_source, source.name),
+            dry_run=self.dry_run,
+        )
+        for job_id in erased:
+            record = staged_record_path(self.vault_path, job_id)
+            if self._skip_as_removed(record):
+                continue
+            if self.dry_run:
+                self._ledger.mark_removed(record)
+            result.journal_staged_removed += 1
 
     def _resolve_staged_source(self, origin_key: str) -> Path | None:
         """Resolve *origin_key* to the staged file to delete, or ``None``.
@@ -3606,6 +3654,16 @@ _CLASSIFICATION_DEFAULTS: dict[str, dict[str, object]] = {
     "voice": {"voice_register": None, "confidence": None},
 }
 """Default values applied to classification fields during reset."""
+
+
+def _queues_source(name: str, item: StagedUpload) -> bool:
+    """Whether queued *item* is a copy of the staged source file *name*.
+
+    The route names a staged source ``<source_stem><suffix>``, with a suffix
+    that is empty or starts with a dot. A copy sent with another extension is
+    still that document, so only the stem must match.
+    """
+    return name == item.source_stem or name.startswith(f"{item.source_stem}.")
 
 
 def _extract_source_platform(post: frontmatter.Post) -> str | None:

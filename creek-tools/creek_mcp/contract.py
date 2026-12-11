@@ -20,8 +20,35 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.58.0"
+CONTRACT_VERSION: Final[str] = "0.59.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.59.0 (#2129), additive: ``POST /v1/uploads`` no longer refuses an upload
+that meets the vault content-mutation lock held (a classify or link pass,
+another writer). It tries the lock without waiting and, when it is held,
+answers ``202`` with the new ``UploadStagedResponse`` (``status: "staged"``,
+``tier_ceiling``, ``external_id``, ``job_id``) and ingests the upload when the
+lock frees, through the code path a synchronous upload takes. The ``202`` body
+is published as ``UploadAcceptedResponse``, the ``manifest`` and ``staged``
+bodies told apart by ``status``. Every gate decided before the lock (shape,
+tier ceiling, size caps) is still answered at once and nothing it refuses is
+staged; the gates decided under the lock run when the upload does.
+``GET /v1/jobs/{job_id}`` serves a staged upload's outcome: ``result`` is the
+``UploadResponse`` (or ``UploadManifestResponse``) the route would have
+answered, and a refusal ends the job ``failed`` with one of five new
+``JobFailureCode`` members — ``privacy_refused``, ``document_exists``,
+``unsupported_source``, ``invalid_request``, ``purged`` — or ``null`` for a
+server fault. ``purged`` means the document was erased before the upload ran:
+a purge erases a document's queued copies with it.
+Uploads of one ``external_id`` land in the order they were sent: a write of an
+id whose earlier upload is still staged is staged behind it (refused ``503
+temporarily_unavailable`` below 0.59, and on ``creek.upload``), and a bundle
+member with such an id is answered ``deferred``. At most 100 uploads and
+100 MiB wait at once; past either, the upload is answered ``503
+temporarily_unavailable`` as before. A staged upload cut off by a restart is
+re-queued when the vault starts, as every ``/v1`` job is since 0.56. A caller
+declaring ``0.58`` or earlier is answered exactly as before; ``0.58`` stays
+served.
 
 0.58.0 (#2309), additive: an eighteenth capability, ``upload-bundle``,
 publishes ``POST /v1/upload-bundles`` (``UploadBundleRequest``: a base64 ZIP
