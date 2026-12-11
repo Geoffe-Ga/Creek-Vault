@@ -6,7 +6,8 @@ the record: callers see only an opaque id, a lifecycle state, and the same
 counts-only response a synchronous pipeline request returns.
 
 **Two surfaces share this store (#1966).** ``/v1`` writes ``classification``,
-``link`` and, since contract 0.45, ``voice`` jobs (#2153); the MCP server
+``link`` and, since contract 0.45, ``voice`` jobs (#2153), and since 0.59
+``upload`` jobs for an upload staged while the vault was busy (#2129); the MCP server
 writes ``draft`` and ``author`` jobs when a composition outlives its
 synchronous deadline. One directory, one lock, one
 record type and one stale-worker recovery rule — but each reader is confined
@@ -42,6 +43,8 @@ from creek_mcp.api.models import (
     JobStatusResponse,
     LinkResponse,
     PipelineJobSummary,
+    UploadManifestResponse,
+    UploadResponse,
     VoiceProfilesResponse,
 )
 
@@ -78,9 +81,12 @@ _UNFINISHED: Final[frozenset[JobState]] = frozenset({JobState.QUEUED, JobState.R
 """The states a record is in while some worker still owes it a terminal one."""
 
 JobKind: TypeAlias = Literal[
-    "classification", "link", "voice", "draft", "author", "revoice"
+    "classification", "link", "voice", "upload", "draft", "author", "revoice"
 ]
-"""What a job runs: a ``/v1`` pipeline pass, a voice pass or an MCP composition."""
+"""What a job runs: a ``/v1`` pass, a staged upload or an MCP composition."""
+
+UPLOAD_JOB_KIND: Final[Literal["upload"]] = "upload"
+"""The kind of a job that ingests one staged upload (#2129)."""
 
 PIPELINE_KINDS: Final[frozenset[str]] = frozenset({"classification", "link"})
 """The kinds ``GET /v1/pipeline/status`` lists as its ``jobs`` rows.
@@ -91,23 +97,41 @@ contract 0.45 vendored that closed shape. Its outcome is read on
 ``GET /v1/jobs/{job_id}``.
 """
 
-V1_JOB_KINDS: Final[frozenset[str]] = PIPELINE_KINDS | {"voice"}
-"""The kinds ``GET /v1/jobs/{job_id}`` projects through its counts-only models.
+PASS_KINDS: Final[frozenset[str]] = PIPELINE_KINDS | {"voice"}
+"""The kinds of a whole-vault ``/v1`` pass.
 
-They are also the kinds :func:`requeue_unfinished` resumes at start (#2203): a
+They are the kinds the pipeline's start-up resume re-queues (#2203): a
 composition job's draft lives only in its worker's memory, so a restart still
-loses it, and its record is still recovered as :data:`WORKER_LOST`.
+loses it, and its record is still recovered as :data:`WORKER_LOST`. An upload
+job is resumed by its own drain, never run as a pass.
 """
 
-V1JobResult: TypeAlias = ClassificationResponse | LinkResponse | VoiceProfilesResponse
-"""The counts-only result of one ``/v1`` job, whatever its kind."""
+V1_JOB_KINDS: Final[frozenset[str]] = PASS_KINDS | {UPLOAD_JOB_KIND}
+"""The kinds ``GET /v1/jobs/{job_id}`` projects through its published models."""
+
+V1JobResult: TypeAlias = (
+    ClassificationResponse
+    | LinkResponse
+    | VoiceProfilesResponse
+    | UploadResponse
+    | UploadManifestResponse
+)
+"""The result of one ``/v1`` job, whatever its kind."""
 
 _RESULT_MODELS: Final[dict[str, type[V1JobResult]]] = {
     "classification": ClassificationResponse,
     "link": LinkResponse,
     "voice": VoiceProfilesResponse,
+    UPLOAD_JOB_KIND: UploadResponse,
 }
-"""The counts-only model each :data:`V1_JOB_KINDS` member's result validates as."""
+"""The model each :data:`V1_JOB_KINDS` member's result validates as.
+
+An upload's result is an :class:`UploadResponse` unless it was kept as a
+Substack manifest, which :func:`_result_model` reads off its ``status``.
+"""
+
+_MANIFEST_STATUS: Final[str] = "manifest"
+"""The ``status`` of a stored :class:`UploadManifestResponse` result."""
 
 COMPOSITION_KINDS: Final[frozenset[str]] = frozenset({"draft", "author", "revoice"})
 """The kinds ``creek.jobs.read`` resolves (#1966)."""
@@ -208,10 +232,16 @@ def create_job(
     ceiling: str,
     worker_id: str,
     fragment_ids: list[str] | None = None,
+    job_id: str | None = None,
 ) -> StoredJob:
-    """Durably create and return one queued job, scoped by *fragment_ids* if given."""
+    """Durably create and return one queued job, scoped by *fragment_ids* if given.
+
+    *job_id* is minted here unless the caller already holds one: a staged
+    upload's id is minted first, so it is tracked before any drain can run it
+    (#2129).
+    """
     record = StoredJob(
-        job_id=str(uuid4()),
+        job_id=str(uuid4()) if job_id is None else job_id,
         consumer=consumer,
         kind=kind,
         method=method,
@@ -287,8 +317,17 @@ def _dumped(
     return dict(result)
 
 
-def _unfinished_v1_records(vault: Path, worker_id: str) -> list[StoredJob]:
-    """Return every resumable record another worker left unfinished, oldest first.
+def _result_model(kind: str, result: Mapping[str, Any]) -> type[V1JobResult]:
+    """Return the model a stored *result* of *kind* validates as."""
+    if kind == UPLOAD_JOB_KIND and result.get("status") == _MANIFEST_STATUS:
+        return UploadManifestResponse
+    return _RESULT_MODELS[kind]
+
+
+def _unfinished_records(
+    vault: Path, worker_id: str, kinds: AbstractSet[str]
+) -> list[StoredJob]:
+    """Return every record of *kinds* another worker left unfinished, oldest first.
 
     Read without the job lock: :func:`requeue_unfinished` re-reads each one
     under it before writing, so this pass only narrows what it must look at.
@@ -298,7 +337,7 @@ def _unfinished_v1_records(vault: Path, worker_id: str) -> list[StoredJob]:
         record = _read(path)
         if (
             record is None
-            or record.kind not in V1_JOB_KINDS
+            or record.kind not in kinds
             or record.state not in _UNFINISHED
             or record.worker_id == worker_id
         ):
@@ -330,8 +369,10 @@ def _requeued(record: StoredJob, worker_id: str) -> StoredJob:
     )
 
 
-def requeue_unfinished(vault: Path, worker_id: str) -> list[StoredJob]:
-    """Re-queue, under *worker_id*, every ``/v1`` job a dead worker left unfinished.
+def requeue_unfinished(
+    vault: Path, worker_id: str, *, kinds: AbstractSet[str] = PASS_KINDS
+) -> list[StoredJob]:
+    """Re-queue, under *worker_id*, every job of *kinds* a dead worker left unfinished.
 
     Run once when the vault starts (#2203). A ``queued`` or ``running`` record
     of a :data:`V1_JOB_KINDS` kind that another worker stamped was cut off by a
@@ -349,11 +390,13 @@ def requeue_unfinished(vault: Path, worker_id: str) -> list[StoredJob]:
     Args:
         vault: The vault holding the job directory.
         worker_id: This process's worker id.
+        kinds: The kinds to re-queue: :data:`PASS_KINDS` for the pipeline's
+            resume, ``{"upload"}`` for the staged-upload drain's (#2129).
 
     Returns:
         The re-queued records, in the order their jobs were admitted.
     """
-    candidates = _unfinished_v1_records(vault, worker_id)
+    candidates = _unfinished_records(vault, worker_id, kinds)
     if not candidates:
         # No lock either: taking it creates its file, and a vault with nothing
         # to resume must be left exactly as it was found.
@@ -373,6 +416,35 @@ def requeue_unfinished(vault: Path, worker_id: str) -> list[StoredJob]:
             if updated.state is JobState.QUEUED:
                 requeued.append(updated)
     return requeued
+
+
+def runs_here(vault: Path, job_id: str, worker_id: str) -> bool:
+    """Whether *job_id* names an unfinished job stamped *worker_id* (#2129).
+
+    The staged-upload sweep keeps an item only when this is true, so an
+    upload staged by this process before the start-up sweep ran is kept with
+    the ones the sweep re-queued.
+
+    Args:
+        vault: The vault holding the job directory.
+        job_id: A candidate id, accepted only in canonical UUID form.
+        worker_id: This process's worker id.
+
+    Returns:
+        ``True`` when this process still owes the job a terminal state.
+    """
+    try:
+        canonical_id = str(UUID(job_id))
+    except ValueError:
+        return False
+    if canonical_id != job_id:
+        return False
+    record = _read(_path(vault, canonical_id))
+    return (
+        record is not None
+        and record.worker_id == worker_id
+        and record.state in _UNFINISHED
+    )
 
 
 def _recovered(
@@ -493,7 +565,9 @@ def status_for(
     result: V1JobResult | None = None
     if record.result is not None:
         try:
-            result = _RESULT_MODELS[record.kind].model_validate(record.result)
+            result = _result_model(record.kind, record.result).model_validate(
+                record.result
+            )
         except ValidationError:
             return None
     return JobStatusResponse(

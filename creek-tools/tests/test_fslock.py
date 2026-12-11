@@ -802,6 +802,10 @@ def test_every_vault_lock_call_site_waits_less_than_the_request_deadline() -> No
     primitive's was pinned — two numbers, one invariant, one test. The
     duplicate is now an alias, and this walks the AST so a *third* copy
     cannot appear without failing here.
+
+    The one zero wait, :data:`creek._fslock.NO_WAIT_LOCK_TIMEOUT_SECONDS`, is
+    pinned by name and value: an upload staged rather than kept waiting
+    (#2129) tries the lock once, which cannot out-wait the deadline either.
     """
     sites = _vault_lock_call_sites()
     assert sites, "no vault_lock call sites found; the gate is measuring nothing"
@@ -810,12 +814,16 @@ def test_every_vault_lock_call_site_waits_less_than_the_request_deadline() -> No
         None: _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS,
         "_SYNC_LOCK_TIMEOUT_SECONDS": drive_tools._SYNC_LOCK_TIMEOUT_SECONDS,
         "DEFAULT_LOCK_TIMEOUT_SECONDS": _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS,
+        "NO_WAIT_LOCK_TIMEOUT_SECONDS": _fslock.NO_WAIT_LOCK_TIMEOUT_SECONDS,
     }
     for module, lineno, timeout in sites:
         assert timeout in permitted, (
             f"{module}:{lineno} passes an unpinned lock timeout {timeout!r}"
         )
-        assert 0 < permitted[timeout] < DEFAULT_TIMEOUT_SECONDS
+        if timeout == "NO_WAIT_LOCK_TIMEOUT_SECONDS":
+            assert permitted[timeout] == 0
+        else:
+            assert 0 < permitted[timeout] < DEFAULT_TIMEOUT_SECONDS
 
     assert (
         drive_tools._SYNC_LOCK_TIMEOUT_SECONDS == _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS

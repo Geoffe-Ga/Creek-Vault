@@ -122,6 +122,14 @@ _UNSUPPORTED_SOURCE_STATUS: Final[int] = ERROR_STATUS[ErrorCode.UNSUPPORTED_SOUR
 _OLD_MINOR: Final[str] = "0.2"
 """A minor this server still serves, and that predates ``upload``."""
 
+_PRE_STAGING_MINOR: Final[str] = "0.58"
+"""The last minor whose busy upload is refused ``503`` rather than staged (#2129).
+
+The busy-lock tests below pin the contract they were written for. From 0.59
+the same upload is answered ``202 staged``; ``test_v1_api_upload_staged``
+covers that.
+"""
+
 _UNRECOGNISED_JSON: Final[bytes] = b'{"name": "creek", "version": "1.0.0"}'
 """A ``package.json``-shaped object: valid JSON that is nobody's export (#2148)."""
 
@@ -1230,7 +1238,7 @@ def test_upload_lock_contention_is_temporarily_unavailable(
         "creek_mcp.tools.upload.vault_lock", _lock_times_out, raising=False
     )
 
-    response = _post(vault, _body())
+    response = _post(vault, _body(), minor=_PRE_STAGING_MINOR)
 
     assert response.status_code == ERROR_STATUS[ErrorCode.TEMPORARILY_UNAVAILABLE]
     payload = envelope(response)
@@ -1298,21 +1306,24 @@ def test_uploads_during_a_long_pass_are_told_when_to_retry_and_then_land(
     to carry no ``Retry-After``, so a bulk seeder could only guess, and most of
     a folder silently failed to land. Every one of these refusals must now say
     when to come back, and coming back then must succeed: the real lock is
-    held here exactly as ``hold_content_mutation`` holds it for a pass.
+    held here exactly as ``hold_content_mutation`` holds it for a pass. This
+    is the answer a caller below 0.59 still gets; from 0.59 the same uploads
+    are staged instead (#2129).
 
     Args:
         vault: A seeded vault.
         monkeypatch: Shortens the upload's lock wait.
     """
     _short_lock_wait(monkeypatch)
+    sent = headers(minor=_PRE_STAGING_MINOR)
     with client(vault_path=vault) as test_client:
         with hold_content_mutation(vault):
             during = [
-                test_client.post(UPLOAD_PATH, json=_bulk_body(index), headers=headers())
+                test_client.post(UPLOAD_PATH, json=_bulk_body(index), headers=sent)
                 for index in range(_BULK_UPLOADS)
             ]
         after = [
-            test_client.post(UPLOAD_PATH, json=_bulk_body(index), headers=headers())
+            test_client.post(UPLOAD_PATH, json=_bulk_body(index), headers=sent)
             for index in range(_BULK_UPLOADS)
         ]
 
@@ -1383,7 +1394,11 @@ def test_concurrent_uploads_of_one_id_stay_serialised(
     written = {path: path.read_bytes() for path in _fragments(vault)}
 
     with hold_content_mutation(vault):
-        second = _post(vault, _body(content=b"# Ridge notes\n\nRewritten.\n"))
+        second = _post(
+            vault,
+            _body(content=b"# Ridge notes\n\nRewritten.\n"),
+            minor=_PRE_STAGING_MINOR,
+        )
 
     assert envelope(second)["code"] == ErrorCode.TEMPORARILY_UNAVAILABLE.value
     assert second.headers[RETRY_AFTER_HEADER] == TRANSIENT_RETRY_AFTER_SECONDS

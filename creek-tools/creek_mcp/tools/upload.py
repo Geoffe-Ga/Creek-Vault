@@ -55,7 +55,10 @@ Gate ordering, all of it load-bearing and asserted from outside:
    and before anything is staged; the catch covers acquiring the lock and
    nothing else, so a timeout raised *under* the hold (the writer's
    ``.id-index.lock``) still propagates rather than being reported as a busy
-   vault over bytes that were already staged —
+   vault over bytes that were already staged. The same unaudited refusal
+   answers, under the lock, a write of an ``external_id`` whose earlier
+   upload was staged by ``POST /v1/uploads`` and has not yet run (#2129):
+   written now, it would be overwritten by the older copy —
 
 4. the #970 overwrite gate on the tier of the *resolved existing* fragment —
    audited, then refused;
@@ -105,7 +108,11 @@ from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from creek._fslock import VaultLockTimeoutError, vault_lock
+from creek._fslock import (
+    NO_WAIT_LOCK_TIMEOUT_SECONDS,
+    VaultLockTimeoutError,
+    vault_lock,
+)
 from creek.classify.privacy_filter import max_source_tier, source_tiers
 from creek.ingest import (
     INGESTOR_REGISTRY,
@@ -147,6 +154,7 @@ from creek.vault.mutations import (
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.read_gate import refuse_above_ceiling
 from creek_mcp.staged_names import safe_stem, safe_suffix
+from creek_mcp.staged_uploads import pending_before
 from creek_mcp.tier_ceiling import (
     TIER_REQUIRED_REASON,
     TierCeiling,
@@ -156,6 +164,7 @@ from creek_mcp.tier_ceiling import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
     from creek.ingest.base import Ingestor
     from creek.ingest.pipeline import IngestRunResult
@@ -1873,6 +1882,22 @@ def _manifest_outcome(
     }
 
 
+def _content_lock(vault_path: Path, *, wait: bool) -> AbstractContextManager[None]:
+    """Return the content-mutation lock, waited for or tried once (#2129).
+
+    Args:
+        vault_path: The vault root.
+        wait: ``True`` for the default wait; ``False`` for one try.
+
+    Returns:
+        The unentered lock context.
+    """
+    path = content_mutation_lock_path(vault_path)
+    if wait:
+        return vault_lock(path)
+    return vault_lock(path, timeout=NO_WAIT_LOCK_TIMEOUT_SECONDS)
+
+
 def upload_tool(
     *,
     vault_path: Path,
@@ -1885,6 +1910,8 @@ def upload_tool(
     consumer: str = "unknown",
     run: _Runner | None = None,
     if_exists: str = IF_EXISTS_REPLACE,
+    wait_for_lock: bool = True,
+    staged_seq: int | None = None,
 ) -> dict[str, Any]:
     """Ingest one uploaded document — or one export ARCHIVE — as fragments.
 
@@ -1965,6 +1992,17 @@ def upload_tool(
             paths it is accepted and changes nothing: they never replace.
             Any other value is refused unaudited with
             :data:`UNKNOWN_IF_EXISTS_REASON`.
+        wait_for_lock: Whether to wait for a held content-mutation lock, up
+            to :data:`~creek._fslock.DEFAULT_LOCK_TIMEOUT_SECONDS`, before
+            refusing busy. ``POST /v1/uploads`` passes ``False`` from contract
+            0.59, so an upload meeting a held lock is staged at once rather
+            than holding a request thread for the wait (#2129).
+        staged_seq: The :attr:`~creek_mcp.staged_uploads.StagedUpload.seq` of
+            the staged item being run, when the drain is the caller; ``None``
+            otherwise. Under the lock, a write is refused busy, unaudited and
+            with nothing written, while an earlier staged upload of
+            *external_id* is still pending (#2129): it would land first and be
+            overwritten by the older copy.
 
     Returns:
         For an archive or a recognised loose export, the same keys plus
@@ -2044,13 +2082,13 @@ def upload_tool(
         # `_stage_upload` has written; that must propagate as it always has,
         # not be reported as a busy vault over bytes that are already staged.
         try:
-            hold.enter_context(vault_lock(content_mutation_lock_path(vault_path)))
+            hold.enter_context(_content_lock(vault_path, wait=wait_for_lock))
         except VaultLockTimeoutError:
-            return refusal_response(
-                tool=TOOL_NAME,
-                ceiling=privacy_tier_ceiling,
-                reason=CONTENT_MUTATION_BUSY_REASON,
-            )
+            return _busy(privacy_tier_ceiling)
+        # Under the lock, so the drain cannot finish the earlier copy between
+        # this check and the write it guards (#2129).
+        if pending_before(vault_path, external_id, staged_seq):
+            return _busy(privacy_tier_ceiling)
         outcome = _admitted_upload_outcome(
             vault_path=vault_path,
             audit_args=audit_args,
@@ -2066,6 +2104,21 @@ def upload_tool(
         )
         _record_receipts(vault_path, outcome, consumer)
         return outcome
+
+
+def _busy(ceiling: TierCeiling) -> dict[str, Any]:
+    """Return the unaudited busy refusal; nothing has been staged or written.
+
+    Args:
+        ceiling: The caller's admission ceiling, echoed.
+
+    Returns:
+        The structured refusal carrying
+        :data:`~creek.vault.mutations.CONTENT_MUTATION_BUSY_REASON`.
+    """
+    return refusal_response(
+        tool=TOOL_NAME, ceiling=ceiling, reason=CONTENT_MUTATION_BUSY_REASON
+    )
 
 
 def _record_receipts(vault_path: Path, outcome: dict[str, Any], consumer: str) -> None:

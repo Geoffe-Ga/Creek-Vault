@@ -58,7 +58,7 @@ from contextlib import suppress
 from enum import StrEnum
 from ipaddress import ip_address
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, Literal, Self, TypeAlias
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Self, TypeAlias
 from urllib.parse import urlparse, urlsplit
 from uuid import UUID
 
@@ -66,6 +66,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    RootModel,
     field_validator,
     model_validator,
 )
@@ -105,6 +106,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.58",
     "0.57",
     "0.56",
     "0.55",
@@ -825,6 +827,21 @@ A caller declaring an earlier minor vendored a closed :class:`JobFailureCode`
 without it, so a job given up after too many restarts is served to it as
 ``failure_code: null``. It is a literal for the reason :data:`_UPLOAD_MINOR`
 is.
+"""
+
+UPLOAD_STAGING_SINCE_MINOR: Final[str] = "0.59"
+"""First minor whose busy ``POST /v1/uploads`` is staged rather than refused (#2129).
+
+From it, an upload that meets the vault content-mutation lock held — a
+classify or link pass, another writer — is answered ``202``
+:class:`UploadStagedResponse` with a job handle, and is ingested when the lock
+frees; its outcome is read on ``GET /v1/jobs/{job_id}``, whose ``result`` may
+then be an :class:`UploadResponse` or :class:`UploadManifestResponse`, and
+whose ``failure_code`` may carry the four upload refusals of
+:class:`JobFailureCode`. A caller declaring an earlier minor vendored neither
+the body nor those codes, so it is answered the ``503
+temporarily_unavailable`` it always was. It is a literal for the reason
+:data:`_UPLOAD_MINOR` is.
 """
 
 UPLOAD_MANIFEST_SINCE_MINOR: Final[str] = "0.33"
@@ -3528,12 +3545,32 @@ class JobFailureCode(StrEnum):
             ends ``interrupted`` again, the pass itself is likely what stops
             the process, so tell the owner rather than retrying. Since
             contract 0.56.
+        PRIVACY_REFUSED: A staged upload (#2129) was refused when it ran,
+            for the reason a synchronous upload answers ``privacy_refused``:
+            it would overwrite a fragment above the caller's ceiling. Nothing
+            was written; do not resubmit. Since contract 0.59.
+        DOCUMENT_EXISTS: A staged upload sent with ``if_exists: refuse`` met
+            a different document already held under its ``external_id`` when
+            it ran, as ``409 document_exists`` does synchronously. Nothing was
+            written. Since contract 0.59.
+        UNSUPPORTED_SOURCE: A staged upload was not a format Creek ingests as
+            a document, as ``415 unsupported_source`` says synchronously.
+            Nothing was written; count it skipped. Since contract 0.59.
+        INVALID_REQUEST: A staged upload was refused when it ran for a reason
+            in the request itself, as ``invalid_request`` says synchronously:
+            its ``external_id`` is already bound to a different extension, or
+            the archive it carried could not be read safely. Nothing was
+            written; do not resubmit it unchanged. Since contract 0.59.
     """
 
     REQUEST_KEY_REJECTED = "request_key_rejected"
     BUSY = "busy"
     INFERENCE_UNAVAILABLE = "inference_unavailable"
     INTERRUPTED = "interrupted"
+    PRIVACY_REFUSED = "privacy_refused"
+    DOCUMENT_EXISTS = "document_exists"
+    UNSUPPORTED_SOURCE = "unsupported_source"
+    INVALID_REQUEST = "invalid_request"
 
 
 JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
@@ -3543,6 +3580,10 @@ JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
             JobFailureCode.BUSY: BUSY_FAILURE_CODE_SINCE_MINOR,
             JobFailureCode.INFERENCE_UNAVAILABLE: INFERENCE_UNAVAILABLE_SINCE_MINOR,
             JobFailureCode.INTERRUPTED: INTERRUPTED_FAILURE_CODE_SINCE_MINOR,
+            JobFailureCode.PRIVACY_REFUSED: UPLOAD_STAGING_SINCE_MINOR,
+            JobFailureCode.DOCUMENT_EXISTS: UPLOAD_STAGING_SINCE_MINOR,
+            JobFailureCode.UNSUPPORTED_SOURCE: UPLOAD_STAGING_SINCE_MINOR,
+            JobFailureCode.INVALID_REQUEST: UPLOAD_STAGING_SINCE_MINOR,
         }
     )
 )
@@ -3768,20 +3809,70 @@ class JobAcceptedResponse(_WireModel):
     state: Literal[JobState.QUEUED] = Field(description="Initial lifecycle state.")
 
 
+class UploadStagedResponse(_WireModel):
+    """An upload kept to be ingested once the vault is free (#2129).
+
+    The second ``202`` body of ``POST /v1/uploads``, from contract 0.59. The
+    vault content-mutation lock was held — a classify or link pass, another
+    writer — so the upload was admitted by every gate that runs before that
+    lock (the call's shape, the tier ceiling, the size caps) and kept, bytes
+    and all. It is ingested when the lock frees, after every earlier upload of
+    the same ``external_id``, and its outcome is read on
+    ``GET /v1/jobs/{job_id}``: an :class:`UploadResponse` (or
+    :class:`UploadManifestResponse`) as ``result``, or a ``failure_code`` for
+    a refusal that could only be decided under the lock.
+
+    Attributes:
+        status: Always ``"staged"``.
+        tier_ceiling: The ceiling the call was served under, echoed.
+        external_id: The consumer-side identity of the upload, unchanged.
+        job_id: The handle its outcome is read under.
+    """
+
+    status: Literal["staged"] = Field(
+        description="The upload was kept and will be ingested when the vault frees."
+    )
+    tier_ceiling: WireTierCeiling = Field(description="Ceiling the call ran at.")
+    external_id: str = Field(description="Consumer-side upload identity.")
+    job_id: JobId = Field(description="Read the outcome on GET /v1/jobs/{job_id}.")
+
+
+class UploadAcceptedResponse(
+    RootModel[
+        Annotated[
+            UploadManifestResponse | UploadStagedResponse,
+            Field(discriminator="status"),
+        ]
+    ]
+):
+    """Either ``202`` body of ``POST /v1/uploads``, told apart by ``status``.
+
+    ``manifest`` since contract 0.33 (#2123); ``staged`` since 0.59 (#2129).
+    A caller is only ever served the bodies its declared minor published.
+    """
+
+
 class JobStatusResponse(_WireModel):
     """The counts-only public projection of one consumer-bound pipeline job."""
 
     status: Literal["ok"] = Field(description="The status lookup succeeded.")
     job_id: JobId = Field(description="Opaque server-generated job identifier.")
     state: JobState = Field(description="Current lifecycle state.")
-    result: ClassificationResponse | LinkResponse | VoiceProfilesResponse | None = (
-        Field(
-            default=None,
-            description=(
-                "Counts-only result, present only after successful completion. "
-                "A voice-profiles job (0.45+) carries VoiceProfilesResponse."
-            ),
-        )
+    result: (
+        ClassificationResponse
+        | LinkResponse
+        | VoiceProfilesResponse
+        | UploadResponse
+        | UploadManifestResponse
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "Counts-only result, present only after successful completion. "
+            "A voice-profiles job (0.45+) carries VoiceProfilesResponse; a "
+            "staged upload (0.59+) carries UploadResponse or "
+            "UploadManifestResponse."
+        ),
     )
     failure_code: JobFailureCode | None = Field(
         default=None,
@@ -3790,7 +3881,9 @@ class JobStatusResponse(_WireModel):
             "should do: request_key_rejected since contract 0.26 (replace the "
             "key), busy since 0.29 (resubmit), inference_unavailable since "
             "0.41 (final until the vault's operator adds a model or pool; do "
-            "not resubmit); null otherwise. Since contract 0.26."
+            "not resubmit), interrupted since 0.56, and for a staged upload "
+            "privacy_refused, document_exists, unsupported_source and "
+            "invalid_request since 0.59; null otherwise. Since contract 0.26."
         ),
     )
 
@@ -5136,6 +5229,7 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "StandInResetRequest": StandInResetRequest,
     "StandInResetResponse": StandInResetResponse,
     "TierModel": TierModel,
+    "UploadAcceptedResponse": UploadAcceptedResponse,
     "UploadBundleMember": UploadBundleMember,
     "UploadBundleMemberResult": UploadBundleMemberResult,
     "UploadBundleRequest": UploadBundleRequest,
@@ -5143,6 +5237,7 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "UploadManifestResponse": UploadManifestResponse,
     "UploadRequest": UploadRequest,
     "UploadResponse": UploadResponse,
+    "UploadStagedResponse": UploadStagedResponse,
     "VaultState": VaultState,
     "VoiceDraftAttribution": VoiceDraftAttribution,
     "VoiceDraftDeleteResponse": VoiceDraftDeleteResponse,

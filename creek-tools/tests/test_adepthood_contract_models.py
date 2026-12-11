@@ -53,10 +53,10 @@ import json
 import re
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, get_args
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, RootModel, ValidationError
 
 from creek.care.guardrail import CARE_SIGNAL
 from creek.generate.indexes import CANONICAL_FREQUENCY_NAMES
@@ -126,6 +126,7 @@ from creek_mcp.api.models import (
     RetryDisposition,
     ThreadLifecycle,
     TierModel,
+    UploadAcceptedResponse,
     UploadBundleMember,
     UploadBundleMemberResult,
     UploadBundleOutcome,
@@ -135,6 +136,7 @@ from creek_mcp.api.models import (
     UploadManifestResponse,
     UploadRequest,
     UploadResponse,
+    UploadStagedResponse,
     VaultState,
     VoiceDraftAttribution,
     VoiceDraftDeleteResponse,
@@ -300,6 +302,13 @@ UPLOAD_MANIFEST_RESPONSE_PAYLOAD: dict[str, Any] = {
     "external_id": "adepthood:doc:2026-11-20T06:12:00Z",
     "source_type": "substack",
     "manifest_posts": 3,
+}
+
+UPLOAD_STAGED_RESPONSE_PAYLOAD: dict[str, Any] = {
+    "status": "staged",
+    "tier_ceiling": "personal",
+    "external_id": "adepthood:doc:2026-12-11T09:30:00Z",
+    "job_id": "3f2b8c1e-4a5d-4e6f-8a7b-9c0d1e2f3a4b",
 }
 
 VOICE_DRAFT_ATTRIBUTION_PAYLOAD: dict[str, Any] = {
@@ -818,6 +827,8 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     UploadManifestResponse.__name__: UPLOAD_MANIFEST_RESPONSE_PAYLOAD,
     UploadRequest.__name__: UPLOAD_REQUEST_PAYLOAD,
     UploadResponse.__name__: UPLOAD_RESPONSE_PAYLOAD,
+    UploadStagedResponse.__name__: UPLOAD_STAGED_RESPONSE_PAYLOAD,
+    UploadAcceptedResponse.__name__: UPLOAD_STAGED_RESPONSE_PAYLOAD,
     VaultState.__name__: VAULT_STATE_PAYLOAD,
     VoiceDraftAttribution.__name__: VOICE_DRAFT_ATTRIBUTION_PAYLOAD,
     VoiceDraftDeleteResponse.__name__: VOICE_DRAFT_DELETE_RESPONSE_PAYLOAD,
@@ -1032,13 +1043,31 @@ def _wire_model_subclasses(
     The base class is excluded by identity, not by a name convention, and no
     module filter is applied -- a wire model defined elsewhere and merely
     imported into :mod:`creek_mcp.api.models` still has to be registered.
+
+    A :class:`~pydantic.RootModel` subclass counts too: it is how one status
+    publishes two bodies told apart by a discriminator (#2129's
+    ``UploadAcceptedResponse``), and it is as invisible to the bundle as any
+    other model when it is left out of the registry.
     """
-    base = api_models._WireModel
+    bases = (api_models._WireModel, RootModel)
     return {
         obj.__name__: obj
         for obj in namespace.values()
-        if isinstance(obj, type) and issubclass(obj, base) and obj is not base
+        if isinstance(obj, type) and issubclass(obj, bases) and obj not in bases
     }
+
+
+def _closed(model: type[BaseModel]) -> bool:
+    """Return whether *model* forbids extra keys; a root union, through each member.
+
+    A :class:`~pydantic.RootModel` cannot carry ``extra`` itself, so it is closed
+    exactly when every model its root may be is closed.
+    """
+    if issubclass(model, RootModel):
+        root = model.model_fields["root"].annotation
+        members = [arg for arg in get_args(root) if isinstance(arg, type)]
+        return bool(members) and all(_closed(member) for member in members)
+    return model.model_config.get("extra") == "forbid"
 
 
 def _admitted_ceiling_tier_pairs() -> tuple[tuple[TierCeiling, PrivacyTier], ...]:
@@ -1123,7 +1152,7 @@ def test_contract_model_validates_its_happy_payload(model_name: str) -> None:
 @pytest.mark.parametrize("model_name", MODEL_NAMES)
 def test_contract_model_forbids_extra_fields(model_name: str) -> None:
     """Every contract model is closed: ``extra="forbid"``, no passthrough."""
-    assert CONTRACT_MODELS[model_name].model_config.get("extra") == "forbid"
+    assert _closed(CONTRACT_MODELS[model_name])
 
 
 @pytest.mark.parametrize("model_name", MODEL_NAMES)

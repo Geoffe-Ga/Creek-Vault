@@ -303,7 +303,7 @@ def test_a_record_that_finished_after_the_scan_is_not_requeued(
     _record_path(vault, record.job_id).write_text(
         finished.model_dump_json(), encoding="utf-8"
     )
-    monkeypatch.setattr(jobs_module, "_unfinished_v1_records", lambda *_a: stale)
+    monkeypatch.setattr(jobs_module, "_unfinished_records", lambda *_a: stale)
 
     assert requeue_unfinished(vault, "the-new-worker") == []
     assert _stored(vault, record.job_id)["state"] == JobState.SUCCEEDED.value

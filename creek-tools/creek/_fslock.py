@@ -92,6 +92,14 @@ answered with a *meaningful* "busy, retry" refusal rather than with the
 generic timeout the middleware would otherwise produce.
 """
 
+NO_WAIT_LOCK_TIMEOUT_SECONDS: Final[float] = 0.0
+"""A :func:`vault_lock` wait of none: one try, refused at once if contended.
+
+``POST /v1/uploads`` takes the content-mutation lock this way from contract
+0.59, so an upload meeting a held lock is staged rather than holding a
+request thread for :data:`DEFAULT_LOCK_TIMEOUT_SECONDS` (#2129).
+"""
+
 _UNSUPPORTED_FLOCK_ERRNOS: Final[frozenset[int]] = frozenset(
     {
         getattr(errno, name)

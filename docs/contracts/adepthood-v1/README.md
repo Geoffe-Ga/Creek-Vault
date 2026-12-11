@@ -60,6 +60,24 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## An upload during a pipeline pass is staged (contract `0.59`)
+
+While a classify or link pass holds the vault, `POST /v1/uploads` answers
+`202` with `{status: "staged", tier_ceiling, external_id, job_id}` instead of
+`503`. Do not resend it: the vault ingests it when the pass lets go, and
+`GET /v1/jobs/{job_id}` reports the outcome. On `succeeded`, `result` is the
+`UploadResponse` the upload would have answered (or `UploadManifestResponse`
+for a Substack `posts.csv`). On `failed`, `failure_code` says why:
+`privacy_refused` (do not resend), `document_exists` (an `if_exists: refuse`
+upload met a different document), `unsupported_source` (count it skipped),
+`invalid_request` (do not resend it unchanged), or `null` for a server fault.
+Everything that can be decided before the vault is free — a malformed body, a
+tier above your ceiling, an oversize document — is still answered at once and
+never staged. Uploads of one `external_id` land in the order you sent them.
+When 100 uploads or 100 MiB are already waiting, you get the `503
+temporarily_unavailable` with `Retry-After` you got before. A caller below
+`0.59` is answered exactly as before.
+
 ## Many loose documents in one request (`upload-bundle`, contract `0.58`)
 
 `POST /v1/upload-bundles` takes one base64 ZIP and its declared members,

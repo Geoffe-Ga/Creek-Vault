@@ -15,7 +15,6 @@ Every wait here is on an event or on the job's own task, never a sleep.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from functools import partial
 from threading import Event
@@ -31,6 +30,7 @@ from tests.v1_api_support import (
     client,
     headers,
     seed_vault,
+    settle_jobs,
 )
 
 if TYPE_CHECKING:
@@ -134,7 +134,14 @@ def _runtime(api: TestClient) -> JobRuntime:
 
 
 def _settled(api: TestClient, job_id: str, sent: Mapping[str, str]) -> dict[str, Any]:
-    """Wait on the job's own task, then return its terminal status body.
+    """Wait for every job task to end, then return the job's terminal status body.
+
+    The wait is the shared :func:`~tests.v1_api_support.settle_jobs`, whose
+    ``asyncio.wait`` yields to the loop on each turn. The ``asyncio.gather``
+    loop this replaced did not yield once every task was done, as Python
+    3.13's ``gather`` returns at once for done children, so a task's
+    ``_release`` callback, queued with ``call_soon``, never ran and the loop
+    spun forever.
 
     Args:
         api: The client, entered, so its event loop runs.
@@ -144,14 +151,7 @@ def _settled(api: TestClient, job_id: str, sent: Mapping[str, str]) -> dict[str,
     Returns:
         The ``GET /v1/jobs/{job_id}`` body, asserted terminal.
     """
-    runtime = _runtime(api)
-
-    async def _drain() -> None:
-        while runtime.tasks:
-            await asyncio.gather(*list(runtime.tasks), return_exceptions=True)
-
-    assert api.portal is not None
-    api.portal.call(_drain)
+    settle_jobs(api)
     body: dict[str, Any] = api.get(f"/v1/jobs/{job_id}", headers=dict(sent)).json()
     assert body["state"] in {"succeeded", "failed"}
     return body

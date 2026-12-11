@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Coroutine, Sequence
 
 
 def _new_worker_id() -> str:
@@ -63,6 +63,12 @@ class JobRuntime:
             managed vault's idle watchdog (#2204) compares it between checks,
             so a job that starts and ends between two of them still restarts
             the idle window.
+        upload_drain: The one task ingesting staged uploads (#2129), while it
+            runs. One for the whole process, never one per upload: each
+            upload waiting on the content lock in its own thread would fill
+            the pool every request's write shares.
+        upload_generation: Raised each time an upload is staged, so a drain
+            that found nothing left can tell whether one arrived meanwhile.
     """
 
     worker_id: str = field(default_factory=_new_worker_id)
@@ -74,6 +80,8 @@ class JobRuntime:
     resume_pending: bool = False
     resume_task: asyncio.Task[None] | None = None
     finished: int = 0
+    upload_drain: asyncio.Task[None] | None = None
+    upload_generation: int = 0
 
     @property
     def quiescent(self) -> bool:
@@ -147,6 +155,56 @@ class JobRuntime:
         task.add_done_callback(
             partial(self._release, consumer=consumer, job_ids=tuple(job_ids))
         )
+
+    def hold_staged_upload(self, job_id: str) -> None:
+        """Count *job_id* as executed here, before it is staged (#2129).
+
+        Outside the one-active-job rule, on purpose: a consumer importing a
+        folder stages many uploads while a pass runs, and refusing the second
+        would put back the ``503`` staging exists to remove.
+
+        Args:
+            job_id: The staged upload's job id.
+        """
+        self.active_job_ids.add(job_id)
+
+    def release_staged_upload(self, job_id: str) -> None:
+        """Forget *job_id*: its upload was not staged, or has finished.
+
+        Args:
+            job_id: The staged upload's job id.
+        """
+        self.active_job_ids.discard(job_id)
+
+    def ensure_upload_drain(
+        self, start: Callable[[], Coroutine[Any, Any, None]]
+    ) -> None:
+        """Note a newly staged upload and start the drain unless it is running.
+
+        Raising :attr:`upload_generation` first is what keeps a drain that is
+        about to stop from stranding the new upload: it re-reads the store when
+        the generation moved. A drain that has already returned is ``done``
+        here, since nothing runs between its last check and its return.
+
+        Args:
+            start: Builds the drain's coroutine, called only if one is started.
+        """
+        self.upload_generation += 1
+        if self.upload_drain is not None and not self.upload_drain.done():
+            return
+        task = asyncio.create_task(start())
+        self.upload_drain = task
+        self.tasks.add(task)
+        task.add_done_callback(self._forget_upload_drain)
+
+    def _forget_upload_drain(self, task: asyncio.Task[Any]) -> None:
+        """Forget a finished drain, retrieving its exception as `_release` does."""
+        if not task.cancelled():
+            task.exception()
+        self.tasks.discard(task)
+        self.finished += 1
+        if self.upload_drain is task:
+            self.upload_drain = None
 
     async def settle_vault_pass(self, consumer: str, timeout: float) -> None:
         """Wait, at most *timeout* seconds, for *consumer*'s own vault-pass job.

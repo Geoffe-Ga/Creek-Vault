@@ -74,9 +74,9 @@ from creek_mcp.api.models import (
     ReflectionResponse,
     StandInResetRequest,
     StandInResetResponse,
+    UploadAcceptedResponse,
     UploadBundleRequest,
     UploadBundleResponse,
-    UploadManifestResponse,
     UploadRequest,
     UploadResponse,
     VoiceDraftDeleteResponse,
@@ -523,8 +523,9 @@ def test_only_long_pipeline_writes_declare_the_202_success() -> None:
 
     Classification returns nothing else since contract 0.42 (#2156).
 
-    And the upload route, since contract 0.31 (#2123), the one ``202`` that is
-    not a job: a loose Substack manifest, kept without writing a fragment.
+    And the upload route, since contract 0.31 (#2123), whose ``202`` is not a
+    pipeline job: a loose Substack manifest, kept without writing a fragment,
+    or, since 0.59 (#2129), an upload staged while the vault was busy.
     Every other route still declares exactly one success, so a route adding a
     second has to edit this test on purpose.
     """
@@ -539,9 +540,11 @@ def test_only_long_pipeline_writes_declare_the_202_success() -> None:
             # The voice pass (0.45, #2153) is a job from the start.
             assert spec.published_success_responses == ((202, JobAcceptedResponse),)
         elif spec.operation_id == "uploadDocument":
+            # The 202 body is a manifest (0.33, #2123) or a staged upload
+            # (0.59, #2129), published as one discriminated union.
             assert spec.published_success_responses == (
                 (200, UploadResponse),
-                (202, UploadManifestResponse),
+                (202, UploadAcceptedResponse),
             )
         else:
             assert spec.success_responses is None
