@@ -1197,6 +1197,8 @@ _UNPINNED_VAULT_WARNING = (
 def unpinned_vault_warning(
     source_type: str,
     vault_path: Path,
+    *,
+    ledger_source: str | None = None,
 ) -> str | None:
     """Return the un-pinned-vault advisory, or ``None`` when it does not apply.
 
@@ -1225,15 +1227,31 @@ def unpinned_vault_warning(
     noise. Unlike the resolved ledger, ``source_type`` names the identity
     scheme this run writes under and no override can move it.
 
+    **A run whose identity a caller forced onto another ledger is not warned
+    (#2139).** ``creek.upload``, ``POST /v1/uploads`` and the Drive import pass
+    their own ``ledger_source``: an uploaded ``.md`` is keyed by the upload
+    ledger, so re-sending it returns the same id and nothing duplicates. The
+    advice describes a markdown re-ingest, which such a run is not, and its
+    remedy is a shell command a ``/v1`` caller cannot run; on a vault filled
+    only through uploads it fired on every upload after the first. The
+    *ledger's emptiness* still never decides anything: the markdown ledger
+    stays the subject, and a markdown ``creek ingest`` of an un-pinned vault
+    is warned whatever any other ledger holds.
+
     Args:
         source_type: Registry key of the ingestor being run, verbatim.
         vault_path: Vault root.
+        ledger_source: The ledger the caller forced this run's identity onto,
+            or ``None`` for the source type's own.
 
     Returns:
         The advisory text, or ``None`` when this run writes under some other
-        source type's identity, or the vault is fresh or already pinned.
+        source type's or ledger's identity, or the vault is fresh or already
+        pinned.
     """
     if source_type != LEDGERED_SOURCE_TYPE:
+        return None
+    if ledger_source not in {None, LEDGERED_SOURCE_TYPE}:
         return None
     from creek.ingest.ledger import SourceLedger
 
@@ -1573,6 +1591,7 @@ def pre_write_advisories(
     input_path: Path,
     ocr_disabled: bool = False,
     ledger: SourceLedger | None = None,
+    ledger_source: str | None = None,
 ) -> list[Advisory]:
     """Collect every advisory that must be raised BEFORE the first write.
 
@@ -1622,6 +1641,8 @@ def pre_write_advisories(
             reads rather than derives — and needed because the #1639 advisory
             keys on a recorded ``source_key`` rather than on anything
             recomputable from the fragments in hand.
+        ledger_source: The ledger the caller forced this run's identity
+            onto, or ``None``; scopes the #1329 advisory (#2139).
 
     Returns:
         The advisories that apply, in the order they should be delivered.
@@ -1638,7 +1659,9 @@ def pre_write_advisories(
     incomplete = incomplete_discovery_advisory(ingest_result, input_path)
     if incomplete is not None:
         advisories.append(incomplete)
-    unpinned = unpinned_vault_warning(source_type, vault_path)
+    unpinned = unpinned_vault_warning(
+        source_type, vault_path, ledger_source=ledger_source
+    )
     if unpinned is not None:
         # It travels verbatim: the text is a fixed constant with no
         # interpolation, so it names a command rather than a fragment, and
@@ -2131,6 +2154,7 @@ def run_ingest(
         input_path=input_path,
         ocr_disabled=ocr_is_disabled(ingestor_cls, ocr),
         ledger=ledger,
+        ledger_source=ledger_source,
     ):
         warn(advisory.message, ceiling_safe=advisory.ceiling_safe)
 

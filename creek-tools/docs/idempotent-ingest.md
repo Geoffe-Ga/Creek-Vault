@@ -110,6 +110,15 @@ is scoped by the run's `source_type` instead: `#1329` moved *markdown* id
 derivation only, so a document or image run is never warned, and no
 `ledger_source` override can change what a run's `source_type` is.
 
+A run that borrows another ledger is not warned at all (#2139). Its identity
+is that ledger's, not markdown derivation: an upload re-sent under the same
+`external_id` returns the same fragment id, so the duplicate the advisory
+describes cannot happen on that run, and a `POST /v1/uploads` caller cannot
+run the remedy anyway. Before #2139 every markdown upload after the first on
+a vault filled only through uploads carried the advisory. The markdown
+`creek ingest` of an un-migrated vault is still warned, whatever any other
+ledger holds.
+
 It is an advisory, not a gate: the run continues and the exit code is
 unchanged. A warning describes vault state that will cause trouble, not a
 failure of the run in front of it, and making it fatal would hard-fail every
