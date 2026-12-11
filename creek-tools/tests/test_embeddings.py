@@ -22,6 +22,7 @@ import pytest
 
 from creek._fslock import vault_lock
 from creek.config import EmbeddingsConfig
+from creek.embedding_text import EmbeddingRecipe, embedding_text
 from creek.link.embeddings import (
     CachedEmbedding,
     EmbeddingLinker,
@@ -269,18 +270,36 @@ class TestGenerateEmbeddings:
         for vec in result.values():
             assert len(vec) == _DIMS
 
-    def test_uses_fragment_title_for_text(
+    def test_the_title_recipe_encodes_each_title(
         self, mock_sentence_transformer: MagicMock
     ) -> None:
-        """generate_embeddings should encode fragment titles."""
+        """With no texts, a caller with no body embeds each title (``TITLE``)."""
         mock_model = mock_sentence_transformer.return_value
         linker = EmbeddingLinker(config=EmbeddingsConfig())
         frags = [_make_fragment("Alpha"), _make_fragment("Beta")]
         linker.generate_embeddings(frags)
-        call_args = mock_model.encode.call_args
-        texts = call_args[0][0]
-        assert "Alpha" in texts[0]
-        assert "Beta" in texts[1]
+        texts = mock_model.encode.call_args[0][0]
+        assert texts == [
+            embedding_text(frag.title, "", EmbeddingRecipe.TITLE) for frag in frags
+        ]
+
+    def test_the_title_and_body_recipe_encodes_the_callers_texts(
+        self, mock_sentence_transformer: MagicMock
+    ) -> None:
+        """The local route's recipe: each title and its body excerpt (#2313)."""
+        mock_model = mock_sentence_transformer.return_value
+        linker = EmbeddingLinker(config=EmbeddingsConfig())
+        frags = [_make_fragment("Alpha"), _make_fragment("Beta")]
+        texts = {
+            frag.id: embedding_text(
+                frag.title, f"body of {frag.id}", EmbeddingRecipe.TITLE_AND_BODY
+            )
+            for frag in frags
+        }
+        linker.generate_embeddings(frags, texts=texts)
+        encoded = mock_model.encode.call_args[0][0]
+        assert encoded == [texts[frag.id] for frag in frags]
+        assert all("\n\nbody of " in text for text in encoded)
 
     def test_passes_batch_size_from_config(
         self, mock_sentence_transformer: MagicMock

@@ -1,14 +1,15 @@
 """Lexical relevance for Writing Desk retrieval: BM25 plus tie-aware rank fusion.
 
-Why this exists. A fragment's embedding is computed from its **title** alone
-(:func:`creek.link.embeddings.fragment_embedding_text`), and a real vault holds
+Why this exists. On a hosted route a fragment's embedding is still computed
+from its **title** alone (until the owner decides #2314), and a real vault holds
 thousands of fragments under one generic title (``messages``). Those all embed
 to one vector, tie on cosine similarity, and the id tie-break then picks the
-same handful for every topic. The embedding cache is shared with ``creek link``,
-so widening the embedded text would invalidate every vault's cache and push a
-cold desk call into tens of thousands of live embeds. A lexical score over the
-fragment's own words separates those fragments cheaply, and fusing it with the
-embedding ranking keeps the embedding's signal wherever titles do differ.
+same handful for every topic. The local route embeds the title and a bounded
+body excerpt (#2313, :mod:`creek.embedding_text`), but its cache refills
+lazily, serving title vectors until ``creek link`` replaces them, so ties
+persist there for a while too. A lexical score over the fragment's own words
+separates those fragments cheaply, and fusing it with the embedding ranking
+keeps the embedding's signal wherever the embedded texts do differ.
 
 Fusion is reciprocal-rank fusion over **tied** ranks: equal embedding scores
 share one rank, so a 30,000-way tie contributes the same amount to every

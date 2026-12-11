@@ -30,6 +30,7 @@ from creek.author.agents import (
     _load_corpus,
 )
 from creek.author.models import EvidenceBundle
+from creek.embedding_text import EmbeddingRecipe, embedding_text
 from creek.link.embeddings import (
     CachedEmbedding,
     EmbeddingLinker,
@@ -425,19 +426,21 @@ def _seed_embeddings_cache(vault: Path, frag_ids: list[str]) -> None:
     ``@pytest.mark.integration`` marker is needed.
     """
     corpus = _load_corpus(vault)
-    by_id = {fragment.id: fragment for fragment, _ in corpus}
+    # The local route's text: title and body (#2313).
+    texts = {
+        fragment.id: embedding_text(
+            fragment.title, body, EmbeddingRecipe.TITLE_AND_BODY
+        )
+        for fragment, body in corpus
+    }
     config = _load_config(vault)
     linker = EmbeddingLinker(config.embeddings)
     entries = {
         fid: CachedEmbedding(
             fragment_id=fid,
-            content_hash=content_hash_for_text(
-                fragment_embedding_text(by_id[fid]),
-            ),
+            content_hash=content_hash_for_text(texts[fid]),
             model_name=config.embeddings.model,
-            vector=linker.generate_embedding(
-                fragment_embedding_text(by_id[fid]),
-            ),
+            vector=linker.generate_embedding(texts[fid]),
             computed_at=datetime.now(tz=UTC),
         )
         for fid in frag_ids
@@ -539,10 +542,16 @@ def test_retrieval_stale_cache_entry_is_recomputed(tmp_path: Path) -> None:
         RetrievalSpecialist().gather("alpha", tmp_path)
 
     embedded_texts = [call.args[1] for call in spy.call_args_list]
-    # Exactly the query plus the one stale fragment, re-embedded live (computed
-    # via fragment_embedding_text so the assertion survives a shape change and
-    # still proves the stale cache entry was NOT served).
-    assert embedded_texts == ["alpha", fragment_embedding_text(by_id["frag-a"])]
+    # Exactly the query plus the one stale fragment, re-embedded live from the
+    # text the local route's recipe builds, title and body (#2313), which still
+    # proves the stale cache entry was NOT served.
+    bodies = {fragment.id: body for fragment, body in corpus}
+    assert embedded_texts == [
+        "alpha",
+        embedding_text(
+            by_id["frag-a"].title, bodies["frag-a"], EmbeddingRecipe.TITLE_AND_BODY
+        ),
+    ]
 
 
 def _cold_vault(vault: Path, count: int) -> list[str]:

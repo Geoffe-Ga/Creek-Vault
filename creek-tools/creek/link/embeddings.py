@@ -209,12 +209,17 @@ stage; :mod:`creek.classify.llm.request_key_embeddings` imports it.
 
 _ROUTE_RECIPES: Final[Mapping[str, EmbeddingRecipe]] = MappingProxyType(
     {
-        LOCAL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE,
+        # Nothing leaves the vault on the local route (ADR-0004): it embeds
+        # the title and a bounded excerpt of the body (#2313).
+        LOCAL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE_AND_BODY,
         # Hosted: titles until the owner decides what may leave a vault (#2314).
         POOL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE,
     }
 )
-"""The text recipe of each named route (#2311). A changed row is a reviewed edit."""
+"""The text recipe of each named route (#2311, #2313). A changed row is a reviewed edit.
+
+Pinned whole by ``tests/test_embedding_recipe_pass.py``.
+"""
 
 _REQUEST_KEY_RECIPE: Final[EmbeddingRecipe] = EmbeddingRecipe.TITLE
 """The recipe of every ``request_key:*`` route: titles until #2314 decides."""
@@ -2023,19 +2028,22 @@ class EmbeddingLinker:
         self,
         fragments: list[Fragment],
         vectors: Mapping[str, list[float]],
+        *,
+        hashes: Mapping[str, str] | None = None,
     ) -> dict[str, CachedEmbedding]:
         """Pair freshly-computed vectors with their freshness metadata.
 
-        Each row's hash is of the title recipe's text, built by
-        :func:`creek.embedding_text.fragment_embedding_text` (#2312): this is
-        the twin of :meth:`generate_embeddings` called without ``texts``. A
-        pass embedding another recipe records its hashes through
-        :meth:`cache_metas` instead.
+        Each row's hash is the caller's, or else that of the title recipe's
+        text, built by :func:`creek.embedding_text.fragment_embedding_text`
+        (#2312): the twin of :meth:`generate_embeddings` called without
+        ``texts``.
 
         Args:
             fragments: Fragments whose embeddings were just computed.
             vectors: Mapping of fragment ID to embedding vector for the
                 fragments that were actually re-encoded this run.
+            hashes: The hash of the text each vector was embedded from, by
+                id (#2313), or ``None`` for the title recipe's.
 
         Returns:
             Mapping of fragment ID to :class:`CachedEmbedding` covering
@@ -2047,8 +2055,10 @@ class EmbeddingLinker:
         return {
             frag_id: CachedEmbedding(
                 fragment_id=frag_id,
-                content_hash=content_hash_for_text(
-                    fragment_embedding_text(by_id[frag_id]),
+                content_hash=(
+                    content_hash_for_text(fragment_embedding_text(by_id[frag_id]))
+                    if hashes is None
+                    else hashes[frag_id]
                 ),
                 model_name=space.model,
                 vector=vector.copy(),

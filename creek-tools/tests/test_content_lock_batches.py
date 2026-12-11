@@ -40,7 +40,7 @@ from tests.helpers import write_fragment_file
 from tests.test_link_engine import _embedded_eddy_fragments
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
 _WAIT_SECONDS: Final[float] = 10.0
@@ -349,7 +349,9 @@ def test_the_embed_batches_run_without_the_lock_and_let_a_writer_in(
         self: EmbeddingLinker,
         fragments: list[Fragment],
         existing_ids: set[str] | None = None,
+        texts: Mapping[str, str] | None = None,
     ) -> dict[str, list[float]]:
+        del texts  # the text is not what this test measures
         held.append(pass_hold.held)
         events.append("embed")
         return _fake_vectors(self, fragments, existing_ids)

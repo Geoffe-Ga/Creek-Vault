@@ -8,7 +8,7 @@ import pytest
 
 from creek.classify.llm.orchestrator import LLMClassifier
 from creek.config import LLMConfig
-from creek.link.embeddings import POOL_EMBEDDING_ROUTE
+from creek.link.embeddings import LOCAL_EMBEDDING_ROUTE, POOL_EMBEDDING_ROUTE
 from creek.models import PrivacyTier
 from creek_mcp.bench.pipeline.fakes import (
     FAKE_EMBEDDING_MODEL,
@@ -67,6 +67,15 @@ def test_embedder_pins_a_pool_shaped_space_of_the_requested_size() -> None:
     vectors = embedder.embed([("a", PrivacyTier.OPEN), ("b", PrivacyTier.OPEN)])
     assert [len(vector or []) for vector in vectors] == [16, 16]
     assert embedder.calls == 2
+
+
+def test_embedder_can_stand_in_for_the_local_model() -> None:
+    """The harness runs it as the local route, whose recipe reads bodies."""
+    embedder = ClusteredEmbedder(
+        dimensions=8, clusters=2, seed=0, route=LOCAL_EMBEDDING_ROUTE
+    )
+    assert embedder.space.route == LOCAL_EMBEDDING_ROUTE
+    assert embedder.space.model == FAKE_EMBEDDING_MODEL
 
 
 def test_embedder_refuses_intimate_only() -> None:

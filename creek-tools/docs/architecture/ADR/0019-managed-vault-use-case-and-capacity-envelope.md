@@ -116,8 +116,12 @@ These are not decided by this record. Each stays open where it is filed.
 
 - #2204: the vault owns its idle exit (`needs-spec`: Fly behaviour to
   confirm).
-- #2206: embed a fragment's body, not only its title (`needs-spec`: it sends
-  the writer's words for embedding, a privacy call).
+- #2206: embed a fragment's body, not only its title. Shipped for the local
+  route (#2206, #2311 to #2313, noted 2026-12-11): it embeds the title and a
+  bounded body excerpt, with no egress, so nothing changes on a managed vault,
+  which has no local model. The hosted routes, `pool` and `request_key:*`,
+  still embed titles: whether a body excerpt may leave a managed vault waits
+  on the owner (#2314, a privacy call).
 - #2208: a rolling converge on a vault-image release at 100 vaults
   (`needs-spec`: revisits owner decision R2-1).
 - #2214, #2215 and #2216: no standing Fly access, snapshot retention, and

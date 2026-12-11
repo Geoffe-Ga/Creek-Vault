@@ -34,8 +34,9 @@ CORPUS_DIR: Final[Path] = Path(__file__).parents[1] / "fixtures" / "ontology_cor
 TOPIC_KEYWORD: Final[str] = "strategy"
 """The word every topic note carries in its H1, so all of them embed alike.
 
-``fragment_embedding_text`` embeds the title only, and the lane's encoder maps
-any title holding this word to one vector. The lane's canned model gives
+The local route embeds the title and a body excerpt (#2313), and the lane's
+encoder maps any text holding this word to one vector; the title alone carries
+it, so the body never decides. The lane's canned model gives
 every note the same primary frequency, so the topic notes stay one topic.
 """
 

@@ -90,3 +90,15 @@ remaining the default.
   *local* sentence-transformers model; doing so has the same re-embed
   consequence documented above (the parquet cache must be deleted to force a
   full re-index).
+
+## Noted 2026-12-11 (#2313)
+
+This record stays as written. Since #2313 the local route embeds each
+fragment's title, a blank line, and a bounded excerpt of its body (the first
+1,000 characters, whitespace collapsed, cut back to a word boundary), defined
+once in `creek/embedding_text.py`. It is still the local sentence-transformer,
+so there is still no egress: nothing in this decision changes. The
+`similarity_threshold` of 0.75 was tuned on titles and is not retuned; longer
+texts may move MiniLM's cosine distribution, which has not been re-measured.
+The hosted routes ADR-0018 added keep embedding titles until the owner decides
+#2314.

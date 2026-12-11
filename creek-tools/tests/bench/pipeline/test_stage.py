@@ -6,8 +6,11 @@ import json
 from typing import TYPE_CHECKING
 
 import frontmatter
+import pyarrow.parquet as pq
 import pytest
 
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
+from creek.link.embeddings import LOCAL_EMBEDDING_ROUTE, embeddings_cache_path
 from creek_mcp.bench.pipeline import stage as stage_module
 from creek_mcp.bench.pipeline.corpus import PipelineCorpusSpec, build_pipeline_vault
 from creek_mcp.bench.pipeline.report import StageSample
@@ -60,6 +63,35 @@ def test_the_link_stages_embed_once_and_write_clusters(vault: Path) -> None:
     assert run_stage("eddies", vault, _settings()) == 0
     assert run_stage("threads", vault, _settings()) == 0
     assert any((vault / "03-Eddies").rglob("*.md"))
+
+
+def test_the_embeddings_stage_embeds_titles_and_bodies_as_the_local_route(
+    vault: Path,
+) -> None:
+    """Every row holds the hash of the title and the body excerpt (#2313).
+
+    So the stage's numbers include the body reads the local recipe costs.
+    """
+    run_stage("embeddings", vault, _settings())
+
+    expected = {}
+    for path in (vault / "01-Fragments").rglob("*.md"):
+        post = frontmatter.load(path)
+        expected[str(post["id"])] = embedding_hash(
+            embedding_text(
+                str(post["title"]), post.content, EmbeddingRecipe.TITLE_AND_BODY
+            )
+        )
+    table = pq.read_table(embeddings_cache_path(vault))
+    rows = dict(
+        zip(
+            table.column("fragment_id").to_pylist(),
+            table.column("content_hash").to_pylist(),
+            strict=True,
+        )
+    )
+    assert rows == expected
+    assert set(table.column("route").to_pylist()) == {LOCAL_EMBEDDING_ROUTE}
 
 
 def test_an_unknown_stage_is_refused(vault: Path) -> None:

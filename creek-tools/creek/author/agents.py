@@ -944,10 +944,12 @@ def _relevance_order(
 ) -> list[Fragment]:
     """Order the embedding-scored fragments by fused embedding + lexical relevance.
 
-    Under the title recipe every route still embeds (#2312), the embedding
-    scores a fragment by its title alone, so fragments sharing a
-    generic title tie and would otherwise be ordered by id, the same few for
-    every query. A BM25 score over each admitted fragment's title and body
+    On a hosted route, which embeds titles until #2314, the embedding scores a
+    fragment by its title alone, so fragments sharing a generic title tie and
+    would otherwise be ordered by id, the same few for every query. The local
+    route embeds the title and a body excerpt (#2313), so such ties are rare
+    there, but a cached title vector still serves until the link pass replaces
+    it. A BM25 score over each admitted fragment's title and body
     breaks those ties by what the fragment says (:mod:`creek.author.lexical`).
     Only fragments the embedding pass scored are ranked, so a fragment dropped
     by the live-embed budget stays dropped.

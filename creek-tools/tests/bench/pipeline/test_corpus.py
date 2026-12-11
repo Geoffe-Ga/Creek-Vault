@@ -127,3 +127,18 @@ def test_refuses_an_unknown_shape() -> None:
     """Only the two shapes the issue names exist."""
     with pytest.raises(ValueError, match="shape"):
         PipelineCorpusSpec(fragments=1, words=1, shape=cast("Shape", "clumped"))
+
+
+def test_every_fragment_has_its_own_body(tmp_path: Path) -> None:
+    """Bodies differ per fragment, so a body recipe embeds them apart (#2313)."""
+    vault = build_pipeline_vault(
+        tmp_path / "vault", PipelineCorpusSpec(fragments=50, words=20)
+    )
+
+    bodies = [
+        frontmatter.load(path).content
+        for path in (vault / "01-Fragments").rglob("*.md")
+    ]
+
+    assert len(bodies) == 50
+    assert len(set(bodies)) == 50

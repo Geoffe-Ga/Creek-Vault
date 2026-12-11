@@ -1,9 +1,10 @@
 """What the embeddings pass embeds, and how it treats a cached row (#2311).
 
 PR 2 of 4 under epic #2188. The pass takes its text recipe as a value
-(:class:`EmbeddingInputs`); :func:`creek.link.embeddings.recipe_for_route`
-still answers :attr:`~creek.embedding_text.EmbeddingRecipe.TITLE` for every
-route, so production behaviour is unchanged.
+(:class:`EmbeddingInputs`) from :func:`creek.link.embeddings.recipe_for_route`:
+:attr:`~creek.embedding_text.EmbeddingRecipe.TITLE_AND_BODY` on the local route
+since #2313, :attr:`~creek.embedding_text.EmbeddingRecipe.TITLE` on every
+hosted route until #2314.
 
 **Three row states.** A cached row in the pass's vector space is:
 
