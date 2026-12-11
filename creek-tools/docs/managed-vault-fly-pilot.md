@@ -1021,6 +1021,9 @@ ends.
 
 Use this for a shell on a vault Machine, and for any volume or snapshot
 operation against a vault that the control plane does not perform itself.
+Snapshot retention is not one of them: the control plane sets it from policy
+and converges existing volumes, as described in
+[Snapshot retention](#snapshot-retention-2215).
 
 1. **Prefer an operator grant.** If reading the vault through the software
    answers the need, use a grant (#2213). It is read-only, expires within 24
