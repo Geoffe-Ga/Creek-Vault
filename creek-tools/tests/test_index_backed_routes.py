@@ -364,6 +364,61 @@ def test_each_route_opens_a_bounded_number_of_files_at_2000_fragments(
     assert large == _OPEN_BOUNDS
 
 
+@contextmanager
+def _counting_stats(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Record each ``stat`` and ``lstat`` made, of any path.
+
+    A walk of ``01-Fragments`` stats every file in it, on every supported
+    Python, so the count is what a walk costs whatever the wall clock on a
+    loaded machine says. It is counted at the ``os`` functions because a
+    directory listing has no stable seam to count at: :mod:`glob` binds its
+    own reference to ``os.scandir`` when it is imported. SQLite works on its
+    own file in C and is never counted.
+    """
+    stats: list[str] = []
+    real_stat, real_lstat = os.stat, os.lstat
+
+    def _stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        """Record one stat, then make it."""
+        stats.append(os.fspath(path) if isinstance(path, os.PathLike) else str(path))
+        return real_stat(path, *args, **kwargs)
+
+    def _lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        """Record one lstat, then make it."""
+        stats.append(os.fspath(path) if isinstance(path, os.PathLike) else str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", _stat)
+        patch.setattr(os, "lstat", _lstat)
+        yield stats
+
+
+def _gate_stats(vault: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Return how many stats one journal ``PUT`` overwrite-gate lookup makes."""
+    _existing_tier(vault, "frag-r000003")
+    with _counting_stats(monkeypatch) as stats:
+        _existing_tier(vault, "frag-r000003")
+    return len(stats)
+
+
+def test_the_journal_gate_never_walks_the_fragment_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The #970 overwrite gate costs the same at 20 and at 2,000 fragments (#1081).
+
+    It used to refresh the whole index first: a ``stat`` of every corpus file
+    on every journal update, linear in the vault and about two seconds at
+    35,000 fragments. Now it stats only what the id lookup itself needs, the
+    files carrying that id among them, and opens none.
+    """
+    small = _gate_stats(_sized_vault(tmp_path / "small", _SMALL), monkeypatch)
+    large = _gate_stats(_sized_vault(tmp_path / "large", _LARGE), monkeypatch)
+
+    assert large == small
+    assert large < _SMALL
+
+
 def _parity_reads(vault: Path) -> dict[str, object]:
     """Return every seam's answer on *vault*, at every ceiling and target."""
     answers: dict[str, object] = {}

@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`creek.journal`'s #970 overwrite gate no longer walks the vault on every
+  update (#1081).** The gate read the sidecar index only after a
+  whole-corpus refresh, a `stat` of every fragment file on each update and
+  idempotent re-send: about 70,000 stats and 1.9 s at 35,000 fragments.
+  It now looks the id up without that refresh: 3 stats and under a
+  millisecond at any size. It is as fresh as before: each row carrying the
+  id is re-checked against its file, so an edit made outside Creek is seen
+  at once, and an id with no fresh row still ranks `intimate`.
+  `tests/test_index_backed_routes.py` pins the cost as a stat count,
+  identical at 20 and 2,000 fragments.
+
 - **The local route embeds each fragment's title and the start of its body
   (#2313, 4 of 4 under epic #2188).** `recipe_for_route("local")` is now
   `TITLE_AND_BODY`: the title, a blank line, and the first 1,000 characters of
