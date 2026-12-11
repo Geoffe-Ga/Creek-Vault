@@ -452,3 +452,18 @@ def test_the_state_render_says_so_on_a_config_that_cannot_load(
 
     assert result["status"] == "ok"
     assert "Suggested questions are unavailable" in result["content"]
+
+
+def test_the_cli_state_renders_on_a_config_that_cannot_load(tmp_path: Path) -> None:
+    """``creek state`` is a view: a broken config leaves no space, not a crash."""
+    _liminal(tmp_path)
+    _eddy(tmp_path)
+    meta = tmp_path / "00-Creek-Meta"
+    meta.mkdir(parents=True, exist_ok=True)
+    (meta / "creek_config.yaml").write_text("mining: [unclosed\n", encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["state", "--vault", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    latest = (meta / "State" / "latest.md").read_text(encoding="utf-8")
+    assert "Suggested questions are unavailable" in latest

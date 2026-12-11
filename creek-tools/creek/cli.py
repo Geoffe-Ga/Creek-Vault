@@ -33,6 +33,7 @@ from creek.classify.privacy_filter import (
     record_privacy_override,
 )
 from creek.config import (
+    CONFIG_LOAD_FAILURES,
     AIStyleConfig,
     ReatomizeDirection,
     VoiceAudienceWeightingConfig,
@@ -5172,9 +5173,7 @@ def state(
     written = StateReportGenerator(
         vault_path=vault_path,
         override=override or PrivacyTierOverride.ALL,
-        similarity=_mining_similarity(
-            _load_config_for_vault(vault, warn_on_missing=False)
-        ),
+        similarity=_state_similarity(vault),
     ).write()
     console.print(f"[bold green]State report written: {written}[/bold green]")
 
@@ -5703,6 +5702,27 @@ def _mining_similarity(config: CreekConfig) -> MiningSimilarity:
         the model loads on first use.
     """
     return MiningSimilarity.of_linker(EmbeddingLinker(config.embeddings))
+
+
+def _state_similarity(vault: Path | None) -> MiningSimilarity | None:
+    """Return the vault's mining space, or ``None`` when its config cannot load.
+
+    ``creek state`` is a view and must render on a broken config, as it always
+    has; only ``## Suggested questions`` needs the space, and with none it says
+    the questions are unavailable (#2162). The MCP twin is
+    :func:`creek_mcp.tools.state._similarity`.
+
+    Args:
+        vault: Vault root from the command's ``--vault`` flag, or ``None``.
+
+    Returns:
+        The vault's local embedding space, or ``None``.
+    """
+    try:
+        config = _load_config_for_vault(vault, warn_on_missing=False)
+    except CONFIG_LOAD_FAILURES:
+        return None
+    return _mining_similarity(config)
 
 
 @contextlib.contextmanager
