@@ -229,15 +229,13 @@ def test_clean_report_with_output(tmp_path: Path) -> None:
     assert "Vault Hygiene Report" in content
 
 
-def test_clean_report_shows_quality_distribution(tmp_path: Path) -> None:
-    """Test that report includes quality distribution."""
+def test_clean_report_shows_no_quality_distribution(tmp_path: Path) -> None:
+    """The retired rule-based quality table no longer prints (#2162)."""
     vault = _make_vault(tmp_path)
     _write_fragment(vault, "q-frag", content="Some meaningful quality content here.")
     result = runner.invoke(app, ["clean", "report", "--vault", str(vault)])
     assert result.exit_code == 0
-    # Rich may wrap the title across lines, so check parts separately
-    assert "Quality" in result.output
-    assert "Distribution" in result.output
+    assert "Distribution" not in result.output
 
 
 # ---------------------------------------------------------------------------

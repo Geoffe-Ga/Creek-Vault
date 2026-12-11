@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import logging
+from typing import TYPE_CHECKING, Any, Final
 
+from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.mining import IdeaMiner
+from creek.link.embeddings import (
+    EMBEDDING_MODEL_UNAVAILABLE_REASON,
+    EmbeddingModelUnavailableError,
+)
 from creek.models import Phase
 from creek_mcp.audit import MCPAuditLog
-from creek_mcp.tier_ceiling import TierCeiling, to_privacy_override
+from creek_mcp.config_refusal import config_unavailable_refusal
+from creek_mcp.grounding_route import mining_similarity
+from creek_mcp.tier_ceiling import TierCeiling, refusal_response, to_privacy_override
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 TOOL_NAME = "creek.mine"
 _DEFAULT_LIMIT = 10
+_CONFIG_UNAVAILABLE_PREFIX: Final[str] = "mining unavailable: "
 
 
 def mine_tool(
@@ -31,6 +42,12 @@ def mine_tool(
     intimate fragments are excluded at the source — the MCP wrapper
     cannot widen access beyond what the CLI flag would permit. A
     ``limit`` of zero or negative returns every seed.
+
+    Two strategies compare texts in the vault's embedding space (#2162).
+    With no embedding model, or a route that cannot be reached, the call is
+    refused ``embedding model unavailable`` (published by ``/v1`` as
+    ``inference_unavailable``); nothing is mined on a fallback. A vault
+    config that cannot load is refused by type name.
     """
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
@@ -39,10 +56,26 @@ def mine_tool(
         consumer=consumer,
     )
     override = to_privacy_override(privacy_tier_ceiling)
-    seeds = IdeaMiner(privacy_override=override).mine_all(
-        vault_path,
-        current_phase=Phase(phase),
-    )
+    try:
+        config = load_vault_config(vault_path)
+    except CONFIG_LOAD_FAILURES as exc:
+        return config_unavailable_refusal(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            prefix=_CONFIG_UNAVAILABLE_PREFIX,
+            exc=exc,
+        )
+    try:
+        seeds = IdeaMiner(
+            similarity=mining_similarity(config), privacy_override=override
+        ).mine_all(vault_path, current_phase=Phase(phase))
+    except EmbeddingModelUnavailableError as exc:
+        logger.exception("mining refused as unavailable: %s", type(exc).__name__)
+        return refusal_response(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            reason=EMBEDDING_MODEL_UNAVAILABLE_REASON,
+        )
     display = seeds if limit <= 0 else seeds[:limit]
     return {
         "status": "ok",

@@ -58,14 +58,39 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.state import StateReportGenerator
 from creek_mcp.audit import MCPAuditLog
+from creek_mcp.grounding_route import mining_similarity
 from creek_mcp.tier_ceiling import TierCeiling, to_privacy_override
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from creek.generate.mining_similarity import MiningSimilarity
+
 TOOL_NAME = "creek.state.render"
+
+
+def _similarity(vault_path: Path) -> MiningSimilarity | None:
+    """Return the vault's mining space, or ``None`` when its config cannot load.
+
+    The report is a view and must render on a broken config, as it always
+    has; only ``## Suggested questions`` needs the space, and with none it
+    says the questions are unavailable (#2162).
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+
+    Returns:
+        The embedding space :func:`~creek_mcp.grounding_route.mining_similarity`
+        resolves, or ``None``.
+    """
+    try:
+        config = load_vault_config(vault_path)
+    except CONFIG_LOAD_FAILURES:
+        return None
+    return mining_similarity(config)
 
 
 def state_render_tool(
@@ -102,7 +127,11 @@ def state_render_tool(
         consumer=consumer,
     )
     override = to_privacy_override(privacy_tier_ceiling)
-    written = StateReportGenerator(vault_path=vault_path, override=override).write()
+    written = StateReportGenerator(
+        vault_path=vault_path,
+        override=override,
+        similarity=_similarity(vault_path),
+    ).write()
     return {
         "status": "ok",
         "tool": TOOL_NAME,

@@ -26,6 +26,29 @@ to locate the originating commit for any reference below.
     0.4 ms, 3 stats and 0 opens after.
   - 2,000 fragments: 682 ms before; 0.3 ms after.
 
+- **Mining compares by embeddings, the jargon check asks the model, and the
+  quality scorer is gone (#2162, epic #2155).** `IdeaMiner` scores the
+  thread-terminus essay echo and the liminal cross-eddy match by cosine
+  similarity in the vault's embedding space (`creek.generate.mining_similarity`)
+  and refuses, with no Jaccard fallback, when there is no embedder: `creek
+  mine` and `creek draft` exit 1, `creek.mine` and `creek.draft` refuse with
+  `embedding model unavailable`, and `creek state` says its suggested
+  questions are unavailable. `mining.similarity_liminal` is retired with the
+  scorer. The author review's jargon check asks the model whether each
+  ontology term is glossed for a newcomer, and with no model reports the check
+  as not run rather than passing. `creek/clean/quality.py`, its `cleaning.quality`
+  config block and the hygiene report's Quality Distribution table are
+  deleted; an old config carrying them still loads.
+
+- **The `/v1` voice-profiles job runs under the managed-vault CPU pacer
+  (#2226).** `run_voice_pass` takes the same `CpuPacer` the classification
+  and link jobs run under and consults it before every fragment it reads, on
+  both corpus walks, and after every sample it writes, so one voice job on a
+  large corpus can no longer hold the shared core for its whole run. The
+  `/v1` job passes `_job_pacer()` (a pacer on a managed vault, none on a
+  self-hosted one); `creek report --type voice` stays unpaced. Pacing only
+  sleeps: the pass writes exactly what it wrote before, which
+  `tests/test_voice_pass_pacing.py` pins alongside the exact call count.
 - **`creek.journal`'s #970 overwrite gate no longer walks the vault on every
   update (#1081).** The gate read the sidecar index only after a
   whole-corpus refresh, a `stat` of every fragment file on each update and

@@ -4,8 +4,9 @@ The node scores a drafted body against the research-rubric dimensions and
 returns a structured :class:`~creek.author.models.ReflectionResult`
 (``PASS | REVISE | ESCALATE`` plus findings). Citation completeness and privacy
 compliance are HARD gates for research. Every check is deterministic except
-paradox preservation, which a model judges (#2250); when it cannot be judged
-the result records it in ``unjudged`` and the verdict is the other checks'.
+paradox preservation (#2250) and unglossed jargon (#2162), which a model
+judges through one judge per review; when one cannot be judged the result
+records it in ``unjudged`` and the verdict is the other checks'.
 The conductor (#473) owns the retry loop and the exhaustion → ESCALATE
 policy; this node decides only one round.
 """
@@ -48,9 +49,7 @@ if TYPE_CHECKING:
 #: the ``DraftConfig.grounding_lower`` field default — the single source of truth
 #: — so the desk and draft paths can never drift on what "grounded enough" means
 #: for a single sentence.
-_DEFAULT_BIOGRAPHICAL_GROUNDING_LOWER: float = DraftConfig.model_fields[
-    "grounding_lower"
-].default
+_DEFAULT_BIOGRAPHICAL_GROUNDING_LOWER: float = DraftConfig().grounding_lower
 
 
 class ReflectionNode:
@@ -60,6 +59,7 @@ class ReflectionNode:
         admit: An extra test a configured provider must pass before it may
             judge paradox preservation, or ``None``. A pinned surface passes
             its model pin, the same test the ontology agent applies (#2235).
+            The jargon check (#2162) is asked through the same judge.
     """
 
     def __init__(self, *, admit: Callable[[LLMProvider], bool] | None = None) -> None:
@@ -70,8 +70,8 @@ class ReflectionNode:
         """
         self.admit = admit
 
-    def _paradox_judge(self, vault: Path | None) -> LiminalJudge:
-        """Return the judge for paradox preservation; routes resolve on first use.
+    def _judge(self, vault: Path | None) -> LiminalJudge:
+        """Return the judge for the model checks; routes resolve on first use.
 
         Args:
             vault: The vault whose model routing is used, or ``None`` for none.
@@ -122,8 +122,8 @@ class ReflectionNode:
                 it gates at the strictest ceiling instead (#1310); see
                 :func:`~creek.author.checks.check_privacy_compliance`.
             vault: The vault root used to resolve cited fragments' privacy
-                tiers and the paradox judge's model routing. ``None`` skips
-                the privacy check and leaves paradox preservation unjudged.
+                tiers and the model checks' routing. ``None`` skips the
+                privacy check and leaves both model checks unjudged.
             fingerprint: The owner's voice fingerprint. ``None`` skips voice
                 fidelity (the voice cannot be measured without it).
             ai_style_config: The AI-style configuration. ``None`` skips voice
@@ -147,9 +147,11 @@ class ReflectionNode:
         findings.extend(check_citation_completeness(evidence))
         findings.extend(check_privacy_compliance(body, evidence, vault, contract))
         findings.extend(check_ontological_accuracy(body))
-        findings.extend(check_unglossed_jargon(body))
+        judge = self._judge(vault)
+        glossing = check_unglossed_jargon(body, evidence, judge=judge, vault=vault)
+        findings.extend(glossing.findings)
         preservation = check_paradox_preservation(
-            body, evidence, judge=self._paradox_judge(vault), vault=vault
+            body, evidence, judge=judge, vault=vault
         )
         findings.extend(preservation.findings)
         findings.extend(check_attribution_correctness(body, evidence))
@@ -165,5 +167,9 @@ class ReflectionNode:
         )
 
         decision: ReflectionVerdict = "PASS" if not findings else "REVISE"
-        unjudged = [preservation.unjudged] if preservation.unjudged else []
+        unjudged = [
+            check
+            for check in (glossing.unjudged, preservation.unjudged)
+            if check is not None
+        ]
         return ReflectionResult(decision=decision, findings=findings, unjudged=unjudged)

@@ -35,6 +35,8 @@ from creek.classify.llm.pool_boundary import pool_url_configured
 from creek.classify.llm.pool_embeddings import PoolEmbedder, PoolEmbeddingPin
 from creek.classify.llm.request_key_embeddings import request_key_embedder
 from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
+from creek.generate.mining_similarity import MiningSimilarity
+from creek.link.embeddings import EmbeddingLinker
 from creek_mcp.model_package import ModelPackageError, configured_manifest
 from creek_mcp.model_pin import request_key_admitted
 
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.request_key import RequestKey
     from creek.classify.llm.router import ModelRouter
+    from creek.config import CreekConfig
     from creek.link.embeddings import TextEmbedder
     from creek.models import PrivacyTier
 
@@ -184,3 +187,27 @@ def link_embedder(
     ):
         return request_key_embedder(request_key)
     return None
+
+
+def mining_similarity(
+    config: CreekConfig, environ: Mapping[str, str] | None = None
+) -> MiningSimilarity:
+    """Return the embedding space ``creek.mine`` and ``creek.draft`` mine in (#2162).
+
+    The same route as the bulk link pass (:func:`link_embedder`, without a
+    writer's key): the attested pool on a managed vault, else the local
+    sentence-transformer, at that space's calibrated threshold. A managed
+    image with no pool cannot load a local model, so mining there refuses
+    ``embedding model unavailable`` rather than falling back to anything.
+
+    Args:
+        config: The vault's configuration.
+        environ: Environment to read; ``os.environ`` when omitted.
+
+    Returns:
+        The miner's embedding space.
+    """
+    embedder = link_embedder(config.model_router, None, environ)
+    return MiningSimilarity.of_linker(
+        EmbeddingLinker(config.embeddings, embedder=embedder)
+    )

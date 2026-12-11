@@ -110,11 +110,16 @@ from creek.generate.drafts import (
 )
 from creek.generate.grounding import GroundingThresholds, default_embedding_fn
 from creek.generate.mining import IdeaMiner
+from creek.link.embeddings import (
+    EMBEDDING_MODEL_UNAVAILABLE_REASON,
+    EmbeddingModelUnavailableError,
+)
 from creek.models import Phase, PrivacyTier
 from creek.progress import CompositionStage, StageCallback, ignore_stage
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
+from creek_mcp.grounding_route import mining_similarity
 from creek_mcp.tier_ceiling import (
     TierCeiling,
     refusal_response,
@@ -358,10 +363,12 @@ def draft_tool(
         when intimate sources have no local backend to fall back to, a
         writer's key its vendor refused
         (:data:`~creek.classify.llm.providers.REQUEST_KEY_REJECTED_REASON`),
-        a failed provider call (:data:`DRAFT_PROVIDER_FAILED_REASON`), or a
-        vault config that cannot load (``draft unavailable: <TypeName>``,
-        #2096). No refusal reason names a fragment, its tier, the provider's
-        own error text (#2073) or the config's path.
+        a failed provider call (:data:`DRAFT_PROVIDER_FAILED_REASON`), an
+        embedding space mining cannot reach
+        (:data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON`,
+        #2162), or a vault config that cannot load (``draft unavailable:
+        <TypeName>``, #2096). No refusal reason names a fragment, its tier,
+        the provider's own error text (#2073) or the config's path.
     """
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
@@ -371,10 +378,43 @@ def draft_tool(
     )
     override = to_privacy_override(privacy_tier_ceiling)
     skills_dir = skills_root if skills_root is not None else vault_path / "creek-skills"
-    seeds = IdeaMiner(privacy_override=override).mine_all(
-        vault_path,
-        current_phase=Phase(phase),
-    )
+    # The vault's own ``creek_config.yaml`` (not the bare process-wide
+    # ``load_config()`` the other tool wrappers use) so an operator's
+    # calibrated grounding thresholds and embedding space apply to MCP
+    # drafts too. The missing-file warning is suppressed because this is a
+    # per-call hot path, not a setup surface — ``creek init`` is where a
+    # missing config is worth saying out loud, and
+    # :mod:`creek.lint.checks.draft_grounding` resolves the same section the
+    # same quiet way.
+    #
+    # Read here, before mining and before the factory is built, and in its
+    # own narrow ``try`` (#2096): the production factory re-reads the same
+    # file, so a config that cannot load is refused by type name before any
+    # provider is resolved, and a fault raised while *building* a provider
+    # is never relabelled as a config failure — it keeps the provider arm
+    # below, or escapes.
+    try:
+        config = load_vault_config(vault_path)
+    except CONFIG_LOAD_FAILURES as exc:
+        return config_unavailable_refusal(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            prefix=_CONFIG_UNAVAILABLE_PREFIX,
+            exc=exc,
+        )
+    try:
+        seeds = IdeaMiner(
+            similarity=mining_similarity(config), privacy_override=override
+        ).mine_all(vault_path, current_phase=Phase(phase))
+    except EmbeddingModelUnavailableError as exc:
+        # Mining compares texts by embedding similarity (#2162); with no
+        # model there is no seed to draft, and nothing is guessed.
+        logger.exception("draft mining refused as unavailable: %s", type(exc).__name__)
+        return refusal_response(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            reason=EMBEDDING_MODEL_UNAVAILABLE_REASON,
+        )
     if not seeds:
         return {
             "status": "empty",
@@ -390,28 +430,6 @@ def draft_tool(
         )
     idea = seeds[index]
     on_stage(CompositionStage.SEED)
-    # The vault's own ``creek_config.yaml`` (not the bare process-wide
-    # ``load_config()`` the other tool wrappers use) so an operator's
-    # calibrated grounding thresholds apply to MCP drafts too. The
-    # missing-file warning is suppressed because this is a per-call hot path,
-    # not a setup surface — ``creek init`` is where a missing config is worth
-    # saying out loud, and :mod:`creek.lint.checks.draft_grounding` resolves
-    # the same section the same quiet way.
-    #
-    # Read here, before the factory is built, and in its own narrow ``try``
-    # (#2096): the production factory re-reads the same file, so a config that
-    # cannot load is refused by type name before any provider is resolved,
-    # and a fault raised while *building* a provider is never relabelled as a
-    # config failure — it keeps the provider arm below, or escapes.
-    try:
-        config = load_vault_config(vault_path)
-    except CONFIG_LOAD_FAILURES as exc:
-        return config_unavailable_refusal(
-            tool=TOOL_NAME,
-            ceiling=privacy_tier_ceiling,
-            prefix=_CONFIG_UNAVAILABLE_PREFIX,
-            exc=exc,
-        )
     # Deriving the tier and building the client sit here — below both
     # non-drafting exits, above anything that touches a model — so a call that
     # produces no prompt never reaches a provider.

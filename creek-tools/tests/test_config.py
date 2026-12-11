@@ -17,7 +17,6 @@ from creek.clean.filters.discord import DiscordFilterConfig
 from creek.clean.filters.google_drive import GoogleDriveFilter
 from creek.clean.filters.markdown import MarkdownFilter
 from creek.clean.hygiene import OrphanScanner, StaleReviewScanner
-from creek.clean.quality import QualityScorer
 from creek.clean.validator import FragmentValidator
 from creek.config import (
     CONFIG_PATH_ENV_VAR,
@@ -36,7 +35,6 @@ from creek.config import (
     LLMRoutingConfig,
     MarkdownCleaningConfig,
     OCRConfig,
-    QualityConfig,
     RedactionConfig,
     SourcePaths,
     ValidationConfig,
@@ -484,8 +482,8 @@ class TestValidationConfig:
 
     #1519 moved ``min_words`` and ``max_stop_word_ratio`` out of this block:
     ``FragmentValidator`` runs no word-count and no stop-word check, so the
-    two knobs were describing ``QualityScorer``, in a different block. They
-    are asserted by :class:`TestQualityConfig` below.
+    two knobs were describing the quality scorer, in a different block. That
+    scorer was retired by #2162 and its block went with it.
     """
 
     def test_defaults(self) -> None:
@@ -505,31 +503,6 @@ class TestValidationConfig:
         fields = set(ValidationConfig.model_fields)
         assert "min_words" not in fields
         assert "max_stop_word_ratio" not in fields
-
-
-class TestQualityConfig:
-    """Tests for QualityConfig model."""
-
-    def test_defaults(self) -> None:
-        """QualityConfig should have sensible defaults."""
-        cfg = QualityConfig()
-        assert cfg.accept_threshold == 0.6
-        assert cfg.review_threshold == 0.3
-        assert cfg.min_words == 10
-        assert cfg.stop_word_threshold == 0.7
-
-    def test_custom_values(self) -> None:
-        """QualityConfig should accept custom values."""
-        cfg = QualityConfig(
-            accept_threshold=0.8,
-            review_threshold=0.2,
-            min_words=3,
-            stop_word_threshold=0.5,
-        )
-        assert cfg.accept_threshold == 0.8
-        assert cfg.review_threshold == 0.2
-        assert cfg.min_words == 3
-        assert cfg.stop_word_threshold == 0.5
 
 
 class TestDedupCleaningConfig:
@@ -606,7 +579,6 @@ class TestCleaningConfig:
         assert isinstance(cfg.markdown, MarkdownCleaningConfig)
         assert isinstance(cfg.google_drive, GoogleDriveCleaningConfig)
         assert isinstance(cfg.validation, ValidationConfig)
-        assert isinstance(cfg.quality, QualityConfig)
         assert isinstance(cfg.deduplication, DedupCleaningConfig)
         assert isinstance(cfg.hygiene, HygieneConfig)
 
@@ -614,10 +586,10 @@ class TestCleaningConfig:
         """CleaningConfig should accept partial overrides."""
         cfg = CleaningConfig(
             discord=DiscordFilterConfig(min_length=25),
-            quality=QualityConfig(accept_threshold=0.9),
+            markdown=MarkdownCleaningConfig(min_body_length=40),
         )
         assert cfg.discord.min_length == 25
-        assert cfg.quality.accept_threshold == 0.9
+        assert cfg.markdown.min_body_length == 40
         # Other sub-configs keep defaults
         assert cfg.chatbot.skip_system_prompts is True
 
@@ -656,28 +628,27 @@ class TestLegacyCleaningKeys:
         assert cfg.discord.min_length == 3
 
     def test_a_same_named_key_holding_the_old_default_is_dropped(self) -> None:
-        """Two drifted keys kept their names; the value still must not survive.
+        """A drifted key kept its name; the value still must not survive.
 
-        ``quality.accept_threshold`` and ``markdown.min_body_length`` are
-        spelled identically before and after #1519, so a migration keyed on
-        renames alone would let the drifted value straight through.
+        ``markdown.min_body_length`` is spelled identically before and after
+        #1519, so a migration keyed on renames alone would let the drifted
+        value straight through.
         """
-        cfg = CleaningConfig.model_validate(
-            {"quality": {"accept_threshold": 0.7}, "markdown": {"min_body_length": 50}},
-        )
-        assert cfg.quality.accept_threshold == 0.6
+        cfg = CleaningConfig.model_validate({"markdown": {"min_body_length": 50}})
         assert cfg.markdown.min_body_length == 10
 
     def test_a_same_named_key_holding_a_chosen_value_is_kept(self) -> None:
         """A deliberate value under an unchanged name passes through."""
-        cfg = CleaningConfig.model_validate({"quality": {"accept_threshold": 0.95}})
-        assert cfg.quality.accept_threshold == 0.95
+        cfg = CleaningConfig.model_validate({"markdown": {"min_body_length": 75}})
+        assert cfg.markdown.min_body_length == 75
 
-    def test_a_relocated_key_lands_in_the_other_block(self) -> None:
-        """``validation.min_words`` belongs to ``quality``, whose consumer owns it."""
+    def test_a_key_relocated_into_the_retired_quality_block_is_ignored(
+        self,
+    ) -> None:
+        """``validation.min_words`` went to ``quality``, which #2162 retired."""
         cfg = CleaningConfig.model_validate({"validation": {"min_words": 4}})
-        assert cfg.quality.min_words == 4
         assert "min_words" not in ValidationConfig.model_fields
+        assert "min_words" not in cfg.validation.model_dump()
 
     def test_the_new_spelling_is_left_alone(self) -> None:
         """A config already written the new way is not touched."""
@@ -749,11 +720,11 @@ _COLLAPSING_BLOCKS: Final[tuple[tuple[str, type[BaseModel]], ...]] = (
 )
 """The cleaning blocks that have a filter-side model to collapse into.
 
-Two rows, not eight, and deliberately so: ``markdown``, ``google_drive``,
-``validation``, ``quality``, ``deduplication`` and ``hygiene`` have no
+Two rows, not seven, and deliberately so: ``markdown``, ``google_drive``,
+``validation``, ``deduplication`` and ``hygiene`` have no
 filter-side config class at all. Their consumers take bare scalar keywords —
 ``MarkdownFilter``, ``GoogleDriveFilter``, ``FragmentValidator``,
-``QualityScorer``, ``OrphanScanner``, ``StaleReviewScanner`` — and
+``OrphanScanner``, ``StaleReviewScanner`` — and
 ``Deduplicator.__init__`` takes no arguments whatsoever. There is nothing to
 collapse those blocks into, so they are pinned by
 :class:`TestCleaningDefaultsMatchTheLiveConsumer` below instead (#1519).
@@ -811,7 +782,7 @@ def _resolve_leaf(root: object, path: str) -> object:
 
     Args:
         root: The config object to walk from.
-        path: A dotted leaf path such as ``quality.min_words``.
+        path: A dotted leaf path such as ``markdown.min_body_length``.
 
     Returns:
         The value at the leaf.
@@ -836,10 +807,6 @@ _DRIFTED_KNOBS: Final[tuple[tuple[str, str, str], ...]] = (
         "multi_author_threshold",
     ),
     ("validation.min_content_length", "FragmentValidator", "min_content_length"),
-    ("quality.accept_threshold", "QualityScorer", "accept_threshold"),
-    ("quality.review_threshold", "QualityScorer", "review_threshold"),
-    ("quality.min_words", "QualityScorer", "min_words"),
-    ("quality.stop_word_threshold", "QualityScorer", "stop_word_threshold"),
     ("hygiene.orphan_age_days", "OrphanScanner", "age_days"),
     ("hygiene.stale_review_days", "StaleReviewScanner", "age_days"),
 )
@@ -856,7 +823,6 @@ _LIVE_CONSUMERS: Final[dict[str, Callable[..., object]]] = {
     "MarkdownFilter": MarkdownFilter.__init__,
     "GoogleDriveFilter": GoogleDriveFilter.__init__,
     "FragmentValidator": FragmentValidator.__init__,
-    "QualityScorer": QualityScorer.__init__,
     "OrphanScanner": OrphanScanner.__init__,
     "StaleReviewScanner": StaleReviewScanner.__init__,
 }
@@ -865,7 +831,7 @@ _LIVE_CONSUMERS: Final[dict[str, Callable[..., object]]] = {
 
 def test_the_drifted_knob_table_is_not_empty() -> None:
     """Emptying the table would silently retire the whole drift check."""
-    assert len(_DRIFTED_KNOBS) == 9
+    assert len(_DRIFTED_KNOBS) == 5
 
 
 class TestCleaningDefaultsMatchTheLiveConsumer:
@@ -908,14 +874,12 @@ class TestMiningConfig:
         from creek.generate.mining import (
             DEFAULT_MIN_CHAIN_LENGTH,
             DEFAULT_MIN_THREAD_FRAGMENTS,
-            DEFAULT_SIMILARITY_LIMINAL,
             DEFAULT_SIMILARITY_RESONANCE,
         )
 
         cfg = MiningConfig()
         assert cfg.min_thread_fragments == DEFAULT_MIN_THREAD_FRAGMENTS
         assert cfg.min_chain_length == DEFAULT_MIN_CHAIN_LENGTH
-        assert cfg.similarity_liminal == pytest.approx(DEFAULT_SIMILARITY_LIMINAL)
         assert cfg.similarity_resonance == pytest.approx(DEFAULT_SIMILARITY_RESONANCE)
 
     def test_custom_values(self) -> None:
@@ -925,12 +889,10 @@ class TestMiningConfig:
         cfg = MiningConfig(
             min_thread_fragments=4,
             min_chain_length=2,
-            similarity_liminal=0.2,
             similarity_resonance=0.5,
         )
         assert cfg.min_thread_fragments == 4
         assert cfg.min_chain_length == 2
-        assert cfg.similarity_liminal == pytest.approx(0.2)
         assert cfg.similarity_resonance == pytest.approx(0.5)
 
     def test_similarity_floors_reject_out_of_range(self) -> None:
@@ -938,7 +900,7 @@ class TestMiningConfig:
         from creek.config import MiningConfig
 
         with pytest.raises(ValueError, match="less than or equal to 1"):
-            MiningConfig(similarity_liminal=1.5)
+            MiningConfig(similarity_resonance=1.5)
         with pytest.raises(ValueError, match="greater than or equal to 0"):
             MiningConfig(similarity_resonance=-0.1)
 
@@ -1141,7 +1103,7 @@ class TestLoadConfig:
         config_data = {
             "cleaning": {
                 "discord": {"min_length": 25},
-                "quality": {"accept_threshold": 0.9},
+                "markdown": {"min_body_length": 40},
                 "deduplication": {"strategy": "exact"},
             },
         }
@@ -1149,7 +1111,7 @@ class TestLoadConfig:
 
         cfg = load_config(config_file)
         assert cfg.cleaning.discord.min_length == 25
-        assert cfg.cleaning.quality.accept_threshold == 0.9
+        assert cfg.cleaning.markdown.min_body_length == 40
         assert cfg.cleaning.deduplication.strategy == "exact"
         # Unspecified sub-configs keep defaults
         assert cfg.cleaning.chatbot.skip_system_prompts is True
@@ -1171,8 +1133,7 @@ class TestLoadConfig:
         config_data = {
             "cleaning": {
                 "discord": {"min_message_length": 25, "filter_bot_messages": False},
-                "quality": {"accept_threshold": 0.7, "skip_threshold": 0.4},
-                "validation": {"min_characters": 33, "min_words": 4},
+                "validation": {"min_characters": 33},
                 "google_drive": {"max_collaboration_ratio": 0.75},
                 "hygiene": {"staleness_days": 90},
             },
@@ -1184,12 +1145,9 @@ class TestLoadConfig:
         # Deliberate values are carried to the surviving names.
         assert cfg.cleaning.discord.min_length == 25
         assert cfg.cleaning.discord.skip_bots is False
-        assert cfg.cleaning.quality.review_threshold == 0.4
         assert cfg.cleaning.validation.min_content_length == 33
-        assert cfg.cleaning.quality.min_words == 4
         assert cfg.cleaning.google_drive.multi_author_threshold == 0.75
         # Values that merely held the old default adopt the corrected one.
-        assert cfg.cleaning.quality.accept_threshold == 0.6
         assert cfg.cleaning.hygiene.orphan_age_days == 30
         assert cfg.cleaning.hygiene.stale_review_days == 14
 
@@ -1309,7 +1267,6 @@ class TestGenerateDefaultConfig:
         # Cleaning section should round-trip with defaults
         assert isinstance(cfg.cleaning, CleaningConfig)
         assert cfg.cleaning.discord.skip_bots is True
-        assert cfg.cleaning.quality.accept_threshold == 0.6
         assert cfg.cleaning.deduplication.strategy == "fuzzy"
 
     def test_generated_config_contains_cleaning(self, tmp_path: Path) -> None:
@@ -1321,7 +1278,7 @@ class TestGenerateDefaultConfig:
             data = yaml.safe_load(f)
         assert "cleaning" in data
         assert "discord" in data["cleaning"]
-        assert "quality" in data["cleaning"]
+        assert "quality" not in data["cleaning"]
 
     def test_generated_config_mentions_anthropic_consent_env(
         self, tmp_path: Path

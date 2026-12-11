@@ -91,6 +91,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
+    from creek._pacing import CpuPacer
     from creek.generate.voice_judge import VoiceExtraction, VoiceJudge
 
 logger = logging.getLogger(__name__)
@@ -647,6 +648,17 @@ def load_owner_voice_samples(
     return [sample for sample in found if sample is not None]
 
 
+def _pace(pacer: CpuPacer | None) -> None:
+    """Consult *pacer* when there is one (#2226).
+
+    The voice pass reads every fragment twice and copies each sample; on a
+    managed vault's shared core that ran flat out until #2226. The ``/v1`` job
+    passes the managed pacer; the CLI passes none, like ``creek report``.
+    """
+    if pacer is not None:
+        pacer.pace()
+
+
 class VoiceExemplarCollector:
     """Collect, rank, and persist voice exemplars from the vault.
 
@@ -674,6 +686,8 @@ class VoiceExemplarCollector:
             :attr:`allow_intimate`: a fragment is collected only when both
             admit it.
         judge: The model that ranks each register, or ``None``.
+        pacer: The CPU pacer consulted before each fragment read and after
+            each sample written (#2226), or ``None`` to run unpaced.
         unjudged: Register to refusal, for the last :meth:`save_exemplars`.
     """
 
@@ -686,6 +700,7 @@ class VoiceExemplarCollector:
         override: PrivacyTierOverride = PrivacyTierOverride.ALL,
         audience_weighting: VoiceAudienceWeightingConfig | None = None,
         judge: VoiceJudge | None = None,
+        pacer: CpuPacer | None = None,
     ) -> None:
         """Initialise the collector.
 
@@ -720,6 +735,9 @@ class VoiceExemplarCollector:
                 authority a genuine membership gate there. See #1313.)
             judge: The model that ranks each register's samples (#2161).
                 ``None`` means no model, and no sample is chosen.
+            pacer: The CPU pacer the walk and the copies consult (#2226).
+                ``None`` runs unpaced; pacing never changes what is chosen
+                or written.
 
         Raises:
             ValueError: If ``max_per_register`` or ``min_per_register``
@@ -744,6 +762,7 @@ class VoiceExemplarCollector:
         self.override = override
         self.audience_weighting = audience_weighting or VoiceAudienceWeightingConfig()
         self.judge = judge
+        self.pacer = pacer
         self.unjudged: dict[str, VoiceJudgmentRefusedError] = {}
         self._records: dict[str, _ExemplarRecord] = {}
 
@@ -784,6 +803,7 @@ class VoiceExemplarCollector:
             # later broadens.
             if _is_other_authors_path(md_file):
                 continue
+            _pace(self.pacer)
             loaded = _load_fragment_with_body(md_file)
             if loaded is None:
                 continue
@@ -832,6 +852,7 @@ class VoiceExemplarCollector:
         for md_file in sorted(fragments_dir.rglob("*.md")):
             if _is_other_authors_path(md_file):
                 continue
+            _pace(self.pacer)
             loaded = _load_fragment_with_body(md_file)
             if loaded is None:
                 continue
@@ -1041,6 +1062,7 @@ class VoiceExemplarCollector:
             persisted.append(fragment)
             if on_persist is not None:
                 on_persist(written)
+            _pace(self.pacer)
         return self._write_summary(register, persisted, register_dir, judged=judged)
 
     @staticmethod
@@ -1999,6 +2021,7 @@ class VoiceProfileGenerator:
         audience_weighting: VoiceAudienceWeightingConfig | None = None,
         judge: VoiceJudge | None = None,
         on_unjudged: Callable[[str, VoiceJudgmentRefusedError], None] | None = None,
+        pacer: CpuPacer | None = None,
     ) -> None:
         """Initialise the generator.
 
@@ -2064,6 +2087,10 @@ class VoiceProfileGenerator:
                 refused, so a caller can keep the chained
                 ``VoiceProfileGenerator(...).generate_all_profiles(vault)``
                 shape the tier-ceiling guard reads.
+            pacer: The CPU pacer consulted before each fragment read (#2226),
+                forwarded into the *default* collector only, on the same
+                terms as *override*: :meth:`_stream_into` reads it back off
+                ``self._collector``.
 
         Raises:
             ValueError: If either bound is less than 1, or if
@@ -2085,6 +2112,7 @@ class VoiceProfileGenerator:
             min_per_register=min_exemplars,
             override=override,
             audience_weighting=audience_weighting,
+            pacer=pacer,
         )
         self._extractor = extractor or VoicePatternExtractor()
         self._judge = judge
@@ -2417,6 +2445,7 @@ class VoiceProfileGenerator:
             # streaming voice-profile corpus, mirroring ``collect_exemplars``.
             if _is_other_authors_path(md_file):
                 continue
+            _pace(self._collector.pacer)
             loaded = _load_fragment_with_body(md_file)
             if loaded is None:
                 continue
@@ -2491,6 +2520,7 @@ def generate_register_samples(
     on_persist: Callable[[Path], None] | None = None,
     judge: VoiceJudge | None = None,
     on_unjudged: Callable[[str, VoiceJudgmentRefusedError], None] | None = None,
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Path]:
     """Collect the voice corpus and persist its register samples (#879).
 
@@ -2542,6 +2572,8 @@ def generate_register_samples(
             left the corpus are still pruned, and every register with
             candidates is reported to *on_unjudged*.
         on_unjudged: Invoked once per register whose ranking was refused.
+        pacer: The CPU pacer consulted before each fragment read and after
+            each sample written (#2226), or ``None`` to run unpaced.
 
     Returns:
         Mapping of register → path of the written ``_Summary.md``, one entry
@@ -2551,6 +2583,7 @@ def generate_register_samples(
         override=override,
         audience_weighting=audience_weighting,
         judge=judge,
+        pacer=pacer,
     )
     buckets = collector.collect_exemplars(vault_path)
     summaries = collector.save_exemplars(
@@ -2618,6 +2651,7 @@ def run_voice_pass(
     override: PrivacyTierOverride,
     audience_weighting: VoiceAudienceWeightingConfig,
     judge: VoiceJudge | None,
+    pacer: CpuPacer | None = None,
 ) -> VoicePassSummary:
     """Write the voice profiles and the register samples of *vault_path*.
 
@@ -2643,6 +2677,12 @@ def run_voice_pass(
         override: Tier ceiling for both corpus walks.
         audience_weighting: The vault's own audience-authority weighting.
         judge: The model, or ``None`` for none.
+        pacer: The managed vault's CPU pacer (#2226), consulted before every
+            fragment read on both walks and after every sample written, so
+            the ``/v1`` job yields its shared core to request work as the
+            classification and link jobs do. ``None``, the CLI's choice as for
+            every ``creek report``, runs unpaced. Pacing only sleeps: it never
+            changes what the pass writes.
 
     Returns:
         What the pass wrote and removed.
@@ -2661,12 +2701,14 @@ def run_voice_pass(
         on_persist=written.append,
         judge=judge,
         on_unjudged=unjudged.__setitem__,
+        pacer=pacer,
     )
     profile_paths = VoiceProfileGenerator(
         override=override,
         audience_weighting=audience_weighting,
         judge=judge,
         on_unjudged=unjudged.__setitem__,
+        pacer=pacer,
     ).generate_all_profiles(vault_path)
     return VoicePassSummary(
         profile_paths=tuple(profile_paths),

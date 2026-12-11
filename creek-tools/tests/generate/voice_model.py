@@ -7,7 +7,9 @@ It also answers the decisions and paradox judgments of #2160
 :attr:`FakeVoiceModel.contradict` per pair (by default every pair it is shown
 contradicts), and a paradox-preservation prompt (#2250) with
 :attr:`FakeVoiceModel.flatten` per tension (by default no tension is
-flattened), and a synchronicity prompt (#2238) with
+flattened), a jargon-glossing prompt (#2162) with
+:attr:`FakeVoiceModel.gloss` per term (by default every term is glossed),
+and a synchronicity prompt (#2238) with
 :attr:`FakeVoiceModel.coincide` per pair (by default every pair it is shown
 is a coincidence).
 
@@ -43,6 +45,7 @@ _CANDIDATE_RE = re.compile(r"^Candidate (\d+) \(audience: ([a-z]+)\)$", re.MULTI
 _NOTE_RE = re.compile(r"^Note (\d+)$", re.MULTILINE)
 _PAIR_RE = re.compile(r"^Pair (\d+)$", re.MULTILINE)
 _TENSION_RE = re.compile(r"^Tension (\d+)$", re.MULTILINE)
+_TERM_RE = re.compile(r"^Term (\d+)$", re.MULTILINE)
 
 DecideFn = Callable[[str], str | None]
 """Given a note's text, the reason it records a decision, or ``None``."""
@@ -55,6 +58,9 @@ CoincideFn = Callable[[str, str], str | None]
 
 FlattenFn = Callable[[str, str], str | None]
 """Given the draft and one tension, the side the draft left out, or ``None``."""
+
+GlossFn = Callable[[str, str], str | None]
+"""Given the draft and one term's line, what a newcomer misses, or ``None``."""
 
 RankFn = Callable[[list[str]], list[int]]
 """Given each candidate's excerpt in prompt order, the 1-based numbers chosen."""
@@ -134,6 +140,19 @@ def preservation_parts(prompt: str) -> tuple[str, list[str]]:
     return draft, _blocks(tail, _TENSION_RE)
 
 
+def is_glossing(prompt: str) -> bool:
+    """Whether *prompt* is the desk's jargon-glossing prompt (#2162)."""
+    return prompt.startswith("You read a draft written for a newcomer")
+
+
+def glossing_parts(prompt: str) -> tuple[str, list[str]]:
+    """Return a glossing prompt's draft and each term line it lists."""
+    tail = prompt.partition("\nDraft:\n")[2]
+    first = _TERM_RE.search(tail)
+    draft = tail[: first.start()].strip() if first else tail.strip()
+    return draft, _blocks(tail, _TERM_RE)
+
+
 def pair_texts(prompt: str) -> list[tuple[str, str]]:
     """Return each pair's two passages in a contradiction prompt."""
     pairs = []
@@ -170,6 +189,7 @@ class FakeVoiceModel:
         contradict: ContradictFn | None = None,
         flatten: FlattenFn | None = None,
         coincide: CoincideFn | None = None,
+        gloss: GlossFn | None = None,
     ) -> None:
         """Script the fake.
 
@@ -187,10 +207,13 @@ class FakeVoiceModel:
                 every tension.
             coincide: The synchronicity verdict per pair;
                 :func:`every_pair_coincides` by default.
+            gloss: The glossing verdict per term; ``None`` calls every term
+                glossed.
         """
         self.decide = decide or asks_should_i
         self.contradict = contradict or every_pair_contradicts
         self.flatten = flatten
+        self.gloss = gloss
         self.coincide = coincide or every_pair_coincides
         self.rank = rank
         self.extract = extract
@@ -239,6 +262,8 @@ class FakeVoiceModel:
             return Completion(text=json.dumps({"verdicts": self._tensions(prompt)}))
         if is_preservation(prompt):
             return Completion(text=json.dumps({"verdicts": self._kept(prompt)}))
+        if is_glossing(prompt):
+            return Completion(text=json.dumps({"verdicts": self._glossed(prompt)}))
         return Completion(text="Fake Name")
 
     def _decisions(self, prompt: str) -> list[dict[str, Any]]:
@@ -298,6 +323,26 @@ class FakeVoiceModel:
                 }
             )
         return verdicts
+
+    def _glossed(self, prompt: str) -> list[dict[str, Any]]:
+        """One verdict per term of a glossing prompt."""
+        draft, terms = glossing_parts(prompt)
+        verdicts = []
+        for number, term in enumerate(terms, start=1):
+            reason = None if self.gloss is None else self.gloss(draft, term)
+            verdicts.append(
+                {
+                    "term": number,
+                    "unglossed": reason is not None,
+                    "reason": reason or "",
+                }
+            )
+        return verdicts
+
+    @property
+    def glossing_prompts(self) -> list[str]:
+        """The jargon-glossing prompts this fake was sent."""
+        return [prompt for prompt in self.prompts if is_glossing(prompt)]
 
     @property
     def preservation_prompts(self) -> list[str]:

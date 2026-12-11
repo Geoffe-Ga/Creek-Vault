@@ -88,12 +88,15 @@ from creek.generate.wavelength import (
     current_phase_summary,
 )
 from creek.hierarchy import select_by_policy
+from creek.link.embeddings import EmbeddingModelUnavailableError
 from creek.models import Eddy, Fragment, Frequency, Praxis, PrivacyTier, Thread
 from creek.vault.links import read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
+
+    from creek.generate.mining_similarity import MiningSimilarity
 
 logger = logging.getLogger(__name__)
 
@@ -836,6 +839,26 @@ def _seed_as_prompt(seed: IdeaSeed) -> str:
 # ---------------------------------------------------------------------------
 
 
+_QUESTIONS_UNAVAILABLE: str = (
+    "- Suggested questions are unavailable: mining compares notes by "
+    "embedding similarity, and no embedding model is available."
+)
+"""What ``## Suggested questions`` says when the miner refuses (#2162)."""
+
+
+@dataclass(frozen=True)
+class _MiningInputs:
+    """What the suggested-questions miner is given beyond the snapshot.
+
+    Attributes:
+        phase: The phase override, or ``None`` to derive it from the vault.
+        similarity: The embedding space to mine in, or ``None``.
+    """
+
+    phase: str | None
+    similarity: MiningSimilarity | None
+
+
 class StateReportGenerator:
     """Render the ``creek state`` audit report for an existing vault.
 
@@ -863,6 +886,7 @@ class StateReportGenerator:
         today: date | None = None,
         current_phase: str | None = None,
         override: PrivacyTierOverride = PrivacyTierOverride.ALL,
+        similarity: MiningSimilarity | None = None,
     ) -> None:
         """Load the vault snapshot and stash *vault_path* for later use.
 
@@ -884,11 +908,15 @@ class StateReportGenerator:
                 the MCP ``privacy_tier_ceiling`` (itself defaulting to the
                 strictest ``open``), and ``creek state --include-tier`` is
                 parsed straight through.
+            similarity: The vault's embedding space for the miner behind
+                ``## Suggested questions`` (#2162), or ``None``. With none,
+                or a model that cannot load, that section says the
+                questions are unavailable; nothing is mined on a fallback.
         """
         self.vault_path = vault_path
         self.today = today or datetime.now(tz=UTC).date()
         self._state = _load_vault_state(vault_path, override)
-        self._current_phase_override = current_phase
+        self._mining = _MiningInputs(phase=current_phase, similarity=similarity)
         self._wavelength_summary: CurrentPhaseSummary | None = None
         self._leaf_fragments: list[Fragment] | None = None
         self._leaf_ids: frozenset[str] | None = None
@@ -1010,7 +1038,25 @@ class StateReportGenerator:
         """
         if not self._seeds_admitted():
             return _section(_HEADER_SUGGESTED_QUESTIONS, [])
-        seeds = phase_filtered_seeds(
+        try:
+            seeds = self._phase_seeds()
+        except EmbeddingModelUnavailableError:
+            logger.warning("Suggested questions unavailable: no embedding space")
+            return _section(_HEADER_SUGGESTED_QUESTIONS, [_QUESTIONS_UNAVAILABLE])
+        body = [f"- {_seed_as_prompt(seed)}" for seed in seeds]
+        return _section(_HEADER_SUGGESTED_QUESTIONS, body)
+
+    def _phase_seeds(self) -> list[IdeaSeed]:
+        """Mine the narrowed corpus for this phase's seeds.
+
+        Returns:
+            The phase-filtered seeds.
+
+        Raises:
+            EmbeddingModelUnavailableError: When mining has texts to compare
+                and no embedding space, or its model cannot load (#2162).
+        """
+        return phase_filtered_seeds(
             self.vault_path,
             self._resolve_current_phase(),
             # ``privacy_override`` here is inert, deliberately, and is kept as a
@@ -1021,11 +1067,12 @@ class StateReportGenerator:
             # it applies afterwards. Passing it anyway means a future edit that
             # drops the ``snapshot=`` argument degrades to the miner's own
             # ceiling rather than to no ceiling at all.
-            miner=IdeaMiner(privacy_override=self._state.tiers.override),
+            miner=IdeaMiner(
+                similarity=self._mining.similarity,
+                privacy_override=self._state.tiers.override,
+            ),
             snapshot=self._mining_corpus(),
         )
-        body = [f"- {_seed_as_prompt(seed)}" for seed in seeds]
-        return _section(_HEADER_SUGGESTED_QUESTIONS, body)
 
     def _seeds_admitted(self) -> bool:
         """Whether ``## Suggested questions`` renders at all under the ceiling.
@@ -1154,8 +1201,8 @@ class StateReportGenerator:
 
     def _resolve_current_phase(self) -> str:
         """Return the active phase value (override > derived > unclassified)."""
-        if self._current_phase_override is not None:
-            return self._current_phase_override
+        if self._mining.phase is not None:
+            return self._mining.phase
         return self._resolve_wavelength_summary().phase
 
     def section_vault_summary(self) -> str:

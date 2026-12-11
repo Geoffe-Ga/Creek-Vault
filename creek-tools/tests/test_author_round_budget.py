@@ -26,6 +26,7 @@ import pytest
 
 from creek.author.conductor import run_author
 from creek_mcp.tools.author import AUTHOR_DESK_FAILED_REASON, author_tool
+from tests.generate.voice_model import FakeVoiceModel, install_configured_model
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -47,6 +48,18 @@ def _seed_fragment(vault: Path, frag_id: str, title: str) -> None:
         f"privacy_tier: open\n"
         f"source:\n  platform: journal\n  author: self\n---\nbody\n",
         encoding="utf-8",
+    )
+
+
+def _install_a_model_that_never_sees_a_gloss(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure a model that calls every bespoke term unglossed, every round.
+
+    The unglossed-jargon check is a model's judgment since #2162; without a
+    model it is not run and the reflection node passes on round 1. This
+    judge keeps it firing, so the reflection node keeps returning ``REVISE``.
+    """
+    install_configured_model(
+        monkeypatch, FakeVoiceModel(gloss=lambda _draft, _term: "unglossed")
     )
 
 
@@ -136,19 +149,21 @@ def test_mcp_author_honours_vault_max_author_rounds(
     config_value: int,
     expected: int,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``creek.author`` reports the round count the vault's config asked for.
 
-    The seeded corpus is load-bearing, not scenery. The fragment *titles*
-    carry the jargon ("F6 Pluralism", "Agency") that makes
-    ``check_unglossed_jargon`` recur in the drafted body every round, so the
-    reflection node keeps returning ``REVISE`` and the conductor spends its
-    whole budget — which is what makes ``rounds`` observable at all. On an
+    The seeded corpus and the configured model are load-bearing, not scenery.
+    The model calls the drafted body's jargon unglossed every round
+    (``check_unglossed_jargon``, #2162), so the reflection node keeps
+    returning ``REVISE`` and the conductor spends its whole budget — which is
+    what makes ``rounds`` observable at all. On an
     unseeded vault ``creek/author/reflection.py:106`` short-circuits to
     ``ESCALATE`` on attempt 1 (no claims), ``rounds == 1`` for every config
     value, and this assertion becomes vacuous in both directions.
     """
     vault = tmp_path
+    _install_a_model_that_never_sees_a_gloss(monkeypatch)
     _write_config(vault, config_value)
     _seed_fragment(vault, "frag-a", "F6 Pluralism and community")
     _seed_fragment(vault, "frag-b", "Agency and momentum")
@@ -264,6 +279,7 @@ def test_mcp_author_defaults_to_three_without_config(
     (``creek/config.py:2066``) so "no config" really means none.
     """
     vault = tmp_path
+    _install_a_model_that_never_sees_a_gloss(monkeypatch)
     _seed_fragment(vault, "frag-a", "F6 Pluralism and community")
     _seed_fragment(vault, "frag-b", "Agency and momentum")
     monkeypatch.chdir(vault)

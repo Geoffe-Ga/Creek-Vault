@@ -1,9 +1,6 @@
-"""Creek content cleaning — quality, deduplication, authorship, validation, hygiene.
+"""Creek content cleaning — deduplication, authorship, validation, hygiene.
 
-Provides the :class:`QualityScorer` for evaluating content quality using
-entropy, stop-word ratio, length, and content-type heuristics, the
-:class:`QualityResult` model for structured scoring output, the
-:class:`Deduplicator` for detecting exact and content-hash-based duplicate
+Provides the :class:`Deduplicator` for detecting exact and content-hash-based duplicate
 fragments, the :class:`SemanticDeduplicator` for embedding-based
 near-duplicate detection across sources, the :class:`AuthorshipTagger`
 for classifying fragment authorship as self, ai, other, or collaborative,
@@ -48,7 +45,6 @@ from creek.clean.hygiene import (
     StaleReviewResult,
     StaleReviewScanner,
 )
-from creek.clean.quality import QualityResult, QualityScorer
 from creek.clean.semantic_dedup import (
     SemanticDeduplicator,
     SemanticDuplicatePair,
@@ -82,8 +78,6 @@ __all__ = [
     "MessageVerdict",
     "OrphanResult",
     "OrphanScanner",
-    "QualityResult",
-    "QualityScorer",
     "SemanticDeduplicator",
     "SemanticDuplicatePair",
     "SemanticDuplicateResult",

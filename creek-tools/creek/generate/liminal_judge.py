@@ -2,6 +2,8 @@
 
 It also judges whether a writing-desk draft keeps a surfaced paradox's
 tension (#2250), which a contrast-word list and a word-overlap test stood in
+for until then, whether a draft glosses each bespoke ontology term it uses
+for a newcomer (#2162), which a ninety-character punctuation window stood in
 for until then, and whether a close cross-source pair is a meaningful
 coincidence, the synchronicity report's question (#2238), which nothing but a
 cosine threshold answered after its regex filter was deleted.
@@ -28,7 +30,8 @@ intimate-eligible route. A passage or pair no route admits is not asked
 about and is counted in :attr:`LiminalJudge.unseen`. A preservation prompt
 carries a draft, not a passage: its tension states the tiers the draft and
 the paradox stand on, and a route must admit every one of them
-(:meth:`~creek.link.cluster_names.NamingRoute.admits_tier`).
+(:meth:`~creek.link.cluster_names.NamingRoute.admits_tier`). A glossing
+prompt carries a draft too, and the tiers its cited text stands on.
 
 Refusal
 -------
@@ -55,6 +58,7 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.base import LLMProvider
     from creek.config import CreekConfig
+    from creek.generate.ontology_glossary import OntologyTerm
     from creek.models import Fragment, PrivacyTier
 
 logger = logging.getLogger(__name__)
@@ -144,6 +148,62 @@ PRESERVATION_PROMPT: Final[str] = (
 )
 """The paradox-preservation prompt (#2250)."""
 
+GLOSS_TERM_BATCH: Final[int] = 30
+"""Terms one glossing prompt carries: the whole registry in one call."""
+
+GLOSS_PROMPT: Final[str] = (
+    "You read a draft written for a newcomer and some terms from its "
+    "writer's own vocabulary, each with what it means. For each term, say "
+    "whether the draft uses it unglossed: the term appears, and where it "
+    "first appears the draft does not explain it in words a newcomer could "
+    "follow. A term the draft does not use is not unglossed, and neither is "
+    "an ordinary English word that only shares a term's spelling.\n"
+    "For each unglossed term, give one neutral sentence naming what a "
+    "newcomer is left without. Never rewrite the draft or advise.\n"
+    'Answer with JSON only: {{"verdicts": [{{"term": 1, "unglossed": true, '
+    '"reason": ""}}]}}, one verdict for every term.\n\n'
+    "Draft:\n{draft}\n\n{terms}"
+)
+"""The jargon-glossing prompt (#2162)."""
+
+
+@dataclass(frozen=True)
+class _DraftQuestion:
+    """How one draft-reading judgment is asked and answered.
+
+    Attributes:
+        prompt: The prompt template, with ``{draft}`` and a listing slot.
+        slot: The listing slot's name in *prompt*.
+        header: The word numbering each listed item (``"Tension"``).
+        flag: The verdict's boolean field.
+        batch: How many items one prompt carries.
+    """
+
+    prompt: str
+    slot: str
+    header: str
+    flag: str
+    batch: int
+
+
+_PRESERVATION_QUESTION: Final[_DraftQuestion] = _DraftQuestion(
+    prompt=PRESERVATION_PROMPT,
+    slot="tensions",
+    header="Tension",
+    flag="flattened",
+    batch=TENSION_BATCH,
+)
+"""The paradox-preservation question (#2250)."""
+
+_GLOSS_QUESTION: Final[_DraftQuestion] = _DraftQuestion(
+    prompt=GLOSS_PROMPT,
+    slot="terms",
+    header="Term",
+    flag="unglossed",
+    batch=GLOSS_TERM_BATCH,
+)
+"""The jargon-glossing question (#2162)."""
+
 _JSON_OBJECT_RE: Final[re.Pattern[str]] = re.compile(r"\{.*\}", re.DOTALL)
 """The outermost JSON object in an answer wrapped in prose or fences."""
 
@@ -228,6 +288,20 @@ class Preservation:
 
     judged: frozenset[int]
     flattened: dict[int, str]
+
+
+@dataclass(frozen=True)
+class Glossing:
+    """A model's answers on which terms a draft leaves unglossed (#2162).
+
+    Attributes:
+        judged: Indices of the terms a model answered for, yes or no.
+        unglossed: Index to the model's one-sentence reason, for each term
+            it says the draft uses without a gloss.
+    """
+
+    judged: frozenset[int]
+    unglossed: dict[int, str]
 
 
 _ItemT = TypeVar("_ItemT")
@@ -401,26 +475,82 @@ class LiminalJudge:
             LiminalJudgmentRefusedError: When no route may see any tension,
                 or a call failed or came back unusable.
         """
+        listed = [
+            (index, _line(tension.description), tension.tiers)
+            for index, tension in enumerate(tensions)
+        ]
+        judged, flattened = self._read_draft(draft, listed, _PRESERVATION_QUESTION)
+        return Preservation(judged=judged, flattened=flattened)
+
+    def unglossed(
+        self,
+        draft: str,
+        terms: Sequence[OntologyTerm],
+        tiers: frozenset[PrivacyTier],
+    ) -> Glossing:
+        """Ask which bespoke *terms* the *draft* uses without a gloss (#2162).
+
+        Every term is asked about: whether the draft uses one at all is part
+        of the judgment, so no surface-form match decides what the model sees.
+
+        Args:
+            draft: The drafted body.
+            terms: The registered ontology terms.
+            tiers: Every privacy tier the draft's cited text stands on; a
+                route must admit each.
+
+        Returns:
+            Which terms were judged, and the unglossed ones with reasons.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see the draft, or
+                a call failed or came back unusable.
+        """
+        listed = [(index, _term_line(term), tiers) for index, term in enumerate(terms)]
+        judged, unglossed = self._read_draft(draft, listed, _GLOSS_QUESTION)
+        return Glossing(judged=judged, unglossed=unglossed)
+
+    def _read_draft(
+        self,
+        draft: str,
+        listed: list[tuple[int, str, frozenset[PrivacyTier]]],
+        question: _DraftQuestion,
+    ) -> tuple[frozenset[int], dict[int, str]]:
+        """Ask *question* about each listed item of a draft, in batches.
+
+        Args:
+            draft: The drafted body.
+            listed: ``(index, line shown, tiers it stands on)`` per item.
+            question: How the judgment is asked and answered.
+
+        Returns:
+            The indices judged, and each yes's index with its reason.
+
+        Raises:
+            LiminalJudgmentRefusedError: When no route may see any item, or
+                a call failed or came back unusable.
+        """
         judged: set[int] = set()
-        flattened: dict[int, str] = {}
+        said: dict[int, str] = {}
         text = " ".join(draft.split())[:MAX_DRAFT_CHARS]
-        for route, items in self._assign(list(enumerate(tensions)), _admits_tension):
-            for start in range(0, len(items), TENSION_BATCH):
-                batch = items[start : start + TENSION_BATCH]
+        for route, items in self._assign(listed, _admits_listed):
+            for start in range(0, len(items), question.batch):
+                batch = items[start : start + question.batch]
                 listing = "\n\n".join(
-                    f"Tension {n}\n{_line(tension.description)}"
-                    for n, (_index, tension) in enumerate(batch, 1)
+                    f"{question.header} {n}\n{line}"
+                    for n, (_index, line, _tiers) in enumerate(batch, 1)
                 )
                 answer = _ask(
-                    route, PRESERVATION_PROMPT.format(draft=text, tensions=listing)
+                    route,
+                    question.prompt.format(**{"draft": text, question.slot: listing}),
                 )
                 verdicts = _verdicts(
-                    answer, "tension", "flattened", "reason", len(batch)
+                    answer, question.header.lower(), question.flag, "reason", len(batch)
                 )
-                judged.update(index for index, _tension in batch)
+                judged.update(index for index, _line_shown, _tiers in batch)
                 for position, reason in verdicts:
-                    flattened[batch[position][0]] = reason
-        return Preservation(judged=frozenset(judged), flattened=flattened)
+                    said[batch[position][0]] = reason
+        return frozenset(judged), said
 
     def _assign(
         self,
@@ -462,9 +592,17 @@ def _admits_passages(route: NamingRoute, item: tuple[Passage, ...]) -> bool:
     return all(route.admits(passage.fragment) for passage in item)
 
 
-def _admits_tension(route: NamingRoute, item: tuple[int, Tension]) -> bool:
-    """Return whether *route* may see every tier a numbered tension stands on."""
-    return all(route.admits_tier(tier) for tier in item[1].tiers)
+def _admits_listed(
+    route: NamingRoute, item: tuple[int, str, frozenset[PrivacyTier]]
+) -> bool:
+    """Return whether *route* may see every tier a listed draft item stands on."""
+    return all(route.admits_tier(tier) for tier in item[2])
+
+
+def _term_line(term: OntologyTerm) -> str:
+    """Return how a glossing prompt lists *term*: its forms and its meaning."""
+    forms = ", ".join((term.label, *term.aliases))
+    return f"{forms}: {term.gloss_seed}"
 
 
 def _excerpt(body: str) -> str:
