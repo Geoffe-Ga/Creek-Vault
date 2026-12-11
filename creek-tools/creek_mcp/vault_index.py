@@ -58,7 +58,10 @@ def read_through_index(
         walk: Answers the same request by walking the vault, as before #2200.
         refresh: ``False`` for a *read* that only looks rows up by path
             (:meth:`~creek.vault.index.VaultIndex.at` checks and reads each
-            file itself), so no file written outside Creek can be missed.
+            file itself), so no file written outside Creek can be missed; and
+            for the journal overwrite gate's lookup by id, whose case for
+            skipping the walk is stated on
+            :func:`creek_mcp.tools.journal._existing_tier` (#1081).
         create: ``False`` for a route published as writing nothing into the
             vault (``GET /v1/pipeline/status``, #2124): it uses an index that
             already exists and walks when there is none, rather than build one.

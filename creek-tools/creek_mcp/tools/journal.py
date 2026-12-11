@@ -272,12 +272,29 @@ def _existing_tier(vault_path: Path, fragment_id: str) -> PrivacyTier:
     :func:`~creek.classify.privacy_filter.fragment_tier` gives the same file,
     pinned equal by ``tests/test_index_backed_routes.py``. The index covers
     exactly the files the shared loader accepts, so the set the gate inspects
-    is unchanged, and it opens none of them. The timing property the walk
-    documents on ``source_tiers`` is kept rather than relaxed: the refresh
-    stats every file whatever is asked, and the lookup is by id with no scan
-    to stop at the match, so the refusal still cannot leak *where* the
-    protected fragment sits. When the index cannot answer, the walk runs
-    (:func:`creek_mcp.vault_index.read_through_index`) — never an "allow".
+    is unchanged, and it opens none of them. When the index cannot answer,
+    the walk runs (:func:`creek_mcp.vault_index.read_through_index`) — never
+    an "allow".
+
+    **No whole-corpus refresh first (#1081).** The refresh stats every corpus
+    file, so it made each journal update and idempotent re-send cost a walk of
+    the vault: linear, about two seconds at 35,000 fragments. It is not what
+    makes this gate fresh. :meth:`~creek.vault.index.VaultIndex.find` stats
+    each row carrying the id and re-reads any whose file changed, so a tier
+    raised, or an id removed, by an edit outside Creek is seen by the very
+    next call, as before. Creek's own writes keep the index in step in the
+    same locked section, and one whose upkeep failed marks it for a refresh
+    on the next open. What the refresh alone found is a file created or
+    re-id'd *outside* Creek since the last refresh that carries an id the
+    index already holds — a duplicate. The update overwrites the file the
+    writer's own id index maps the id to, which is the indexed one, so such
+    a duplicate is not what an overwrite destroys; and an id the index holds
+    no fresh row for still reduces to ``INTIMATE``, so an outside file under
+    an id the index has never seen is refused as it always was.
+
+    The timing property the walk documents on ``source_tiers`` holds by
+    construction: the lookup is by id, with no scan to stop at the match, so
+    its cost does not depend on *where* the protected fragment sits.
 
     Args:
         vault_path: Vault root.
@@ -294,6 +311,7 @@ def _existing_tier(vault_path: Path, fragment_id: str) -> PrivacyTier:
             for row in in_subtree(index.find(fragment_id), FRAGMENTS_SUBDIR)
         ],
         lambda: source_tiers(vault_path, [fragment_id]),
+        refresh=False,
     )
     return max_source_tier(tiers)
 
