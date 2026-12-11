@@ -390,11 +390,6 @@ cleaning:
   validation:
     min_content_length: 20
     require_metadata: true
-  quality:
-    accept_threshold: 0.6
-    review_threshold: 0.3
-    min_words: 10
-    stop_word_threshold: 0.7
   deduplication:
     strategy: fuzzy             # exact | fuzzy
     similarity_threshold: 0.85
@@ -424,6 +419,12 @@ the corrected default rather than preserving a value nobody chose — so, for
 example, a `min_message_length: 10` you never edited becomes `min_length: 3`
 rather than silently arming a stricter Discord filter. A value you did change is
 carried across unchanged.
+
+A `quality:` block (and the `validation.min_words` /
+`validation.max_stop_word_ratio` keys #1519 relocated into it) is now ignored:
+the rule-based quality scorer it configured was retired by
+[#2162](https://github.com/Geoffe-Ga/Creek-Vault/issues/2162). An old file that
+still carries it loads unchanged; you can delete the block.
 
 ## `sources` — default input directories
 

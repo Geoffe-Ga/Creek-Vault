@@ -4727,8 +4727,14 @@ def test_mine_respects_creek_config_mining_knobs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``creek_config.yaml`` mining knobs are passed through to ``IdeaMiner``."""
+    """``creek_config.yaml`` mining knobs are passed through to ``IdeaMiner``.
+
+    ``similarity_liminal`` is gone with the Jaccard overlap (#2162); the miner
+    is handed the vault's embedding space instead.
+    """
     import yaml
+
+    from creek.generate.mining_similarity import MiningSimilarity
 
     vault = tmp_path / "vault"
     (vault / "00-Creek-Meta").mkdir(parents=True)
@@ -4738,7 +4744,6 @@ def test_mine_respects_creek_config_mining_knobs(
                 "mining": {
                     "min_thread_fragments": 2,
                     "min_chain_length": 2,
-                    "similarity_liminal": 0.1,
                     "similarity_resonance": 0.2,
                 },
             },
@@ -4764,7 +4769,7 @@ def test_mine_respects_creek_config_mining_knobs(
     assert result.exit_code == 0, result.output
     assert captured["min_thread_fragments"] == 2
     assert captured["min_chain_length"] == 2
-    assert captured["similarity_liminal"] == pytest.approx(0.1)
+    assert isinstance(captured["similarity"], MiningSimilarity)
     assert captured["similarity_resonance"] == pytest.approx(0.2)
 
 

@@ -16,7 +16,7 @@ import re
 from contextlib import suppress
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, TypeAlias
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -602,6 +602,10 @@ class LinkingConfig(BaseModel):
         return value
 
 
+ReatomizeDirection: TypeAlias = Literal["auto", "split"]
+"""The FEAT-023 directions ``classification.reatomize_direction`` accepts."""
+
+
 class ClassificationConfig(BaseModel):
     """Classification pipeline configuration.
 
@@ -655,7 +659,7 @@ class ClassificationConfig(BaseModel):
     whatever classification it has, even if still ``unclassified``.
     """
 
-    reatomize_direction: Literal["auto", "split"] = "auto"
+    reatomize_direction: ReatomizeDirection = "auto"
     """FEAT-023 direction-choice override.
 
     ``"auto"`` (default) routes by ``source.platform`` and ``level``
@@ -1077,8 +1081,9 @@ class ValidationConfig(BaseModel):
     actually checks. Its whole surface is required fields, encoding,
     timestamps, author and content length — there is no word count and no
     stop-word check anywhere in it, so #1519 moved ``min_words`` and
-    ``max_stop_word_ratio`` out of this block into :class:`QualityConfig`,
-    whose consumer does own them.
+    ``max_stop_word_ratio`` out of this block. Their destination, the
+    rule-based quality scorer, was retired by #2162, so both keys are now
+    simply ignored.
     """
 
     min_content_length: int = 20
@@ -1093,48 +1098,6 @@ class ValidationConfig(BaseModel):
 
     No live counterpart — ``_check_required_fields`` is unconditional.
     Wire-in tracked by #1041.
-    """
-
-
-class QualityConfig(BaseModel):
-    """Quality scoring configuration.
-
-    Every field mirrors a :class:`creek.clean.quality.QualityScorer`
-    constructor default. ``QualityScorer`` also carries ``min_length`` and
-    ``entropy_threshold``, deliberately not surfaced here: adding operator
-    knobs to a block nothing reads is scope #1519 does not need, and #1041
-    tracks wiring the block in at all.
-    """
-
-    accept_threshold: float = 0.6
-    """Minimum quality score to automatically accept content.
-
-    Six tenths, matching ``QualityScorer(accept_threshold=0.6)``. This
-    block said 0.7 before #1519.
-    """
-
-    review_threshold: float = 0.3
-    """Score at or above which content is queued for review, not skipped.
-
-    Named after ``QualityScorer(review_threshold=0.3)``. This block called
-    it ``skip_threshold`` and phrased it as the ceiling below which content
-    is skipped — the same boundary described from the other side. Both
-    sides already agreed on 0.3, so this row is a pure rename.
-    """
-
-    min_words: int = 10
-    """Minimum word count before a length penalty is applied.
-
-    Relocated from ``cleaning.validation.min_words`` (which said 5) by
-    #1519: ``FragmentValidator`` has no word-count check at all, so the
-    knob was describing a consumer in a different block.
-    """
-
-    stop_word_threshold: float = 0.7
-    """Stop-word ratio above which a penalty is applied.
-
-    Relocated from ``cleaning.validation.max_stop_word_ratio`` (which said
-    0.8) for the same reason as :attr:`min_words`.
     """
 
 
@@ -1220,20 +1183,20 @@ _LEGACY_CLEANING_KEYS: dict[tuple[str, str], _LegacyCleaningTarget] = {
         0.9,
     ),
     ("validation", "min_characters"): ("validation", "min_content_length", 20),
-    ("validation", "min_words"): ("quality", "min_words", 5),
-    ("validation", "max_stop_word_ratio"): ("quality", "stop_word_threshold", 0.8),
-    ("quality", "accept_threshold"): ("quality", "accept_threshold", 0.7),
-    ("quality", "skip_threshold"): ("quality", "review_threshold", 0.3),
 }
 """Every cleaning key #1519 renamed, relocated, or re-valued.
 
-Note the two rows whose replacement has the **same name**
-(``markdown.min_body_length``, ``quality.accept_threshold``). They are here
-because :func:`generate_default_config` dumps the whole model, so every
+Note the row whose replacement has the **same name**
+(``markdown.min_body_length``). It is here because
+:func:`generate_default_config` dumps the whole model, so every
 ``creek_config.yaml`` ``creek init`` has ever written carries the old *value*
-under that name. A migration keyed on renames alone would leave those two
-drifted values in place on every installed vault — the precise regression
+under that name. A migration keyed on renames alone would leave that
+drifted value in place on every installed vault — the precise regression
 this table exists to prevent.
+
+The ``quality`` block and the two ``validation`` keys #1519 relocated into it
+are gone with the rule-based quality scorer (#2162). Sub-blocks ignore keys
+they do not declare, so an old file carrying them still loads.
 """
 
 _LEGACY_STALENESS_DEFAULT: int = 90
@@ -1422,11 +1385,6 @@ class CleaningConfig(BaseModel):
     )
     """Content validation settings."""
 
-    quality: QualityConfig = Field(
-        default_factory=QualityConfig,
-    )
-    """Quality scoring settings."""
-
     deduplication: DedupCleaningConfig = Field(
         default_factory=DedupCleaningConfig,
     )
@@ -1499,6 +1457,11 @@ class MiningConfig(BaseModel):
     Defaults mirror the module-level constants so behaviour is
     unchanged for users who do not set the ``mining:`` section in
     ``creek_config.yaml``.
+
+    ``similarity_liminal`` is gone (#2162): it was a Jaccard-overlap
+    threshold, and the liminal x eddy strategy now compares embeddings at
+    the space's calibrated ``embeddings.similarity_threshold``. An old file
+    that still sets it loads unchanged; the key is ignored.
     """
 
     min_thread_fragments: int = Field(default=10, ge=1)
@@ -1515,13 +1478,6 @@ class MiningConfig(BaseModel):
     :data:`creek.generate.mining.DEFAULT_MIN_CHAIN_LENGTH`. ``2`` is
     permitted (a pair is technically a degenerate chain) for tuning
     against very small synchronicity sets.
-    """
-
-    similarity_liminal: float = Field(default=0.35, ge=0.0, le=1.0)
-    """Minimum Jaccard overlap between a liminal fragment and an eddy.
-    Default ``0.35`` matches
-    :data:`creek.generate.mining.DEFAULT_SIMILARITY_LIMINAL`. Increase
-    for stricter, fewer matches; decrease to admit weaker echoes.
     """
 
     similarity_resonance: float = Field(default=0.6, ge=0.0, le=1.0)

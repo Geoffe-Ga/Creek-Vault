@@ -12,9 +12,8 @@ action enum, a reported count — never on an attribute name or a signature,
 both of which a later refactor may legitimately move. Two consequences:
 
 * A row that moves silently under an attribute assertion cannot move silently
-  here. ``QualityScorer``'s thresholds are pinned by comparing a
-  default-constructed scorer's verdict against an explicitly-configured one,
-  so the test says "the default is not 0.7" rather than restating 0.6.
+  here. The rule-based quality scorer's rows were pinned that way too, until
+  #2162 retired the scorer itself; they went with it.
 * The scanner rows reach ``HygieneReporter``'s own duplicate literals
   (``creek/clean/hygiene.py``) and ``creek clean orphans``'s
   ``typer.Option(30)`` in ``creek/cli.py``. Both are outside #1519's edit
@@ -42,7 +41,6 @@ from creek.clean.filters.discord import DiscordFilter
 from creek.clean.filters.google_drive import GoogleDriveFilter, StagedFile
 from creek.clean.filters.markdown import MarkdownFilter
 from creek.clean.hygiene import HygieneReporter, OrphanScanner, StaleReviewScanner
-from creek.clean.quality import QualityScorer
 from creek.clean.validator import FragmentValidator
 from creek.cli import app
 from creek.models import Fragment, FragmentSource, SourcePlatform, synthetic_fragment_id
@@ -54,19 +52,6 @@ runner = CliRunner()
 # ---------------------------------------------------------------------------
 
 _NOW: datetime = datetime(2026, 4, 5, 12, 0, 0, tzinfo=UTC)
-
-_SCORES_JUST_ABOVE_SIX_TENTHS: str = "epsilon delta theta yz"
-"""Content whose aggregate quality score lands in ``[0.6, 0.7)``.
-
-That band is what separates the live ``accept_threshold`` (0.6) from the
-config block's dormant 0.7, so it is the only band where the two disagree.
-"""
-
-_SCORES_JUST_BELOW_THREE_TENTHS: str = "beta beta yz delta beta beta"
-"""Content whose aggregate quality score lands in ``[0.2, 0.3)``.
-
-Separates the live ``review_threshold`` (0.3) from a lower one.
-"""
 
 
 def _make_vault(tmp_path: Path) -> Path:
@@ -207,45 +192,6 @@ class TestDiscordMinimumLength:
         config block's dormant 10.
         """
         assert DiscordFilter().check(_make_msg("九 chars!!")).keep is True
-
-
-# ---------------------------------------------------------------------------
-# QualityScorer — accept/review/skip thresholds and the word-count floor
-# ---------------------------------------------------------------------------
-
-
-class TestQualityScorerThresholds:
-    """``QualityScorer()`` accepts at 0.6 and reviews down to 0.3.
-
-    Asserted by disagreement rather than by restating the numbers: a
-    default-constructed scorer and an explicitly-configured one are given the
-    same content, and the verdicts must differ. That fails if the default
-    moves to the config block's dormant 0.7.
-    """
-
-    def test_the_default_accept_threshold_is_not_seven_tenths(self) -> None:
-        """Content scoring in ``[0.6, 0.7)`` is accepted by default."""
-        content = _SCORES_JUST_ABOVE_SIX_TENTHS
-        assert QualityScorer().score(content).action == "accept"
-        assert QualityScorer(accept_threshold=0.7).score(content).action == "review"
-
-    def test_the_default_review_threshold_is_not_two_tenths(self) -> None:
-        """Content scoring in ``[0.2, 0.3)`` is skipped by default."""
-        content = _SCORES_JUST_BELOW_THREE_TENTHS
-        assert QualityScorer().score(content).action == "skip"
-        assert QualityScorer(review_threshold=0.2).score(content).action == "review"
-
-    def test_the_default_word_floor_penalises_nine_words(self) -> None:
-        """Nine words is short for the live floor of 10, not the config's 5."""
-        nine_words = "The quick brown fox jumps over the lazy dog"
-        reasons = QualityScorer().score(nine_words).reasons
-        assert any("Few words" in reason for reason in reasons)
-
-    def test_the_default_word_floor_clears_eleven_words(self) -> None:
-        """Comfortably above the floor, so no word-count penalty is raised."""
-        eleven_words = "The quick brown fox jumps over the lazy sleeping dog today"
-        reasons = QualityScorer().score(eleven_words).reasons
-        assert not any("Few words" in reason for reason in reasons)
 
 
 # ---------------------------------------------------------------------------

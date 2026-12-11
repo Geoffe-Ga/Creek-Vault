@@ -212,6 +212,26 @@ creek mine --vault ~/Obsidian/Creek-Vault --phase withdrawal --limit 5
 
 Each `IdeaSeed` has a strategy, a score, the contributing fragments, and a hint about the angle. You'll typically pick one (`--index N`) to feed into `creek draft`.
 
+### Similarity is the embedding model's, or nothing (#2162)
+
+Two strategies ask whether two texts say the same thing: `liminal-cross-eddy`
+(does an unnamed note orbit an eddy?) and `thread-terminus` (has an essay with
+an echoing title already been published?). Both compare embeddings in the
+vault's own space at its calibrated `embeddings.similarity_threshold` (a pooled
+route's pin on a managed vault). There is no keyword fallback: the Jaccard
+overlap and its `mining.similarity_liminal` key are gone, and an old config that
+still sets the key loads with it ignored.
+
+- With no embedding model, a strategy that has texts to compare stops the run:
+  `creek mine` / `creek draft` print `Mining aborted: …` and exit 1;
+  `creek.mine` / `creek.draft` refuse `embedding model unavailable`
+  (`inference_unavailable` on `/v1`); `creek state` renders its suggested
+  questions as unavailable.
+- Each text is sent with the tier of what it is made of — a liminal note's own,
+  an essay file's raw tier, a thread or eddy's compiled-page sources (uncompiled
+  or unresolvable is `intimate`). A text the route may not see leaves its
+  candidate unscored; the strategy's diagnostic says how many.
+
 ### Compiled-layer routing (FEAT-004)
 
 `creek mine` and `creek draft` route through the compiled layer first.

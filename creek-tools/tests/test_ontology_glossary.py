@@ -1,6 +1,6 @@
-"""Tests for the bespoke-ontology-term glossary registry and gloss detector.
+"""Tests for the bespoke-ontology-term glossary registry and its prompt-steer.
 
-Four concerns are pinned here:
+Three concerns are pinned here, and a fourth has moved:
 
 * the registry is a *drift-guarded* single source of truth — every
   non-sentinel ``Frequency`` / ``Phase`` / ``Mode`` member is matched to the
@@ -17,18 +17,15 @@ Four concerns are pinned here:
 * the gloss prompt-steer is present in both ``## Ask`` builders (the draft and
   voice surfaces), mirroring how the no-fabrication / no-provenance steers are
   pinned;
-* the conservative ``unglossed_jargon`` detector flags a first-mention bespoke
-  term with no nearby gloss, never re-flags a second occurrence, and does not
-  over-flag a glossed term, an ordinary capitalised word, or an ordinary
-  lower-case English verb (``rising``, ``absorb``, ``collaborate``,
-  ``express``).
+* (formerly) the regex ``unglossed_jargon`` detector. It is deleted with its
+  tests: the check is a model's judgment since #2162 and is pinned against a
+  fake model in ``tests/test_author_jargon_judgment.py``.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from creek.generate.jargon import detect_unglossed_jargon
 from creek.generate.ontology_glossary import (
     GLOSS_STEER,
     OntologyTerm,
@@ -333,81 +330,3 @@ class TestGlossSteerPinned:
 
 
 _GLOSS_PHRASE = "weave in a brief plain-English gloss"
-
-
-class TestUnglossedJargonDetector:
-    """The conservative first-mention gloss detector."""
-
-    def test_flags_each_unglossed_first_mention(self) -> None:
-        """Three bespoke terms with no nearby gloss each raise a finding."""
-        body = (
-            "The work moves toward Ultraviolet. By F8 the pattern is clear. "
-            "Everything resolves at Peaking, eventually."
-        )
-        findings = detect_unglossed_jargon(body)
-        flagged = {f.term for f in findings}
-        assert flagged == {"Ultraviolet", "F8", "Peaking"}
-        assert all(f.severity == "MID" for f in findings)
-
-    def test_glossed_first_mention_is_not_flagged(self) -> None:
-        """An appositive gloss on first mention suppresses the finding."""
-        body = (
-            "The work moves toward Ultraviolet — the altitude where your own "
-            "will quiets enough that something larger acts through you. "
-            "By F8, my true self speaking, the deep intuition that yields "
-            "alignment, the pattern is clear. Everything resolves at Peaking "
-            "(the full expression where output reaches its maximum), eventually."
-        )
-        findings = detect_unglossed_jargon(body)
-        assert findings == []
-
-    def test_only_first_mention_is_flagged(self) -> None:
-        """A second occurrence of a term is never separately flagged."""
-        body = (
-            "We rise toward Ultraviolet here. Later, Ultraviolet returns and "
-            "Ultraviolet stays."
-        )
-        findings = detect_unglossed_jargon(body)
-        terms = [f.term for f in findings]
-        assert terms.count("Ultraviolet") == 1
-
-    def test_which_is_clause_counts_as_a_gloss(self) -> None:
-        """A 'which is' explanatory clause suppresses the finding."""
-        body = "The arc bends to F8, which is the voice of my own higher self."
-        assert detect_unglossed_jargon(body) == []
-
-    def test_ordinary_capitalised_word_is_not_flagged(self) -> None:
-        """A non-bespoke capitalised word raises nothing (false-positive guard)."""
-        body = "On Tuesday I walked to London and thought about Everything."
-        assert detect_unglossed_jargon(body) == []
-
-    def test_empty_body_raises_nothing(self) -> None:
-        """An empty body produces no findings."""
-        assert detect_unglossed_jargon("") == []
-
-    def test_gloss_seed_keyword_nearby_suppresses(self) -> None:
-        """A gloss-seed keyword near the first mention counts as explanation."""
-        body = (
-            "He reaches Peaking: the full creative expression pours out, "
-            "maximum output, abundance everywhere."
-        )
-        assert detect_unglossed_jargon(body) == []
-
-    def test_ordinary_lower_case_words_are_not_flagged(self) -> None:
-        """Ordinary English verbs are prose, not bespoke jargon.
-
-        ``jargon.py``'s module docstring already promises this — "an ordinary
-        lower-case word (``rising`` the verb) … never trips the scan" — but no
-        test stood behind the claim, and the lower-cased shadow keys in the
-        registry made it false for every phase and mode value (#1343).
-        """
-        body = (
-            "The bread was rising in the pan while I waited. I could not "
-            "absorb what he said. We collaborate on Tuesdays and express "
-            "ourselves badly."
-        )
-        assert detect_unglossed_jargon(body) == []
-
-    def test_a_wavelength_essay_with_the_verb_rising_is_not_flagged(self) -> None:
-        """The issue's literal acceptance criterion: one sentence, no findings."""
-        assert detect_unglossed_jargon("The bread was rising in the pan.") == []

@@ -18,7 +18,6 @@ import pytest
 from creek.generate.mining import (
     DEFAULT_MIN_CHAIN_LENGTH,
     DEFAULT_MIN_THREAD_FRAGMENTS,
-    DEFAULT_SIMILARITY_LIMINAL,
     DEFAULT_SIMILARITY_RESONANCE,
     DEFAULT_UNEXPLORED_LIMIT,
     IdeaMiner,
@@ -26,7 +25,6 @@ from creek.generate.mining import (
     MiningStrategy,
     OntologyTuple,
     _fragment_frequencies,
-    _jaccard_similarity,
     _load_fragments,
     _load_typed,
     _plain_phase,
@@ -64,6 +62,7 @@ from tests.factories.compiled import (
 from tests.factories.compiled import (
     write_compiled_thread_page as _write_compiled_thread_page,
 )
+from tests.generate.fake_vectors import fake_similarity
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -88,8 +87,8 @@ def vault(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def miner() -> IdeaMiner:
-    """Return an :class:`IdeaMiner` with default configuration."""
-    return IdeaMiner()
+    """Return an :class:`IdeaMiner` comparing in a fake embedding space (#2162)."""
+    return IdeaMiner(similarity=fake_similarity())
 
 
 def _build_fragment(
@@ -252,37 +251,9 @@ class TestModuleSurface:
 
     def test_default_thresholds_are_positive(self) -> None:
         """Public defaults must be within ontological bounds."""
-        assert 0 < DEFAULT_SIMILARITY_LIMINAL < 1
         assert 0 < DEFAULT_SIMILARITY_RESONANCE < 1
-        assert DEFAULT_SIMILARITY_RESONANCE > DEFAULT_SIMILARITY_LIMINAL
         assert DEFAULT_MIN_THREAD_FRAGMENTS > 0
         assert DEFAULT_MIN_CHAIN_LENGTH >= 3
-
-
-# ---- Similarity helper ----
-
-
-class TestJaccardSimilarity:
-    """The default similarity function uses Jaccard over normalised tokens."""
-
-    def test_identical_texts_score_one(self) -> None:
-        """Two identical strings return 1.0."""
-        text = "grief keeps arriving"
-        assert _jaccard_similarity(text, text) == 1.0
-
-    def test_disjoint_texts_score_zero(self) -> None:
-        """Two texts with no shared tokens return 0.0."""
-        assert _jaccard_similarity("apples oranges", "clouds mountains") == 0.0
-
-    def test_empty_inputs_score_zero(self) -> None:
-        """Empty strings cannot be similar."""
-        assert _jaccard_similarity("", "anything") == 0.0
-        assert _jaccard_similarity("", "") == 0.0
-
-    def test_stopwords_do_not_dominate(self) -> None:
-        """Common stopwords are stripped before scoring."""
-        score = _jaccard_similarity("the and of", "the and of grief")
-        assert score < 1.0
 
 
 # ---- Thread terminus ----
@@ -1055,7 +1026,7 @@ class TestCompileFirstThreadTerminus:
                 "Body.",
             )
 
-        bypass_miner = IdeaMiner(bypass_compiled=True)
+        bypass_miner = IdeaMiner(similarity=fake_similarity(), bypass_compiled=True)
         seeds = bypass_miner.mine_thread_terminus(vault)
 
         assert len(seeds) == 1
@@ -1261,8 +1232,12 @@ class TestCompileFirstUnchangedExternalBehaviour:
             fragment_ids=tuple(f"frag-{day:02d}" for day in range(1, 13)),
         )
 
-        compiled_seeds = IdeaMiner().mine_all(vault, current_phase=Phase.UNCLASSIFIED)
-        bypass_seeds = IdeaMiner(bypass_compiled=True).mine_all(
+        compiled_seeds = IdeaMiner(similarity=fake_similarity()).mine_all(
+            vault, current_phase=Phase.UNCLASSIFIED
+        )
+        bypass_seeds = IdeaMiner(
+            similarity=fake_similarity(), bypass_compiled=True
+        ).mine_all(
             vault,
             current_phase=Phase.UNCLASSIFIED,
         )
@@ -1958,7 +1933,11 @@ class TestMiningFallbackGapLog:
 
 
 class TestIdeaMinerConfigKnobs:
-    """The four mining thresholds are individually overridable.
+    """The three remaining mining thresholds are individually overridable.
+
+    ``similarity_liminal`` was a Jaccard threshold and went with the overlap
+    (#2162): the liminal strategy compares at the embedding space's own
+    calibrated threshold.
 
     ``creek_config.yaml`` exposes these knobs so an operator can calibrate
     a small-N corpus without monkey-patching defaults. The CLI passes
@@ -1966,16 +1945,14 @@ class TestIdeaMinerConfigKnobs:
     """
 
     def test_constructor_accepts_overridden_thresholds(self) -> None:
-        """All four mining knobs are individually overridable."""
+        """All three mining knobs are individually overridable."""
         custom = IdeaMiner(
             min_thread_fragments=5,
             min_chain_length=2,
-            similarity_liminal=0.2,
             similarity_resonance=0.4,
         )
         assert custom.min_thread_fragments == 5
         assert custom.min_chain_length == 2
-        assert custom.similarity_liminal == pytest.approx(0.2)
         assert custom.similarity_resonance == pytest.approx(0.4)
 
 

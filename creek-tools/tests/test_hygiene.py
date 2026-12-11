@@ -946,18 +946,13 @@ class TestHygieneReporter:
         report = reporter.generate(vault)
         assert report.stale_review_count == 1
 
-    def test_quality_distribution(self, tmp_path: Path) -> None:
-        """Report computes quality distribution across fragments."""
+    def test_markdown_report_has_no_quality_section(self, tmp_path: Path) -> None:
+        """The retired rule-based quality section is not written (#2162)."""
         vault = _make_vault(tmp_path)
-        _write_fragment(
-            vault,
-            "quality-test",
-            content="This is a meaningful fragment with sufficient length and variety.",
-        )
+        output = tmp_path / "report.md"
         reporter = HygieneReporter()
-        report = reporter.generate(vault)
-        total = sum(report.quality_distribution.values())
-        assert total == 1
+        reporter.write_markdown(reporter.generate(vault), output)
+        assert "Quality" not in output.read_text(encoding="utf-8")
 
     def test_write_markdown_report(self, tmp_path: Path) -> None:
         """Markdown report is written to the specified path."""
@@ -970,17 +965,6 @@ class TestHygieneReporter:
         content = result_path.read_text(encoding="utf-8")
         assert "Vault Hygiene Report" in content
         assert "Total fragments" in content
-
-    def test_write_markdown_includes_quality(self, tmp_path: Path) -> None:
-        """Markdown report includes quality distribution table."""
-        vault = _make_vault(tmp_path)
-        _write_fragment(vault, "q-frag", content="Content for quality scoring test.")
-        reporter = HygieneReporter()
-        report = reporter.generate(vault)
-        output = tmp_path / "report-q.md"
-        reporter.write_markdown(report, output)
-        content = output.read_text(encoding="utf-8")
-        assert "Quality Distribution" in content
 
 
 # ---------------------------------------------------------------------------

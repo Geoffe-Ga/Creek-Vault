@@ -101,6 +101,11 @@ def _paradox(description: str = _DESCRIPTION) -> OntologyParadox:
     return OntologyParadox(fragment_ids=("frag-a", "frag-b"), description=description)
 
 
+def _paradox_unjudged(result: ReflectionResult) -> list[UnjudgedCheck]:
+    """The paradox check's unjudged entries; the jargon check (#2162) has its own."""
+    return [c for c in result.unjudged if c.dimension == "paradox_preservation"]
+
+
 def _flatten_all(_draft: str, _tension: str) -> str | None:
     """A model that says the draft flattened every tension."""
     return _LEFT_OUT
@@ -124,7 +129,7 @@ def test_a_model_yes_flags_the_flattened_paradox_in_its_words(
     result = _review(tmp_path, _evidence(_paradox()))
 
     assert result.decision == "REVISE"
-    assert result.unjudged == []
+    assert _paradox_unjudged(result) == []
     [finding] = result.findings
     assert finding.dimension == "paradox_preservation"
     assert finding.severity == "MID"
@@ -147,7 +152,7 @@ def test_a_model_no_raises_no_finding_whatever_the_words(
 
     assert result.decision == "PASS"
     assert result.findings == []
-    assert result.unjudged == []
+    assert _paradox_unjudged(result) == []
     assert len(model.preservation_prompts) == 1
 
 
@@ -165,14 +170,14 @@ def test_no_model_reports_the_check_unjudged_and_never_falls_back(
 
     assert result.decision == "PASS"
     assert result.findings == []
-    assert result.unjudged == [_UNAVAILABLE]
+    assert _paradox_unjudged(result) == [_UNAVAILABLE]
 
 
 def test_no_vault_reports_the_check_unjudged() -> None:
     """Without a vault there is no model routing to ask."""
     result = _review(None, _evidence(_paradox()))
 
-    assert result.unjudged == [_UNAVAILABLE]
+    assert _paradox_unjudged(result) == [_UNAVAILABLE]
     assert result.findings == []
 
 
@@ -196,7 +201,7 @@ def test_a_malformed_answer_is_a_refusal_never_a_no(
     result = _review(tmp_path, _evidence(_paradox()))
 
     assert result.findings == []
-    assert result.unjudged == [_FAILED]
+    assert _paradox_unjudged(result) == [_FAILED]
 
 
 def test_a_failed_call_is_a_refusal(
@@ -208,7 +213,7 @@ def test_a_failed_call_is_a_refusal(
 
     result = _review(tmp_path, _evidence(_paradox()))
 
-    assert result.unjudged == [_FAILED]
+    assert _paradox_unjudged(result) == [_FAILED]
 
 
 def test_no_paradox_asks_nothing_and_reports_nothing(
@@ -221,8 +226,8 @@ def test_no_paradox_asks_nothing_and_reports_nothing(
 
     result = _review(tmp_path, _evidence())
 
-    assert result.unjudged == []
-    assert model.prompts == []
+    assert _paradox_unjudged(result) == []
+    assert model.preservation_prompts == []
 
 
 @pytest.mark.parametrize(
@@ -244,8 +249,8 @@ def test_a_draft_standing_on_intimate_text_never_reaches_a_cloud_route(
 
     result = _review(tmp_path, _evidence(_paradox()))
 
-    assert model.prompts == []
-    assert result.unjudged == [_UNAVAILABLE]
+    assert model.preservation_prompts == []
+    assert _paradox_unjudged(result) == [_UNAVAILABLE]
 
 
 def test_an_open_draft_may_reach_a_cloud_route(
@@ -258,7 +263,7 @@ def test_an_open_draft_may_reach_a_cloud_route(
 
     result = _review(tmp_path, _evidence(_paradox()))
 
-    assert result.unjudged == []
+    assert _paradox_unjudged(result) == []
     assert len(result.findings) == 1
 
 
@@ -273,8 +278,8 @@ def test_an_unreadable_note_fails_closed(
 
     result = _review(tmp_path, _evidence(_paradox()))
 
-    assert model.prompts == []
-    assert result.unjudged == [_UNAVAILABLE]
+    assert model.preservation_prompts == []
+    assert _paradox_unjudged(result) == [_UNAVAILABLE]
 
 
 def test_a_paradox_no_route_may_see_is_unjudged_beside_the_judged_ones(
@@ -290,7 +295,7 @@ def test_a_paradox_no_route_may_see_is_unjudged_beside_the_judged_ones(
 
     [finding] = result.findings
     assert _DESCRIPTION in finding.message
-    assert result.unjudged == [_UNAVAILABLE]
+    assert _paradox_unjudged(result) == [_UNAVAILABLE]
     assert "Hidden." not in model.preservation_prompts[0]
 
 
@@ -311,8 +316,8 @@ def test_the_admit_test_gates_the_configured_route(
         "x", evidence, vault=tmp_path
     )
 
-    assert refused.unjudged == [_UNAVAILABLE]
-    assert admitted.unjudged == []
+    assert _paradox_unjudged(refused) == [_UNAVAILABLE]
+    assert _paradox_unjudged(admitted) == []
     assert len(admitted.findings) == 1
 
 
@@ -428,4 +433,4 @@ def test_the_judge_refuses_when_no_route_may_see_any_tension() -> None:
         liminal_judge(model, provider_name="anthropic").flattened("x", [tension])
 
     assert caught.value.unavailable is True
-    assert model.prompts == []
+    assert model.preservation_prompts == []

@@ -34,12 +34,19 @@ from creek.classify.privacy_filter import (
 )
 from creek.config import (
     AIStyleConfig,
-    ClassificationConfig,
+    ReatomizeDirection,
     VoiceAudienceWeightingConfig,
     load_config,
     load_vault_config,
 )
 from creek.consent import ConsentLogUnavailableError, ConsentManager
+from creek.generate.mining_similarity import MiningSimilarity
+from creek.link.embeddings import (
+    EMBEDDINGS_CACHE_DIR,
+    EMBEDDINGS_CACHE_FILENAME,
+    EmbeddingLinker,
+    EmbeddingModelUnavailableError,
+)
 from creek.models import PrivacyTier
 from creek.pipeline import (
     Pipeline,
@@ -422,8 +429,7 @@ def _gate_consent(
             "record.[/red]"
         )
         raise typer.Exit(code=1) from exc
-    else:
-        return manager
+    return manager
 
 
 def _is_interactive() -> bool:
@@ -1858,8 +1864,7 @@ def _sync_dispatch_guarded(
     except LLMProviderUnavailableError as exc:
         console.print(f"[red][sync] tier {tier_norm} aborted: {exc}[/red]")
         raise typer.Exit(code=1) from exc
-    else:
-        return outcome
+    return outcome
 
 
 @app.command()
@@ -2160,10 +2165,6 @@ def _run_pipeline_or_exit(
             where nothing was written, or at its link stage (#2087), where
             stages 2-4 may already have written and a re-run converges.
     """
-    # Deferred, like every other heavy import in this module: nothing may
-    # be imported at CLI import time that builds a Rich console (#1141).
-    from creek.link import EmbeddingModelUnavailableError
-
     try:
         # Stages 2-4 hold the content lock (#2086) and stage 5 links under the
         # engine's own hold (#2087); a busy vault at either is one line and
@@ -2847,9 +2848,7 @@ flag stays so a script that names ``--method llm`` keeps working; a script
 that names ``rules`` is refused with the reason.
 """
 
-_REATOMIZE_DIRECTIONS: Final[tuple[str, ...]] = get_args(
-    ClassificationConfig.model_fields["reatomize_direction"].annotation,
-)
+_REATOMIZE_DIRECTIONS: Final[tuple[str, ...]] = get_args(ReatomizeDirection)
 """Directions ``creek classify --reatomize-direction`` accepts.
 
 Derived from the config ``Literal`` rather than retyped beside it, so the
@@ -3301,7 +3300,6 @@ def link(
     config = _load_config_for_vault(vault)
     vault_path = _resolve_vault(vault)
 
-    from creek.link import EmbeddingModelUnavailableError
     from creek.link.cluster_names import cluster_namer_from_config
     from creek.link.link_engine import run_link
 
@@ -3462,11 +3460,6 @@ def _format_embeddings_cache_clause(summary: LinkSummary) -> str:
     # Named from the canonical constants rather than a literal, so a
     # rename of the cache file cannot leave the sentence pointing at a
     # path that no longer exists.
-    from creek.link.embeddings import (
-        EMBEDDINGS_CACHE_DIR,
-        EMBEDDINGS_CACHE_FILENAME,
-    )
-
     cache_label = f"{EMBEDDINGS_CACHE_DIR}/{EMBEDDINGS_CACHE_FILENAME}"
     if summary.vectors_persisted > 0:
         return f"{summary.vectors_persisted} vector(s) cached in {cache_label}"
@@ -4228,7 +4221,6 @@ def _report_unnamed(vault_path: Path, override: PrivacyTierOverride) -> None:
     from datetime import timedelta as _timedelta
 
     from creek.generate.unnamed import UnnamedDigestGenerator
-    from creek.link.embeddings import EmbeddingLinker
 
     config = _load_config_for_vault(vault_path)
     linker = EmbeddingLinker(config=config.embeddings)
@@ -4770,8 +4762,6 @@ def _emit_voice_check_json(
         in_voice: Whether the file scored within bounds.
         max_distance: The threshold compared against.
     """
-    import json
-
     payload = {
         "file": str(target),
         "voice_distance": report.voice_distance,
@@ -5182,6 +5172,9 @@ def state(
     written = StateReportGenerator(
         vault_path=vault_path,
         override=override or PrivacyTierOverride.ALL,
+        similarity=_mining_similarity(
+            _load_config_for_vault(vault, warn_on_missing=False)
+        ),
     ).write()
     console.print(f"[bold green]State report written: {written}[/bold green]")
 
@@ -5699,6 +5692,39 @@ def _parse_phase(phase: str) -> Phase:
         raise typer.Exit(code=2) from None
 
 
+def _mining_similarity(config: CreekConfig) -> MiningSimilarity:
+    """Return the vault's local embedding space for the idea miner (#2162).
+
+    Args:
+        config: The vault's configuration.
+
+    Returns:
+        The local sentence-transformer's space at its calibrated threshold;
+        the model loads on first use.
+    """
+    return MiningSimilarity.of_linker(EmbeddingLinker(config.embeddings))
+
+
+@contextlib.contextmanager
+def _exit_1_when_mining_cannot_embed() -> Iterator[None]:
+    """Turn the miner's embedding refusal into one red line and exit 1 (#2162).
+
+    Mining compares texts by embedding similarity and has no fallback: with
+    no model it stops, naming the model and the remediation.
+
+    Yields:
+        Control to the mining call.
+
+    Raises:
+        typer.Exit: With code 1 when the embedding model is unavailable.
+    """
+    try:
+        yield
+    except EmbeddingModelUnavailableError as exc:
+        console.print(f"[red]Mining aborted: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
 @app.command()
 def mine(
     vault: Path | None = typer.Option(None, help="Obsidian vault path"),
@@ -5745,17 +5771,18 @@ def mine(
     override = _parse_include_tier(include_tier)
     if bypass_compiled:
         _warn_bypass_compiled("mine")
-    report = IdeaMiner(
-        privacy_override=override,
-        bypass_compiled=bypass_compiled,
-        min_thread_fragments=config.mining.min_thread_fragments,
-        min_chain_length=config.mining.min_chain_length,
-        similarity_liminal=config.mining.similarity_liminal,
-        similarity_resonance=config.mining.similarity_resonance,
-    ).mine_all_with_report(
-        vault_path,
-        current_phase=current_phase,
-    )
+    with _exit_1_when_mining_cannot_embed():
+        report = IdeaMiner(
+            similarity=_mining_similarity(config),
+            privacy_override=override,
+            bypass_compiled=bypass_compiled,
+            min_thread_fragments=config.mining.min_thread_fragments,
+            min_chain_length=config.mining.min_chain_length,
+            similarity_resonance=config.mining.similarity_resonance,
+        ).mine_all_with_report(
+            vault_path,
+            current_phase=current_phase,
+        )
     seeds = list(report.seeds)
     fragment_ids = sorted({fid for seed in seeds for fid in seed.source_fragments})
     _audit_privacy_override_if_needed(
@@ -6498,13 +6525,15 @@ def draft(
         )
         return
 
-    seeds = IdeaMiner(
-        privacy_override=override,
-        bypass_compiled=bypass_compiled,
-    ).mine_all(
-        vault_path,
-        current_phase=current_phase,
-    )
+    with _exit_1_when_mining_cannot_embed():
+        seeds = IdeaMiner(
+            similarity=_mining_similarity(vault_config),
+            privacy_override=override,
+            bypass_compiled=bypass_compiled,
+        ).mine_all(
+            vault_path,
+            current_phase=current_phase,
+        )
     if not seeds:
         console.print("[yellow]No idea seeds surfaced; nothing to draft.[/yellow]")
         return
@@ -7429,8 +7458,6 @@ def clean_broken_links(
     console.print(f"Broken links: {result.total_broken}")
 
     if result.broken_links:
-        from rich.markup import escape
-
         table = Table(title="Broken Links")
         table.add_column("Source File", style="dim")
         table.add_column("Broken Target")
@@ -7485,14 +7512,6 @@ def clean_report(
     table.add_row("Broken links", str(hygiene_report.broken_link_count))
     table.add_row("Duplicate candidates", str(hygiene_report.duplicate_candidate_count))
     console.print(table)
-
-    if hygiene_report.quality_distribution:
-        qtable = Table(title="Quality Distribution")
-        qtable.add_column("Action", style="bold")
-        qtable.add_column("Count", justify="right")
-        for action, count in sorted(hygiene_report.quality_distribution.items()):
-            qtable.add_row(action, str(count))
-        console.print(qtable)
 
     if output is not None:
         reporter.write_markdown(hygiene_report, output)
@@ -8264,7 +8283,6 @@ def _run_compost_calibration(
         raise typer.Exit(code=2) from exc
 
     config = load_config()
-    from creek.link.embeddings import EmbeddingLinker
 
     linker = EmbeddingLinker(config=config.embeddings)
     similarity_fn = make_similarity_fn(exemplars_loaded, linker)
@@ -8375,7 +8393,6 @@ def _build_compost_similarity_fn(
         against the compost exemplar set.
     """
     from creek.generate.compost_embedding import load_exemplars, make_similarity_fn
-    from creek.link.embeddings import EmbeddingLinker
 
     relpath = config.compost.exemplars_relpath
     exemplars_path = vault_path / relpath if relpath else None

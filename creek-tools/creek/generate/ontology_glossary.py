@@ -28,8 +28,8 @@ taxonomies' sentinels.
 
 The seeds are short hints (a clause's worth), not dictionary definitions: they
 exist to ground the model so it can phrase the gloss *in the owner's voice* on
-first mention, and to give the conservative ``unglossed_jargon`` detector a
-keyword signal that an explanation is nearby.
+first mention, and to tell the model judging the ``unglossed_jargon`` check
+(#2162) what each term means.
 """
 
 from __future__ import annotations
@@ -111,8 +111,8 @@ class OntologyTerm:
         category: Which family the term belongs to — ``"frequency"``,
             ``"phase"``, ``"mode"``, ``"altitude"`` or ``"concept"``.
         gloss_seed: A short, owner-voiced hint the model can expand into an
-            appositive gloss on first mention; also the keyword signal the
-            detector looks for nearby.
+            appositive gloss on first mention; also what the glossing judge
+            is told the term means (#2162).
         aliases: Extra surface forms that name the same term (e.g. a frequency's
             APTITUDE label alongside its ``F``-code).
         source: The taxonomy member this term is derived from, if any. Carried
@@ -138,8 +138,9 @@ class OntologyTerm:
 
         A single all-lower-case word (``"rising"``, ``"bottoming_out"``) is an
         enum's ``.value``, indistinguishable from ordinary English — the
-        detector matches surface forms case-sensitively on a word boundary, so
-        registering one makes it flag prose (#1343). A lower-case *phrase*
+        regex detector that read this registry until #2162 matched surface
+        forms case-sensitively, so registering one made it flag prose (#1343),
+        and a wire value is still not vocabulary a draft writes. A lower-case *phrase*
         (``"non-dual substrate"``) is real vocabulary and stays legal, as does
         anything carrying a capital (``"F1"``, ``"Rising"``, ``"APTITUDE"``).
 
@@ -337,9 +338,10 @@ def ontology_term_registry() -> Mapping[str, OntologyTerm]:
 
     A term's ``label`` and each of its ``aliases`` is registered under its
     **exact** form and nothing else. This once wrote a lower-cased shadow key
-    beside each one, which is what made the detector flag ordinary English: the
-    detector matches case-sensitively, so the shadow turned every phase and mode
-    wire value (``rising``, ``absorb``) into a matchable term (#1343). Which
+    beside each one, which is what made the regex detector (retired by
+    #2162) flag ordinary English: it matched case-sensitively, so the shadow
+    turned every phase and mode wire value (``rising``, ``absorb``) into a
+    matchable term (#1343). Which
     surface forms may exist at all is enforced at the source, in
     :meth:`OntologyTerm.__post_init__`.
 

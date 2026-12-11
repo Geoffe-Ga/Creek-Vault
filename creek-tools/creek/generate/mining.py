@@ -16,10 +16,13 @@ convert raw vault activity into publishable-essay candidates:
    Wavelength surfaces fragments whose praxis potential aligns with that
    phase's voice (a seasonal essay prompt).
 
-The miner is deterministic: it uses a Jaccard similarity over normalised
-tokens by default so tests do not depend on embedding models. A caller
-may inject any ``similarity_fn: Callable[[str, str], float]`` for more
-sophisticated scoring.
+Whether two texts say the same thing (strategies 1 and 2) is judged in the
+vault's embedding space, at its calibrated cosine threshold
+(:mod:`creek.generate.mining_similarity`, #2162). The Jaccard token overlap
+that stood in for it is deleted (epic #2155); with no embedder a strategy
+that has something to compare refuses, and a text the route may not see
+leaves its candidate unscored rather than guessed. Every other step is
+deterministic.
 """
 
 from __future__ import annotations
@@ -27,8 +30,6 @@ from __future__ import annotations
 import itertools
 import logging
 import operator
-import re
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, TypeVar
@@ -40,6 +41,7 @@ from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     filter_fragments_by_tier,
     raw_privacy_tier,
+    tier_of,
     within_ceiling,
 )
 from creek.generate.compile_routing import (
@@ -50,6 +52,14 @@ from creek.generate.compile_routing import (
     record_compile_gap,
 )
 from creek.generate.indexes import CANONICAL_FREQUENCY_NAMES, frequency_colour_name
+from creek.generate.mining_similarity import (
+    UNSCORED_REASON,
+    MiningSimilarity,
+    Vector,
+    compiled_tiers,
+    cosine,
+    require,
+)
 from creek.models import (
     Dosage,
     Eddy,
@@ -58,6 +68,7 @@ from creek.models import (
     Mode,
     Phase,
     PraxisPotential,
+    PrivacyTier,
     Thread,
     ThreadStatus,
     VoiceRegister,
@@ -66,6 +77,7 @@ from creek.vault.links import read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 
@@ -77,13 +89,6 @@ _EDDIES_SUBDIR: str = "03-Eddies"
 _ESSAYS_SUBDIR: str = "09-Reference/Published-Essays"
 _LIMINAL_SUBDIR: str = "10-Liminal"
 _SYNCHRONICITIES_SUBDIR: str = "10-Liminal/Synchronicities"
-
-_ESSAY_MATCH_THRESHOLD: float = 0.5
-"""Jaccard overlap above which a thread title is considered already-published."""
-
-
-DEFAULT_SIMILARITY_LIMINAL: float = 0.35
-"""Minimum Jaccard overlap between a liminal fragment and an eddy."""
 
 DEFAULT_SIMILARITY_RESONANCE: float = 0.6
 """Minimum similarity for two fragments to share a resonance chain edge."""
@@ -120,83 +125,6 @@ _UNCLASSIFIED_PHASE: str = "wavelength window skipped (current phase is unclassi
 
 DEFAULT_UNEXPLORED_LIMIT: int = 10
 """Default number of under-explored ontology tuples to surface (#356)."""
-
-
-_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "but",
-        "by",
-        "for",
-        "from",
-        "has",
-        "have",
-        "i",
-        "if",
-        "in",
-        "into",
-        "is",
-        "it",
-        "its",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "their",
-        "them",
-        "this",
-        "to",
-        "was",
-        "were",
-        "will",
-        "with",
-        "you",
-        "your",
-    },
-)
-
-
-_TOKEN_RE = re.compile(r"[a-z]+")
-
-
-def _tokens(text: str) -> set[str]:
-    """Return the set of lowercase content tokens in *text*.
-
-    Stopwords are removed before the set is built so that shared
-    function words do not dominate the similarity score.
-    """
-    return {t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS}
-
-
-def _jaccard_similarity(left: str, right: str) -> float:
-    """Return the Jaccard similarity between *left* and *right*.
-
-    Both strings are normalised to lowercase, split on non-alphabetic
-    characters, and stripped of stopwords before the intersection-over-
-    union is computed.
-
-    Args:
-        left: First text.
-        right: Second text.
-
-    Returns:
-        A value in ``[0.0, 1.0]``. Returns ``0.0`` when either side has
-        no content tokens.
-    """
-    left_tokens = _tokens(left)
-    right_tokens = _tokens(right)
-    if not left_tokens or not right_tokens:
-        return 0.0
-    intersection = left_tokens & right_tokens
-    union = left_tokens | right_tokens
-    return len(intersection) / len(union)
 
 
 class MiningStrategy(StrEnum):
@@ -255,7 +183,7 @@ class MiningRunReport:
 
     ``top_score`` / ``top_threshold`` aggregates are intentionally
     omitted — the four strategies report scores in incompatible units
-    (fragment counts vs. Jaccard similarity vs. a binary 1.0 gate) and
+    (fragment counts vs. cosine similarity vs. a binary 1.0 gate) and
     ``max()`` across them is meaningless. Callers needing a summary
     must iterate ``diagnostics`` and surface each strategy's units
     side-by-side.
@@ -340,7 +268,7 @@ class MiningSnapshot:
     liminal_fragments: tuple[tuple[Fragment, str, str], ...] = ()
     threads: tuple[Thread, ...] = ()
     eddies: tuple[Eddy, ...] = ()
-    published_essay_titles: tuple[str, ...] = ()
+    published_essays: tuple[tuple[str, PrivacyTier], ...] = ()
     synchronicities: tuple[tuple[str, str, float], ...] = field(default_factory=tuple)
     compiled_pages: CompiledPageIndex = field(default_factory=empty_index)
 
@@ -554,18 +482,20 @@ def _load_typed(
     return collected
 
 
-def _load_essay_titles(root: Path) -> list[str]:
-    """Return the ``title`` frontmatter (falling back to filename) for essays."""
+def _load_essays(root: Path) -> list[tuple[str, PrivacyTier]]:
+    """Return each essay's title (falling back to filename) and raw tier."""
     if not root.exists():
         return []
-    titles: list[str] = []
+    essays: list[tuple[str, PrivacyTier]] = []
     for md_file in sorted(root.rglob("*.md")):
         post = _safe_post(md_file)
         if post is None:
             continue
         title = post.metadata.get("title")
-        titles.append(str(title) if title else md_file.stem)
-    return titles
+        essays.append(
+            (str(title) if title else md_file.stem, raw_privacy_tier(post.metadata))
+        )
+    return essays
 
 
 def _load_synchronicities(root: Path) -> list[tuple[str, str, float]]:
@@ -618,7 +548,7 @@ def _load_mining_snapshot(
         type_tag="eddy",
         cls=Eddy,
     )
-    essay_titles = _load_essay_titles(vault_path / _ESSAYS_SUBDIR)
+    essays = _load_essays(vault_path / _ESSAYS_SUBDIR)
     syncs = _load_synchronicities(vault_path / _SYNCHRONICITIES_SUBDIR)
     compiled = (
         empty_index(bypassed=True)
@@ -632,13 +562,10 @@ def _load_mining_snapshot(
         liminal_fragments=tuple(liminal),
         threads=tuple(threads),
         eddies=tuple(eddies),
-        published_essay_titles=tuple(essay_titles),
+        published_essays=tuple(essays),
         synchronicities=tuple(syncs),
         compiled_pages=compiled,
     )
-
-
-SimilarityFn = Callable[[str, str], float]
 
 
 class IdeaMiner:
@@ -647,10 +574,9 @@ class IdeaMiner:
     def __init__(
         self,
         *,
-        similarity_fn: SimilarityFn | None = None,
+        similarity: MiningSimilarity | None = None,
         min_thread_fragments: int = DEFAULT_MIN_THREAD_FRAGMENTS,
         min_chain_length: int = DEFAULT_MIN_CHAIN_LENGTH,
-        similarity_liminal: float = DEFAULT_SIMILARITY_LIMINAL,
         similarity_resonance: float = DEFAULT_SIMILARITY_RESONANCE,
         privacy_override: PrivacyTierOverride | None = None,
         bypass_compiled: bool = False,
@@ -658,14 +584,14 @@ class IdeaMiner:
         """Initialise with optional threshold and similarity overrides.
 
         Args:
-            similarity_fn: A two-argument text similarity function in
-                ``[0, 1]``. Defaults to :func:`_jaccard_similarity`.
+            similarity: The vault's embedding space and its calibrated
+                threshold, or ``None``. ``None`` refuses any strategy that
+                has texts to compare
+                (:class:`~creek.generate.mining_similarity.MiningEmbeddingsUnavailableError`).
             min_thread_fragments: Threads with strictly more fragments
                 than this become terminus candidates.
             min_chain_length: Minimum number of fragments in a resonance
                 chain to surface as a seed.
-            similarity_liminal: Minimum similarity for a liminal fragment
-                to anchor to an eddy.
             similarity_resonance: Minimum similarity for a resonance-chain
                 edge.
             privacy_override: Optional ``--include-tier`` value. The
@@ -676,10 +602,9 @@ class IdeaMiner:
                 directly. Default ``False`` honours the FEAT-004
                 compile-then-query discipline.
         """
-        self._similarity_fn: SimilarityFn = similarity_fn or _jaccard_similarity
+        self._similarity = similarity
         self.min_thread_fragments = min_thread_fragments
         self.min_chain_length = min_chain_length
-        self.similarity_liminal = similarity_liminal
         self.similarity_resonance = similarity_resonance
         self.privacy_override = privacy_override
         self.bypass_compiled = bypass_compiled
@@ -740,15 +665,8 @@ class IdeaMiner:
         threshold is 10") rather than as a normalised ratio.
         """
         snap = self._resolve_snapshot(vault_path, snapshot)
-        candidates = [
-            thread
-            for thread in snap.threads
-            if _is_active(thread)
-            and not self._has_matching_essay(
-                thread.title,
-                snap.published_essay_titles,
-            )
-        ]
+        active = [thread for thread in snap.threads if _is_active(thread)]
+        candidates, unscored = self._unpublished(vault_path, snap, active)
         seeds = [
             self._seed_from_thread(
                 thread,
@@ -768,21 +686,48 @@ class IdeaMiner:
             candidates_kept=len(seeds),
             top_score=top_score,
             threshold=float(self.min_thread_fragments),
-            fallback_reason=None if candidates else _NO_ACTIVE_THREADS,
+            fallback_reason=_unscored_reason(unscored)
+            or (None if active else _NO_ACTIVE_THREADS),
         )
         _emit_diagnostic(diagnostic)
         return seeds, diagnostic
 
-    def _has_matching_essay(
+    def _unpublished(
         self,
-        thread_title: str,
-        essay_titles: tuple[str, ...],
-    ) -> bool:
-        """Return ``True`` if any essay title echoes the thread title."""
-        return any(
-            self._similarity_fn(thread_title, essay_title) >= _ESSAY_MATCH_THRESHOLD
-            for essay_title in essay_titles
+        vault_path: Path,
+        snap: MiningSnapshot,
+        threads: list[Thread],
+    ) -> tuple[list[Thread], int]:
+        """Return the *threads* no published essay's title echoes.
+
+        Echo is cosine similarity of the two titles' embeddings at the
+        space's calibrated threshold. A thread whose title, or any essay
+        whose title, the route may not see cannot be judged unpublished, so
+        it is left out and counted.
+
+        Args:
+            vault_path: The vault root, to survey thread tiers.
+            snap: The mining snapshot.
+            threads: The active threads.
+
+        Returns:
+            The unpublished threads, and how many went unscored.
+
+        Raises:
+            MiningEmbeddingsUnavailableError: When there are threads and
+                essays to compare and no embedder.
+        """
+        if not threads or not snap.published_essays:
+            return threads, 0
+        similarity = require(self._similarity)
+        tiers = compiled_tiers(
+            vault_path, snap.compiled_pages, thread_ids=[t.id for t in threads]
         )
+        vectors = similarity.vectors(
+            [(thread.title, tiers[thread.id]) for thread in threads]
+            + list(snap.published_essays)
+        )
+        return _not_echoed(threads, vectors, similarity.threshold)
 
     def _seed_from_thread(
         self,
@@ -1303,8 +1248,8 @@ class IdeaMiner:
         """Return seeds pairing liminal fragments with resonant eddies.
 
         For every fragment under ``10-Liminal/{Unnamed,Compost}``, the
-        best-scoring eddy above :attr:`similarity_liminal` becomes the
-        anchor. The similarity score compares the liminal fragment's
+        most similar eddy at or above the embedding space's calibrated
+        threshold becomes the anchor. The cosine compares the liminal fragment's
         title + body text against the *compiled* eddy page's body when
         one exists, falling back to the eddy's frontmatter description
         and recording a ``compile-needed`` entry per missing eddy.
@@ -1323,66 +1268,87 @@ class IdeaMiner:
     ) -> tuple[list[IdeaSeed], StrategyDiagnostic]:
         """Run :meth:`mine_liminal_cross_eddy` and emit a diagnostic record."""
         snap = self._resolve_snapshot(vault_path, snapshot)
-        gaps_logged: set[str] = set()
-        seeds: list[IdeaSeed] = []
-        best_score = 0.0
-        for fragment, body, _kind in snap.liminal_fragments:
-            best = self._best_eddy_match_unfiltered(
-                fragment,
-                body,
-                snap.eddies,
-                snap.compiled_pages,
-                vault_path,
-                gaps_logged,
+        matches, unscored = self._liminal_matches(vault_path, snap)
+        threshold = self._similarity.threshold if self._similarity else 0.0
+        seeds = list(
+            itertools.starmap(
+                self._seed_from_liminal,
+                (match for match in matches if match[2] >= threshold),
             )
-            if best is None:
-                continue
-            eddy, score = best
-            best_score = max(best_score, score)
-            if score >= self.similarity_liminal:
-                seeds.append(self._seed_from_liminal(fragment, eddy, score))
-        reason = None if snap.liminal_fragments else _NO_LIMINAL_FRAGMENTS
+        )
+        reason = _unscored_reason(unscored) or (
+            None if snap.liminal_fragments else _NO_LIMINAL_FRAGMENTS
+        )
         diagnostic = StrategyDiagnostic(
             strategy=MiningStrategy.LIMINAL_CROSS_EDDY,
             candidates_considered=len(snap.liminal_fragments),
             candidates_kept=len(seeds),
-            top_score=best_score,
-            threshold=self.similarity_liminal,
+            top_score=max((score for _f, _e, score in matches), default=0.0),
+            threshold=threshold,
             fallback_reason=reason,
         )
         _emit_diagnostic(diagnostic)
         return seeds, diagnostic
 
-    def _best_eddy_match_unfiltered(
+    def _liminal_matches(
         self,
-        fragment: Fragment,
-        body: str,
-        eddies: tuple[Eddy, ...],
-        compiled: CompiledPageIndex,
         vault_path: Path,
-        gaps_logged: set[str],
-    ) -> tuple[Eddy, float] | None:
-        """Return the highest-similarity eddy regardless of threshold.
+        snap: MiningSnapshot,
+    ) -> tuple[list[tuple[Fragment, Eddy, float]], int]:
+        """Return each liminal fragment's most similar eddy, regardless of threshold.
 
-        Used by :meth:`_mine_liminal_cross_eddy_with_diagnostic` so the
-        diagnostic can surface the best score even when it failed to
-        clear :attr:`similarity_liminal`. Returns ``None`` when *eddies*
-        is empty.
+        The diagnostic surfaces the best score even when it failed to clear
+        the threshold. Every text goes to the embedder in one call; a
+        fragment or eddy whose text the route may not see is counted, and a
+        fragment is matched only against the eddies that were embedded.
+
+        Args:
+            vault_path: The vault root, for compile gaps and eddy tiers.
+            snap: The mining snapshot.
+
+        Returns:
+            ``(fragment, eddy, cosine)`` per scored fragment, and how many
+            fragments and eddies went unscored.
+
+        Raises:
+            MiningEmbeddingsUnavailableError: When there are liminal
+                fragments and eddies to compare and no embedder.
         """
-        frag_text = f"{fragment.title}\n{body}"
-        scored: list[tuple[Eddy, float]] = []
-        for eddy in eddies:
-            eddy_text = self._eddy_compare_text(
-                eddy,
-                compiled,
-                vault_path,
-                gaps_logged,
-            )
-            scored.append((eddy, self._similarity_fn(frag_text, eddy_text)))
-        if not scored:
-            return None
-        scored.sort(key=operator.itemgetter(1), reverse=True)
-        return scored[0]
+        if not snap.liminal_fragments or not snap.eddies:
+            return [], 0
+        similarity = require(self._similarity)
+        gaps_logged: set[str] = set()
+        eddy_texts = [
+            self._eddy_compare_text(eddy, snap.compiled_pages, vault_path, gaps_logged)
+            for eddy in snap.eddies
+        ]
+        tiers = compiled_tiers(
+            vault_path, snap.compiled_pages, eddy_ids=[e.id for e in snap.eddies]
+        )
+        fragment_texts = [
+            (f"{fragment.title}\n{body}", tier_of(fragment))
+            for fragment, body, _kind in snap.liminal_fragments
+        ]
+        vectors = similarity.vectors(
+            fragment_texts
+            + [
+                (text, tiers[e.id])
+                for e, text in zip(snap.eddies, eddy_texts, strict=True)
+            ]
+        )
+        count = len(fragment_texts)
+        eddies = _embedded(snap.eddies, vectors[count:])
+        fragments = _embedded(
+            [fragment for fragment, _body, _kind in snap.liminal_fragments],
+            vectors[:count],
+        )
+        matches = (
+            [(fragment, *_nearest(vector, eddies)) for fragment, vector in fragments]
+            if eddies
+            else []
+        )
+        unscored = (count - len(matches)) + (len(snap.eddies) - len(eddies))
+        return matches, unscored
 
     def _eddy_compare_text(
         self,
@@ -1439,6 +1405,57 @@ class IdeaMiner:
             brief_description=description,
             score=score,
         )
+
+
+_T = TypeVar("_T")
+
+
+def _embedded(
+    items: Sequence[_T], vectors: Sequence[Vector | None]
+) -> list[tuple[_T, Vector]]:
+    """Pair each of *items* with its vector, leaving out those not embedded."""
+    return [
+        (item, vector)
+        for item, vector in zip(items, vectors, strict=True)
+        if vector is not None
+    ]
+
+
+def _not_echoed(
+    threads: list[Thread], vectors: Sequence[Vector | None], threshold: float
+) -> tuple[list[Thread], int]:
+    """Return the *threads* whose title echoes no essay's, and how many went unscored.
+
+    *vectors* holds the threads' title vectors, then every essay's. One essay
+    the route refused leaves every thread unjudged: it could be the echo.
+    """
+    essays = vectors[len(threads) :]
+    known = [vector for vector in essays if vector is not None]
+    if len(known) < len(essays):
+        return [], len(threads)
+    scored = _embedded(threads, vectors[: len(threads)])
+    kept = [
+        thread for thread, vector in scored if not _echoes(vector, known, threshold)
+    ]
+    return kept, len(threads) - len(scored)
+
+
+def _echoes(vector: Vector, essays: Sequence[Vector], threshold: float) -> bool:
+    """Return whether *vector* is at least *threshold* similar to any essay's."""
+    return any(cosine(vector, essay) >= threshold for essay in essays)
+
+
+def _nearest(vector: Vector, eddies: list[tuple[Eddy, Vector]]) -> tuple[Eddy, float]:
+    """Return the eddy most similar to *vector*, the first on a tie, and its cosine."""
+    return max(
+        ((eddy, cosine(vector, other)) for eddy, other in eddies),
+        key=operator.itemgetter(1),
+    )
+
+
+def _unscored_reason(count: int) -> str | None:
+    """Return the diagnostic reason for *count* unscored candidates, if any."""
+    return UNSCORED_REASON.format(count=count) if count else None
 
 
 def _emit_diagnostic(diagnostic: StrategyDiagnostic) -> None:

@@ -10,6 +10,11 @@ Paradox preservation is a model's judgment since #2250 and is tested in
 (a stray "but" off-topic flattens, no contrast cue flattens, a contrast cue
 preserves) pinned only the deleted contrast-word list and word-overlap test,
 so they are deleted with it.
+
+Unglossed jargon is a model's judgment since #2162 and is tested in
+``tests/test_author_jargon_judgment.py``. The three tests that lived here (an
+unglossed term revises, an em-dash gloss passes, ordinary verbs pass) pinned
+only the deleted punctuation-window detector, so they are deleted with it.
 """
 
 from __future__ import annotations
@@ -115,53 +120,6 @@ def test_alias_misuse_revises_with_ontology_finding() -> None:
     assert result.decision == "REVISE"
     finding = next(f for f in result.findings if f.dimension == "ontological_accuracy")
     assert "rising" in finding.message
-
-
-def test_unglossed_jargon_revises_with_jargon_finding() -> None:
-    """A bespoke term used without a gloss → REVISE + unglossed_jargon finding."""
-    body = "The whole arc climbs toward Ultraviolet and then settles."
-
-    result = ReflectionNode().review(body, _grounded())
-
-    assert result.decision == "REVISE"
-    finding = next(f for f in result.findings if f.dimension == "unglossed_jargon")
-    assert finding.severity == "MID"
-    assert "Ultraviolet" in finding.message
-
-
-def test_glossed_jargon_raises_no_jargon_finding() -> None:
-    """A bespoke term glossed on first mention → no unglossed_jargon finding."""
-    body = (
-        "The whole arc climbs toward Ultraviolet — the altitude where your own "
-        "will quiets and something larger acts through you."
-    )
-
-    result = ReflectionNode().review(body, _grounded())
-
-    assert not any(f.dimension == "unglossed_jargon" for f in result.findings)
-
-
-def test_ordinary_english_verbs_do_not_block_pass() -> None:
-    """Plain prose using "rising"/"absorb"/"collaborate"/"express" reaches PASS.
-
-    Issue #1343's acceptance criterion. Those four words are ordinary English
-    verbs *and* lower-cased ontology surface forms, so today each raises a MID
-    ``unglossed_jargon`` finding on this body. ``reflection.py`` turns any
-    finding into REVISE, and ``AuthorConductor`` loops REVISE until
-    ``max_rounds`` is spent and then ESCALATEs to a human — so an essay about
-    bread becomes unshippable. Asserted as the exact verdict plus an empty
-    finding list: "no jargon finding" alone would pass while some other
-    dimension quietly took over the block.
-    """
-    body = (
-        "The bread was rising in the pan while I waited. I could not absorb "
-        "what he said. We collaborate on Tuesdays and express ourselves badly."
-    )
-
-    result = ReflectionNode().review(body, _grounded())
-
-    assert result.decision == "PASS"
-    assert result.findings == []
 
 
 def test_privacy_leak_revises_with_privacy_finding(tmp_path: Path) -> None:

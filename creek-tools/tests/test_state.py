@@ -65,6 +65,7 @@ from creek.models import (
     PrivacyTier,
 )
 from tests.conftest import CORRUPT_NOTE_SHAPES
+from tests.generate.fake_vectors import fake_similarity
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1129,6 +1130,7 @@ def test_section_suggested_questions_bottoming_surfaces_compost(
         vault_path=empty_vault,
         today=date(2026, 5, 7),
         current_phase="bottoming_out",
+        similarity=fake_similarity(),
     ).section_suggested_questions()
 
     assert section.startswith("## Suggested questions")
@@ -1138,6 +1140,27 @@ def test_section_suggested_questions_bottoming_surfaces_compost(
     # Bottoming Out report — the fixture has no thread-terminus seeds at
     # all, but the assertion pins the phase filter regardless.
     assert "Rising essay topic" not in section
+
+
+def test_section_suggested_questions_say_so_without_an_embedding_space(
+    empty_vault: Path,
+) -> None:
+    """No space to mine in: the section says the questions are unavailable (#2162).
+
+    The same fixture as above has liminal notes and eddies to compare, so the
+    miner refuses; the report still renders, and nothing is guessed.
+    """
+    _seed_bottoming_fixture(empty_vault)
+
+    section = StateReportGenerator(
+        vault_path=empty_vault,
+        today=date(2026, 5, 7),
+        current_phase="bottoming_out",
+    ).section_suggested_questions()
+
+    assert section.startswith("## Suggested questions")
+    assert "Suggested questions are unavailable" in section
+    assert "compost" not in section.lower()
 
 
 def test_section_suggested_questions_rising_surfaces_drafting(

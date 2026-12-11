@@ -16,12 +16,11 @@ raw bytes → pre-ingestion filter (per source)
           → AuthorshipTagger
           → ContextExtractor
           → FragmentValidator   (designed stage — not currently wired; see below)
-          → QualityScorer
           → Deduplicator + SemanticDeduplicator
           → privacy classifier  (then: vault writer)
 ```
 
-A fragment that fails validation lands in the **review queue** rather than getting silently dropped. A fragment that fails quality gets `action=skip` and is recorded but not written. A fragment flagged as a duplicate gets a `dedup` tag and points at the canonical fragment.
+A fragment that fails validation lands in the **review queue** rather than getting silently dropped. There is no rule-based quality gate: the entropy / stop-word `QualityScorer` was retired by #2162, because a heuristic standing in for a judgment is exactly what epic #2155 removes. A fragment flagged as a duplicate gets a `dedup` tag and points at the canonical fragment.
 
 ---
 
@@ -79,12 +78,6 @@ A naive timestamp is anchored to **America/Los_Angeles** via `creek.time.ensure_
 
 Failure mode: a fragment with mojibake (e.g. CSV decoded as cp1252 by mistake — see `BUG-010`; use `git log --grep='BUG-010'` for the origin commit) lands in review, where you can re-ingest with the right encoding.
 
-### [`quality.py`](../creek/clean/quality.py) — `QualityScorer`
-
-Computes a 0.0 – 1.0 score from Shannon entropy, stop-word ratio, length, URL-only / emoji-only detection, and alphanumeric presence. Recommends `accept`, `review`, or `skip` (`cleaning.quality.accept_threshold` / `review_threshold`; below `review_threshold` is `skip`).
-
-Failure mode: legitimate short notes scored `skip`. Lower `cleaning.quality.min_words`.
-
 ### [`dedup.py`](../creek/clean/dedup.py) — `Deduplicator`
 
 Two-tier dedup:
@@ -127,7 +120,6 @@ Most config sections have a `enabled: bool` (or per-rule `skip_*` toggles). To d
 
 | Symptom | Likely culprit | Knob to turn |
 |---|---|---|
-| 30 % of fragments dropped silently | `QualityScorer` review threshold too high | `cleaning.quality.review_threshold` |
 | Real human turns missing from chatbot exports | `ChatbotFilter` over-aggressive | `cleaning.chatbot.min_human_turn_length` |
 | Discord short replies missing | `DiscordFilter` short-text rule | `cleaning.discord.min_length` (replies below it are preserved unconditionally — there is no toggle) |
 | Mojibake in CSV-derived fragments | `cp1252` fallback fired (`BUG-010`) | Re-ingest with explicit encoding; check the WARNING log line for the offending file |

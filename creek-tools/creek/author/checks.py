@@ -5,10 +5,12 @@ dimension and returns zero or more :class:`~creek.author.models.ReflectionFindin
 records. Citation completeness and privacy compliance are HARD gates for the
 research medium; the rest are softer rubric divergences.
 
-Paradox preservation is a model's judgment (#2250, epic #2155), made through
-:mod:`creek.generate.liminal_judge`; its contrast-word list and word-overlap
-test are deleted, and with no model it reports that it could not judge
-(:class:`~creek.author.models.UnjudgedCheck`) instead of passing or failing.
+Paradox preservation (#2250) and unglossed jargon (#2162) are a model's
+judgments (epic #2155), made through :mod:`creek.generate.liminal_judge`; the
+contrast-word list, the word-overlap test and the punctuation-window gloss
+detector that stood in for them are deleted, and with no model each reports
+that it could not judge (:class:`~creek.author.models.UnjudgedCheck`) instead
+of passing or failing.
 The other checks are deterministic, so the mutation tests in
 ``tests/test_reflection.py`` can assert the exact verdict and dimension a
 defect produces.
@@ -37,12 +39,12 @@ from creek.classify.privacy_filter import raw_privacy_tier
 from creek.config import load_vault_config
 from creek.generate.ai_style.scanner import scan
 from creek.generate.grounding import scan_biographical_sentences
-from creek.generate.jargon import detect_unglossed_jargon
 from creek.generate.liminal_judge import (
     LiminalJudge,
     LiminalJudgmentRefusedError,
     Tension,
 )
+from creek.generate.ontology_glossary import iter_ontology_terms
 
 # Reuse the canonical INC-019 alias vocabulary (public constants) rather than
 # duplicating it, so the ontological-accuracy check and the model validators
@@ -749,33 +751,6 @@ def check_ontological_accuracy(body: str) -> list[ReflectionFinding]:
     ]
 
 
-def check_unglossed_jargon(body: str) -> list[ReflectionFinding]:
-    """Flag bespoke ontology terms used on first mention without a gloss.
-
-    Wraps the conservative :func:`detect_unglossed_jargon` detector: each
-    un-glossed first mention of a bespoke term (a Frequency, Phase, Mode,
-    altitude, or named concept) becomes a ``MID`` ``unglossed_jargon`` finding so
-    a newcomer-facing draft can be revised to weave the gloss in. The detector is
-    biased toward false negatives (it never flags a term with any nearby
-    explanatory phrasing), so a finding here is a soft nudge, not a hard block.
-
-    Args:
-        body: The drafted prose under review.
-
-    Returns:
-        One ``MID`` finding per un-glossed first mention, dimension
-        ``"unglossed_jargon"``.
-    """
-    return [
-        ReflectionFinding(
-            dimension="unglossed_jargon",
-            severity="MID",
-            message=finding.message,
-        )
-        for finding in detect_unglossed_jargon(body)
-    ]
-
-
 _PARADOX: Final[FindingDimension] = "paradox_preservation"
 """The rubric dimension the paradox-preservation check reports on."""
 
@@ -916,6 +891,93 @@ def check_paradox_preservation(
             dimension=_PARADOX, reason=PRESERVATION_MODEL_UNAVAILABLE_REASON
         )
     return ParadoxPreservation(findings=findings, unjudged=unjudged)
+
+
+_JARGON: Final[FindingDimension] = "unglossed_jargon"
+"""The rubric dimension the unglossed-jargon check reports on."""
+
+JARGON_MODEL_UNAVAILABLE_REASON = "no model may see the draft to judge its glossing"
+"""Why the unglossed-jargon check went unjudged: no route admitted the draft."""
+
+JARGON_JUDGMENT_FAILED_REASON = "the jargon-glossing judgment failed"
+"""Why the unglossed-jargon check went unjudged: a call or answer failed."""
+
+
+@dataclass(frozen=True)
+class JargonGlossing:
+    """The unglossed-jargon check's outcome (#2162).
+
+    Attributes:
+        findings: One ``MID`` finding per term the model says the draft uses
+            without a plain-English gloss.
+        unjudged: Why the check was not run, or ``None``.
+    """
+
+    findings: list[ReflectionFinding]
+    unjudged: UnjudgedCheck | None = None
+
+
+def check_unglossed_jargon(
+    body: str,
+    evidence: EvidenceBundle,
+    *,
+    judge: LiminalJudge,
+    vault: Path | None = None,
+) -> JargonGlossing:
+    """Flag a bespoke ontology term the draft uses without a gloss, as a model judges.
+
+    A newcomer-facing draft must explain a Frequency, Phase, Mode, altitude or
+    named concept on first mention. Whether it does is a judgment, so *judge*
+    (:meth:`~creek.generate.liminal_judge.LiminalJudge.unglossed`) is asked
+    about every registered term, on the paradox check's routes, admitted by
+    the tiers of the text the draft cites.
+
+    The ninety-character window that counted an em-dash, a parenthesis or a
+    seed word as a gloss is deleted (#2162, epic #2155). With no model, no
+    route that may see the draft, or an unusable answer, the check is
+    reported in :attr:`JargonGlossing.unjudged`, which the desk shows as "not
+    run"; it never passes or fails the draft on its words.
+
+    Args:
+        body: The drafted prose under review.
+        evidence: The evidence the draft was rendered from; its cited
+            fragments' tiers decide which routes may see the draft.
+        judge: The model judge to ask.
+        vault: The vault root, to read those tiers; ``None`` fails closed to
+            ``intimate``.
+
+    Returns:
+        The findings, dimension ``"unglossed_jargon"``, and why the check
+        went unjudged, if it did.
+    """
+    terms = iter_ontology_terms()
+    tiers = _raw_tiers(set(evidence.all_source_fragments()), vault)
+    try:
+        answer = judge.unglossed(body, terms, tiers)
+    except LiminalJudgmentRefusedError as exc:
+        reason = (
+            JARGON_MODEL_UNAVAILABLE_REASON
+            if exc.unavailable
+            else JARGON_JUDGMENT_FAILED_REASON
+        )
+        logger.warning("The unglossed-jargon check was not run: %s", reason)
+        return JargonGlossing(
+            findings=[], unjudged=UnjudgedCheck(dimension=_JARGON, reason=reason)
+        )
+    return JargonGlossing(
+        findings=[
+            ReflectionFinding(
+                dimension=_JARGON,
+                severity="MID",
+                message=(
+                    f"Bespoke term {terms[index].label!r} is used without a "
+                    "plain-English gloss a newcomer could follow; weave in a "
+                    f"short clause (seed: {terms[index].gloss_seed!r}). {reason}"
+                ).rstrip(),
+            )
+            for index, reason in sorted(answer.unglossed.items())
+        ]
+    )
 
 
 def check_attribution_correctness(

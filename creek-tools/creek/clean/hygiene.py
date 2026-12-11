@@ -116,7 +116,6 @@ class HygieneReport(BaseModel):
         stale_review_count: Number of stale review files.
         broken_link_count: Number of broken links.
         duplicate_candidate_count: Number of duplicate candidates.
-        quality_distribution: Mapping of quality action to count.
     """
 
     total_fragments: int = 0
@@ -124,7 +123,6 @@ class HygieneReport(BaseModel):
     stale_review_count: int = 0
     broken_link_count: int = 0
     duplicate_candidate_count: int = 0
-    quality_distribution: dict[str, int] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -832,7 +830,6 @@ class HygieneReporter:
         stale = self.stale_review_scanner.scan(vault_path)
         broken = self.broken_link_scanner.scan(vault_path, link_index=link_index)
         dupes = self.duplicate_scanner.scan(vault_path)
-        quality_dist = self._compute_quality_distribution(vault_path)
 
         return HygieneReport(
             total_fragments=orphans.total_fragments,
@@ -840,7 +837,6 @@ class HygieneReporter:
             stale_review_count=len(stale.stale_paths),
             broken_link_count=broken.total_broken,
             duplicate_candidate_count=len(dupes.candidates),
-            quality_distribution=quality_dist,
         )
 
     def write_markdown(self, report: HygieneReport, output_path: Path) -> Path:
@@ -856,48 +852,6 @@ class HygieneReporter:
         lines = self._format_report(report)
         output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return output_path
-
-    def _compute_quality_distribution(
-        self,
-        vault_path: Path,
-    ) -> dict[str, int]:
-        """Compute quality score distribution across fragments.
-
-        Args:
-            vault_path: Root of the Obsidian vault.
-
-        Returns:
-            Mapping of quality action (accept/review/skip) to count.
-        """
-        from creek.clean.quality import QualityScorer
-
-        scorer = QualityScorer()
-        fragment_files = _list_fragment_files(vault_path)
-        distribution: dict[str, int] = {"accept": 0, "review": 0, "skip": 0}
-
-        for frag_file in fragment_files:
-            content = self._read_content(frag_file)
-            result = scorer.score(content)
-            distribution[result.action] = distribution.get(result.action, 0) + 1
-
-        return distribution
-
-    def _read_content(self, frag_file: Path) -> str:
-        """Read the body content from a frontmatter markdown file.
-
-        Args:
-            frag_file: Path to the file.
-
-        Returns:
-            The body content, or empty string on failure.
-        """
-        try:
-            post = frontmatter.load(str(frag_file))
-        except Exception:
-            logger.debug("Failed to read content from %s", frag_file)
-            return ""
-        else:
-            return post.content
 
     def _format_report(self, report: HygieneReport) -> list[str]:
         """Format a hygiene report as markdown lines.
@@ -923,14 +877,5 @@ class HygieneReporter:
             f"| Broken links | {report.broken_link_count} |",
             f"| Duplicate candidates | {report.duplicate_candidate_count} |",
             "",
-            "## Quality Distribution",
-            "",
-            "| Action | Count |",
-            "|--------|-------|",
         ]
-
-        for action, count in sorted(report.quality_distribution.items()):
-            lines.append(f"| {action} | {count} |")
-
-        lines.append("")
         return lines
