@@ -66,16 +66,16 @@ A fixed sleep would have had the opposite bias, passing vacuously on a
 loaded CI box where the second caller had simply not finished yet.
 """
 
-_NO_STALL_CEILING_SECONDS: Final[float] = 5.0
-"""Longest the anti-inversion test lets a lookup and a write take together.
+_STALL_TEST_LOCK_TIMEOUT_SECONDS: Final[float] = 2.0
+"""Directory-lock timeout the anti-inversion test configures (#1621).
 
-Well under :data:`creek._fslock.DEFAULT_LOCK_TIMEOUT_SECONDS` (10 s) on
-purpose. The naive answer to #1621 — take ``vault_lock`` *inside*
-``self._lock`` — does not hang: it inverts the pair, burns the full
-lock timeout and then raises ``VaultLockTimeoutError`` out of a
-read-only lookup. A test that only waited for both callers to *finish*
-would pass on that implementation, so the assertion has to be a clock
-bound between the two.
+A fifth of :data:`creek._fslock.DEFAULT_LOCK_TIMEOUT_SECONDS`, so a real
+stall — one side waiting out the directory lock — surfaces as a
+``VaultLockTimeoutError`` in seconds rather than ten. Still far above
+one ``write_fragment`` critical section, which is all a correctly
+ordered caller ever waits behind. The test does not read a clock: it
+asserts the lock order itself, and this bounds only how long a broken
+implementation can take to say so.
 """
 
 
@@ -3385,6 +3385,67 @@ def _index_lock_held_elsewhere(lock_path: Path) -> Iterator[None]:
         holder.join(timeout=_WEDGE_TIMEOUT_SECONDS)
 
 
+class _OwnedLock:
+    """A ``threading.Lock`` that knows which thread holds it.
+
+    A plain ``threading.Lock`` has no owner, so a test cannot ask "does the
+    caller already hold ``self._lock``?". This answers it, for the
+    anti-inversion test's spy on ``vault_lock``.
+    """
+
+    def __init__(self) -> None:
+        """Wrap a fresh lock, held by nobody."""
+        self._inner = threading.Lock()
+        self.owner: int | None = None
+
+    def acquire(self) -> bool:
+        """Acquire the inner lock, blocking, and record the caller as owner.
+
+        Returns:
+            ``True``, as a blocking :meth:`threading.Lock.acquire` does.
+        """
+        acquired = self._inner.acquire()
+        self.owner = threading.get_ident()
+        return acquired
+
+    def release(self) -> None:
+        """Clear the owner, then release the inner lock."""
+        self.owner = None
+        self._inner.release()
+
+    def locked(self) -> bool:
+        """Report whether any thread holds the lock.
+
+        Returns:
+            As :meth:`threading.Lock.locked`.
+        """
+        return self._inner.locked()
+
+    def held_by_caller(self) -> bool:
+        """Report whether the calling thread holds the lock.
+
+        Returns:
+            ``True`` only for the owning thread.
+        """
+        return self.owner == threading.get_ident()
+
+    def __enter__(self) -> bool:
+        """Acquire, blocking, as ``with lock:`` does.
+
+        Returns:
+            ``True``, as :meth:`threading.Lock.__enter__`.
+        """
+        return self.acquire()
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Release on leaving the block, however it is left.
+
+        Args:
+            exc_info: The exception triple, ignored.
+        """
+        self.release()
+
+
 def _spawn(call: Callable[[], Any]) -> tuple[threading.Thread, dict[str, Any]]:
     """Run *call* on its own thread, recording the outcome instead of raising.
 
@@ -3593,16 +3654,24 @@ class TestIndexWritesTakeTheDirectoryLock:
     def test_a_lookup_and_a_write_on_one_writer_do_not_stall(
         self,
         vault_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The pinning test for the *naive* answer to #1621.
 
         Taking ``vault_lock`` inside ``self._lock`` inverts the house order,
         and the inversion resolves the only way a polled lock can: the loser
-        waits out ``DEFAULT_LOCK_TIMEOUT_SECONDS`` and raises
-        ``VaultLockTimeoutError`` out of a read-only lookup. Both callers
-        still *return*, which is why this asserts a clock bound and the
-        absence of that exception rather than mere completion.
+        waits out the lock timeout and raises ``VaultLockTimeoutError`` out
+        of a read-only lookup. Both callers still *return*, so completion
+        proves nothing; and a wall-clock bound measures machine load, not
+        lock order. This asserts the order itself: a spy on the writer's
+        ``vault_lock`` records every directory-lock request made by a thread
+        that already holds ``self._lock``, and there must be none. That
+        holds on every interleaving, so it is deterministic. The configured
+        lock timeout is short, so a real stall also fails fast as a
+        ``VaultLockTimeoutError``.
         """
+        from creek.vault import writer as writer_mod
+
         seed = VaultWriter(vault_path=vault_path)
         victim_path = _seed_victim(seed)
         target_dir = victim_path.parent
@@ -3613,6 +3682,22 @@ class TestIndexWritesTakeTheDirectoryLock:
             )
 
         shared = VaultWriter(vault_path=vault_path)
+        owned = _OwnedLock()
+        monkeypatch.setattr(shared, "_lock", owned)
+        requests: list[str] = []
+        inverted: list[str] = []
+
+        @contextlib.contextmanager
+        def _ordered_spy(lock_path: Path) -> Iterator[None]:
+            """Record who asks for the directory lock, then take it for real."""
+            name = threading.current_thread().name
+            requests.append(name)
+            if owned.held_by_caller():
+                inverted.append(name)
+            with vault_lock(lock_path, timeout=_STALL_TEST_LOCK_TIMEOUT_SECONDS):
+                yield
+
+        monkeypatch.setattr(writer_mod, "vault_lock", _ordered_spy)
         barrier = threading.Barrier(2)
         errors: dict[str, BaseException] = {}
 
@@ -3642,25 +3727,30 @@ class TestIndexWritesTakeTheDirectoryLock:
             except BaseException as exc:  # recorded, then re-asserted
                 errors["lookup"] = exc
 
-        writer_thread = threading.Thread(target=_write_side)
-        lookup_thread = threading.Thread(target=_lookup_side)
-        started = time.monotonic()
+        writer_thread = threading.Thread(target=_write_side, name="write")
+        lookup_thread = threading.Thread(target=_lookup_side, name="lookup")
+        # Every directory-lock request either side makes can at worst wait
+        # out the configured timeout once, so this is the longest a correct
+        # or a broken implementation can run; only a true hang outlives it.
+        join_timeout = _STALL_TEST_LOCK_TIMEOUT_SECONDS * rounds * 2
         writer_thread.start()
         lookup_thread.start()
-        writer_thread.join(timeout=_NO_STALL_CEILING_SECONDS * 3)
-        lookup_thread.join(timeout=_NO_STALL_CEILING_SECONDS * 3)
-        elapsed = time.monotonic() - started
+        writer_thread.join(timeout=join_timeout)
+        lookup_thread.join(timeout=join_timeout)
 
         assert not writer_thread.is_alive()
         assert not lookup_thread.is_alive()
+        assert inverted == [], (
+            f"{len(inverted)} directory-lock requests came from inside "
+            "self._lock — the pair is inverted"
+        )
+        assert requests.count("lookup") >= rounds, (
+            "the lookups never needed the directory lock, so nothing was tested"
+        )
         assert not [
             exc for exc in errors.values() if isinstance(exc, VaultLockTimeoutError)
         ], f"the lock pair inverted: {errors}"
         assert errors == {}, f"a caller raised: {errors}"
-        assert elapsed < _NO_STALL_CEILING_SECONDS, (
-            f"lookup and write took {elapsed:.1f}s together — "
-            "the inverted pair burns the full lock timeout"
-        )
 
 
 # ---- Index compaction (#1300) ----
