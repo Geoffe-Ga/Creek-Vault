@@ -136,6 +136,7 @@ from creek.ingest.json_loose import is_loose_json, lay_out_loose_export
 from creek.ingest.ledger import SourceLedger
 from creek.ingest.pipeline import derive_source_key, run_ingest
 from creek.ingest.source_unit import split_source_unit
+from creek.ingest.staged_uploads import is_staged, pending_before
 from creek.ingest.substack import is_subscriber_csv, single_post_ingestor
 from creek.ingest.substack_loose import (
     SUBSTACK_MANIFEST_RELPATH,
@@ -154,7 +155,6 @@ from creek.vault.mutations import (
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.read_gate import refuse_above_ceiling
 from creek_mcp.staged_names import safe_stem, safe_suffix
-from creek_mcp.staged_uploads import pending_before
 from creek_mcp.tier_ceiling import (
     TIER_REQUIRED_REASON,
     TierCeiling,
@@ -282,6 +282,14 @@ UNKNOWN_IF_EXISTS_REASON: Final[str] = "if_exists must be replace or refuse"
 
 A malformed call, refused unaudited before anything is decoded, exactly as an
 unknown ``tier`` is.
+"""
+
+STAGED_UPLOAD_WITHDRAWN_REASON: Final[str] = "staged upload withdrawn"
+"""Refusal for a staged item erased after the drain read it (#2129).
+
+Only the drain passes ``staged_seq``, so only the drain can meet it, and it
+ends that job ``purged`` or, without an erasure mark, with no code. A
+*constant* that names nothing about the document.
 """
 
 NOT_A_LOOSE_DOCUMENT_REASON: Final[str] = (
@@ -1997,12 +2005,16 @@ def upload_tool(
             refusing busy. ``POST /v1/uploads`` passes ``False`` from contract
             0.59, so an upload meeting a held lock is staged at once rather
             than holding a request thread for the wait (#2129).
-        staged_seq: The :attr:`~creek_mcp.staged_uploads.StagedUpload.seq` of
+        staged_seq: The :attr:`~creek.ingest.staged_uploads.StagedUpload.seq` of
             the staged item being run, when the drain is the caller; ``None``
             otherwise. Under the lock, a write is refused busy, unaudited and
             with nothing written, while an earlier staged upload of
             *external_id* is still pending (#2129): it would land first and be
-            overwritten by the older copy.
+            overwritten by the older copy. And a staged item no longer in
+            the store — erased by a purge after the drain read it — is
+            refused with :data:`STAGED_UPLOAD_WITHDRAWN_REASON`, unaudited
+            and with nothing written: the bytes the drain holds are a
+            document the owner has had erased.
 
     Returns:
         For an archive or a recognised loose export, the same keys plus
@@ -2087,6 +2099,14 @@ def upload_tool(
             return _busy(privacy_tier_ceiling)
         # Under the lock, so the drain cannot finish the earlier copy between
         # this check and the write it guards (#2129).
+        if staged_seq is not None and not is_staged(
+            vault_path, external_id, staged_seq
+        ):
+            return refusal_response(
+                tool=TOOL_NAME,
+                ceiling=privacy_tier_ceiling,
+                reason=STAGED_UPLOAD_WITHDRAWN_REASON,
+            )
         if pending_before(vault_path, external_id, staged_seq):
             return _busy(privacy_tier_ceiling)
         outcome = _admitted_upload_outcome(

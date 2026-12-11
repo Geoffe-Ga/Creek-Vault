@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
 from creek._fslock import DEFAULT_LOCK_TIMEOUT_SECONDS
+from creek.ingest.staged_uploads import StagedUpload, StagedUploadFields, stage_upload
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON, hold_content_mutation
 from creek_mcp.audit import MCP_AUDIT_RELPATH
-from creek_mcp.staged_uploads import StagedUpload, StagedUploadFields, stage_upload
+from creek_mcp.staged_names import safe_stem
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.upload import upload_tool
 from creek_mcp.tools.upload_bundle import OUTCOME_DEFERRED, upload_bundle_tool
@@ -53,6 +54,7 @@ def _stage(vault: Path, external_id: str = _ID, raw: bytes = _OLDER) -> StagedUp
             tier="open",
             timestamp=None,
             if_exists="replace",
+            source_stem=safe_stem(external_id),
         ),
         raw,
         lambda: str(uuid4()),

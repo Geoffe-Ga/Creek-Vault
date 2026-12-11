@@ -3561,6 +3561,12 @@ class JobFailureCode(StrEnum):
             its ``external_id`` is already bound to a different extension, or
             the archive it carried could not be read safely. Nothing was
             written; do not resubmit it unchanged. Since contract 0.59.
+        PURGED: A staged upload's document was erased — a purge of the
+            document it would have updated, or of the whole vault — before it
+            ran. Its queued bytes were erased with it and nothing was
+            written. The erasure is the owner's decision: **do not
+            resubmit**, and drop any local copy kept for the retry. Since
+            contract 0.59.
     """
 
     REQUEST_KEY_REJECTED = "request_key_rejected"
@@ -3571,6 +3577,7 @@ class JobFailureCode(StrEnum):
     DOCUMENT_EXISTS = "document_exists"
     UNSUPPORTED_SOURCE = "unsupported_source"
     INVALID_REQUEST = "invalid_request"
+    PURGED = "purged"
 
 
 JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
@@ -3584,6 +3591,7 @@ JOB_FAILURE_CODE_SINCE_MINOR_BY_CODE: Final[Mapping[JobFailureCode, str]] = (
             JobFailureCode.DOCUMENT_EXISTS: UPLOAD_STAGING_SINCE_MINOR,
             JobFailureCode.UNSUPPORTED_SOURCE: UPLOAD_STAGING_SINCE_MINOR,
             JobFailureCode.INVALID_REQUEST: UPLOAD_STAGING_SINCE_MINOR,
+            JobFailureCode.PURGED: UPLOAD_STAGING_SINCE_MINOR,
         }
     )
 )

@@ -70,7 +70,9 @@ While a classify or link pass holds the vault, `POST /v1/uploads` answers
 for a Substack `posts.csv`). On `failed`, `failure_code` says why:
 `privacy_refused` (do not resend), `document_exists` (an `if_exists: refuse`
 upload met a different document), `unsupported_source` (count it skipped),
-`invalid_request` (do not resend it unchanged), or `null` for a server fault.
+`invalid_request` (do not resend it unchanged), `purged` (the owner erased
+the document before it ran; do not resend, and drop any copy kept for the
+retry), or `null` for a server fault.
 Everything that can be decided before the vault is free — a malformed body, a
 tier above your ceiling, an oversize document — is still answered at once and
 never staged. Uploads of one `external_id` land in the order you sent them.

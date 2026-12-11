@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
 from creek.ingest.archive import ArchiveRefusedError, extract_archive
+from creek.ingest.staged_uploads import staged_uploads
 from creek.models import PrivacyTier
 from creek.vault.mutations import (
     CONTENT_MUTATION_BUSY_REASON,
@@ -68,7 +69,6 @@ from creek.vault.mutations import (
 )
 from creek_mcp.api.models import MAX_BUNDLE_MEMBERS
 from creek_mcp.audit import MCPAuditLog
-from creek_mcp.staged_uploads import staged_uploads
 from creek_mcp.tier_ceiling import (
     TIER_REQUIRED_REASON,
     TierCeiling,

@@ -18,8 +18,14 @@ from uuid import uuid4
 import pytest
 
 from creek._fslock import vault_lock
+from creek.ingest import staged_uploads as staged_uploads_module
+from creek.ingest.staged_uploads import (
+    STAGED_UPLOADS_RELDIR,
+    StagedUploadFields,
+    staged_uploads,
+)
+from creek.purge import PurgeEngine
 from creek.vault.mutations import hold_content_mutation
-from creek_mcp import staged_uploads as staged_uploads_module
 from creek_mcp.api.models import (
     ERROR_STATUS,
     UPLOAD_STAGING_SINCE_MINOR,
@@ -35,11 +41,7 @@ from creek_mcp.api.models import (
 )
 from creek_mcp.httpapi.errors import RETRY_AFTER_HEADER
 from creek_mcp.httpapi.upload_staging import stage
-from creek_mcp.staged_uploads import (
-    STAGED_UPLOADS_RELDIR,
-    StagedUploadFields,
-    staged_uploads,
-)
+from creek_mcp.staged_names import safe_stem
 from tests.v1_api_support import (
     JOB_TEMPLATE,
     UPLOAD_PATH,
@@ -208,6 +210,7 @@ def test_a_free_lock_write_waits_behind_an_earlier_staged_copy(vault: Path) -> N
                 tier="open",
                 timestamp=None,
                 if_exists="replace",
+                source_stem=safe_stem(_ID),
             ),
             _OLDER,
             job_id=str(uuid4()),
@@ -290,6 +293,33 @@ def test_refuse_if_exists_fails_the_job_with_document_exists(vault: Path) -> Non
     assert b"synthetic-older-copy-2129" in body
 
 
+def test_a_staged_copy_of_a_purged_document_ends_failed_purged(vault: Path) -> None:
+    """Erasing a document while a newer copy waits erases that copy too.
+
+    The purge runs as ``creek purge fragment`` runs it, under the same
+    content-mutation lock the pass holds; the staged copy never lands, and the
+    caller polling its job reads ``purged``.
+    """
+    with client(vault_path=vault) as api:
+        created = api.post(UPLOAD_PATH, json=_body(), headers=headers())
+        assert created.status_code == HTTP_OK, created.text
+        fragment_id = UploadResponse.model_validate(created.json()).fragment_id
+        with hold_content_mutation(vault):
+            staged = _staged(
+                api.post(UPLOAD_PATH, json=_body(content=_NEWER), headers=headers())
+            )
+            purged = PurgeEngine(vault).purge_fragment(fragment_id)
+        settle_jobs(api)
+        job = _job(api, staged.job_id)
+
+    assert purged.outcome_status == "complete"
+    assert job.state is JobState.FAILED
+    assert job.failure_code is JobFailureCode.PURGED
+    assert job.result is None
+    assert _fragment_bodies(vault) == []
+    assert staged_uploads(vault) == []
+
+
 def test_an_overwrite_above_the_ceiling_fails_the_job_privacy_refused(
     vault: Path,
 ) -> None:
@@ -361,6 +391,7 @@ def test_a_staged_upload_survives_a_restart(vault: Path) -> None:
         tier="open",
         timestamp=None,
         if_exists="replace",
+        source_stem=safe_stem(_ID),
     )
     orphan = stage(vault, fields, _OLDER, job_id=str(uuid4()), worker_id="dead")
     assert orphan is not None

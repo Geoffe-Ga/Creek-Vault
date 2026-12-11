@@ -21,6 +21,12 @@ from uuid import uuid4
 import pytest
 
 from creek._fslock import vault_lock
+from creek.ingest.staged_uploads import (
+    STAGED_UPLOADS_RELDIR,
+    StagedUpload,
+    StagedUploadFields,
+    staged_uploads,
+)
 from creek.vault.mutations import hold_content_mutation
 from creek_mcp.api.models import ErrorCode, JobFailureCode, JobState
 from creek_mcp.httpapi import upload_staging as staging_module
@@ -32,12 +38,7 @@ from creek_mcp.httpapi.upload_staging import (
     run_staged_upload,
     stage,
 )
-from creek_mcp.staged_uploads import (
-    STAGED_UPLOADS_RELDIR,
-    StagedUpload,
-    StagedUploadFields,
-    staged_uploads,
-)
+from creek_mcp.staged_names import safe_stem
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -66,6 +67,7 @@ def _stage(vault: Path, worker_id: str = _WORKER) -> StagedUpload:
             tier="open",
             timestamp=None,
             if_exists="replace",
+            source_stem=safe_stem("adepthood:doc:drain"),
         ),
         _BODY,
         job_id=str(uuid4()),

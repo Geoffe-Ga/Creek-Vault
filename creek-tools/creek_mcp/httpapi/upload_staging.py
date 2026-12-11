@@ -3,7 +3,7 @@
 From contract 0.59, ``POST /v1/uploads`` tries the vault content-mutation lock
 without waiting. When another writer holds it — a classify or link pass for
 hours, a journal save for a moment — the upload is not refused ``503`` as it
-was: it is kept in :mod:`creek_mcp.staged_uploads` under a durable ``upload``
+was: it is kept in :mod:`creek.ingest.staged_uploads` under a durable ``upload``
 job and answered ``202 {status: "staged", job_id}`` at once, and this module's
 drain ingests it later through the very same
 :func:`creek_mcp.tools.upload.upload_tool`.
@@ -37,7 +37,18 @@ How it meets the six constraints #2129 set out:
    every unfinished upload job under the new worker (the #2203 rule for every
    ``/v1`` job) and removes whatever no job will run.
 6. **Contract.** A new ``202`` body, a job kind whose ``result`` is the
-   upload's own response, and four failure codes, all from 0.59.
+   upload's own response, and five failure codes, all from 0.59.
+
+**Erasure.** A staged upload is the owner's document waiting to be written, so
+a right-to-be-forgotten request for that document must reach it. The purge
+engine erases a purged document's queued copies itself
+(:func:`creek.ingest.staged_uploads.purge_staged`), and this module ends each
+such job ``failed`` with :attr:`~creek_mcp.api.models.JobFailureCode.PURGED`
+(:func:`settle_vanished`): the drain settles every held job whose item has
+left the store, on each pass of its loop. The race — the drain read an item,
+then a purge erased it before the drain took the lock — is closed under the
+content-mutation lock, which every purge holds: ``upload_tool`` refuses a
+staged item that is no longer in the store before writing anything.
 
 Nothing here logs or audits content: the drain's log lines name a job id and
 an exception's type, and ``upload_tool`` audits each run as it audits any
@@ -53,6 +64,16 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, TypeAlias
 
+from creek.ingest.staged_uploads import (
+    StagedUpload,
+    StagedUploadFields,
+    discard_staged,
+    stage_upload,
+    staged_bytes,
+    staged_uploads,
+    sweep_staged,
+    was_purged,
+)
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import ErrorCode, JobFailureCode
 from creek_mcp.httpapi.jobs import (
@@ -63,17 +84,8 @@ from creek_mcp.httpapi.jobs import (
     requeue_unfinished,
     runs_here,
 )
-from creek_mcp.staged_uploads import (
-    StagedUpload,
-    StagedUploadFields,
-    discard_staged,
-    stage_upload,
-    staged_bytes,
-    staged_uploads,
-    sweep_staged,
-)
 from creek_mcp.tier_ceiling import TierCeiling
-from creek_mcp.tools.upload import upload_tool
+from creek_mcp.tools.upload import STAGED_UPLOAD_WITHDRAWN_REASON, upload_tool
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,6 +100,15 @@ _UPLOAD_METHOD: Final[str] = "upload"
 
 _BYTES_MISSING_REASON: Final[str] = "staged bytes missing"
 """The private ``failure_reason`` of an item whose bytes were gone when it ran."""
+
+_ITEM_MISSING_REASON: Final[str] = "staged item missing"
+"""The private ``failure_reason`` of a held job whose item left the store unerased."""
+
+PURGED_FAILURE_REASON: Final[str] = "purged"
+"""The private ``failure_reason`` of a job whose queued document was erased.
+
+Names the event and nothing about the document, as every reason here does.
+"""
 
 _REFUSED_PREFIX: Final[str] = "refused: "
 """Prefixes the error code on a refused item's private ``failure_reason``.
@@ -177,6 +198,37 @@ def _finished(
     discard_staged(vault, item.job_id)
 
 
+def settle_vanished(
+    vault: Path, job_id: str, worker_id: str, *, missing_reason: str
+) -> None:
+    """End a staged job whose item left the store without being written.
+
+    ``purged`` when an erasure's mark stands, with the published
+    :attr:`~creek_mcp.api.models.JobFailureCode.PURGED`; otherwise
+    *missing_reason*, with no code, as any operator-side fault. The job is
+    claimed first, as a queued job must be before it can end; a job already
+    ended, or not this worker's, is left as it is. Then whatever is left of
+    the item, its mark included, is removed.
+
+    Args:
+        vault: The vault root.
+        job_id: The job whose item is gone.
+        worker_id: This process's worker id.
+        missing_reason: The private reason when no erasure removed it.
+    """
+    purged = was_purged(vault, job_id)
+    claim_job(vault, job_id, worker_id)
+    finish_job(
+        vault,
+        job_id,
+        worker_id,
+        None,
+        failure_reason=PURGED_FAILURE_REASON if purged else missing_reason,
+        failure_code=JobFailureCode.PURGED if purged else None,
+    )
+    discard_staged(vault, job_id)
+
+
 def run_staged_upload(
     vault: Path,
     item: StagedUpload,
@@ -206,10 +258,9 @@ def run_staged_upload(
         return True
     raw = staged_bytes(vault, item)
     if raw is None:
-        finish_job(
-            vault, item.job_id, worker_id, None, failure_reason=_BYTES_MISSING_REASON
+        settle_vanished(
+            vault, item.job_id, worker_id, missing_reason=_BYTES_MISSING_REASON
         )
-        discard_staged(vault, item.job_id)
         return True
     try:
         result = upload_tool(
@@ -238,10 +289,37 @@ def run_staged_upload(
         )
         discard_staged(vault, item.job_id)
         return True
-    if result.get("reason") == CONTENT_MUTATION_BUSY_REASON:
+    reason = result.get("reason")
+    if reason == CONTENT_MUTATION_BUSY_REASON:
         return False
+    if reason == STAGED_UPLOAD_WITHDRAWN_REASON:
+        settle_vanished(
+            vault, item.job_id, worker_id, missing_reason=_ITEM_MISSING_REASON
+        )
+        return True
     _finished(vault, item, worker_id, project(result))
     return True
+
+
+def _settle_all_vanished(
+    vault: Path, worker_id: str, held: frozenset[str]
+) -> list[str]:
+    """Settle every *held* job whose item is no longer listed; return their ids.
+
+    Args:
+        vault: The vault root.
+        worker_id: This process's worker id.
+        held: The jobs whose items reached the store, from
+            :attr:`~creek_mcp.httpapi.job_runtime.JobRuntime.staged_job_ids`.
+
+    Returns:
+        The settled job ids, for the caller to release on the event loop.
+    """
+    listed = {item.job_id for item in staged_uploads(vault)}
+    gone = sorted(held - listed)
+    for job_id in gone:
+        settle_vanished(vault, job_id, worker_id, missing_reason=_ITEM_MISSING_REASON)
+    return gone
 
 
 def _oldest(vault: Path) -> StagedUpload | None:
@@ -257,7 +335,10 @@ async def drain_staged_uploads(
 
     Stops only when it found nothing and no upload was staged while it looked
     (:attr:`~creek_mcp.httpapi.job_runtime.JobRuntime.upload_generation`), so a
-    newly staged upload is never left without a drain.
+    newly staged upload is never left without a drain. Each pass first
+    settles the held jobs whose item an erasure removed (:func:`settle_vanished`),
+    so no such job is left ``queued`` and no hold keeps the process from going
+    idle.
 
     Args:
         runtime: This process's job runtime.
@@ -267,6 +348,14 @@ async def drain_staged_uploads(
     claimed: set[str] = set()
     while True:
         generation = runtime.upload_generation
+        vanished = await asyncio.to_thread(
+            _settle_all_vanished,
+            vault,
+            runtime.worker_id,
+            frozenset(runtime.staged_job_ids),
+        )
+        for job_id in vanished:
+            runtime.release_staged_upload(job_id)
         item = await asyncio.to_thread(_oldest, vault)
         if item is None:
             if runtime.upload_generation == generation:
@@ -321,4 +410,5 @@ async def resume_staged_uploads(
         return
     for job_id in keep:
         runtime.hold_staged_upload(job_id)
+        runtime.note_staged_upload(job_id)
     runtime.ensure_upload_drain(lambda: drain_staged_uploads(runtime, vault, project))

@@ -35,9 +35,11 @@ tier ceiling, size caps) is still answered at once and nothing it refuses is
 staged; the gates decided under the lock run when the upload does.
 ``GET /v1/jobs/{job_id}`` serves a staged upload's outcome: ``result`` is the
 ``UploadResponse`` (or ``UploadManifestResponse``) the route would have
-answered, and a refusal ends the job ``failed`` with one of four new
+answered, and a refusal ends the job ``failed`` with one of five new
 ``JobFailureCode`` members — ``privacy_refused``, ``document_exists``,
-``unsupported_source``, ``invalid_request`` — or ``null`` for a server fault.
+``unsupported_source``, ``invalid_request``, ``purged`` — or ``null`` for a
+server fault. ``purged`` means the document was erased before the upload ran:
+a purge erases a document's queued copies with it.
 Uploads of one ``external_id`` land in the order they were sent: a write of an
 id whose earlier upload is still staged is staged behind it (refused ``503
 temporarily_unavailable`` below 0.59, and on ``creek.upload``), and a bundle

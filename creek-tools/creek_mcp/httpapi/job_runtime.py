@@ -69,6 +69,10 @@ class JobRuntime:
             the pool every request's write shares.
         upload_generation: Raised each time an upload is staged, so a drain
             that found nothing left can tell whether one arrived meanwhile.
+        staged_job_ids: The held upload jobs whose item is known to have
+            reached the store. The drain settles any of them whose item an
+            erasure has since removed; a job still being staged is not in it,
+            so its not-yet-written item is never mistaken for a removed one.
     """
 
     worker_id: str = field(default_factory=_new_worker_id)
@@ -82,6 +86,7 @@ class JobRuntime:
     finished: int = 0
     upload_drain: asyncio.Task[None] | None = None
     upload_generation: int = 0
+    staged_job_ids: set[str] = field(default_factory=set)
 
     @property
     def quiescent(self) -> bool:
@@ -168,6 +173,14 @@ class JobRuntime:
         """
         self.active_job_ids.add(job_id)
 
+    def note_staged_upload(self, job_id: str) -> None:
+        """Record that held *job_id*'s item is now in the store.
+
+        Args:
+            job_id: The staged upload's job id, already held.
+        """
+        self.staged_job_ids.add(job_id)
+
     def release_staged_upload(self, job_id: str) -> None:
         """Forget *job_id*: its upload was not staged, or has finished.
 
@@ -175,6 +188,7 @@ class JobRuntime:
             job_id: The staged upload's job id.
         """
         self.active_job_ids.discard(job_id)
+        self.staged_job_ids.discard(job_id)
 
     def ensure_upload_drain(
         self, start: Callable[[], Coroutine[Any, Any, None]]

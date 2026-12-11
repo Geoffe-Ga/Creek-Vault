@@ -26,9 +26,21 @@ Three rules live here and nowhere else:
   refused as busy, so a staged copy can never land after, and overwrite, a
   newer one.
 
+* **Erasure.** :func:`purge_staged` removes every item a right-to-be-forgotten
+  request names, under the same lock, and leaves in its place an empty
+  ``<job_id>.purged`` mark — the job id and nothing else — so the drain can end
+  that job ``purged`` rather than with no reason. A marked item is never
+  listed, so nothing can run it; the purge engine
+  (:mod:`creek.purge.engine`) calls this for every document it erases.
+
 The bytes are the owner's document in plaintext, held exactly as the upload
 staging directory already holds them (see :mod:`creek_mcp.tools.upload`,
 limit 1); nothing here is logged or audited.
+
+The store lives on the ``creek`` side, not beside the route that fills it,
+because the purge engine must reach it and ``creek`` never imports
+``creek_mcp``. It knows no naming rule: each item carries the
+:attr:`StagedUploadFields.source_stem` the route computed for it.
 """
 
 from __future__ import annotations
@@ -49,14 +61,16 @@ if TYPE_CHECKING:
 STAGED_UPLOADS_RELDIR: Final[Path] = Path("00-Creek-Meta", "State", "staged-uploads")
 """Where staged uploads wait, relative to the vault root."""
 
-_STAGING_LOCK_RELPATH: Final[Path] = Path(
-    "00-Creek-Meta", "State", "staged-uploads.lock"
+STAGING_LOCK_RELPATH: Final[Path] = Path(
+    "00-Creek-Meta", "locks", "staged-uploads.lock"
 )
-"""Serialises admission, so the caps and the sequence are decided once each.
+"""Serialises admission and erasure, so the caps and the order are decided once each.
 
 Its own file, disjoint from the content-mutation lock: an upload checks the
 store while holding that lock, and :func:`creek._fslock.vault_lock` is not
-reentrant.
+reentrant. Kept by the whole-vault purge (:data:`creek.purge.meta.META_PURGE_KEEP`):
+deleting a lock path another process may hold would let the next stager lock
+a fresh inode, and two stagers would then decide the caps at once.
 """
 
 _MEBIBYTE: Final[int] = 1024 * 1024
@@ -69,6 +83,7 @@ MAX_STAGED_UPLOAD_BYTES: Final[int] = 100 * _MEBIBYTE
 
 _BYTES_SUFFIX: Final[str] = ".bin"
 _RECORD_SUFFIX: Final[str] = ".json"
+_PURGED_SUFFIX: Final[str] = ".purged"
 
 
 class StagedUploadFields(BaseModel):
@@ -82,6 +97,10 @@ class StagedUploadFields(BaseModel):
         tier: The declared tier.
         timestamp: The caller's upload time, echoed only.
         if_exists: ``replace`` or ``refuse`` (#2308), honoured when it runs.
+        source_stem: The stem of the staged source file the document lands
+            as, computed by the route from *external_id*. An erasure of the
+            landed document names that file, and this is how it finds the
+            copies still waiting here.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -93,6 +112,7 @@ class StagedUploadFields(BaseModel):
     tier: str
     timestamp: str | None
     if_exists: str
+    source_stem: str
 
 
 class StagedUpload(StagedUploadFields):
@@ -119,9 +139,25 @@ def _bytes_path(vault: Path, job_id: str) -> Path:
     return _directory(vault) / f"{job_id}{_BYTES_SUFFIX}"
 
 
-def _record_path(vault: Path, job_id: str) -> Path:
-    """Return the record file of *job_id*."""
+def staged_record_path(vault: Path, job_id: str) -> Path:
+    """Return the record file of *job_id*.
+
+    Public for the purge engine's dry run, which marks an erased item by this
+    path so a preview counts it once, however many fragments name it.
+
+    Args:
+        vault: The vault root.
+        job_id: The item's job id.
+
+    Returns:
+        ``<vault>/00-Creek-Meta/State/staged-uploads/<job_id>.json``.
+    """
     return _directory(vault) / f"{job_id}{_RECORD_SUFFIX}"
+
+
+def _purged_path(vault: Path, job_id: str) -> Path:
+    """Return the erasure mark of *job_id*."""
+    return _directory(vault) / f"{job_id}{_PURGED_SUFFIX}"
 
 
 def _read_record(path: Path) -> StagedUpload | None:
@@ -136,7 +172,8 @@ def staged_uploads(vault: Path) -> list[StagedUpload]:
     """Return every pending item, oldest first.
 
     Read without the staging lock: a record is replaced atomically, so it is
-    read whole or not at all, and one removed mid-read is simply absent.
+    read whole or not at all, and one removed mid-read is simply absent. An
+    item an erasure has marked is never listed, whatever of it is left.
 
     Args:
         vault: The vault root.
@@ -147,8 +184,12 @@ def staged_uploads(vault: Path) -> list[StagedUpload]:
     directory = _directory(vault)
     if not directory.is_dir():
         return []
+    purged = {path.stem for path in directory.glob(f"*{_PURGED_SUFFIX}")}
     items = (_read_record(path) for path in directory.glob(f"*{_RECORD_SUFFIX}"))
-    return sorted((item for item in items if item is not None), key=attrgetter("seq"))
+    return sorted(
+        (item for item in items if item is not None and item.job_id not in purged),
+        key=attrgetter("seq"),
+    )
 
 
 def _admissible(pending: list[StagedUpload], size: int) -> bool:
@@ -177,7 +218,7 @@ def stage_upload(
     Returns:
         The staged item, or ``None`` when a cap refused it.
     """
-    with vault_lock(vault / _STAGING_LOCK_RELPATH):
+    with vault_lock(vault / STAGING_LOCK_RELPATH):
         pending = staged_uploads(vault)
         if not _admissible(pending, len(raw)):
             return None
@@ -187,7 +228,9 @@ def stage_upload(
         )
         _directory(vault).mkdir(parents=True, exist_ok=True)
         create_exclusive(_bytes_path(vault, staged.job_id), raw)
-        atomic_write_text(_record_path(vault, staged.job_id), staged.model_dump_json())
+        atomic_write_text(
+            staged_record_path(vault, staged.job_id), staged.model_dump_json()
+        )
     return staged
 
 
@@ -227,8 +270,78 @@ def pending_before(vault: Path, external_id: str, seq: int | None) -> bool:
     )
 
 
+def is_staged(vault: Path, external_id: str, seq: int) -> bool:
+    """Whether the item at *seq* is still waiting, unerased, under *external_id*.
+
+    Asked by the drain's run under the content-mutation lock, which every
+    purge holds too, so an item erased after the drain read it is seen gone
+    before anything is written from the bytes already read.
+
+    Args:
+        vault: The vault root.
+        external_id: The item's id.
+        seq: The item's place in the order.
+
+    Returns:
+        ``True`` while the item is listed.
+    """
+    return any(
+        item.external_id == external_id and item.seq == seq
+        for item in staged_uploads(vault)
+    )
+
+
+def was_purged(vault: Path, job_id: str) -> bool:
+    """Whether an erasure removed *job_id*'s item.
+
+    Args:
+        vault: The vault root.
+        job_id: The item's job id.
+
+    Returns:
+        ``True`` while its ``.purged`` mark stands.
+    """
+    return _purged_path(vault, job_id).is_file()
+
+
+def purge_staged(
+    vault: Path, *, matches: Callable[[StagedUpload], bool], dry_run: bool = False
+) -> list[str]:
+    """Erase every waiting item *matches* names; return their job ids.
+
+    Under the staging lock, so no item is staged or re-ordered meanwhile. For
+    each item the empty mark is written first, so a failure part-way leaves an
+    item that is already unlisted rather than one that can still run; then
+    the bytes go, then the record.
+
+    Args:
+        vault: The vault root.
+        matches: Whether an item is a copy of the document being erased.
+        dry_run: Name the items and remove nothing.
+
+    Returns:
+        The erased items' job ids, oldest first; those that would be erased
+        when *dry_run*.
+    """
+    with vault_lock(vault / STAGING_LOCK_RELPATH):
+        doomed = [item.job_id for item in staged_uploads(vault) if matches(item)]
+        if dry_run:
+            return doomed
+        for job_id in doomed:
+            create_exclusive(_purged_path(vault, job_id), b"")
+            _unlink(_bytes_path(vault, job_id))
+            _unlink(staged_record_path(vault, job_id))
+    return doomed
+
+
+def _unlink(path: Path) -> None:
+    """Remove *path*; a missing file is a no-op."""
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+
+
 def discard_staged(vault: Path, job_id: str) -> None:
-    """Remove one item's record and bytes; removing a missing item is a no-op.
+    """Remove one item's record, bytes and erasure mark; a missing one is a no-op.
 
     The record goes first, so an item is never listed without its bytes.
 
@@ -236,9 +349,12 @@ def discard_staged(vault: Path, job_id: str) -> None:
         vault: The vault root.
         job_id: The item's job id.
     """
-    for path in (_record_path(vault, job_id), _bytes_path(vault, job_id)):
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
+    for path in (
+        staged_record_path(vault, job_id),
+        _bytes_path(vault, job_id),
+        _purged_path(vault, job_id),
+    ):
+        _unlink(path)
 
 
 def sweep_staged(vault: Path, *, keep: Callable[[str], bool]) -> None:
@@ -257,8 +373,7 @@ def sweep_staged(vault: Path, *, keep: Callable[[str], bool]) -> None:
     directory = _directory(vault)
     if not directory.is_dir():
         return
-    with vault_lock(vault / _STAGING_LOCK_RELPATH):
+    with vault_lock(vault / STAGING_LOCK_RELPATH):
         for path in directory.iterdir():
             if not keep(path.stem):
-                with contextlib.suppress(FileNotFoundError):
-                    path.unlink()
+                _unlink(path)

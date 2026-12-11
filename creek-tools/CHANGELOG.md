@@ -83,18 +83,24 @@ to locate the originating commit for any reference below.
   is answered `202 {status: "staged", tier_ceiling, external_id, job_id}`
   (`UploadStagedResponse`; the `202` body is published as
   `UploadAcceptedResponse`) and kept in the new store
-  `creek_mcp.staged_uploads` under `00-Creek-Meta/State/staged-uploads/`.
+  `creek.ingest.staged_uploads` under `00-Creek-Meta/State/staged-uploads/`.
   One drain per process (`creek_mcp.httpapi.upload_staging`) runs staged
   uploads oldest first through `upload_tool` on the default executor, one
   thread in all. `GET /v1/jobs/{job_id}` reports an `upload` job's outcome:
   the `UploadResponse` or `UploadManifestResponse` as `result`, or one of
-  four new `JobFailureCode` members for a refusal decided under the lock.
-  `upload_tool` takes `lock_timeout` and `staged_seq`, and refuses busy a
+  five new `JobFailureCode` members for a refusal decided under the lock.
+  `upload_tool` takes `wait_for_lock` and `staged_seq`, and refuses busy a
   write of an id whose earlier upload is still staged; a bundle member with
   such an id is `deferred`. Capped at 100 uploads and 100 MiB
   (`MAX_STAGED_UPLOADS`, `MAX_STAGED_UPLOAD_BYTES`). Staged jobs resume after
   a restart, and bytes no job owns are swept. Callers below 0.59 are
-  answered as before.
+  answered as before. A purge reaches the queue: erasing a document (any
+  `creek purge` operation that deletes it, the `creek.purge` tools, a
+  journal withdrawal) erases its queued copies under the staging lock, and
+  their jobs end `failed` with the new `purged` code; a queued copy erased
+  after the drain read it is refused under the content lock, never written.
+  The staging lock moved to `00-Creek-Meta/locks/staged-uploads.lock` and
+  survives `creek purge vault`.
 
 - **One definition of a fragment's embedding text, and a body-aware hash in
   the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`

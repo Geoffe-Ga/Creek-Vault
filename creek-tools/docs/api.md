@@ -672,9 +672,11 @@ the code path a synchronous upload takes. The `202` body is published as
 `UploadAcceptedResponse` (`manifest` or `staged`, told apart by `status`).
 Gates decided before the lock — the call's shape, the tier ceiling, the size
 caps — are still answered at once; those decided under it run when the
-upload does, and a refusal ends its job `failed` with one of four new
+upload does, and a refusal ends its job `failed` with one of five new
 `JobFailureCode` members (`privacy_refused`, `document_exists`,
-`unsupported_source`, `invalid_request`). Poll `GET /v1/jobs/{job_id}`: its
+`unsupported_source`, `invalid_request`, and `purged` when the document was
+erased before the upload ran: a purge erases a document's queued copies
+too). Poll `GET /v1/jobs/{job_id}`: its
 `result` is the `UploadResponse` (or `UploadManifestResponse`) the route
 would have answered. Uploads of one `external_id` land in the order they were
 sent; a bundle member whose id has an earlier upload still staged is

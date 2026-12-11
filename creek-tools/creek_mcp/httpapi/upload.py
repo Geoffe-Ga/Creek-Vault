@@ -83,6 +83,7 @@ from creek.ingest.archive import (
     UNRECOGNISED_EXPORT_REASON,
     UNSAFE_ENTRY_REASON,
 )
+from creek.ingest.staged_uploads import StagedUpload, StagedUploadFields
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
     OK_STATUS,
@@ -106,7 +107,7 @@ from creek_mcp.httpapi.memory_headroom import memory_headroom_low
 from creek_mcp.httpapi.upload_staging import drain_staged_uploads, stage
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.read_gate import GENERIC_ABOVE_CEILING_REASON
-from creek_mcp.staged_uploads import StagedUpload, StagedUploadFields
+from creek_mcp.staged_names import safe_stem
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
 from creek_mcp.tools.upload import (
     ARCHIVE_NO_FRAGMENTS_REASON,
@@ -545,6 +546,7 @@ def _stage(
         tier=parsed.tier.value,
         timestamp=parsed.timestamp,
         if_exists=_if_exists(parsed),
+        source_stem=safe_stem(parsed.external_id),
     )
     raw = base64.b64decode(parsed.content_base64, validate=True)
     staged = stage(vault, fields, raw, job_id=job_id, worker_id=worker_id)
@@ -578,6 +580,7 @@ async def _staged_response(
         runtime.release_staged_upload(job_id)
         return error_response(ErrorCode.TEMPORARILY_UNAVAILABLE, context)
     vault, _item = staged
+    runtime.note_staged_upload(job_id)
     runtime.ensure_upload_drain(
         lambda: drain_staged_uploads(runtime, vault, projected_upload)
     )

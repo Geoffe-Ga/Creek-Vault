@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from creek_mcp.staged_uploads import (
+from creek.ingest.staged_uploads import (
     MAX_STAGED_UPLOAD_BYTES,
     MAX_STAGED_UPLOADS,
     STAGED_UPLOADS_RELDIR,
@@ -27,6 +27,7 @@ from creek_mcp.staged_uploads import (
     staged_uploads,
     sweep_staged,
 )
+from creek_mcp.staged_names import safe_stem
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -52,6 +53,7 @@ def _fields(external_id: str = "adepthood:doc:2129") -> StagedUploadFields:
         tier="open",
         timestamp=None,
         if_exists="replace",
+        source_stem=safe_stem(external_id),
     )
 
 

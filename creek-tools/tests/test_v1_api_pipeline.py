@@ -1851,6 +1851,7 @@ def test_every_job_failure_code_has_a_served_since_minor() -> None:
         JobFailureCode.DOCUMENT_EXISTS: "0.59",
         JobFailureCode.UNSUPPORTED_SOURCE: "0.59",
         JobFailureCode.INVALID_REQUEST: "0.59",
+        JobFailureCode.PURGED: "0.59",
     }
 
 
