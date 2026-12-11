@@ -685,8 +685,9 @@ should do or say (#1877, narrowed by #2152)."""
 def _job_pacer() -> CpuPacer | None:
     """Return the CPU pacer a detached pipeline job runs under, or ``None``.
 
-    Both job kinds take it: classification (#2177) and the embeddings link
-    stage, whose embed batches and resonance scan are CPU-bound too (#2179).
+    Every job kind takes it: classification (#2177), the embeddings link
+    stage, whose embed batches and resonance scan are CPU-bound too (#2179),
+    and the voice pass's two corpus walks and sample copies (#2226).
 
     A managed vault's shared core is guaranteed 6.25% of one CPU; a job that
     runs flat out drains its burst balance and starves every ``/v1`` request
@@ -763,13 +764,15 @@ def _voice_outcome(
     a model judges the pass on it first. A pass no model could judge fails
     ``inference_unavailable``, a refused key ``request_key_rejected``, and a
     timed-out content lock is the tool's busy refusal, published
-    ``failure_code: "busy"`` (#2075).
+    ``failure_code: "busy"`` (#2075). It runs under :func:`_job_pacer`, as
+    the classification and link jobs do (#2226).
     """
     raw = voice_profiles_tool(
         vault_path=vault,
         privacy_tier_ceiling=TierCeiling(claimed.ceiling),
         consumer=claimed.consumer,
         request_key=request_key,
+        pacer=_job_pacer(),
     )
     if raw.get("status") != OK_STATUS:
         return None, _refusal_reason(raw), _failure_code(raw)

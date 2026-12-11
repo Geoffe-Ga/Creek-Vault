@@ -66,6 +66,7 @@ from creek_mcp.tools.link import admitted_by_pin, relayed_key_routes
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from creek._pacing import CpuPacer
     from creek.classify.llm.request_key import RequestKey
     from creek.config import CreekConfig
     from creek_mcp.tier_ceiling import TierCeiling
@@ -99,6 +100,7 @@ def voice_profiles_tool(
     privacy_tier_ceiling: TierCeiling,
     consumer: str,
     request_key: RequestKey | None = None,
+    pacer: CpuPacer | None = None,
 ) -> dict[str, Any]:
     """Run the voice pass over *vault_path* and return its counts.
 
@@ -108,6 +110,8 @@ def voice_profiles_tool(
             ceiling of both halves.
         consumer: Who is calling, for the audit trail.
         request_key: The writer's relayed key (0.50+), in memory only.
+        pacer: The managed vault's CPU pacer (#2226), or ``None`` to run the
+            pass unpaced; see :func:`~creek.generate.voice.run_voice_pass`.
 
     Returns:
         ``status: "ok"`` with ``tier_ceiling``, ``profiles``,
@@ -133,6 +137,7 @@ def voice_profiles_tool(
                 override=to_privacy_override(privacy_tier_ceiling),
                 audience_weighting=config.voice_audience_weighting,
                 judge=voice_judge_for(config, request_key),
+                pacer=pacer,
             )
     except RequestKeyRejectedError:
         return refusal_response(

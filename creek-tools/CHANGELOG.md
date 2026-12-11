@@ -39,6 +39,16 @@ to locate the originating commit for any reference below.
   as not run rather than passing. `creek/clean/quality.py`, its `cleaning.quality`
   config block and the hygiene report's Quality Distribution table are
   deleted; an old config carrying them still loads.
+
+- **The `/v1` voice-profiles job runs under the managed-vault CPU pacer
+  (#2226).** `run_voice_pass` takes the same `CpuPacer` the classification
+  and link jobs run under and consults it before every fragment it reads, on
+  both corpus walks, and after every sample it writes, so one voice job on a
+  large corpus can no longer hold the shared core for its whole run. The
+  `/v1` job passes `_job_pacer()` (a pacer on a managed vault, none on a
+  self-hosted one); `creek report --type voice` stays unpaced. Pacing only
+  sleeps: the pass writes exactly what it wrote before, which
+  `tests/test_voice_pass_pacing.py` pins alongside the exact call count.
 - **`creek.journal`'s #970 overwrite gate no longer walks the vault on every
   update (#1081).** The gate read the sidecar index only after a
   whole-corpus refresh, a `stat` of every fragment file on each update and
