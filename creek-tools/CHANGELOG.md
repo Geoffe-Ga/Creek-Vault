@@ -9,6 +9,23 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`creek.upload`'s #970 overwrite gate no longer walks the vault on every
+  update (#2327).** `POST /v1/uploads` and `creek.upload` used to call
+  `source_tiers` directly, which stats and parses every fragment file on
+  each update and each idempotent re-send. The gate now looks the ledgered
+  ids up through the fragment index without a refresh, as the journal gate
+  has since #1081, and keeps the same strictness:
+  - rows are re-stat'd and re-read when their file changed;
+  - ids with no fresh row rank `intimate`;
+  - an unusable index falls back to the walk, never to "allow".
+
+  It never builds an index (`create=False`), so a refused upload still
+  writes nothing to the vault; a vault with no index yet is walked as
+  before. Measured per update:
+  - 35,000 fragments: 13.7 s, 35,011 stats and 35,000 file opens before;
+    0.4 ms, 3 stats and 0 opens after.
+  - 2,000 fragments: 682 ms before; 0.3 ms after.
+
 - **`creek.journal`'s #970 overwrite gate no longer walks the vault on every
   update (#1081).** The gate read the sidecar index only after a
   whole-corpus refresh, a `stat` of every fragment file on each update and

@@ -51,6 +51,7 @@ from creek_mcp.tier_ceiling import TierCeiling, frontmatter_tier
 from creek_mcp.tools.classify_entry import _read_entry
 from creek_mcp.tools.journal import _existing_tier, journal_staged_path
 from creek_mcp.tools.reflect import _resolve_entry
+from creek_mcp.tools.upload import _existing_tier as _upload_tier
 from creek_mcp.tools.wheel import wheel_tool
 
 if TYPE_CHECKING:
@@ -317,6 +318,7 @@ _ROUTE_READS: Final[dict[str, Callable[[Path], object]]] = {
     "compiled provenance": _compiled,
     "classify-entry": lambda vault: _classify(vault, "frag-r000003"),
     "journal PUT gate": lambda vault: _existing_tier(vault, "frag-r000003"),
+    "upload overwrite gate": lambda vault: _upload_tier(vault, ["frag-r000003"]),
     "journal DELETE lookup": lambda vault: _withdrawal(vault, "entry-3"),
     "pipeline status": lambda vault: _status(vault, TierCeiling.PERSONAL),
 }
@@ -328,6 +330,7 @@ _OPEN_BOUNDS: Final[dict[str, int]] = {
     "compiled provenance": 0,
     "classify-entry": 1,
     "journal PUT gate": 0,
+    "upload overwrite gate": 0,
     "journal DELETE lookup": 0,
     "pipeline status": 0,
 }
@@ -419,6 +422,30 @@ def test_the_journal_gate_never_walks_the_fragment_tree(
     assert large < _SMALL
 
 
+def _upload_gate_stats(vault: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Return how many stats one ``creek.upload`` overwrite-gate lookup makes."""
+    _upload_tier(vault, ["frag-r000003"])
+    with _counting_stats(monkeypatch) as stats:
+        _upload_tier(vault, ["frag-r000003"])
+    return len(stats)
+
+
+def test_the_upload_gate_never_walks_the_fragment_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``creek.upload``'s #970 gate costs the same at 20 and at 2,000 fragments (#2327).
+
+    It used to call ``source_tiers`` directly: a ``stat`` and a parse of every
+    fragment file on every upload update and idempotent re-send, about 14
+    seconds at 35,000 fragments. Now it stats only what the id lookup needs.
+    """
+    small = _upload_gate_stats(_sized_vault(tmp_path / "small", _SMALL), monkeypatch)
+    large = _upload_gate_stats(_sized_vault(tmp_path / "large", _LARGE), monkeypatch)
+
+    assert large == small
+    assert large < _SMALL
+
+
 def _parity_reads(vault: Path) -> dict[str, object]:
     """Return every seam's answer on *vault*, at every ceiling and target."""
     answers: dict[str, object] = {}
@@ -430,6 +457,11 @@ def _parity_reads(vault: Path) -> dict[str, object]:
         answers[f"entry:{ref}"] = _entry(vault, ref)
         answers[f"classify:{ref}"] = _classify(vault, ref)
         answers[f"gate:{ref}"] = _existing_tier(vault, ref)
+        answers[f"upload-gate:{ref}"] = _upload_tier(vault, [ref])
+    answers["upload-gate:set"] = _upload_tier(
+        vault, ["frag-r000001", "frag-r000004", "frag-r000007", "nope"]
+    )
+    answers["upload-gate:none-resolve"] = _upload_tier(vault, ["nope", "frag-gone"])
     for number in range(7):
         answers[f"withdraw:{number}"] = _withdrawal(vault, f"entry-{number}")
     answers["compiled"] = _compiled(vault)
@@ -470,6 +502,7 @@ def test_a_row_whose_file_changed_underneath_is_re_read_never_served(
     _edit(target, privacy_tier="intimate", frequency={"primary": "F9"})
 
     assert _existing_tier(vault, "frag-r000000") == PrivacyTier.INTIMATE
+    assert _upload_tier(vault, ["frag-r000000"]) == PrivacyTier.INTIMATE
     assert _classify(vault, "frag-r000000")[0] == PrivacyTier.INTIMATE
     assert _entry(vault, "frag-r000000")[1] == PrivacyTier.INTIMATE
     assert _status(vault, TierCeiling.PERSONAL) == ([], 1)
@@ -492,6 +525,7 @@ def test_a_fragment_written_outside_creek_is_found(vault: Path) -> None:
     )
 
     assert _existing_tier(vault, "frag-hand") == PrivacyTier.INTIMATE
+    assert _upload_tier(vault, ["frag-hand"]) == PrivacyTier.INTIMATE
     assert _classify(vault, "frag-hand")[1] is not None
     assert "frag-hand" in _withdrawal(vault, "entry-3")[0]
     assert _compiled(vault).tier_by_id["frag-hand"] == PrivacyTier.INTIMATE
@@ -506,6 +540,8 @@ def test_an_unavailable_index_walks_rather_than_allows(
 
     assert _existing_tier(vault, "frag-r000002") == PrivacyTier.INTIMATE
     assert _existing_tier(vault, "frag-missing") == PrivacyTier.INTIMATE
+    assert _upload_tier(vault, ["frag-r000002"]) == PrivacyTier.INTIMATE
+    assert _upload_tier(vault, ["frag-missing"]) == PrivacyTier.INTIMATE
     assert _classify(vault, "frag-r000002")[0] == PrivacyTier.INTIMATE
 
 
