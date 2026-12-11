@@ -52,6 +52,8 @@ ROUTING_PUBLIC_URL = "https://vault-router.example.com"
 MCP_ISSUER = "https://adepthood.example"
 MCP_RESOURCE_URL = f"{ROUTING_PUBLIC_URL}/mcp"
 _FLY_VOLUME_NAME = re.compile(r"[a-z0-9_]{1,30}")
+FLY_DEFAULT_SNAPSHOT_RETENTION = 5
+"""Fly's own snapshot retention, in days, for a volume created without one."""
 
 
 POOL_URL = "https://pool.vendor.example"
@@ -188,6 +190,8 @@ class FakeFlyAPI:
         self.start_stays_stopped = False
         self.deleted_volume_state: str | None = None
         self.updates: list[dict[str, Any]] = []
+        self.volume_updates: list[dict[str, Any]] = []
+        self.volume_update_ignored = False
 
     def fail_once(self, method: str, path_suffix: str, *, status: int = 503) -> None:
         """Return *status* once for a matching method and path suffix."""
@@ -302,9 +306,15 @@ class FakeFlyAPI:
                 "size_gb": body["size_gb"],
                 "encrypted": body["encrypted"],
                 "state": "created",
+                "snapshot_retention": body.get(
+                    "snapshot_retention", FLY_DEFAULT_SNAPSHOT_RETENTION
+                ),
+                "auto_backup_enabled": body.get("auto_backup_enabled", True),
             }
             self.volumes[app_name].append(volume)
             return httpx.Response(200, json=volume, request=request)
+        if len(segments) == 1 and request.method == "PUT":
+            return self._update_volume(request, app_name, segments[0])
         if len(segments) == 1 and request.method == "DELETE":
             volume_id = segments[0]
             if self.deleted_volume_state is not None:
@@ -392,6 +402,21 @@ class FakeFlyAPI:
         if not body["skip_launch"]:
             machine["state"] = "started"
         return httpx.Response(200, json=machine, request=request)
+
+    def _update_volume(
+        self, request: httpx.Request, app_name: str, volume_id: str
+    ) -> httpx.Response:
+        """Apply Fly's documented volume update: snapshot settings only."""
+        body = self._json(request)
+        self.volume_updates.append(body)
+        for volume in self.volumes[app_name]:
+            if volume["id"] == volume_id:
+                if not self.volume_update_ignored:
+                    for key in ("snapshot_retention", "auto_backup_enabled"):
+                        if key in body:
+                            volume[key] = body[key]
+                return httpx.Response(200, json=volume, request=request)
+        return httpx.Response(404, request=request)
 
     @staticmethod
     def _json(request: httpx.Request) -> dict[str, Any]:

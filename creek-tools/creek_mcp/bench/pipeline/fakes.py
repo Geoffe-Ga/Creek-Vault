@@ -20,6 +20,11 @@ seeded by the text. Two members of one group sit at a cosine of about
 groups' centres are near-orthogonal in a high-dimensional space. So eddies and
 threads find real clusters, as they would in a real corpus, instead of the
 all-noise or all-one-cluster degenerate cases.
+
+Its ``route`` is the pool's by default. The harness runs it as the local route
+instead (:data:`creek_mcp.bench.pipeline.stage.EMBEDDING_ROUTE`, #2313), whose
+recipe embeds each fragment's title and body excerpt, so the measured stage
+pays for reading the bodies.
 """
 
 from __future__ import annotations
@@ -129,12 +134,15 @@ class ClusteredEmbedder:
         dimensions: Vector length.
         clusters: How many groups the vectors fall into.
         seed: Selects the cluster centres.
+        route: The route label its space reports: the pool's, or the local
+            one when it stands in for the local model.
         calls: Vectors returned so far (refused items are not counted).
     """
 
     dimensions: int
     clusters: int
     seed: int
+    route: str = POOL_EMBEDDING_ROUTE
     calls: int = 0
 
     def __post_init__(self) -> None:
@@ -148,9 +156,9 @@ class ClusteredEmbedder:
 
     @property
     def space(self) -> EmbeddingSpace:
-        """The pinned space: the managed vault's route, the fake's model."""
+        """The pinned space: the fake's route and model."""
         return EmbeddingSpace(
-            route=POOL_EMBEDDING_ROUTE,
+            route=self.route,
             model=FAKE_EMBEDDING_MODEL,
             dimensions=self.dimensions,
         )

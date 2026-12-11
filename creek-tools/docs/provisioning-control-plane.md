@@ -135,7 +135,8 @@ The non-secret options are `--database`, `--fly-organization`, `--fly-image`,
 `--fly-token-expires-at`, `--routing-public-url`,
 `--routing-readiness-timeout-seconds`, `--fly-api-base-url`, `--fly-region`,
 `--fly-app-prefix`, `--fly-cpu-kind`, `--fly-cpus`, `--fly-memory-mb`,
-`--fly-rootfs-size-gb`, `--fly-volume-size-gb`, `--vault-port`,
+`--fly-rootfs-size-gb`, `--fly-volume-size-gb`,
+`--fly-volume-snapshot-retention-days`, `--vault-port`,
 `--secret-state-directory`, `--handoff-url`, `--poll-interval-seconds`,
 `--lease-seconds`, `--provider-timeout-seconds`,
 `--callback-timeout-seconds`, `--oauth-authorization-server`, the diagnostic
@@ -408,6 +409,19 @@ with `_verify_machine`. `verify_vault_machine_ready` then runs the route's
 start-and-wait readiness proof. The batch halts at the first failure after an
 update.
 
+After each allocation's Machine pass, the run also compares the volume's
+snapshot settings with policy (`plan_vault_volume`) and, when applying,
+updates a drifted volume and verifies Fly's answer (`converge_vault_volume`).
+The drift is reported as `volume.snapshot_retention` and
+`volume.auto_backup_enabled`. A volume-only change reports the allocation as
+`would-converge`, then `converged`. The update changes nothing else on the
+volume, needs no stopped Machine (so it also runs for a `skipped-running`
+allocation), and does not count against `--converge-limit`. The journal's
+`volumes` section records each such volume before and after the update: its
+id, the drifted setting names and whether it converged. A rollback leaves
+snapshot settings alone. See
+[Volume snapshots](#volume-snapshots-and-what-outlives-a-deleted-vault-2215).
+
 The run prints one JSON document — mode, whether it applied, whether it hit
 its bound, outcome counts, and one entry per allocation with its provider
 allocation id, outcome, and for a failure the public reason. Drifted field
@@ -482,6 +496,43 @@ the driver excludes those entries and `destroyed` from usable volumes and live
 storage counts. Teardown continues to app deletion and confirms the receipt
 only after Fly reports the app absent. This confirms removal of the managed
 allocation, not physical erasure of provider-retained data or backups.
+
+### Volume snapshots and what outlives a deleted vault (#2215)
+
+Fly takes an automatic daily snapshot of every volume. The worker creates each
+vault volume with `snapshot_retention` set from policy and
+`auto_backup_enabled: true`. The retention is
+`FlyProviderPolicy.volume_snapshot_retention_days`, set with
+`--fly-volume-snapshot-retention-days`: an integer from 1 to 60 days (Fly's
+range), default **1**, the shortest Fly allows. Without it, Fly keeps each
+snapshot 5 days. Snapshots stay on because a managed vault holds the only copy
+of an imported document; with a 1-day retention a lost host costs at most the
+last day's imports.
+
+The driver never lists, takes, restores or deletes a snapshot: `snapshots` is a
+reserved path segment in `FLY_API_ENDPOINTS` (#2212), and Fly has no snapshot
+delete at all. Its one volume update, `PUT /v1/apps/{app}/volumes/{volume}`,
+carries only those two settings and is sent only by the operator converge
+batch (below). So the following provider-side copies outlive a deleted vault,
+and nothing Creek can call removes them sooner:
+
+- **The destroyed volume.** Fly holds a destroyed volume for 24 hours, during
+  which it can be restored.
+- **Its snapshots.** Each snapshot taken before the deletion remains until it
+  reaches the retention set on the volume: at most 1 day under the default
+  policy.
+- **Snapshots taken before a retention change** keep the lifetime they were
+  taken under. A new retention applies only to later snapshots, so a volume
+  created before #2215 can hold 5-day snapshots for up to 5 days after it is
+  converged. Turning backups off would not remove existing snapshots either.
+
+Fly stores snapshots encrypted in object storage in one US region, whatever
+the volume's region. These facts are from Fly's documentation and published
+security questionnaire, read on 2026-12-10.
+
+Routing never compares snapshot settings: `_verify_volume` checks region, size,
+encryption and state only, so a volume with a stale retention is still routed.
+Deletion neither waits on nor calls anything to do with snapshots.
 
 App absence is established by the credential's complete organization inventory:
 the declared total must match the returned entries, and names must be nonempty

@@ -15,9 +15,11 @@ already uses:
   method there is (#2157). The INTIMATE route is marked unavailable up front,
   so nothing is ever dialled; the synthetic corpus holds no INTIMATE fragment.
 - ``embeddings``, ``eddies``, ``threads``: :func:`creek.link.link_engine.run_link`
-  with the clustered fake as the non-local embedding route (#1904), and no
-  namer, so every page keeps its structural placeholder and no model is
-  asked for a name (``names_pending``).
+  with the clustered fake as the embedding route (#1904), and no namer, so
+  every page keeps its structural placeholder and no model is asked for a
+  name (``names_pending``). The fake reports the local route
+  (:data:`EMBEDDING_ROUTE`, #2313), so the pass embeds each fragment's title
+  and body excerpt and the stage pays for reading the bodies.
 
 The stage's CPU and wall time are measured around the call alone; its peak
 RSS is the process's (``ru_maxrss``), because that is what the Machine holds.
@@ -37,6 +39,7 @@ from typing import TYPE_CHECKING, Final
 
 from creek.classify.classify_engine import RequestScopedClassifier, run_classify
 from creek.config import CreekConfig, LLMConfig
+from creek.link.embeddings import LOCAL_EMBEDDING_ROUTE
 from creek.link.link_engine import run_link
 from creek_mcp.bench.pipeline.fakes import ClusteredEmbedder, FakeClassifierProvider
 from creek_mcp.bench.pipeline.report import STAGES, StageSample
@@ -48,6 +51,9 @@ if TYPE_CHECKING:
 
 CLASSIFY: Final[str] = "classify"
 """The model classify pass; every other stage is a link stage."""
+
+EMBEDDING_ROUTE: Final[str] = LOCAL_EMBEDDING_ROUTE
+"""The route the fake embedder reports: the local one, which embeds bodies (#2313)."""
 
 CPU_LIMIT_GRACE_SECONDS: Final[int] = 5
 """Seconds between the soft CPU limit (SIGXCPU) and the hard one (SIGKILL)."""
@@ -102,7 +108,10 @@ def run_stage(stage: str, vault: Path, settings: StageSettings) -> int:
         )
         return provider.calls
     embedder = ClusteredEmbedder(
-        dimensions=settings.dims, clusters=settings.clusters, seed=settings.seed
+        dimensions=settings.dims,
+        clusters=settings.clusters,
+        seed=settings.seed,
+        route=EMBEDDING_ROUTE,
     )
     run_link(
         vault_path=vault, config=config, method=stage, rebuild=False, embedder=embedder

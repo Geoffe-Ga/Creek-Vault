@@ -8,11 +8,10 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from creek.config import CreekConfig, EmbeddingsConfig
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
 from creek.link.embeddings import (
     EmbeddingLinker,
-    content_hash_for_text,
     embeddings_cache_path,
-    fragment_embedding_text,
 )
 from creek.link.link_engine import run_link
 from creek.models import Fragment, FragmentSource, SourcePlatform
@@ -295,6 +294,16 @@ def test_run_link_model_change_invalidates_entire_cache(tmp_path: Path) -> None:
     assert fragment.id not in called_kwargs["existing_ids"]
 
 
+def _local_hashes(fragments: list[Fragment], body: str) -> dict[str, str]:
+    """Return each fragment's local-route row hash, for a file holding *body*."""
+    return {
+        fragment.id: embedding_hash(
+            embedding_text(fragment.title, body, EmbeddingRecipe.TITLE_AND_BODY)
+        )
+        for fragment in fragments
+    }
+
+
 def test_run_link_persists_content_hash_and_model(tmp_path: Path) -> None:
     """The persisted parquet records the content hash and active model."""
     vault = tmp_path / "vault"
@@ -316,7 +325,8 @@ def test_run_link_persists_content_hash_and_model(tmp_path: Path) -> None:
     cache_path = embeddings_cache_path(vault)
     loaded = EmbeddingLinker(config=config.embeddings).load_cache(cache_path)
     assert fragment.id in loaded
-    expected_hash = content_hash_for_text(fragment_embedding_text(fragment))
+    # The local route embeds the title and the body excerpt (#2313).
+    expected_hash = _local_hashes([fragment], "body")[fragment.id]
     assert loaded[fragment.id].content_hash == expected_hash
     assert loaded[fragment.id].model_name == "checkmodel"
 
@@ -392,7 +402,9 @@ def _embedded_eddy_fragments(
     config = CreekConfig()
     linker = EmbeddingLinker(config=config.embeddings)
     vectors = {frag.id: [1.0, 0.0, 0.0] for frag in fragments}
-    entries = linker.build_cache_entries(fragments, vectors)
+    entries = linker.build_cache_entries(
+        fragments, vectors, hashes=_local_hashes(fragments, "body")
+    )
     cache_path = embeddings_cache_path(vault)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     linker.save_cache(entries, cache_path)
@@ -643,7 +655,12 @@ def _two_cluster_eddy_fragments(vault: Path) -> None:
     linker = EmbeddingLinker(config=config.embeddings)
     cache_path = embeddings_cache_path(vault)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    linker.save_cache(linker.build_cache_entries(fragments, vectors), cache_path)
+    linker.save_cache(
+        linker.build_cache_entries(
+            fragments, vectors, hashes=_local_hashes(fragments, "body")
+        ),
+        cache_path,
+    )
 
 
 def _fragment_files(vault: Path) -> list[Path]:
@@ -856,7 +873,9 @@ def test_run_link_eddies_preserves_extra_frontmatter_and_body(
     config = CreekConfig()
     linker = EmbeddingLinker(config=config.embeddings)
     vectors = {frag.id: [1.0, 0.0, 0.0] for frag in fragments}
-    entries = linker.build_cache_entries(fragments, vectors)
+    entries = linker.build_cache_entries(
+        fragments, vectors, hashes=_local_hashes(fragments, custom_body)
+    )
     cache_path = embeddings_cache_path(vault)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     linker.save_cache(entries, cache_path)
@@ -976,7 +995,12 @@ def _embedded_message_stream(vault: Path) -> list[Fragment]:
     vectors = {frag.id: [1.0, 0.0, 0.0] for frag in fragments}
     cache_path = embeddings_cache_path(vault)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    linker.save_cache(linker.build_cache_entries(fragments, vectors), cache_path)
+    linker.save_cache(
+        linker.build_cache_entries(
+            fragments, vectors, hashes=_local_hashes(fragments, "body")
+        ),
+        cache_path,
+    )
     return fragments
 
 

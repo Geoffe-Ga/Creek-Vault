@@ -6,10 +6,11 @@ or every Discord fragment of an older ingest titled ``messages``) all embedded
 to one vector (epic #2188). This module is where the embedding input is
 defined, in two recipes:
 
-* :attr:`EmbeddingRecipe.TITLE`: the title, byte for byte. Today's text, and
-  what every route still embeds.
+* :attr:`EmbeddingRecipe.TITLE`: the title, byte for byte. What every hosted
+  route embeds until the owner decides what may leave a vault (#2314).
 * :attr:`EmbeddingRecipe.TITLE_AND_BODY`: the title, a blank line, then a
-  bounded excerpt of the body (:func:`body_excerpt`).
+  bounded excerpt of the body (:func:`body_excerpt`). What the local route
+  embeds (#2313): nothing leaves the vault on it.
 
 and the freshness hash a cached vector is checked against
 (:func:`embedding_hash`). :func:`fragment_text` is the one place a fragment's

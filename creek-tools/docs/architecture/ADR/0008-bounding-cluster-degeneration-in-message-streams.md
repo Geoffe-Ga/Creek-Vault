@@ -293,3 +293,14 @@ Revisit this decision when any of the following holds:
   of the fact that a fragment's title is the only text the linker can see;
   real content would make `distinctive_terms` far stronger and could retire the
   structural fallback for many clusters.
+
+## Noted 2026-12-11 (#2313)
+
+The third reopening criterion, "`Fragment` gains a body/content field", is met
+in effect on the local route. `Fragment` still has no body field, but since
+#2313 the local route embeds each fragment's title and a bounded body excerpt,
+so same-titled fragments in a message stream no longer share one vector there.
+The three layers stay as they are until that is measured on a real vault:
+this note reopens nothing by itself. The hosted routes still embed titles
+alone (#2314), so the problem this record bounds is unchanged on a managed
+vault.

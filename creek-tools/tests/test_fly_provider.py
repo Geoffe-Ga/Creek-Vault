@@ -94,6 +94,8 @@ def test_reference_policy_creates_one_private_scale_to_zero_allocation() -> None
         "size_gb": 5,
         "encrypted": True,
         "state": "created",
+        "snapshot_retention": 1,
+        "auto_backup_enabled": True,
     }
     assert machine["region"] == "iad"
     assert machine["state"] == "stopped"

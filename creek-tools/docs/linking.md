@@ -20,7 +20,20 @@ creek link --vault ~/Obsidian/Creek-Vault --method eddies
 
 ## Resonances (embeddings)
 
-`creek.link.embeddings.EmbeddingLinker` encodes each fragment's title with a sentence-transformer model and emits a resonance edge whenever the cosine similarity meets or exceeds `EmbeddingsConfig.similarity_threshold` — a pair sitting exactly on the threshold resonates.
+`creek.link.embeddings.EmbeddingLinker` encodes each fragment's text and emits a resonance edge whenever the cosine similarity meets or exceeds `EmbeddingsConfig.similarity_threshold` — a pair sitting exactly on the threshold resonates.
+
+### What is embedded on each route
+
+The text depends on the route, and is defined once in `creek/embedding_text.py` (`recipe_for_route` in `creek/link/embeddings.py` holds the table):
+
+| Route | Embedded text | Why |
+|---|---|---|
+| `local` (the sentence-transformer on a self-hosted vault) | The title, a blank line, then the first 1,000 characters of the body, whitespace collapsed and cut back to a word boundary (#2313). | Nothing leaves the vault (ADR-0004), so same-titled fragments, such as a chat export's many `messages`, get vectors of their own. |
+| `pool`, and every `request_key:*` route (a managed vault) | The title alone. | Whether a body excerpt may leave a managed vault is the owner's decision, #2314. |
+
+The similarity threshold is unchanged (0.75, tuned on titles; ADR-0004). Longer texts may move MiniLM's cosine distribution, which has not been re-measured.
+
+**After an upgrade.** A cached vector embedded from the title alone stays in use until the pass replaces it (a *due* vector): the next `creek link --method embeddings` re-embeds those fragments a checkpoint batch at a time, fragments with no vector first, and a stopped run keeps the rest. Until then the run summary says how many served vectors are still from titles (`N served vector(s) still from titles alone, due a re-embed`). The Writing Desk and reflection grounding serve a due vector too, so they spend no live embed on it. `--rebuild` drops the cache and re-embeds everything, as before.
 
 > **Resonance edges are not persisted.** They are computed in memory, counted, and dropped. There is no resonance writer anywhere in the codebase and `Fragment` has no `resonances` field — only `threads` and `eddies`. The only thing `--method embeddings` writes is the vector cache at `00-Creek-Meta/embeddings.parquet`, which the `threads` and `eddies` linkers then reuse. Earlier revisions of this page documented a `links: resonances:` frontmatter block; no version of Creek has ever written one. Persisting resonances is unbuilt work, not a regression.
 

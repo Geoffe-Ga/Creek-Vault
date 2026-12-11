@@ -222,16 +222,29 @@ def title_cached(tmp_path: Path) -> Iterator[Path]:
 # ---- the route table -------------------------------------------------------
 
 
-def test_every_route_embeds_titles_until_the_owner_decides() -> None:
-    """Local, pool and every request-key route return ``TITLE`` in this PR."""
-    routes = (
-        LOCAL_EMBEDDING_ROUTE,
-        POOL_EMBEDDING_ROUTE,
-        f"{REQUEST_KEY_EMBEDDING_ROUTE_PREFIX}openai",
-        f"{REQUEST_KEY_EMBEDDING_ROUTE_PREFIX}another-vendor",
-    )
+def test_the_route_table_is_pinned() -> None:
+    """Local embeds title and body (#2313); every hosted route, titles (#2314).
 
-    assert {recipe_for_route(route) for route in routes} == {EmbeddingRecipe.TITLE}
+    The whole table, so changing a hosted route is a reviewed edit here.
+    """
+    assert {
+        route: recipe_for_route(route)
+        for route in (
+            LOCAL_EMBEDDING_ROUTE,
+            POOL_EMBEDDING_ROUTE,
+            f"{REQUEST_KEY_EMBEDDING_ROUTE_PREFIX}openai",
+            f"{REQUEST_KEY_EMBEDDING_ROUTE_PREFIX}another-vendor",
+        )
+    } == {
+        LOCAL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE_AND_BODY,
+        POOL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE,
+        f"{REQUEST_KEY_EMBEDDING_ROUTE_PREFIX}openai": EmbeddingRecipe.TITLE,
+        f"{REQUEST_KEY_EMBEDDING_ROUTE_PREFIX}another-vendor": EmbeddingRecipe.TITLE,
+    }
+    assert dict(embeddings_module._ROUTE_RECIPES) == {
+        LOCAL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE_AND_BODY,
+        POOL_EMBEDDING_ROUTE: EmbeddingRecipe.TITLE,
+    }
 
 
 @pytest.mark.parametrize("route", ["", "pool-2", "request_key", "LOCAL"])
@@ -675,18 +688,91 @@ def test_the_link_summary_reports_due_vectors(
     assert summary.vectors_persisted == _FRAGMENTS
 
 
-def test_the_title_recipe_reports_no_due_vector(title_cached: Path) -> None:
-    """Under ``TITLE`` no row can be due."""
-    with _model(_LocalModel()):
-        summary = link_engine.run_link(
-            vault_path=title_cached,
-            config=CreekConfig(),
-            method="embeddings",
-            rebuild=False,
-        )
+def test_the_title_recipe_reports_no_due_vector(tmp_path: Path) -> None:
+    """Under ``TITLE`` (every hosted route) no row can be due."""
+    vault = _vault(tmp_path)
+    _pass(vault, EmbeddingRecipe.TITLE, _Route())
+
+    summary = link_engine.run_link(
+        vault_path=vault,
+        config=CreekConfig(),
+        method="embeddings",
+        rebuild=False,
+        embedder=_Route(),
+    )
 
     assert summary.vectors_due == 0
     assert summary.fragments_embedded == 0
+
+
+# ---- the local route (#2313) -----------------------------------------------
+
+
+def _link_locally(vault: Path, model: _LocalModel, *, rebuild: bool = False) -> object:
+    """Run ``creek link --method embeddings`` on the local route."""
+    with _model(model):
+        return link_engine.run_link(
+            vault_path=vault,
+            config=CreekConfig(),
+            method="embeddings",
+            rebuild=rebuild,
+        )
+
+
+def test_same_titled_fragments_embed_apart_on_the_local_route(tmp_path: Path) -> None:
+    """One title, different bodies: different inputs, rows and vectors."""
+    vault = _vault(tmp_path)
+    model = _LocalModel()
+
+    _link_locally(vault, model)
+
+    encoded = [text for batch in model.encoded for text in batch]
+    assert sorted(encoded) == sorted(
+        embedding_text("messages", _body(index), EmbeddingRecipe.TITLE_AND_BODY)
+        for index in range(_FRAGMENTS)
+    )
+    hashes = _cached_hashes(vault)
+    assert hashes == {
+        f"frag-recipe-{index:04d}": _body_hash(index) for index in range(_FRAGMENTS)
+    }
+    vectors = (
+        pq.read_table(embeddings_cache_path(vault)).column("embedding").to_pylist()
+    )
+    assert len({tuple(vector) for vector in vectors}) == _FRAGMENTS
+
+
+@pytest.mark.usefixtures("small_batches")
+def test_the_first_local_link_after_the_upgrade_refills_lazily(
+    title_cached: Path,
+) -> None:
+    """A stopped first pass keeps its title vectors in use, and says how many."""
+    with pytest.raises(_InterruptedError):
+        _link_locally(title_cached, _LocalModel(fail_on=2))
+
+    assert sorted(_cached_hashes(title_cached).values()) == sorted(
+        [_body_hash(0), _body_hash(1), *[_title_hash()] * (_FRAGMENTS - _BATCH)]
+    )
+    summary = _link_locally(title_cached, _LocalModel())
+    assert isinstance(summary, link_engine.LinkSummary)
+    assert summary.fragments_embedded == _FRAGMENTS - _BATCH
+    assert summary.vectors_due == 0
+    assert _cached_hashes(title_cached) == {
+        f"frag-recipe-{index:04d}": _body_hash(index) for index in range(_FRAGMENTS)
+    }
+
+
+def test_rebuild_embeds_everything_again_on_the_local_route(
+    title_cached: Path,
+) -> None:
+    """``--rebuild`` drops the cache, title vectors included, as before."""
+    summary = _link_locally(title_cached, _LocalModel(), rebuild=True)
+
+    assert isinstance(summary, link_engine.LinkSummary)
+    assert summary.fragments_embedded == _FRAGMENTS
+    assert summary.vectors_due == 0
+    assert set(_cached_hashes(title_cached).values()) == {
+        _body_hash(index) for index in range(_FRAGMENTS)
+    }
 
 
 # ---- memory ----------------------------------------------------------------

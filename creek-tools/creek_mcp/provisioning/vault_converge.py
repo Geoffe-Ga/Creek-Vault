@@ -8,9 +8,9 @@ worker or the pilot (owner decision R2-1, 2026-10-27).
 
 The safety rule is the driver's: a Machine is converged only when its
 identity is exact and only policy-owned fields differ, only while it is
-stopped, never touching its volume, and only with secret files read from its
-existing record (the run's records are read-only, so the consumer credential
-cannot rotate).  On top of it this module adds:
+stopped, never detaching or replacing its volume, and only with secret files
+read from its existing record (the run's records are read-only, so the
+consumer credential cannot rotate).  On top of it this module adds:
 
 * a dry run by default, listing each allocation's drifted field names;
 * ``apply``, bounded to ``limit`` Machine updates per run;
@@ -21,7 +21,14 @@ cannot rotate).  On top of it this module adds:
 * post-update verification: the driver re-verifies the Machine exactly, and
   this module then proves readiness the way a route does;
 * a halt at the first Machine whose update or verification failed, so a bad
-  image stops the batch at one vault.
+  image stops the batch at one vault;
+* the volume's snapshot settings (#2215): a volume whose snapshot retention
+  or automatic backup differs from policy is updated, and the answer
+  verified, after its Machine's pass.  Only those settings change — the
+  volume is never detached, resized or replaced — and the update needs no
+  stopped Machine and does not count against ``limit``.  The journal records
+  the volume (its id, the drifted setting names and whether it converged)
+  before and after.  A rollback leaves snapshot settings alone.
 
 The printed document names allocation ids, outcomes and field names only —
 never an identity, image, address or secret.
@@ -66,6 +73,7 @@ _JOURNAL_VERSION: Final[int] = 1
 _MAX_JOURNAL_BYTES: Final[int] = 4 * 1024 * 1024
 _JOURNAL_REASON: Final[str] = "journal"
 _READINESS_DRIFT: Final[str] = "readiness"
+_VOLUMES_KEY: Final[str] = "volumes"
 
 
 @unique
@@ -92,6 +100,15 @@ _REFUSED_OUTCOMES: Final[frozenset[ConvergeOutcome]] = frozenset(
 _PENDING_OUTCOMES: Final[frozenset[ConvergeOutcome]] = frozenset(
     {ConvergeOutcome.WOULD_CONVERGE, ConvergeOutcome.WOULD_RESTORE}
 )
+_VOLUME_STEP_OUTCOMES: Final[frozenset[ConvergeOutcome]] = frozenset(
+    {
+        ConvergeOutcome.ALREADY_CURRENT,
+        ConvergeOutcome.CONVERGED,
+        ConvergeOutcome.WOULD_CONVERGE,
+        ConvergeOutcome.SKIPPED_RUNNING,
+    }
+)
+"""Machine outcomes after which the allocation's volume is converged too."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +218,29 @@ class JournalEntry:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class VolumeJournalEntry:
+    """One volume's recorded snapshot-settings converge (#2215).
+
+    Attributes:
+        volume_id: The volume that was planned.
+        drift: The snapshot setting names that differed from policy.
+        converged: Whether the provider's answer was verified on policy.
+    """
+
+    volume_id: str
+    drift: tuple[str, ...]
+    converged: bool = False
+
+    def document(self) -> dict[str, object]:
+        """Return the JSON-ready form."""
+        return {
+            "volume_id": self.volume_id,
+            "drift": list(self.drift),
+            "converged": self.converged,
+        }
+
+
 class ConvergeJournal:
     """The owner-only write-ahead record of one upgrade's prior configs.
 
@@ -221,8 +261,9 @@ class ConvergeJournal:
         """
         self._path = path
         self._entries: dict[str, JournalEntry] = {}
+        self._volumes: dict[str, VolumeJournalEntry] = {}
         if os.path.lexists(path):
-            self._entries = _load_entries(
+            self._entries, self._volumes = _load_document(
                 read_owner_only_file(path, maximum=_MAX_JOURNAL_BYTES)
             )
 
@@ -238,17 +279,42 @@ class ConvergeJournal:
             entry: Its new state.
         """
         self._entries[allocation_id] = entry
+        self._write()
+
+    def volume_entry(self, allocation_id: str) -> VolumeJournalEntry | None:
+        """Return the volume entry recorded for *allocation_id*, if any."""
+        return self._volumes.get(allocation_id)
+
+    def record_volume(self, allocation_id: str, entry: VolumeJournalEntry) -> None:
+        """Durably write one volume's state before the caller acts on it.
+
+        Args:
+            allocation_id: The provider allocation id.
+            entry: Its new state.
+        """
+        self._volumes[allocation_id] = entry
+        self._write()
+
+    def _write(self) -> None:
+        """Atomically replace the journal file with the current state."""
         document = {
             "version": _JOURNAL_VERSION,
             "entries": {
                 key: value.document() for key, value in sorted(self._entries.items())
             },
+            _VOLUMES_KEY: {
+                key: value.document() for key, value in sorted(self._volumes.items())
+            },
         }
         atomic_write_text(self._path, json.dumps(document, indent=2, sort_keys=True))
 
 
-def _load_entries(raw: bytes) -> dict[str, JournalEntry]:
+def _load_document(
+    raw: bytes,
+) -> tuple[dict[str, JournalEntry], dict[str, VolumeJournalEntry]]:
     """Parse and integrity-check one journal document.
+
+    A journal written before #2215 has no volume section and loads with none.
 
     Raises:
         ValueError: When the document is not a valid journal.
@@ -262,7 +328,27 @@ def _load_entries(raw: bytes) -> dict[str, JournalEntry]:
     entries = document.get("entries")
     if not isinstance(entries, dict):
         raise ValueError("converge journal has no entries")
-    return {str(key): _load_entry(value) for key, value in entries.items()}
+    volumes = document.get(_VOLUMES_KEY, {})
+    if not isinstance(volumes, dict):
+        raise ValueError("converge journal volume section is invalid")
+    return (
+        {str(key): _load_entry(value) for key, value in entries.items()},
+        {str(key): _load_volume_entry(value) for key, value in volumes.items()},
+    )
+
+
+def _load_volume_entry(value: object) -> VolumeJournalEntry:
+    """Parse one volume entry, refusing any field of the wrong shape."""
+    if not isinstance(value, dict):
+        raise ValueError("converge journal volume entry is invalid")
+    drift = value.get("drift")
+    if not isinstance(drift, list) or not all(isinstance(n, str) for n in drift):
+        raise ValueError("converge journal volume entry is invalid")
+    return VolumeJournalEntry(
+        volume_id=str(value.get("volume_id")),
+        drift=tuple(drift),
+        converged=value.get("converged") is True,
+    )
 
 
 def _load_entry(value: object) -> JournalEntry:
@@ -396,7 +482,73 @@ def _failure(allocation_id: str, exc: ProviderError) -> AllocationReport:
 def _converge_one(
     batch: _Batch, allocation: RoutableAllocation
 ) -> AllocationReport | None:
-    """Plan one allocation and, when applying, converge and verify it."""
+    """Converge one allocation's Machine, then its volume's snapshot settings."""
+    report = _converge_machine(batch, allocation)
+    if report is None or report.outcome not in _VOLUME_STEP_OUTCOMES:
+        return report
+    return _converge_volume(batch, allocation, report)
+
+
+def _converge_volume(
+    batch: _Batch, allocation: RoutableAllocation, report: AllocationReport
+) -> AllocationReport:
+    """Plan and, when applying, update one volume's snapshot settings (#2215).
+
+    Args:
+        batch: The run's state.
+        allocation: The allocation whose Machine pass produced *report*.
+        report: The Machine pass's report, which the volume's drift extends.
+
+    Returns:
+        *report*, with the volume's drift and outcome folded in.
+    """
+    allocation_id = allocation.provider_allocation_id
+    plan = batch.driver.plan_vault_volume(allocation)
+    if not plan.drift:
+        _settle_volume(batch, allocation_id)
+        return report
+    drift = report.drift + plan.drift
+    if batch.apply:
+        journal = batch.require_journal()
+        journal.record_volume(
+            allocation_id, VolumeJournalEntry(plan.volume_id, plan.drift)
+        )
+        try:
+            batch.driver.converge_vault_volume(allocation, plan)
+        except ProviderError as exc:
+            batch.halted = True
+            failure = _failure(allocation_id, exc)
+            return AllocationReport(
+                allocation_id, failure.outcome, failure.reason, drift
+            )
+        journal.record_volume(
+            allocation_id,
+            VolumeJournalEntry(plan.volume_id, plan.drift, converged=True),
+        )
+    outcome = report.outcome
+    if outcome is ConvergeOutcome.ALREADY_CURRENT:
+        outcome = (
+            ConvergeOutcome.CONVERGED if batch.apply else ConvergeOutcome.WOULD_CONVERGE
+        )
+    return AllocationReport(allocation_id, outcome, report.reason, drift)
+
+
+def _settle_volume(batch: _Batch, allocation_id: str) -> None:
+    """Mark a volume an interrupted run left pending converged, now it is current."""
+    if not batch.apply or batch.journal is None:
+        return
+    entry = batch.journal.volume_entry(allocation_id)
+    if entry is not None and not entry.converged:
+        batch.journal.record_volume(
+            allocation_id,
+            VolumeJournalEntry(entry.volume_id, entry.drift, converged=True),
+        )
+
+
+def _converge_machine(
+    batch: _Batch, allocation: RoutableAllocation
+) -> AllocationReport | None:
+    """Plan one allocation's Machine and, when applying, converge and verify it."""
     allocation_id = allocation.provider_allocation_id
     plan = batch.driver.plan_vault_machine(allocation)
     if not plan.identity_exact:

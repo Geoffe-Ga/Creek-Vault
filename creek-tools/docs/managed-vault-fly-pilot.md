@@ -53,8 +53,12 @@ cap.
    owner can rotate or revoke it with `fly tokens revoke <token-id>`. The
    7-day bridge token rotated on 2026-10-27 predates this policy: replace it
    with a 90-day token at its next rotation, recording the new ID and expiry.
-5. Use a separately scoped read-only org token for evidence collection when a
-   mutation is not required. Revoke both tokens when the pilot window closes.
+   This is the controller runtime token in
+   [section 8](#8-access-to-the-vault-organisation), which sets the rules every
+   token follows.
+5. Use the read-only evidence token (section 8) for evidence collection when a
+   mutation is not required. Revoke every standing token when the pilot window
+   closes (section 7).
 
 Fly's current token commands and scope definitions are documented in
 [Access tokens](https://fly.io/docs/security/tokens/). A typical owner-driven
@@ -394,8 +398,11 @@ mutator. Its safety rule:
   may differ. The update writes exactly what a new provision would write.
 - **Stopped Machines only.** A running vault is `skipped-running`, untouched.
   Re-run once it has scaled to zero.
-- **No volume or credential change.** The volume is never detached, replaced
-  or recreated. The run reads activation records through the read-only
+- **No volume or credential change**, except the volume's snapshot settings.
+  The volume is never detached, replaced or recreated. A volume whose
+  snapshot retention or automatic backup differs from policy is updated to
+  it, as described in [Snapshot retention](#snapshot-retention-2215). The
+  run reads activation records through the read-only
   reader the router uses, so it cannot issue, rotate or revoke the consumer
   credential.
 
@@ -482,9 +489,10 @@ converge batch above after the image roll.
 
    A per-app deploy token (`fly tokens create deploy -a <app>`) is not
    enough. One run touches the image-carrier app, the controller app and
-   every `creek-vault-*` app. The 90-day ceiling from section 1 applies.
-   Record the token ID and expiry beside the controller's, and rotate it
-   before it expires.
+   every `creek-vault-*` app. It is the GitHub Actions deploy token in
+   [section 8](#8-access-to-the-vault-organisation), and that section's token
+   rules apply. Record the token ID and expiry beside the controller's, and
+   rotate it before it expires.
 3. **Secret.** Store the whole printed token, including the `FlyV1 ` prefix,
    as the environment secret `FLY_API_TOKEN` on `managed-vault-pilot`. Do not
    store it as a repository secret. It is the workflow's only secret.
@@ -530,7 +538,8 @@ IDs.
 The job summary lists the old and new digests and the exact rollback
 commands. These are the same `fly machine update` calls with the old
 digests: each vault Machine first, then the controller repin. Run them from a
-laptop with an org token. The redacted before/after snapshots are uploaded as
+laptop with an org token minted for this rollback alone, named for it, and
+revoked the same day ([section 8](#tokens)). The redacted before/after snapshots are uploaded as
 the `managed-vault-pilot-snapshots` artifact for 30 days. If an opt-in
 controller roll migrated the state store, restore `/data` from the volume
 snapshot the run took first (`fly volumes snapshots list <vol-id> -a <app>`).
@@ -828,6 +837,25 @@ it performs no drill and contacts no network.
 
 ## 6. Backup, restore, and stop drills
 
+### Snapshot retention (#2215)
+
+Every vault volume carries a snapshot retention from policy: 1 day by default
+(`--fly-volume-snapshot-retention-days`, 1 to 60), with Fly's daily automatic
+snapshots left on. New volumes are created with it. Existing volumes take it
+from the [converge batch](#upgrade-existing-vault-machines-1869), which reports
+a drifted volume as `volume.snapshot_retention` or `volume.auto_backup_enabled`
+and updates it on `--converge-apply`. After deploying a release that changes
+the retention, run the batch so every existing volume takes it.
+
+Fly has no snapshot delete. After a vault is deleted, Fly keeps the destroyed
+volume restorable for 24 hours, and each snapshot taken before the deletion
+until it reaches the volume's retention. A snapshot taken before a retention
+change keeps the lifetime it was taken under, so a volume that had Fly's
+5-day default keeps those snapshots for up to 5 days after it converges.
+Snapshots are stored encrypted in object storage in one US region, whatever
+the volume's region. The full statement, with its source, is in
+[provisioning-control-plane.md](provisioning-control-plane.md#volume-snapshots-and-what-outlives-a-deleted-vault-2215).
+
 ### Atomic SQLite/runtime-state snapshot
 
 Quiesce the API, worker, and router, wait for the current bounded worker claim
@@ -849,9 +877,13 @@ equal-or-larger test volume in the same region. Fly documents the sequence in
 [Create and manage volumes](https://fly.io/docs/volumes/volume-manage/).
 Attach the restored volume only to a temporary Machine pinned to the reviewed
 immutable digest, verify a pre-authorized content-free sentinel through the
-authenticated API, then remove the temporary Machine and restored volume after
-separate destructive cleanup authorization. Never destroy the original volume
-as part of the restore proof.
+authenticated API. End the drill by destroying the temporary Machine and the
+restored volume, after separate destructive cleanup authorization, and
+confirming both are gone from the app's inventory. Never destroy the original
+volume as part of the restore proof. The on-demand snapshot cannot be deleted:
+it ages out on the original volume's retention (1 day by default). Record the
+drill content-free: the date, the outcome and digests of the private
+evidence, never a volume, snapshot, Machine or app id.
 
 Run `creek-provisioning-fleet emergency-stop` against the live pilot. It stops
 each owned Machine, continues past a single failure, and destroys no volume,
@@ -871,12 +903,204 @@ rate date/source, and every unpriced component. Never manufacture a zero.
 
 Before closure, disable admission, delete the test account through the public
 control contract, wait for its content-free receipt to confirm credential,
-Machine, volume, and app absence, and run a clean fleet report. Revocation of
-the short-lived org token is the last provider mutation after inventory is
-clean. Disable cross-network replays for the dedicated organization before that
-revocation; do not leave an organization-wide bridge enabled after teardown.
+Machine, volume, and app absence, and run a clean fleet report. Revoking the
+standing tokens in [section 8](#tokens) is the last provider mutation after
+inventory is clean. Disable cross-network replays for the dedicated
+organization before that revocation; do not leave an organization-wide bridge
+enabled after teardown.
 
-## 8. Evidence boundary
+## 8. Access to the vault organisation
+
+Owner decision (2026-11-30, epic
+[adepthood#3885](https://github.com/Geoffe-Ga/adepthood/issues/3885)): no
+standing shell or database access to a vault, break-glass only with a recorded
+reason, least-privilege roles, reviewed quarterly (#2214). This section says
+what that means on Fly. Most of it is procedure the operator must follow, not a
+lock the platform or this repository enforces, and it says which is which.
+
+### What Fly allows and cannot prevent
+
+As read on 2026-12-10 from Fly's documentation and its published security
+questionnaire. Re-read them at each quarterly review, because none of this is
+pinned by a test in this repository.
+
+- **SSH cannot be turned off.** Fly states that "SSH cannot be disabled per
+  app, and a deploy token is sufficient to open a shell on the app's Machines."
+  SSH is provided by the platform inside every Machine. The vault image has
+  no sshd of its own to remove: the root `Dockerfile` installs no OpenSSH and
+  gives the `creek` user the shell `/usr/sbin/nologin`.
+- **Two roles, no narrower one.** An organisation has Member and Admin. Any
+  member can manage Machines, volumes and secrets and reach the
+  organisation's private network. There is no per-app or per-member
+  restriction.
+- **Little to audit.** Fly states that "There is no organization activity
+  audit log and no SSH session log beyond the record of issued SSH
+  certificates." That record is read with `fly ssh log`. Tokens are listed
+  with `fly tokens list` (names, creators, expiry, revocation).
+- **Tokens cannot be narrowed to "no shell".** The token types are `org`,
+  `deploy` (one app), `readonly`, `ssh`, `machine-exec` and `wireguard`.
+  Creating apps, volumes and Machines needs an `org` token, so the control
+  plane cannot run on anything narrower. Caveats (`fly tokens attenuate`)
+  have no documented set meaning "may create and update Machines, may not
+  open a shell", and a token that can update a Machine can change the image
+  or command it runs with its volume mounted. Expiry, inventory and where a
+  token lives bound it; narrowing does not.
+- **Sign-in.** An organisation can require SSO through Google or GitHub,
+  which is how a hardware key is enforced. Fly's own two-factor setting is per
+  user and cannot be required by an organisation.
+
+What this repository does make true:
+
+- The control plane's provider driver can make only the 14 allowlisted Fly
+  Machines API calls in `FLY_API_ENDPOINTS`
+  (`creek_mcp/provisioning/fly.py`), none of them exec, SSH or snapshots, and
+  refuses any other (#2212). That bounds the software, not the token it holds:
+  anyone holding the same token can do anything the token allows.
+- The software's own way into a vault is the operator grant (#2213,
+  `creek_mcp/operator_grants.py`): read-only, at most 24 hours, a reason from
+  a closed set, and every call written to the vault's access log under the
+  grant. It does not remove a shell's ability to read the volume.
+- The only `fly ssh` this runbook uses is release convergence, on the control
+  app, never on a vault Machine (see below). The control app holds the
+  controller's org token and the encrypted per-vault secret bundles, so a
+  shell there is as sensitive as a shell on a vault.
+
+So the controls below are procedural and detective. They make an unrecorded
+shell visible at the next review. They do not make it impossible.
+
+### Membership
+
+- The operator must keep no human member in the organisation day to day.
+- The operator must hold exactly one break-glass identity, owned by the
+  owner and used for nothing else. It is the organisation's only member and
+  its admin, and it is used only to mint and revoke the tokens below, run
+  the quarterly review, run the drill, and break glass.
+- The operator must require SSO for the organisation, through a Google or
+  GitHub identity that itself requires a hardware security key.
+
+To check it, sign in as the break-glass identity and list the organisation's
+members (the organisation's team page in the Fly dashboard, or
+`fly orgs show adepthood-managed-vault-pilot`). Expect exactly one member, an
+admin, and confirm SSO is required in the organisation's settings. Record the
+count, never the name.
+
+### Tokens
+
+Every token follows four rules. The operator must:
+
+1. **Name it for its purpose.** The name says what it is for, never who holds
+   it.
+2. **Give it an expiry of no more than 90 days** (R2-2, section 1). Provider
+   processes refuse a recorded expiry beyond that, and the scheduled report
+   warns before it lapses (`provider_credential_expiring`). A token used
+   outside Creek's processes gets neither check, so the operator must hold it
+   to the same ceiling.
+3. **Mint it for one purpose.** No token is shared between two uses, so each
+   can be revoked without stopping another.
+4. **Revoke it when that purpose ends** with `fly tokens revoke <token-id>`,
+   and check the next `fly tokens list` shows it revoked.
+
+There are three standing tokens. Their IDs, names and expiries are recorded in
+the private evidence store and the pilot config, never in this repository.
+
+| Purpose | Fly type | Where it lives | Used for |
+|---------|----------|----------------|----------|
+| Controller runtime | `org` | An owner-only mounted file in the control Machine; the pilot entry points default to `/run/secrets/creek_fly_token` | The provider driver's 14 allowlisted Machines API calls (section 1, #2212) |
+| GitHub Actions deploy | `org` | The environment secret `FLY_API_TOKEN` on `managed-vault-pilot`, released only after a required reviewer approves the run ([one-time setup](#one-time-setup)) | Rolling vault and controller images by digest |
+| Evidence | `readonly` | An owner-only file on the operator's own machine, outside any checkout | Reading inventory, Machine config and billing for evidence when nothing must change (section 1) |
+
+The required reviewer on `managed-vault-pilot` is a repository setting the
+operator must keep in place; the workflow cannot enforce it.
+
+Any other token is temporary. A [rollback](#roll-back) from a laptop uses an
+`org` token minted for that rollback, named for it, and revoked the same day.
+A break-glass session uses one minted for that session and revoked when it
+ends.
+
+### Break glass
+
+Use this for a shell on a vault Machine, and for any volume or snapshot
+operation against a vault that the control plane does not perform itself.
+Snapshot retention is not one of them: the control plane sets it from policy
+and converges existing volumes, as described in
+[Snapshot retention](#snapshot-retention-2215).
+
+1. **Prefer an operator grant.** If reading the vault through the software
+   answers the need, use a grant (#2213). It is read-only, expires within 24
+   hours, and every call it makes is in the vault's own access log with its
+   reason (`owner_requested_support`, `security_incident` or
+   `owner_data_recovery`). Stop here.
+2. **Record the reason first.** Before opening a shell or touching a volume,
+   add a `break_glass` entry for platform `fly` to the access record
+   (below): the UTC time and a reason from its closed vocabulary. Never the
+   app, the Machine, the vault's owner or what you expect to find.
+3. **Do the work** as the break-glass identity, with a token minted for this
+   session alone. Do only what the recorded reason covers.
+4. **Close it.** Revoke the session's token. Export `fly ssh log` for the
+   organisation to the private evidence store, and add its `sha256:` digest
+   to the entry.
+5. **Tell the vault's owner.** A grant reaches the owner through the vault's
+   access log, where each row carries `operator_reason`. A shell or volume
+   operation writes nothing there, so the operator must tell the owner
+   directly.
+
+The path must stay usable: a lapsed SSO hardware key or a revoked identity is
+found by the drill below, not during an incident.
+
+### Release convergence
+
+[Converging existing vault Machines](#upgrade-existing-vault-machines-1869)
+runs `creek-managed-vault-pilot --converge-vault-machines` over
+`fly ssh console` on the control app. Until #2208 removes that dependency on a
+shell, each run is a recorded operator action. The operator must add an entry
+before it with the reason `release_convergence`, and after it add the digest
+of that day's `fly ssh log` export, as for steps 2 and 4 above. It needs no
+separate token minted for it, but it is still a shell on the app that holds
+the org token.
+
+### Quarterly review
+
+Every quarter, as the break-glass identity, the operator must:
+
+1. List the members and confirm the [membership](#membership) rule holds.
+2. List the tokens with `fly tokens list`. Confirm each standing token is
+   named for its purpose and expires within 90 days, and that every temporary
+   token is revoked.
+3. Export `fly ssh log` for the organisation to the private evidence store.
+4. Compare every issued SSH certificate with a recorded reason (a
+   `break_glass`, `drill`, or `release_convergence` entry at that time). A
+   certificate with no recorded reason is treated as a privacy incident under
+   adepthood's
+   [`docs/ops/privacy-incident-response.md`](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/ops/privacy-incident-response.md).
+5. Re-read Fly's documentation for the facts at the top of this section, and
+   update it if any has changed.
+6. Add an `access_review` entry for platform `fly` with the date, the member,
+   admin and token counts, and the export's digest.
+
+Scope each `fly` command to the organisation explicitly, as the repository's
+CLAUDE.md requires, and confirm the flag with `fly <command> --help`.
+
+### Break-glass drill
+
+The operator must drill the break-glass path once before launch and once a
+year after. Sign in as the break-glass identity through SSO with the hardware
+key, record a `drill` entry first, mint a token for the drill, open a shell on
+the pilot's own test vault (never a user's), close it, revoke the token,
+export `fly ssh log`, and confirm the drill's certificate appears in it. Record
+only the date, the outcome and the export's digest. A drill that fails is
+fixed before launch, or within the quarter after it.
+
+### The access record
+
+Reviews, break-glass sessions, convergence runs and drills are recorded in the
+content-free access record shared with adepthood, `docs/ops/access-record.json`
+in [adepthood](https://github.com/Geoffe-Ga/adepthood), which
+[adepthood#3888](https://github.com/Geoffe-Ga/adepthood/issues/3888) creates.
+This runbook does not start a second one. Until that issue merges, the file's
+shape and its reason vocabulary are the ones proposed there. See
+[section 9](#9-evidence-boundary) for what an entry may contain.
+
+## 9. Evidence boundary
 
 Keep raw provider output and billing documents in the approved private evidence
 store, not Git. Publish only a sanitized checklist with exact source SHAs,
@@ -885,6 +1109,14 @@ costs, exit statuses, and hashes of private artifacts. Production credentials,
 production user identifiers, vault URLs, provider resource identifiers, corpus
 content, request/response bodies, TLS keys, and secret filenames never enter a
 checked-in file, issue comment, CI log, screenshot, or captured evidence.
+
+Access reviews, break-glass sessions, release-convergence runs and drills
+(section 8) go in the shared access record in adepthood, never in this
+repository. The same rule holds there: the raw `fly ssh log` and
+`fly tokens list` output, member names, token IDs, app names and Machine IDs
+stay in the private evidence store. An entry carries only dates, counts, a
+reason from the record's closed vocabulary, and `sha256:` digests of the
+private exports.
 
 The final record must show: exact-main CI and deployment verification green;
 independent LGTM; cap and disable tests; one activation/restart/route/delete

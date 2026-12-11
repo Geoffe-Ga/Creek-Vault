@@ -9,6 +9,24 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The local route embeds each fragment's title and the start of its body
+  (#2313, 4 of 4 under epic #2188).** `recipe_for_route("local")` is now
+  `TITLE_AND_BODY`: the title, a blank line, and the first 1,000 characters of
+  the body, whitespace collapsed and cut back to a word boundary. Same-titled
+  fragments (a chat export's many `messages`) get vectors of their own on a
+  self-hosted vault. Nothing leaves the vault on that route (ADR-0004). The
+  hosted routes, `pool` and every `request_key:*`, keep embedding titles
+  until the owner decides #2314, and a test pins the whole table. The first
+  `creek link` after the upgrade refills lazily: cached title vectors stay in
+  use, by the link pass and by the Writing Desk and reflection grounding,
+  until replaced, and the run summary counts them; `--rebuild` re-embeds
+  everything as before. `similarity_threshold` is unchanged.
+  `EmbeddingLinker.build_cache_entries` takes the caller's row hashes. The
+  pipeline bench runs its link stages under the local recipe, so its
+  `embeddings` numbers include the body reads; `docs/bench.md` has the new
+  rows. ADR-0004 and ADR-0008 carry dated notes, and ADR-0019 names what
+  shipped and what still waits on the owner.
+
 - **Readers of the embeddings cache follow the route's text recipe (#2312, 3
   of 4 under epic #2188).** The Writing Desk's retrieval, and reflection
   grounding and letters through it, judge a cached row and embed a miss
@@ -44,6 +62,21 @@ to locate the originating commit for any reference below.
   `creek link` report how many served vectors are due. Nothing is embedded
   differently in production.
 
+- **Vault volumes keep a 1-day snapshot retention, and the docs say what
+  outlives a deleted vault (#2215).** `FlyProviderPolicy` gains
+  `volume_snapshot_retention_days` (1 to 60, default 1; flag
+  `--fly-volume-snapshot-retention-days`), and `_ensure_volume` creates each
+  vault volume with `snapshot_retention` and `auto_backup_enabled: true`
+  instead of Fly's 5-day default. The Fly allowlist gains exactly one
+  endpoint, `PUT /v1/apps/{app}/volumes/{volume}`; `snapshots` stays reserved.
+  The operator converge batch (`--converge-vault-machines`) reports a drifted
+  volume as `volume.snapshot_retention` / `volume.auto_backup_enabled`,
+  updates it on `--converge-apply`, verifies Fly's answer, and records it in
+  the journal's new `volumes` section (journals without one still load).
+  Routing still checks only region, size, encryption and state, and deletion
+  calls nothing to do with snapshots. `provisioning-control-plane.md` and the
+  pilot runbook state the residual: a destroyed volume restorable for 24
+  hours, and its snapshots until they age out.
 - **One definition of a fragment's embedding text, and a body-aware hash in
   the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`
   holds `EmbeddingRecipe` (`TITLE`, `TITLE_AND_BODY`), `embedding_text`,

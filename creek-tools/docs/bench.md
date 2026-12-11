@@ -1158,3 +1158,67 @@ nothing-changed pass):
   These runs were measured on a tree without #2299, which landed first and
   vectorised `threads` (section above); the two changes touch different
   stages.
+
+### The local route embeds bodies: 13,000 and 50,000 fragments (#2313, 2026-12-11)
+
+Issue [#2313](https://github.com/Geoffe-Ga/Creek-Vault/issues/2313) turned
+the local route to the `TITLE_AND_BODY` recipe: each fragment is embedded from
+its title and the first 1,000 characters of its body
+([`linking.md`](linking.md#what-is-embedded-on-each-route)). The harness now
+runs its link stages under that recipe. Its fake embedder reports the local
+route, so the `embeddings` stage reads each fragment's body through the index's
+parser, a checkpoint batch at a time, and embeds title plus excerpt. Every
+synthetic body is distinct (`--words`, default 150, seeded per fragment). The
+fake still stands in for the model, so **model latency is still excluded**,
+and a real sentence-transformer encoding 1,000 characters rather than a title
+costs more than this shows.
+
+The four reports are committed as
+`bench/pipeline-2026-12-11-{13000,50000}-{bunched,spread}-2313.json`. Each
+records `run.git_sha` `c2bb5c42047ea0bdac9036898c0254dd8cf47ca2`, a snapshot
+of this change's working tree before its documentation was written. Its
+`creek/` code is the code the change commits. Each was run as follows:
+
+```bash
+./scripts/bench.sh pipeline --fragments N --shape S --stage-cpu-limit 1800 \
+    --envelope --out pipeline-N-S-2313.json
+```
+
+**The host.** The same shared 4-core VM, loaded by other work (load average
+about 9 to 10). The two 50,000-fragment runs ran concurrently with each other,
+then the two 13,000-fragment runs. Read CPU seconds and peak RSS.
+
+`embeddings`, first pass / nothing-changed pass, before (titles, the #2300
+rows above) and after (title plus body):
+
+| Fragments, shape | CPU before | CPU after | RSS MB before | RSS MB after |
+|---|---|---|---|---|
+| 13,000 spread | 9.2 / 2.8 | 11.7 / 2.9 | 304 / 304 | 313 / 319 |
+| 13,000 bunched | 9.4 / 2.9 | 11.6 / 2.8 | 301 / 309 | 310 / 317 |
+| 50,000 spread | 75.5 / 11.2 | 96.5 / 12.8 | 692 / 704 | 704 / 722 |
+| 50,000 bunched | 75.3 / 12.4 | 93.8 / 13.0 | 682 / 685 | 696 / 712 |
+
+Whole passes, CPU seconds, and the largest stage's peak RSS in MB (first /
+nothing-changed):
+
+| Fragments, shape | First pass | Nothing-changed | At 5% duty | Peak RSS |
+|---|---|---|---|---|
+| 13,000 spread | 119.5 | 17.6 | 0.7 h | 318 / 319 |
+| 13,000 bunched | 123.8 | 16.2 | 0.7 h | 316 / 317 |
+| 50,000 spread | 631.4 | 105.8 | 3.5 h | 725 / 731 |
+| 50,000 bunched | 655.6 | 102.5 | 3.6 h | 719 / 718 |
+
+**Against envelope v1:**
+
+- **Every run is within it**, and `--envelope` exits `0` for all four. The
+  largest stage at 50,000 fragments peaks at 731 MB, under the 800 MB bound;
+  the `embeddings` stage peaks at 704 to 722 MB.
+- **Reading the bodies costs about 20 CPU-seconds at 50,000 fragments** in the
+  first-pass `embeddings` stage (about 28%), and 2 to 3 at 13,000. A
+  nothing-changed pass opens no file: every row is fresh, judged from the
+  index's hashes, so it costs about what it did.
+- **The memory cost is small and bounded.** Only one checkpoint batch's
+  excerpts are held at a time (`test_body_text_memory_is_bounded_by_one_batch`
+  in `tests/test_embedding_recipe_pass.py`); the stage grew 8 to 27 MB.
+- The other stages are where #2299 and #2300 left them; their differences from
+  the earlier rows are this host's noise.

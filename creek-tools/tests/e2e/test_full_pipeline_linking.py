@@ -35,11 +35,12 @@ Fixture facts that are load-bearing, each verified against source:
   drift to 0.0, so the rank correlation short-circuits to 0.0 and the
   cluster survives. Jitter makes that filter fire on a large fraction of
   ingestion orderings at n=6 — it is what would make this test flaky.
-* **The topic word lives in the H1.**
-  ``fragment_embedding_text`` returns the *title* only and the markdown
-  ingestor derives the title from the H1, so the same word drives the
-  embedding. Classification is a canned model's (``creek process`` is
-  model-only since #2157, and exits 1 with no model).
+* **The topic word lives in the H1 and the body.**
+  The local route embeds the title and a body excerpt (#2313); the markdown
+  ingestor derives the title from the H1, and each body names its topic too,
+  so the same word drives the embedding. Classification is a canned
+  model's (``creek process`` is model-only since #2157, and exits 1 with no
+  model).
 """
 
 from __future__ import annotations
@@ -434,8 +435,9 @@ def test_second_process_run_is_idempotent_on_disk(
         self: EmbeddingLinker,
         fragments: list[Any],
         existing_ids: set[str] | None = None,
+        texts: Any = None,
     ) -> dict[str, list[float]]:
-        computed = original(self, fragments, existing_ids=existing_ids)
+        computed = original(self, fragments, existing_ids=existing_ids, texts=texts)
         embedded.append(set(computed))
         return computed
 
