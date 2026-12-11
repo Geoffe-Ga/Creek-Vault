@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import tracemalloc
 from pathlib import Path
 from typing import Final
 
@@ -133,6 +134,51 @@ def test_the_excerpt_counts_characters_not_bytes() -> None:
 
     assert len(excerpt) == _LIMIT
     assert len(excerpt.encode("utf-8")) == 2 * _LIMIT
+
+
+def _collapse_whole_body(body: str) -> str:
+    """The excerpt as first written: collapse every word, then cut (reference)."""
+    collapsed = " ".join(body.split())
+    if len(collapsed) <= _LIMIT or collapsed[_LIMIT] == " ":
+        return collapsed[:_LIMIT]
+    head = collapsed[:_LIMIT]
+    boundary = head.rfind(" ")
+    return head if boundary < 0 else head[:boundary]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("a " * (_LIMIT // 2), id="exactly-the-limit-of-one-letter-words"),
+        pytest.param("a " * (_LIMIT // 2 + 1), id="one-word-past-the-limit"),
+        pytest.param("a " * (_LIMIT // 2 + 2), id="two-words-past-the-limit"),
+        pytest.param("a" + " b" * _LIMIT, id="limit-lands-on-a-space"),
+        pytest.param("kiln " * 8_000, id="forty-kilobytes-of-words"),
+        pytest.param("\u2003a\x1cb\u3000" * 600, id="unicode-whitespace"),
+        pytest.param("x" * 3 * _LIMIT + " tail", id="one-word-longer-than-the-limit"),
+    ],
+)
+def test_the_excerpt_equals_collapsing_the_whole_body(body: str) -> None:
+    """Collapsing only the words the excerpt can reach changes no excerpt."""
+    assert body_excerpt(body) == _collapse_whole_body(body)
+
+
+def test_a_long_body_is_not_split_into_every_word() -> None:
+    """A 40 KB body costs about its own size, not a string object per word.
+
+    Splitting the whole body built one object per word (about 0.5 MB for
+    8,000 words), which pushed the link pass's peak past its bound on
+    Python 3.11 (#2206).
+    """
+    body = "kiln " * 8_000
+    tracemalloc.start()
+    try:
+        body_excerpt(body)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 3 * len(body)
 
 
 def test_embedding_hash_is_sha256_of_the_utf8_text() -> None:

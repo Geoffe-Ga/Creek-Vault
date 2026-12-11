@@ -46,7 +46,10 @@ import httpx
 from creek.classify.llm.providers import OpenAIProvider, RequestKeyRejectedError
 from creek.classify.llm.router import refuses_off_device
 from creek.config import LLMConfig
-from creek.link.embeddings import EmbeddingSpace
+from creek.link.embeddings import (
+    REQUEST_KEY_EMBEDDING_ROUTE_PREFIX,
+    EmbeddingSpace,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -54,12 +57,6 @@ if TYPE_CHECKING:
     from creek.classify.llm.request_key import RequestKey
 
 logger = logging.getLogger(__name__)
-
-REQUEST_KEY_EMBEDDING_ROUTE_PREFIX: Final[str] = "request_key:"
-"""Cache-row route prefix; the vendor follows, e.g. ``request_key:openai``.
-
-The spelling ``inference_source`` uses for a request-keyed answer.
-"""
 
 OPENAI_PROVIDER: Final[str] = "openai"
 """The one request-key vendor with an embeddings API."""

@@ -243,6 +243,10 @@ than the budget bit-identical.
 256 is chosen so it exceeds any vault this bound is not meant to change while
 staying far below the corpus sizes that made the pass pathological; the batch
 producer (``creek link``) remains the way to ground a large vault fully.
+
+A change of the route's text recipe does not spend it (#2312): the specialist
+serves a cached title vector while the link pass replaces it, and embeds a
+true miss from the text that pass would embed.
 """
 
 

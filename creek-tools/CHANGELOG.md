@@ -9,6 +9,41 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Readers of the embeddings cache follow the route's text recipe (#2312, 3
+  of 4 under epic #2188).** The Writing Desk's retrieval, and reflection
+  grounding and letters through it, judge a cached row and embed a miss
+  through `creek.link.recipe_rows.ReaderRecipe`, by the link pass's own rules:
+  a row is served when it holds the hash of the text the pass embeds for the
+  fragment, or, under title plus body, its title hash (a due row), so a recipe
+  change alone spends no live embed. A true miss is embedded from exactly the
+  pass's text, with the body the retrieval record carries; on a non-local
+  route a body goes only with a declared tier the route accepts
+  (`declared_tier`, pinned equal to the index's), and the session-only map
+  keys on the same hash. `creek.embedding_text.fragment_text` is now the one
+  place a title becomes embedding text, guarded by a test over `creek/` and
+  `creek_mcp/`. The synchronicity and paradox readers, which check no hash,
+  and the unnamed-cluster digest, which embeds titles with no cache, are
+  unchanged and say so. Every route still embeds titles, so nothing changes
+  in production.
+
+- **The link pass can embed title plus body, and keeps title vectors in use
+  until it replaces them (#2311, 2 of 4 under epic #2188).**
+  `creek.link.embeddings.recipe_for_route` names each route's text recipe
+  (every route is still `TITLE`; an unknown route raises). The embeddings
+  pass takes the recipe as a value (`creek.link.recipe_rows.EmbeddingInputs`)
+  and judges each cached row from the index's two hashes without opening a
+  file: **fresh** (its hash is the target), **due** (a title vector while the
+  recipe is title plus body: served, and kept by every fold, until a new
+  vector replaces it in place) or **stale** (dropped). Fragments with no row
+  are embedded before due ones; a fresh row wins over a due one in any file.
+  Bodies are read under the content lock for the batch about to be embedded
+  only, through the index's parser (`creek.vault.index.read_fragment_text`);
+  a fragment whose declared tier its non-local route refuses is never read.
+  Each row records the hash of the text actually embedded, the edge memo
+  fingerprints those row hashes (unchanged under `TITLE`), and the pass and
+  `creek link` report how many served vectors are due. Nothing is embedded
+  differently in production.
+
 - **One definition of a fragment's embedding text, and a body-aware hash in
   the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`
   holds `EmbeddingRecipe` (`TITLE`, `TITLE_AND_BODY`), `embedding_text`,

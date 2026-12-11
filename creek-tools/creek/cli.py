@@ -3387,7 +3387,8 @@ def _format_link_summary(summary: LinkSummary) -> str:
         # persisted", so that phrase unambiguously pins the edge claim.
         body = (
             f"Embeddings linker: {fragments} fragment(s) scanned, "
-            f"{summary.fragments_embedded} vector(s) computed, "
+            f"{summary.fragments_embedded} vector(s) computed"
+            f"{_format_due_clause(summary)}, "
             f"{summary.similarity_edges} similarity edge(s) computed in memory "
             f"(not persisted — no resonance writer exists); "
             f"{_format_embeddings_cache_clause(summary)}."
@@ -3415,6 +3416,26 @@ def _format_link_summary(summary: LinkSummary) -> str:
         msg = f"Unknown link method: {summary.method!r}"
         raise ValueError(msg)
     return f"[bold green]{body}[/bold green]"
+
+
+def _format_due_clause(summary: LinkSummary) -> str:
+    """Render how many served vectors still come from titles alone (#2311).
+
+    Empty under the title recipe, which every route uses until #2313, so the
+    sentence is unchanged there.
+
+    Args:
+        summary: The link summary being rendered.
+
+    Returns:
+        ``""``, or a clause counting the due vectors. Counts only.
+    """
+    if summary.vectors_due == 0:
+        return ""
+    return (
+        f"; {summary.vectors_due} served vector(s) still from titles alone, "
+        "due a re-embed"
+    )
 
 
 def _format_embeddings_cache_clause(summary: LinkSummary) -> str:

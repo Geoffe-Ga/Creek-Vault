@@ -12,7 +12,9 @@ defined, in two recipes:
   bounded excerpt of the body (:func:`body_excerpt`).
 
 and the freshness hash a cached vector is checked against
-(:func:`embedding_hash`). Both the vault index (:mod:`creek.vault.index`),
+(:func:`embedding_hash`). :func:`fragment_text` is the one place a fragment's
+title becomes embedding text (#2312): no other module hands a title to a text
+builder, a hash or an embedder. Both the vault index (:mod:`creek.vault.index`),
 which records each fragment's hash under both recipes, and the link stage
 (:mod:`creek.link.embeddings`) call these functions; nothing else computes
 either value.
@@ -27,7 +29,7 @@ from __future__ import annotations
 
 import hashlib
 from enum import StrEnum
-from typing import Final
+from typing import Final, Protocol
 
 EMBEDDING_BODY_MAX_CHARS: Final[int] = 1000
 """Most characters of the body an embedding input carries.
@@ -40,6 +42,24 @@ _TITLE_BODY_SEPARATOR: Final[str] = "\n\n"
 
 _WORD_SEPARATOR: Final[str] = " "
 """The single space every run of whitespace collapses to."""
+
+_MOST_WORDS_NEEDED: Final[int] = EMBEDDING_BODY_MAX_CHARS // 2 + 1
+"""The most leading words that can decide an excerpt.
+
+Every word is at least one character and every word after the first brings a
+separator, so this many words already collapse to more than
+:data:`EMBEDDING_BODY_MAX_CHARS` characters: the character just past the limit
+is fixed by them, and no later word can change the excerpt. Splitting off only
+these keeps a long body from becoming one string object per word (#2206).
+"""
+
+
+class Titled(Protocol):
+    """Anything carrying a fragment's title: a fragment, or one read from its file."""
+
+    @property
+    def title(self) -> str:
+        """The fragment's title."""
 
 
 class EmbeddingRecipe(StrEnum):
@@ -67,7 +87,8 @@ def body_excerpt(body: str) -> str:
         At most :data:`EMBEDDING_BODY_MAX_CHARS` characters; empty for an
         empty or whitespace-only body.
     """
-    collapsed = _WORD_SEPARATOR.join(body.split())
+    words = body.split(None, _MOST_WORDS_NEEDED)
+    collapsed = _WORD_SEPARATOR.join(words[:_MOST_WORDS_NEEDED])
     limit = EMBEDDING_BODY_MAX_CHARS
     if len(collapsed) <= limit or collapsed[limit] == _WORD_SEPARATOR:
         return collapsed[:limit]
@@ -106,3 +127,32 @@ def embedding_hash(text: str) -> str:
         The lowercase SHA-256 hex digest of the UTF-8 encoding of *text*.
     """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def fragment_text(fragment: Titled, body: str, recipe: EmbeddingRecipe) -> str:
+    """Return the text embedded for *fragment* under *recipe* (#2312).
+
+    Args:
+        fragment: The fragment, or anything carrying its title.
+        body: The fragment body; ignored by :attr:`EmbeddingRecipe.TITLE`.
+        recipe: Which text to build.
+
+    Returns:
+        :func:`embedding_text` of the fragment's title and *body*.
+    """
+    return embedding_text(fragment.title, body, recipe)
+
+
+def fragment_embedding_text(fragment: Titled) -> str:
+    """Return the :attr:`EmbeddingRecipe.TITLE` text of *fragment*: its title.
+
+    The text a reader with no body in hand embeds, and the hash a title-recipe
+    row holds.
+
+    Args:
+        fragment: The fragment, or anything carrying its title.
+
+    Returns:
+        The exact string passed to the embedder under the title recipe.
+    """
+    return fragment_text(fragment, "", EmbeddingRecipe.TITLE)

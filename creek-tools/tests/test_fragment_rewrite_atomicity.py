@@ -115,7 +115,7 @@ def _rewrite_via_link(md_file: Path) -> None:
     after = before.model_copy(update={"eddies": ["eddy-one"]})
     vault = md_file.parents[2]
     with hold_content_mutation_in_batches(vault) as hold:
-        _fragments, seen = _load_fragments(vault)
+        _fragments, seen, _sources = _load_fragments(vault)
         written = _persist_fragment_link_updates(
             original=[before],
             updated=[after],

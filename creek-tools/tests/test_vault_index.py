@@ -31,13 +31,19 @@ from creek import embedding_text as embedding_text_module
 from creek.classify.classify_engine import _rewrite_frontmatter, _write_fragment
 from creek.classify.review_runner import _persist_manual, _read_entry
 from creek.cli import app
+from creek.config import CreekConfig
 from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
 from creek.ingest.pin_ids import _stamp_origin_key
 from creek.ingest.refresh import _rewrite_frontmatter as refresh_rewrite
 from creek.ingest.refresh import resplit_merged_ai_chat
 from creek.link import embeddings as embeddings_module
-from creek.link.embeddings import content_hash_for_text, fragment_embedding_text
-from creek.link.link_engine import _rewrite_member
+from creek.link import link_engine
+from creek.link.embeddings import (
+    content_hash_for_text,
+    embeddings_cache_path,
+    fragment_embedding_text,
+)
+from creek.link.link_engine import _load_fragments, _rewrite_member
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
 from creek.purge.engine import VAULT_PURGE_CONFIRMATION, PurgeEngine
 from creek.vault import index as index_module
@@ -190,10 +196,15 @@ def test_the_index_and_the_link_stage_share_one_definition() -> None:
     """Both callers bind the very functions of :mod:`creek.embedding_text`.
 
     There is no mirror to keep equal: the vault index and the embeddings pass
-    each import the one text definition and the one hash.
+    each import the one text definition and the one hash. Since #2312 each
+    builds a fragment's text through the module's own fragment readers.
     """
+    assert index_module.fragment_text is embedding_text_module.fragment_text
+    assert (
+        embeddings_module.fragment_embedding_text
+        is embedding_text_module.fragment_embedding_text
+    )
     for caller in (index_module, embeddings_module):
-        assert caller.embedding_text is embedding_text_module.embedding_text
         assert caller.embedding_hash is embedding_text_module.embedding_hash
     assert not hasattr(index_module, "hashlib")
 
@@ -760,6 +771,42 @@ def test_a_refresh_of_an_unchanged_vault_opens_no_file(
         assert index.refresh() == 0
 
     assert opened == []
+
+
+@pytest.mark.parametrize("recipe", list(EmbeddingRecipe))
+def test_an_all_fresh_link_pass_opens_no_file_and_embeds_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, recipe: EmbeddingRecipe
+) -> None:
+    """Under either recipe, a vault whose rows are all fresh is left unread (#2311)."""
+    for number in range(3):
+        VaultWriter(vault).write_fragment(_fragment(number), body=f"body {number}")
+
+    def pass_once() -> link_engine.EmbeddingPass:
+        fragments, _seen, sources = _load_fragments(vault)
+        return link_engine._load_or_compute_embeddings(
+            fragments=fragments,
+            config=CreekConfig(),
+            cache_path=embeddings_cache_path(vault),
+            inputs=link_engine.EmbeddingInputs(
+                recipe=recipe, vault_path=vault, sources=sources
+            ),
+        )
+
+    pass_once()
+    opened: list[Path] = []
+    real_load = index_module._load_fragment
+
+    def counting_load(path: Path) -> object:
+        opened.append(path)
+        return real_load(path)
+
+    monkeypatch.setattr(index_module, "_load_fragment", counting_load)
+
+    warm = pass_once()
+
+    assert opened == []
+    assert warm.computed == 0
+    assert warm.reused == 3
 
 
 # ---- writers that can carry user text (redaction, migrations) -------------

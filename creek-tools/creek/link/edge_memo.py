@@ -26,7 +26,7 @@ from creek._fsio import atomic_write_text
 from creek.link.embeddings import content_hash_for_text, fragment_embedding_text
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from creek.link.embeddings import EmbeddingLinker
@@ -63,8 +63,17 @@ def scan_fingerprint(
     fragments: Sequence[Fragment],
     vector_ids: Iterable[str],
     sibling_skip_window: int,
+    *,
+    row_hashes: Mapping[str, str],
 ) -> str:
     """Return a digest of every input the similarity-edge count depends on.
+
+    Each fragment's text is fingerprinted by the hash recorded on the cache
+    row its vector came from (#2311), so replacing a title vector with a
+    title-plus-body one changes the fingerprint even though the fragment did
+    not change. A fragment with no vector is fingerprinted by its title
+    recipe's hash. Under the title recipe both are the title's hash, so the
+    payload is byte for byte the one :data:`EDGE_MEMO_VERSION` ``1`` wrote.
 
     Args:
         linker: The pass's linker; its space and scan settings are hashed.
@@ -72,6 +81,8 @@ def scan_fingerprint(
             fragment still shapes the hierarchy that suppresses pairs.
         vector_ids: The ids holding a vector, in scan order.
         sibling_skip_window: The adjacent-sibling suppression radius.
+        row_hashes: The ``content_hash`` of the cache row each served vector
+            came from, by fragment id.
 
     Returns:
         A hex SHA-256 digest.
@@ -87,7 +98,8 @@ def scan_fingerprint(
         "fragments": [
             [
                 fragment.model_dump(mode="json", include=set(_HIERARCHY_FIELDS)),
-                content_hash_for_text(fragment_embedding_text(fragment)),
+                row_hashes.get(fragment.id)
+                or content_hash_for_text(fragment_embedding_text(fragment)),
             ]
             for fragment in sorted(fragments, key=lambda frag: frag.id)
         ],

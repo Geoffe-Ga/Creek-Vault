@@ -69,7 +69,7 @@ from pydantic import ConfigDict
 
 from creek._containment import escaping_child
 from creek._fslock import vault_lock
-from creek.embedding_text import EmbeddingRecipe, embedding_hash, embedding_text
+from creek.embedding_text import EmbeddingRecipe, embedding_hash, fragment_text
 from creek.models import (
     Fragment,
     PrivacyTier,
@@ -545,7 +545,7 @@ def _embedding_hash(fragment: Fragment, body: str, recipe: EmbeddingRecipe) -> s
     Built from :mod:`creek.embedding_text`, the one definition the link stage
     also calls, so the index and the embeddings pass cannot disagree.
     """
-    return embedding_hash(embedding_text(fragment.title, body, recipe))
+    return embedding_hash(fragment_text(fragment, body, recipe))
 
 
 def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:
@@ -678,13 +678,66 @@ def _read_file(vault_path: Path, relpath: str) -> _Read:
     stamp = _file_stamp(path)
     if stamp is None:
         return _Read(relpath, None, None)
-    root = (vault_path / relpath.split("/", 1)[0]).resolve(strict=False)
-    if escaping_child(path, root):
-        return _Read(relpath, stamp, None)
-    loaded = _load_fragment(path)
+    loaded = _load_contained(vault_path, relpath)
     if loaded is None:
         return _Read(relpath, stamp, None)
     return _Read(relpath, stamp, _build_row(relpath, stamp, loaded))
+
+
+def _load_contained(vault_path: Path, relpath: str) -> _Loaded | None:
+    """Parse one indexed path, refusing a file that escapes its subtree.
+
+    Args:
+        vault_path: Vault root.
+        relpath: Vault-relative POSIX path under an indexed subtree.
+
+    Returns:
+        The parsed fragment, or ``None`` for an escaping, unreadable or
+        non-fragment file.
+    """
+    path = vault_path / relpath
+    root = (vault_path / relpath.split("/", 1)[0]).resolve(strict=False)
+    if escaping_child(path, root):
+        return None
+    return _load_fragment(path)
+
+
+class FragmentText(NamedTuple):
+    """What a fragment's file holds of its embedding text, read on demand.
+
+    Attributes:
+        id: The fragment id the file declares.
+        title: The title it declares.
+        body: The body: the caller hashes or excerpts it and drops it.
+    """
+
+    id: str
+    title: str
+    body: str
+
+
+def read_fragment_text(vault_path: Path, relpath: str) -> FragmentText | None:
+    """Read one fragment's title and body as the index reads them (#2311).
+
+    The same parser, validation and containment rule as a refresh, so a hash
+    taken from the result agrees with the row's ``body_text_hash`` for an
+    unchanged file. Nothing is stored.
+
+    Args:
+        vault_path: Vault root.
+        relpath: The row's vault-relative POSIX path.
+
+    Returns:
+        The file's id, title and body, or ``None`` when the path is not an
+        indexed fragment file any more (gone, escaping, unreadable or not a
+        fragment).
+    """
+    if not _is_indexed_relpath(relpath) or _file_stamp(vault_path / relpath) is None:
+        return None
+    loaded = _load_contained(vault_path, relpath)
+    if loaded is None:
+        return None
+    return FragmentText(loaded.fragment.id, loaded.fragment.title, loaded.body)
 
 
 def _connect(db_path: Path, *, create: bool) -> sqlite3.Connection:

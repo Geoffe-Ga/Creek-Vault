@@ -470,6 +470,33 @@ class GrowingMatrix:
         self._matrix[start:stop] = block
         self._ids.extend(ids)
 
+    def overwrite(self, index: int, row: Sequence[float]) -> None:
+        """Replace the vector in filled row *index*, keeping its id (#2311).
+
+        A due row (a title vector while the pass embeds title plus body) is
+        replaced where it sits, so the matrix never holds two rows for one id
+        and never outgrows its capacity.
+
+        Args:
+            index: A filled row.
+            row: The new vector, of the matrix's dimensionality.
+
+        Raises:
+            ValueError: When *index* is not a filled row or *row* does not
+                match the dimensionality.
+        """
+        import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
+
+        vector = np.asarray(row, dtype=np.float32)
+        if (
+            self._matrix is None
+            or not 0 <= index < len(self._ids)
+            or vector.shape != (self._matrix.shape[1],)
+        ):
+            msg = f"cannot overwrite row {index} with {vector.shape}"
+            raise ValueError(msg)
+        self._matrix[index] = vector
+
     @property
     def ids(self) -> list[str]:
         """The IDs filled so far, in row order."""
