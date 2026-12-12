@@ -2,7 +2,7 @@
 
 `creek-tools` is the engine behind **Creek**. It takes your personal data — chat exports, documents, notes, screenshots — scrubs out secrets and personal details, sorts each piece by [APTITUDE frequency and Wavelength phase](../docs/Ontology/creek_ontology_agent_prompt.md), connects the pieces that belong together, and writes it all into an Obsidian vault you can actually wander through.
 
-The pipeline is **local-first by default**: classification uses Ollama, embeddings use sentence-transformers, and no content leaves your machine unless you explicitly opt in to the Anthropic API path.
+The pipeline is **local-first by default**: classification uses Ollama, embeddings use sentence-transformers, and no content leaves your machine unless you explicitly opt in to a cloud provider.
 
 > Detailed task guides live under [`docs/`](docs/). This README is the entry point — install, run your first pipeline, and skim the command reference.
 
@@ -65,14 +65,14 @@ creek redact --scan --source ~/exports --report
 creek redact --apply --source ~/exports --dry-run    # preview
 creek redact --apply --source ~/exports              # commit
 
-# 3. Run the full pipeline (ingest -> redact -> classify -> link -> index).
-creek process --source ~/exports --vault ~/Obsidian/Creek
+# 3. Run the full pipeline (redact -> ingest -> classify -> link -> index).
+creek process --source ~/exports --vault ~/Obsidian/Creek-Vault
 
 # Or run individual stages:
-creek ingest   --type chatgpt  --input ~/exports/chatgpt.zip --vault ~/Obsidian/Creek
-creek classify --vault ~/Obsidian/Creek --method llm
-creek link     --vault ~/Obsidian/Creek --method embeddings
-creek report   --type wavelength --period weekly --vault ~/Obsidian/Creek
+creek ingest   --type chatgpt  --input ~/exports/chatgpt --vault ~/Obsidian/Creek-Vault
+creek classify --vault ~/Obsidian/Creek-Vault --method llm
+creek link     --vault ~/Obsidian/Creek-Vault --method embeddings
+creek report   --type wavelength --period weekly --vault ~/Obsidian/Creek-Vault
 ```
 
 Every command is also documented under [`docs/`](docs/) with end-to-end examples.
@@ -84,14 +84,14 @@ Running Creek on a server, for yourself or for other people? See
 
 ## Command reference
 
-`creek` is a [Typer](https://typer.tiangolo.com) CLI with 13 top-level commands. Run `creek <command> --help` for full option listings.
+`creek` is a [Typer](https://typer.tiangolo.com) CLI. The tables below cover the core commands; run `creek --help` for the full list and `creek <command> --help` for each command's options.
 
 ### Pipeline
 
 | Command | Purpose | Doc |
 |---------|---------|-----|
-| `creek process`  | Run the full pipeline (ingest → redact → classify → link → index) on a source directory. | [getting-started](docs/getting-started.md) |
-| `creek ingest`   | Run a single ingestor against an input path. Pick the source type with `--type` (e.g. `chatgpt`, `discord`, `markdown`, `documents`, `images`, `code`, `claude`, `gdrive`, `spreadsheet`, `presentation`, `generic`). | [ingestion](docs/ingestion.md) |
+| `creek process`  | Run the full pipeline (redact → ingest → classify → link → index) on a source directory. | [getting-started](docs/getting-started.md) |
+| `creek ingest`   | Run a single ingestor against an input path. Pick the source type with `--type` (`chatgpt`, `claude`, `code`, `discord`, `document`, `generic`, `image`, `markdown`, `presentation`, `spreadsheet`, `substack`). | [ingestion](docs/ingestion.md) |
 | `creek gdrive`   | Read-only Google Drive downloader. Mirrors files into a staging directory; subsequent runs are incremental. | [ingestion](docs/ingestion.md#google-drive) |
 
 ### Privacy & safety
@@ -112,9 +112,9 @@ Running Creek on a server, for yourself or for other people? See
 
 | Command | Purpose | Doc |
 |---------|---------|-----|
-| `creek classify` | Classify vault fragments with the configured model (`--method llm`, the only method; the keyword `rules` classifier was deleted in #2157). | [classification](docs/classification.md) |
-| `creek link`     | Link fragments by embedding similarity, temporal proximity, or shared tags. | [linking](docs/linking.md) |
-| `creek report`   | Generate vault-state reports (wavelength snapshots, weekly/monthly summaries, etc.). | [generation](docs/generation.md#reports) |
+| `creek classify` | Classify vault fragments with the configured model (`--method llm`, the only method; there is no keyword fallback). | [classification](docs/classification.md) |
+| `creek link`     | Run one linker stage: `embeddings` (resonances), `threads`, or `eddies`. | [linking](docs/linking.md) |
+| `creek report`   | Generate vault-state reports (`--type wavelength` with a weekly/monthly `--period`, plus tags, voice, decisions, paradox, synchronicity, and others). | [generation](docs/generation.md#reports) |
 | `creek review`   | Interactive review queue for fragments that need human attention. | [classification](docs/classification.md#review-queue) |
 
 ### Generation
@@ -149,9 +149,9 @@ read the threat model below before doing anything else.
 
 - **[`docs/security/threat-model.md`](docs/security/threat-model.md)** — what
   Creek protects against, what it doesn't, and the explicit non-goals.
-- **Audit log** — `<vault>/00-Creek-Meta/audit/` records every purge
-  and redaction-apply (treat as a journal, not a tamper-evident log
-  yet — see SEC-005).
+- **Audit log** — `<vault>/00-Creek-Meta/audit/` records every purge,
+  redaction-apply, and privacy-tier override in append-only JSONL with
+  a sha256 hash chain, so edits to past entries are detectable.
 - **Hygiene tldr:** enable disk encryption (FileVault / LUKS), keep
   the vault out of cloud-sync directories, run
   `creek gdrive --revoke` after any token exposure, and prefer
@@ -166,8 +166,8 @@ read the threat model below before doing anything else.
 | `llm`            | `LLMRoutingConfig`     | Per-stage provider+model routing (`default` / `classification` / `generation` / `frontend` + a `writing_desk` role map), or a legacy flat `LLMConfig` block. See [LLM providers](#llm-providers). |
 | `embeddings`     | `EmbeddingsConfig`     | Sentence-transformer model, similarity thresholds. |
 | `ocr`            | `OCRConfig`            | Tesseract path, languages, PSM mode. |
-| `linking`        | `LinkingConfig`        | Embedding/temporal/thread/eddy thresholds, message-stream segmentation, and the cluster-size guardrail. See [ADR-0008](docs/architecture/ADR/0008-bounding-cluster-degeneration-in-message-streams.md). |
-| `classification` | `ClassificationConfig` | Auto-classify sources, confidence threshold, review-required sources. |
+| `linking`        | `LinkingConfig`        | Thread/eddy thresholds, message-stream segmentation, and the cluster-size guardrail. See [ADR-0008](docs/architecture/ADR/0008-bounding-cluster-degeneration-in-message-streams.md). |
+| `classification` | `ClassificationConfig` | Auto-classify sources and review-required sources. |
 | `context`        | `ContextConfig`        | How non-user content (others' messages, collaborative docs) is handled. |
 | `redaction`      | `RedactionConfig`      | Pattern enable list, exclusion globs, allow-list. |
 | `google_drive`   | `GoogleDriveConfig`    | OAuth token cache, scopes, staging directory. |
@@ -207,14 +207,14 @@ The `llm` block routes **different pipeline stages to different backends in one 
 
 ```yaml
 llm:
-  default:        { provider: ollama,    model: qwen3:8b }       # fallback for any unset stage
-  classification: { provider: ollama,    model: qwen3:8b }       # local, Intimate-safe
-  generation:     { provider: anthropic, model: claude-sonnet-4-6 }
-  frontend:       { provider: ollama,    model: qwen3:14b }      # reserved (OpenClaw); no consumer yet
-  writing_desk:                                                  # FEAT-041 subagent roles
-    outliner:          { provider: ollama,    model: qwen3:8b }
-    voice_drafter:     { provider: anthropic, model: claude-sonnet-4-6 }
-    voice_line_editor: { provider: anthropic, model: claude-sonnet-4-6 }  # the 2nd voice role
+  default:        { provider: ollama,    model: <local-model> }  # fallback for any unset stage
+  classification: { provider: ollama,    model: <local-model> }  # local, Intimate-safe
+  generation:     { provider: anthropic, model: <cloud-model> }
+  frontend:       { provider: ollama,    model: <local-model> }  # accepted by the schema; no pipeline stage reads it
+  writing_desk:                                                  # Writing Desk subagent roles
+    outliner:          { provider: ollama,    model: <local-model> }
+    voice_drafter:     { provider: anthropic, model: <cloud-model> }
+    voice_line_editor: { provider: anthropic, model: <cloud-model> }  # the 2nd voice role
 ```
 
 Stage and role routing is centralised in `ModelRouter` (`creek/classify/llm/router.py`): a stage resolves to its own config or the `default`; a Writing Desk role resolves role → `generation` → `default`. The voice-role `voice_model` model-id override (below) is applied separately by `AuthorLLMClient.for_role()` (`creek/author/client.py`). Keys remain environment-only — never put an API key in any stage.
@@ -225,7 +225,7 @@ For the Writing Desk voice roles (`voice_drafter` / `voice_line_editor`), an exp
 
 **Migration.** No action is required — a flat `llm: { provider, model }` block keeps working as the `default`. To route per-stage, replace it with the map above. Environment override uses the JSON-string form (e.g. `CREEK_LLM='{"generation":{"provider":"anthropic"}}'`); the dotted `CREEK_LLM__PROVIDER` form is not wired (no `env_nested_delimiter`), so a flat `CREEK_LLM='{"provider":"anthropic"}'` is the supported flat override and is promoted to `default`.
 
-**Embeddings are deliberately not provider-swappable.** `llm.provider` selects the *completion* backend only; the resonance/linking path always embeds locally via sentence-transformers (`embeddings.model`), so vault text never leaves the device for linking and the vector index stays stable. The decision and its reopening criteria are recorded in [ADR-0004](docs/architecture/ADR/0004-embeddings-stay-local.md).
+**Embeddings are deliberately not provider-swappable.** `llm.provider` selects the *completion* backend only; on a local install the resonance/linking path embeds locally via sentence-transformers (`embeddings.model`), so vault text never leaves the device for linking and the vector index stays stable. The decision and its reopening criteria are recorded in [ADR-0004](docs/architecture/ADR/0004-embeddings-stay-local.md); the one exception, managed vaults that ship no local model and embed through the attested pool, is [ADR-0018](docs/architecture/ADR/0018-attested-pool-embeddings-for-managed-vaults.md).
 
 **Provider capability notes.** The abstraction normalizes text, stop reason, and usage — three behaviors intentionally remain per-provider:
 
@@ -246,15 +246,15 @@ Each smoke skips cleanly when its key is absent, and the `live` marker keeps the
 
 ## Source platforms
 
-The ingestion pipeline currently ships **11** registered `Ingestor`s plus a read-only Google Drive downloader that routes mirrored files back through the matching ingestor:
+The ingestion pipeline registers these `Ingestor`s, plus a read-only Google Drive downloader that routes mirrored files back through the matching ingestor:
 
-`claude`, `chatgpt`, `discord`, `code`, `document` (.docx / .pdf), `markdown`, `spreadsheet` (.xlsx / .csv), `presentation` (.pptx), `image` (with OCR), `substack` (newsletter exports), and `generic` (fallback for unknown text).
+`claude`, `chatgpt`, `discord`, `code`, `document` (.docx / .pdf / .html / .txt), `markdown`, `spreadsheet` (.xlsx / .csv), `presentation` (.pptx), `image` (with OCR), `substack` (newsletter exports), and `generic` (fallback for unknown text).
 
 `gdrive` is a downloader, not an ingestor — it stages files locally and dispatches each one to the appropriate ingestor by extension. The `other` enum value on `SourcePlatform` is what the `generic` fallback ingestor writes, and it also covers downstream consumers (e.g. fragments synthesised from praxes).
 
 Each ingestor follows the same four-stage contract — `discover` → `parse` → `convert_to_markdown` → `generate_frontmatter` — and writes one fragment per logical unit (per chat thread, per sheet, per slide deck, per file). See [`docs/ingestion.md`](docs/ingestion.md) for which is right for which export.
 
-The pinned count is exercised by `tests/test_ingest_registry.py` so any change to `INGESTOR_REGISTRY` lights up red until this paragraph is updated alongside it.
+`tests/test_ingest_registry.py` pins the registered set, so any change to `INGESTOR_REGISTRY` fails until this list is updated alongside it.
 
 ---
 
