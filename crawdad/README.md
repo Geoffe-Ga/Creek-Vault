@@ -4,7 +4,7 @@ CrawDad is the Discord side of your Creek vault: a bot you talk to in
 your own server that answers in your own voice, drawing on what you've
 already written.
 
-CrawDad v1.0 does the following for you:
+CrawDad does the following for you:
 
 - Answers your Discord messages in your own voice, drawing on what's
   already in your vault. When something you say holds a paradox, it
@@ -89,9 +89,8 @@ webhook, and never its own replies.
 It also **never** captures a channel declared `intimate` or `all` in
 `attachments.channel_privacy_tiers` — those channels still get normal
 `/crawdad` and free-text replies, they are just never logged to the
-vault, because a captured message currently can't carry its channel's
-privacy tier with it. #1262 tracks carrying that tier end-to-end so
-`intimate` channels can be captured faithfully instead of refused.
+vault, because a captured message does not carry its channel's privacy tier
+with it.
 
 A **thread inherits its parent channel's declared tier** (#1265):
 declaring channel `555` as `intimate` covers every thread inside it,
@@ -100,7 +99,7 @@ than its parent, never looser.
 
 #### Upgrading from a pre-#1052 build — audit your capture tree
 
-#1052 stopped future bad writes; it did nothing about what an older build
+The #1052 fix stopped future bad writes; it did nothing about what an older build
 already wrote. If you ever ran with `capture_enabled: true` before that fix,
 `<vault>/discord-capture/` may hold records from non-allowlisted users, other
 bots, or a channel you declared `intimate` — the old capture path bypassed all
@@ -159,9 +158,6 @@ audit's authors column is how you spot them, and removing them means removing
 the whole directory. Filtering on a display name instead would match on a
 spoofable, mutable key — it would either destroy legitimate messages or leave
 the leak while reporting it fixed.
-
-#1262 tracks carrying the tier end-to-end so `intimate` channels can be captured
-faithfully instead of refused outright.
 
 ### LLM provider selection
 
@@ -242,9 +238,8 @@ LLM composer and posted straight into a Discord message.
 
 **Renamed from `privacy_tier_floor`**, which was inverted (raising the
 "floor" widened access). The old key still works, value-preserving,
-with a `WARNING` naming the workflow (removal tracked in
-[#1151](https://github.com/Geoffe-Ga/Creek-Vault/issues/1151)); both
-keys in one file is a parse error. For an existing file:
+with a `WARNING` naming the workflow; both keys in one file is a
+parse error. For an existing file:
 `open`/`personal` values run unchanged —
 rename at your leisure; `intimate`/`all` values now get refused at
 `run` (intended — that value was granting intimate reads, never
@@ -252,7 +247,7 @@ requiring intimate protection); both keys present fails to parse and
 the workflow drops out of the listing.
 
 **The same cap covers the router**, not just authored workflows. The
-Haiku router also emits a `privacy_tier_ceiling` per intent, and its
+router also emits a `privacy_tier_ceiling` per intent, and its
 prompt contains raw tool-result bodies (vault fragments `creek ingest`
 built from third-party exports), so that value is untrusted input. The
 dispatcher therefore clamps every intent to the same `{open, personal}`
@@ -286,9 +281,9 @@ refused at run time, naming the step.
 ./scripts/lint-vulture.sh   # dead-code gate (shared policy, see below)
 ```
 
-The quality bar mirrors `creek-tools/`: ≥ 90 % branch coverage, MyPy
-strict clean, Ruff zero violations, ≥ 95 % docstring coverage,
-cyclomatic complexity ≤ 10, and zero dead-code findings.
+The quality bar mirrors `creek-tools/` (see `creek-tools/CLAUDE.md`);
+`./scripts/check-all.sh` runs every gate, and its thresholds are
+configured in `pyproject.toml` and the scripts it calls.
 
 `./scripts/lint-vulture.sh` is a thin wrapper: the policy it runs lives
 in `creek-tools/scripts/lint_vulture.py` and is *shared*, not copied
@@ -299,7 +294,7 @@ finding is to delete the code.
 
 ## Architecture
 
-```
+```text
 Discord message  /  /crawdad slash command
   ▼
 CrawDadClient.{on_message, /crawdad <cmd>}  (crawdad/bot.py + slash_commands.py)
@@ -308,10 +303,10 @@ handle_message  /  loop_runner closure
   ▼
 loop.run_one_turn   (FEAT-015 agent loop, capped at max_loop_rounds; default 5)
   ▼  ┌──────────────────────────────────────────────────────────┐
-     │ Haiku router (FEAT-014)   →   JSON intents               │
+     │ Router (FEAT-014)         →   JSON intents               │
      │ MCP dispatcher            →   creek.state / lint / ...   │
      │ Paradox auto-save         →   creek.save → 10-Liminal/   │
-     │ Sonnet composer (FEAT-015)→   voice-faithful reply       │
+     │ Composer (FEAT-015)       →   voice-faithful reply       │
      └──────────────────────────────────────────────────────────┘
   ▼
 Discord reply
