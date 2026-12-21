@@ -874,7 +874,7 @@ def _name_write_and_stamp(
             kind=kind.name,
         )
     kept, outcome = _still_whole(models, members_by_id, outcome, stage)
-    drop_placeholder_pages(outcome, pages)
+    outcome = drop_placeholder_pages(kept, outcome, pages)
     written = _materialise_link_models(
         kept, vault_path, kind=kind.name, write=kind.write
     )

@@ -9,6 +9,15 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A placeholder eddy or thread page that cannot be removed keeps its
+  members' links (#2229).** When a model named a cluster that had only a
+  placeholder page and removing that page failed (`OSError`), the writer kept
+  the old page, but the members were still stamped with the new name, a
+  title no page carried. `drop_placeholder_pages` now puts such a cluster
+  back on its placeholder: the page and its members' links stay as they
+  were, the page keeps `needs-name`, it counts in `names_pending`, and the
+  next pass asks again. Other clusters in the pass are renamed as usual.
+
 - **A markdown upload no longer carries the #1329 "run `creek ingest
   --pin-source-ids`" advisory (#2139).** On a vault filled only through
   `POST /v1/uploads` every markdown upload after the first was told its vault

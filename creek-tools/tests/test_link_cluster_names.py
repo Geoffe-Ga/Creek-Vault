@@ -20,7 +20,8 @@ the network call only:
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import frontmatter
 import pytest
@@ -47,9 +48,6 @@ from creek.models import (
 )
 from creek.time import now_la
 from tests.helpers import write_fragment_file
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _LOCAL = "ollama"
 _CLOUD = "anthropic"
@@ -328,6 +326,106 @@ def test_a_placeholder_page_stays_a_placeholder_without_a_model(
 
     assert summary.names_pending == 1
     assert len(_pages(vault)) == 1
+
+
+def _two_topics(
+    *, fragments: list[Fragment], **_kwargs: object
+) -> link_engine.EmbeddingPass:
+    """Kiln members share one vector and glaze members another: two threads."""
+    return link_engine.EmbeddingPass(
+        vectors={
+            fragment.id: [1.0, 0.0, 0.0]
+            if "kiln" in fragment.title
+            else [0.0, 1.0, 0.0]
+            for fragment in fragments
+        },
+        computed=0,
+        reused=0,
+        persisted=0,
+    )
+
+
+class _TopicProvider(_FakeProvider):
+    """Names a cluster after the topic its excerpts are about."""
+
+    def complete(
+        self, prompt: str, *, max_tokens: int | None = None, system: str | None = None
+    ) -> Completion:
+        """Answer ``Kiln Work`` or ``Glaze Work`` by the excerpts' topic."""
+        del max_tokens, system
+        self.prompts.append(prompt)
+        return Completion(text="Kiln Work" if "kiln" in prompt else "Glaze Work")
+
+
+def _two_topic_corpus(vault: Path) -> None:
+    """Write three kiln and three glaze fragments, close in time."""
+    (vault / "00-Creek-Meta").mkdir(parents=True, exist_ok=True)
+    base = now_la() - timedelta(days=1)
+    for index, topic in enumerate(("kiln", "glaze") * 3):
+        write_fragment_file(
+            vault=vault,
+            fragment=Fragment(
+                id=f"frag-topic000{index:03d}",
+                title=f"{topic} note {index}",
+                source=FragmentSource(platform=SourcePlatform.MARKDOWN),
+                authored_at=base - timedelta(hours=index),
+                frequency=FrequencyClassification(primary=Frequency.F5),
+                privacy_tier=PrivacyTier.OPEN,
+            ),
+            body=f"A {topic} note, number {index}.",
+        )
+
+
+def test_a_placeholder_page_that_cannot_be_removed_keeps_its_name_and_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rename lands whole or not at all (#2229).
+
+    The writer keeps the page already on disk for an id, so a placeholder
+    that cannot be removed keeps its title; its members must keep citing
+    it, the cluster stays pending, and the other cluster is named as usual.
+    """
+    monkeypatch.setattr(link_engine, "_load_or_compute_embeddings", _two_topics)
+    vault = tmp_path / "vault"
+    _two_topic_corpus(vault)
+    _link(vault, None)
+    placeholders = {page["id"]: page for page in _pages(vault)}
+    assert len(placeholders) == 2
+    [kiln_link] = {
+        link
+        for path in (vault / "01-Fragments").rglob("*.md")
+        if "kiln" in frontmatter.load(path).metadata["title"]
+        for link in frontmatter.load(path).metadata["threads"]
+    }
+    [stuck_path] = [
+        path
+        for path in (vault / "02-Threads").rglob("*.md")
+        if f"[[{frontmatter.load(path).metadata['title']}]]" == kiln_link
+    ]
+    stuck_text = stuck_path.read_text(encoding="utf-8")
+    stuck_id = frontmatter.load(stuck_path).metadata["id"]
+    real_unlink = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == stuck_path:
+            raise PermissionError(stuck_path)
+        real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    summary = _link(vault, _namer(_TopicProvider()))
+
+    assert summary.names_pending == 1
+    assert stuck_path.read_text(encoding="utf-8") == stuck_text
+    pages = {page["id"]: page for page in _pages(vault)}
+    assert pages[stuck_id]["title"] == placeholders[stuck_id]["title"]
+    assert NEEDS_NAME_TAG in pages[stuck_id]["tags"]
+    [other_id] = set(pages) - {stuck_id}
+    assert pages[other_id]["title"] == "Glaze Work"
+    assert NEEDS_NAME_TAG not in pages[other_id]["tags"]
+    titles = {page["title"] for page in pages.values()}
+    links = {link for member in _member_links(vault) for link in member}
+    assert links == {f"[[{title}]]" for title in titles}
 
 
 @pytest.mark.parametrize(

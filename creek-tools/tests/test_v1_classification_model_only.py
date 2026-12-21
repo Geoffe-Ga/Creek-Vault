@@ -36,12 +36,23 @@ from creek.classify.classify_engine import LLM_PROVIDER_UNAVAILABLE_REASON
 from creek.classify.llm.consent import MANAGED_VAULT_ENV
 from creek.classify.llm.local_boundary import LOOPBACK_ONLY_ENV
 from creek.models import Frequency, PrivacyTier
-from creek_mcp.api.models import ClassificationMethod, ClassificationRequest
+from creek_mcp.api.models import (
+    ERROR_MESSAGES,
+    ClassificationMethod,
+    ClassificationRequest,
+    ErrorCode,
+)
 from creek_mcp.httpapi import pipeline as pipeline_module
 from creek_mcp.httpapi.jobs import StoredJob
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.classify import classify_tool
-from tests.v1_api_support import CLASSIFICATIONS_PATH, client, headers, seed_vault
+from tests.v1_api_support import (
+    CLASSIFICATIONS_PATH,
+    CONSUMER,
+    client,
+    headers,
+    seed_vault,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -387,3 +398,100 @@ def test_a_record_written_before_the_field_existed_still_loads() -> None:
     record = StoredJob.model_validate(legacy)
 
     assert record.failure_reason is None
+
+
+# --------------------------------------------------------------------------- #
+# A job stored before 0.42 whose result says ``method: rules`` (#2221)
+# --------------------------------------------------------------------------- #
+
+_LEGACY_JOB_ID: Final[str] = "3f0b6a52-7d1e-4c8a-9b2f-5e6d7c8b9a01"
+"""A fixed job id, so the record path is the same on every run."""
+
+_LEGACY_MARKER: Final[str] = "legacy-rules-job-private-detail"
+"""A value no served body may carry; planted in the stored record."""
+
+HTTP_OK: Final[int] = 200
+"""A served job status."""
+
+HTTP_UNAVAILABLE: Final[int] = 503
+"""The ``unavailable`` status."""
+
+
+def _store_succeeded_job(vault: Path, method: str) -> None:
+    """Write a succeeded classification record whose result names *method*.
+
+    The record is written as the pre-0.42 server wrote it: a whole result
+    with every count, under the caller's consumer, already terminal, so no
+    worker or clock decides what the read serves.
+
+    Args:
+        vault: The vault root.
+        method: The ``method`` the stored result carries.
+    """
+    result = {
+        "status": "ok",
+        "tier_ceiling": "personal",
+        "method": method,
+        "total": 3,
+        "classified": 3,
+        "preserved_manual": 0,
+        "preserved_llm": 0,
+        "privacy_tiers_assigned": 0,
+        "retiered": 0,
+        "praxis_marked": 0,
+        "tags_extracted": 0,
+        "complete": True,
+    }
+    record = StoredJob(
+        job_id=_LEGACY_JOB_ID,
+        consumer=CONSUMER,
+        kind="classification",
+        method=method,
+        ceiling="personal",
+        state="succeeded",
+        worker_id=_LEGACY_MARKER,
+        result=result,
+        failure_reason=_LEGACY_MARKER,
+    )
+    jobs = vault / "00-Creek-Meta" / "State" / "jobs"
+    jobs.mkdir(parents=True, exist_ok=True)
+    (jobs / f"{_LEGACY_JOB_ID}.json").write_text(
+        record.model_dump_json(), encoding="utf-8"
+    )
+
+
+def test_a_stored_llm_job_is_served(api: TestClient, vault: Path) -> None:
+    """The control: the same record with ``method: llm`` reads as succeeded."""
+    _store_succeeded_job(vault, "llm")
+
+    response = api.get(f"/v1/jobs/{_LEGACY_JOB_ID}", headers=headers())
+
+    assert response.status_code == HTTP_OK
+    assert response.json()["state"] == "succeeded"
+    assert response.json()["result"]["method"] == "llm"
+
+
+def test_a_stored_rules_job_answers_a_bare_unavailable(
+    api: TestClient, vault: Path
+) -> None:
+    """A pre-0.42 ``method: rules`` result is a closed ``503``, never a 500.
+
+    ``rules`` left the wire enum in 0.42 (#2156), so the stored result no
+    longer validates against ``ClassificationResponse``. The read drops it and
+    answers the same envelope an unknown job gets: no validation text, no
+    ``Retry-After`` (``unavailable`` waits on an operator, not a backoff), and
+    nothing from the record.
+    """
+    _store_succeeded_job(vault, "rules")
+
+    response = api.get(f"/v1/jobs/{_LEGACY_JOB_ID}", headers=headers())
+
+    assert response.status_code == HTTP_UNAVAILABLE
+    body = response.json()
+    assert set(body) == {"code", "message", "request_id"}
+    assert body["code"] == "unavailable"
+    assert body["message"] == ERROR_MESSAGES[ErrorCode.UNAVAILABLE]
+    assert "retry-after" not in response.headers
+    for leaked in ("rules", "validation", _LEGACY_MARKER, "Traceback"):
+        assert leaked not in response.text
+    assert _stored_job(vault, _LEGACY_JOB_ID)["result"]["method"] == "rules"
