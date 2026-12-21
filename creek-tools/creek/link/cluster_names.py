@@ -548,17 +548,30 @@ def placeholder_title(members: Sequence[Fragment], cluster_id: str) -> str:
 
 
 def drop_placeholder_pages(
-    outcome: NamingOutcome, pages: Mapping[str, ExistingPage]
-) -> None:
+    models: Sequence[_NamedModel],
+    outcome: NamingOutcome,
+    pages: Mapping[str, ExistingPage],
+) -> NamingOutcome:
     """Remove the placeholder pages a model named this pass.
 
     The writer keeps an existing page for an id rather than rewriting it, so
-    the placeholder must go before the named page is written.
+    the placeholder must go before the named page is written. A rename lands
+    whole or not at all (#2229): a placeholder that cannot be removed would
+    keep its title on disk while the members' links moved to the new name,
+    citing a page no file carries. So its cluster goes back on the
+    placeholder, tagged :data:`NEEDS_NAME_TAG` and counted pending, and the
+    next pass asks again.
 
     Args:
+        models: The named eddies or threads; a cluster whose placeholder
+            stays is titled back in place.
         outcome: The naming step's outcome.
         pages: The pages already on disk, by id.
+
+    Returns:
+        *outcome* without the renames whose placeholder page stayed.
     """
+    stuck: set[str] = set()
     for cluster_id in outcome.renamed:
         try:
             pages[cluster_id].path.unlink(missing_ok=True)
@@ -568,6 +581,15 @@ def drop_placeholder_pages(
                 cluster_id,
                 type(exc).__name__,
             )
+            stuck.add(cluster_id)
+    if not stuck:
+        return outcome
+    for model in models:
+        if model.id in stuck:
+            model.title = pages[model.id].title
+            model.tags = [*model.tags, NEEDS_NAME_TAG]
+    renamed = {cid: pair for cid, pair in outcome.renamed.items() if cid not in stuck}
+    return NamingOutcome(pending=outcome.pending + len(stuck), renamed=renamed)
 
 
 def rename_member_links(
