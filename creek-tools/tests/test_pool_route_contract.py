@@ -372,7 +372,7 @@ class TestProvenance:
         stage = load_vault_config(vault).model_router.resolve(
             "generation", PrivacyTier.PERSONAL
         )
-        assert stage_inference_source(stage.provider) == INFERENCE_SOURCE_LOCAL
+        assert stage_inference_source(stage) == INFERENCE_SOURCE_LOCAL
         assert body["inference_pool"] is False
         assert answering_pool.accepted == 0
 

@@ -82,6 +82,7 @@ from creek.classify.llm.providers import (
     build_provider,
     provider_egresses,
     provider_is_cloud,
+    stage_egresses,
 )
 
 __all__ = [
@@ -103,4 +104,5 @@ __all__ = [
     "provider_egresses",
     "provider_is_cloud",
     "require_cloud_consent",
+    "stage_egresses",
 ]

@@ -32,6 +32,21 @@ single pinned host: it must dial with :mod:`http.client`, which reads no proxy
 variable at all and follows no redirect, and it must name no proxy environment
 variable.
 
+**What counts as naming a destination.** An API path, the config field or
+environment key itself (as an attribute *or* as a string, so ``getattr`` and
+``["ollama_url"]`` count), and any public name of the boundary module that
+yields or tests its destination — imported under any alias, reached as an
+attribute, or named in a string. That last set is **derived** from the
+boundary's own source (:func:`_destination_exports`), so a helper added there
+tomorrow is covered without editing this file (#1907).
+
+**What this does not claim to catch.** It guards against accident and drift,
+not against a contributor hiding a dial on purpose. A key assembled from
+pieces (``"CREEK_" + "POOL_URL"``), a destination passed in by another module
+under an unrelated name, and an HTTP library missing from :data:`_DIALS` all
+get past it. The runtime half — the pinned, admission-checked destination in
+:mod:`~creek.classify.llm.pool_boundary` — is what holds there.
+
 Each rule is proved non-vacuous against planted violations below, one per
 bypass shape.
 """
@@ -161,7 +176,30 @@ _NON_OLLAMA_DIALS: Final[dict[tuple[str, str], str]] = {
 }
 """Functions in Ollama-touching modules whose HTTP dial is something else."""
 
+_NON_POOL_DIALS: Final[dict[tuple[str, str], str]] = {
+    (
+        "creek/classify/llm/providers.py",
+        "_fetch_attestation_quote",
+    ): "Enclave attestation over attested https; not the shared pool.",
+    (
+        "creek/classify/llm/providers.py",
+        "call_enclave",
+    ): "Enclave generation over attested https; not the shared pool.",
+    (
+        "creek_mcp/container_health.py",
+        "_v1_is_ready",
+    ): "The vault's own /v1/health on the probe host; not the shared pool.",
+}
+"""Functions in pool-touching modules whose HTTP dial is something else."""
+
 _FORBIDDEN_CLIENT_KEYWORDS: Final = frozenset({"proxy", "proxies", "mounts"})
+
+_BOUNDARY_ANSWERS: Final = frozenset({"PoolDial", "PoolResponse", "Response"})
+"""Return types meaning a boundary function made (or pinned) the dial itself.
+
+Such a function hands its caller an answer or an already-pinned dial, never
+the destination, so calling it is the sanctioned path and not a marker.
+"""
 
 
 @dataclass(frozen=True)
@@ -175,6 +213,8 @@ class _Boundary:
             when there is none (the pool's destination is not in config).
         url_env: An environment key naming the destination, or ``None``.
         url_builder: The private URL/destination reader nothing else imports.
+        exports: The module's public names that yield or test the
+            destination, derived by :func:`_destination_exports`.
         non_dialling: Functions in marker-bearing modules whose dial is to
             something else entirely, mapped to the reason.
     """
@@ -184,7 +224,78 @@ class _Boundary:
     url_field: str | None
     url_env: str | None
     url_builder: str
+    exports: frozenset[str]
     non_dialling: dict[tuple[str, str], str]
+
+
+def _returns_an_answer(function: ast.FunctionDef) -> bool:
+    """Return whether *function* hands back a dial or a response, not a URL."""
+    returned = None if function.returns is None else _dotted(function.returns)
+    return returned is not None and returned.rsplit(".", 1)[-1] in _BOUNDARY_ANSWERS
+
+
+def _destination_exports(
+    source: str, *, url_env: str | None = None, url_field: str | None = None
+) -> frozenset[str]:
+    """Return a boundary module's public names that carry its destination.
+
+    Starts from what holds the destination — the constant naming *url_env*, or
+    any read of *url_field* — and follows the module's own functions until
+    nothing new reads one. A function that performs the dial is where the walk
+    stops (:data:`_BOUNDARY_ANSWERS`). Private helpers are followed but not
+    returned: importing one is already a lint error.
+    """
+    tree = ast.parse(source)
+    carriers = {
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        and isinstance(node.value, ast.Constant)
+        and url_env is not None
+        and node.value.value == url_env
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    }
+    readers = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and not _returns_an_answer(node)
+    ]
+    grew = True
+    while grew:
+        found = {
+            function.name
+            for function in readers
+            if _reads_destination(function, carriers, url_field)
+        }
+        grew = not found <= carriers
+        carriers |= found
+    return frozenset(name for name in carriers if not name.startswith("_"))
+
+
+def _reads_destination(
+    function: ast.FunctionDef, carriers: set[str], url_field: str | None
+) -> bool:
+    """Return whether *function* reads *url_field* or any of *carriers*."""
+    return any(
+        (isinstance(node, ast.Name) and node.id in carriers)
+        or (
+            isinstance(node, ast.Attribute)
+            and url_field is not None
+            and node.attr == url_field
+        )
+        for node in ast.walk(function)
+    )
+
+
+def _dotted(node: ast.expr) -> str | None:
+    """Return ``a.b.c`` for a Name/Attribute chain, else ``None``."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return None if base is None else f"{base}.{node.attr}"
+    return None
 
 
 _OLLAMA = _Boundary(
@@ -193,6 +304,9 @@ _OLLAMA = _Boundary(
     url_field=_URL_FIELD,
     url_env=None,
     url_builder=_URL_BUILDER,
+    exports=_destination_exports(
+        _BOUNDARY.read_text(encoding="utf-8"), url_field=_URL_FIELD
+    ),
     non_dialling=_NON_OLLAMA_DIALS,
 )
 """The loopback Ollama runtime."""
@@ -203,7 +317,10 @@ _POOL = _Boundary(
     url_field=None,
     url_env=_POOL_URL_ENV,
     url_builder=_POOL_URL_BUILDER,
-    non_dialling={},
+    exports=_destination_exports(
+        _POOL_BOUNDARY.read_text(encoding="utf-8"), url_env=_POOL_URL_ENV
+    ),
+    non_dialling=_NON_POOL_DIALS,
 )
 """The shared confidential inference pool (#1894)."""
 
@@ -239,16 +356,6 @@ def _collect_imports(tree: ast.Module) -> _Imports:
                 if alias.name in _URL_BUILDERS:
                     found.url_builder_imports.append((node.lineno, alias.name))
     return found
-
-
-def _dotted(node: ast.expr) -> str | None:
-    """Return ``a.b.c`` for a Name/Attribute chain, else ``None``."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        base = _dotted(node.value)
-        return None if base is None else f"{base}.{node.attr}"
-    return None
 
 
 def _resolved_target(call: ast.Call, imports: _Imports) -> tuple[str, str] | None:
@@ -292,11 +399,29 @@ def _docstrings(tree: ast.Module) -> set[int]:
     }
 
 
-def _markers(root: ast.AST, docstrings: set[int], boundary: _Boundary) -> list[int]:
-    """Return line numbers where *root* names *boundary*'s destination."""
+def _carrier_spellings(imports: _Imports, boundary: _Boundary) -> frozenset[str]:
+    """Return the local names a module binds *boundary*'s exports to."""
+    return frozenset(
+        bound for bound, (_, name) in imports.names.items() if name in boundary.exports
+    )
+
+
+def _markers(
+    root: ast.AST,
+    docstrings: set[int],
+    boundary: _Boundary,
+    spellings: frozenset[str] = frozenset(),
+) -> list[int]:
+    """Return line numbers where *root* names *boundary*'s destination.
+
+    *spellings* are the module's own names for the boundary's exports, so a
+    function that only uses an aliased import is still seen.
+    """
     lines = []
     for node in ast.walk(root):
-        if _names_destination(node, docstrings, boundary):
+        if _names_destination(node, docstrings, boundary) or (
+            isinstance(node, ast.Name) and node.id in spellings
+        ):
             lines.append(node.lineno)
     return lines
 
@@ -304,15 +429,32 @@ def _markers(root: ast.AST, docstrings: set[int], boundary: _Boundary) -> list[i
 def _names_destination(
     node: ast.AST, docstrings: set[int], boundary: _Boundary
 ) -> bool:
-    """Return whether *node* names *boundary*'s path, config field or env key."""
+    """Return whether *node* names *boundary*'s path, field, env key or export."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         if id(node) in docstrings:
             return False
-        return bool(boundary.paths.search(node.value) or node.value == boundary.url_env)
-    return (
-        isinstance(node, ast.Attribute)
-        and boundary.url_field is not None
-        and node.attr == boundary.url_field
+        return bool(
+            boundary.paths.search(node.value)
+            or node.value in {boundary.url_env, boundary.url_field}
+            or node.value in boundary.exports
+        )
+    if isinstance(node, ast.ImportFrom):
+        return _imports_destination(node, boundary)
+    return isinstance(node, ast.Attribute) and (
+        node.attr == boundary.url_field or node.attr in boundary.exports
+    )
+
+
+def _imports_destination(node: ast.ImportFrom, boundary: _Boundary) -> bool:
+    """Return whether *node* imports a destination export, or all of them.
+
+    The export's name is matched whatever module it comes from, so a
+    re-export counts too.
+    """
+    names = {alias.name for alias in node.names}
+    stem = (node.module or "").rsplit(".", 1)[-1]
+    return bool(names & boundary.exports) or (
+        "*" in names and stem == boundary.module.stem
     )
 
 
@@ -376,7 +518,8 @@ def _module_violations(
     ]
     if boundary.url_field is not None:
         found += _url_field_misuse(tree, parents, boundary.url_field)
-    if not _markers(tree, docstrings, boundary):
+    spellings = _carrier_spellings(imports, boundary)
+    if not _markers(tree, docstrings, boundary, spellings):
         return found
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and _is_dial(node, imports)):
@@ -388,7 +531,7 @@ def _module_violations(
         if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         if (relative, function.name) in boundary.non_dialling and _markers(
-            function, docstrings, boundary
+            function, docstrings, boundary, spellings
         ):
             found.append(f"{function.lineno}: allowlisted dial touches the boundary")
     return found
@@ -508,13 +651,48 @@ def test_the_rules_see_the_real_dial_sites() -> None:
         isinstance(node, ast.Call) and _is_dial(node, boundary_imports)
         for node in ast.walk(boundary)
     )
-    for relative, function in _NON_OLLAMA_DIALS:
-        tree = ast.parse((_ROOT / relative).read_text(encoding="utf-8"))
-        assert _markers(tree, _docstrings(tree), _OLLAMA), relative
-        assert any(
-            isinstance(node, ast.FunctionDef) and node.name == function
-            for node in ast.walk(tree)
-        ), f"{relative}:{function} no longer exists; drop its allowlist entry"
+    for destination in (_OLLAMA, _POOL):
+        for relative, function in destination.non_dialling:
+            tree = ast.parse((_ROOT / relative).read_text(encoding="utf-8"))
+            assert _markers(tree, _docstrings(tree), destination), relative
+            assert any(
+                isinstance(node, ast.FunctionDef) and node.name == function
+                for node in ast.walk(tree)
+            ), f"{relative}:{function} no longer exists; drop its allowlist entry"
+
+
+def test_the_derived_exports_are_the_real_destination_helpers() -> None:
+    """Guard the guard: the derivation finds today's helpers and stops at dials.
+
+    A new public helper that yields or tests a destination changes these sets
+    on its own; updating this test is then the review of that addition, not
+    what makes the rule cover it.
+    """
+    assert (
+        frozenset(
+            {
+                "POOL_URL_ENV",
+                "admit_pool_url",
+                "pool_destination",
+                "pool_url_configured",
+            }
+        )
+        == _POOL.exports
+    )
+    assert frozenset({_URL_BUILDER}) == _OLLAMA.exports
+
+
+def test_a_newly_added_destination_helper_is_covered_without_an_edit() -> None:
+    """A helper reaching the key through a private one is still an export."""
+    source = (
+        f'KEY = "{_POOL_URL_ENV}"\n'
+        "def _raw(environ):\n    return environ[KEY]\n"
+        "def pool_host(environ) -> str:\n    return _raw(environ)\n"
+        "def dial(environ) -> PoolDial:\n    return PoolDial(_raw(environ))\n"
+        "def send(environ) -> PoolResponse:\n    return dial(environ).request()\n"
+    )
+
+    assert _destination_exports(source, url_env=_POOL_URL_ENV) == {"KEY", "pool_host"}
 
 
 def test_the_pool_rule_sees_the_real_pool_boundary() -> None:
@@ -580,6 +758,23 @@ _MARKER = 'TAGS = "/api/tags"\n'
         pytest.param(
             "from creek.classify.llm.local_boundary import ollama_endpoint as ep\n",
             id="builder-alias",
+        ),
+        pytest.param(
+            "import httpx\ndef f(cfg):\n"
+            "    return httpx.get(getattr(cfg, 'ollama_url'))\n",
+            id="field-getattr",
+        ),
+        pytest.param(
+            "import httpx\ndef f(cfg):\n"
+            "    return httpx.get(cfg.model_dump()['ollama_url'])\n",
+            id="field-key",
+        ),
+        pytest.param(
+            "import httpx\n"
+            "from creek.classify.llm import local_boundary as lb\n"
+            "def f(cfg):\n"
+            "    return httpx.get(lb.ollama_endpoint(cfg, PATH))\n",
+            id="builder-attribute",
         ),
     ],
 )
@@ -723,11 +918,85 @@ _POOL_MARKER = 'MODELS = "/v1/models"\n'
             "from creek.classify.llm.pool_boundary import pool_destination as pd\n",
             id="builder-alias",
         ),
+        pytest.param(
+            "import os\nimport httpx\n"
+            "from creek.classify.llm.pool_boundary import POOL_URL_ENV\n"
+            "httpx.post(os.environ[POOL_URL_ENV])\n",
+            id="env-name-import",
+        ),
+        pytest.param(
+            "import os\nimport httpx\n"
+            "from creek.classify.llm.pool_boundary import POOL_URL_ENV as KEY\n"
+            "httpx.post(os.environ[KEY])\n",
+            id="env-name-import-alias",
+        ),
+        pytest.param(
+            "import os\nimport httpx\n"
+            "from creek.classify.llm.pool_boundary import POOL_URL_ENV\n"
+            "_E = POOL_URL_ENV\n"
+            "httpx.post(os.environ[_E])\n",
+            id="env-name-reassigned",
+        ),
+        pytest.param(
+            "import os\nimport httpx\n"
+            "from creek.classify.llm import pool_boundary as pb\n"
+            "httpx.post(os.environ[pb.POOL_URL_ENV])\n",
+            id="env-name-attribute",
+        ),
+        pytest.param(
+            "import os\nimport httpx\n"
+            "from creek.classify.llm import pool_boundary\n"
+            "httpx.post(os.environ[getattr(pool_boundary, 'POOL_URL_ENV')])\n",
+            id="env-name-getattr",
+        ),
+        pytest.param(
+            "import os\nimport httpx\n"
+            "from creek.classify.llm.pool_boundary import *\n"
+            "httpx.post(os.environ[POOL_URL_ENV])\n",
+            id="star-import",
+        ),
+        pytest.param(
+            "import httpx\n"
+            "from creek.classify.llm.pool_boundary import pool_url_configured\n"
+            "def f(url):\n"
+            "    return httpx.post(url) if pool_url_configured() else None\n",
+            id="configured-helper",
+        ),
+        pytest.param(
+            "import httpx\n"
+            "from creek.classify.llm.pool_boundary import admit_pool_url\n"
+            "def f(url):\n"
+            "    return httpx.post(admit_pool_url(url))\n",
+            id="admission-helper",
+        ),
     ],
 )
 def test_planted_pool_bypasses_are_caught(source: str) -> None:
     """Each bypass shape outside the pool boundary is flagged."""
     assert _module_violations(source, "creek/planted.py", _POOL)
+
+
+def test_an_allowlisted_dial_that_touches_the_pool_is_caught() -> None:
+    """The enclave's exemption is lost once it reads the pool's destination."""
+    source = (
+        "import os\nimport httpx\n"
+        "from creek.classify.llm.pool_boundary import POOL_URL_ENV as KEY\n"
+        "def call_enclave():\n"
+        "    return httpx.post(os.environ[KEY])\n"
+    )
+
+    assert _module_violations(source, "creek/classify/llm/providers.py", _POOL)
+
+
+def test_asking_whether_a_pool_is_pinned_is_not_a_dial() -> None:
+    """Control: a marker alone is fine; only a client beside it is flagged."""
+    source = (
+        "from creek.classify.llm.pool_boundary import pool_url_configured\n"
+        "def f():\n"
+        "    return pool_url_configured()\n"
+    )
+
+    assert _module_violations(source, "creek/planted.py", _POOL) == []
 
 
 def test_a_pool_free_module_is_not_flagged_by_the_pool_rule() -> None:
