@@ -198,8 +198,10 @@ def uploads(today: date) -> list[Upload]:
         # model answers ``praxis: {potential: none}``. No 04-Praxis page may
         # derive from it: praxis is the model's, not the keywords'.
         Upload(PRAXIS_DECOY_FILE, _dated(PRAXIS_DECOY_FILE, recent)),
-        # 08-Decisions/Active.
+        # 08-Decisions: two decisions, so one stays in Active after the lane's
+        # owner completes the other and the decisions pass archives it (#2137).
         Upload("portland-decision.md", _dated("portland-decision.md", recent)),
+        Upload("orchard-decision.md", _dated("orchard-decision.md", recent)),
         # 10-Liminal/Paradoxes: a contradiction phrase on the topic.
         Upload("changed-mind.md", _dated("changed-mind.md", recent)),
         # 10-Liminal/Compost: an abandoned project.
