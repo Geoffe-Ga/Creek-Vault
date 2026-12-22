@@ -69,12 +69,15 @@ class _HistoryEntry:
         fragment_count: Number of unnamed fragments observed that week.
         total_unnamed: Total unnamed fragments in the vault at run time.
         cluster_count: Number of similarity clusters detected that week.
+        tier_ceiling: The ceiling the run read the folder under (#2264). Two
+            counts are comparable only when this is the same.
     """
 
     week_start: str
     fragment_count: int
     total_unnamed: int
     cluster_count: int
+    tier_ceiling: str
 
     def to_dict(self) -> dict[str, object]:
         """Return the entry as a JSON-serialisable dict.
@@ -91,6 +94,7 @@ class _HistoryEntry:
             "fragment_count": self.fragment_count,
             "total_unnamed": self.total_unnamed,
             "cluster_count": self.cluster_count,
+            _TIER_CEILING_KEY: self.tier_ceiling,
             "generated_at": datetime.now(tz=UTC).isoformat(),
         }
 
@@ -212,6 +216,7 @@ class UnnamedDigestGenerator:
                 fragment_count=len(this_week),
                 total_unnamed=len(all_unnamed),
                 cluster_count=len(clusters),
+                tier_ceiling=self.override.value,
             ),
         )
         logger.info(
@@ -438,17 +443,27 @@ class UnnamedDigestGenerator:
         ``generate`` would read its own entry back as the "previous week" and
         rewrite the digest's growth section.
 
+        Only entries taken at :attr:`override`'s ceiling are considered
+        (#2264). A run at ``open`` reads fewer notes than one at ``all``, so a
+        change measured between the two would be a change of ceiling reported
+        as growth.
+
         Args:
             vault_path: Path to the root of the Obsidian vault.
             before: The current week's Monday; only earlier weeks are considered.
 
         Returns:
-            The most recent prior-week :class:`_HistoryEntry`, or ``None`` when
-            no earlier week was recorded.
+            The most recent prior-week :class:`_HistoryEntry` at this ceiling,
+            or ``None`` when no earlier week was recorded at it.
         """
         entries = _read_history_entries(self._history_path(vault_path))
         cutoff = before.isoformat()
-        prior = [e for e in entries if str(e.get("week_start", "")) < cutoff]
+        prior = [
+            e
+            for e in entries
+            if str(e.get("week_start", "")) < cutoff
+            and _entry_ceiling(e) == self.override.value
+        ]
         if not prior:
             return None
         last = max(prior, key=lambda e: str(e.get("week_start", "")))
@@ -457,6 +472,7 @@ class UnnamedDigestGenerator:
             fragment_count=int(str(last.get("fragment_count", 0))),
             total_unnamed=int(str(last.get("total_unnamed", 0))),
             cluster_count=int(str(last.get("cluster_count", 0))),
+            tier_ceiling=_entry_ceiling(last),
         )
 
     def _append_history(
@@ -464,7 +480,7 @@ class UnnamedDigestGenerator:
         vault_path: Path,
         entry: _HistoryEntry,
     ) -> None:
-        """Record *entry*, upserting this week's row so a re-run stays idempotent.
+        """Record *entry*, upserting its row so a re-run stays idempotent.
 
         Args:
             vault_path: Path to the root of the Obsidian vault.
@@ -482,6 +498,25 @@ class UnnamedDigestGenerator:
 _HISTORY_DATA_KEYS = ("fragment_count", "total_unnamed", "cluster_count")
 """History fields whose equality means a week's data is unchanged (so its
 ``generated_at`` stamp is preserved on a re-run, keeping the log byte-stable)."""
+
+
+_TIER_CEILING_KEY: str = "tier_ceiling"
+"""History field recording the ceiling a run was taken under (#2264).
+
+The name ``tag-history.json`` already uses for the same fact."""
+
+
+def _entry_ceiling(entry: dict[str, object]) -> str:
+    """Return the ceiling a history row was taken under.
+
+    Args:
+        entry: A row as read from disk.
+
+    Returns:
+        The recorded ceiling. A row without one reads as ``all``, the only
+        ceiling a run could have before #2262 let a caller narrow it.
+    """
+    return str(entry.get(_TIER_CEILING_KEY, PrivacyTierOverride.ALL.value))
 
 
 def _read_history_entries(path: Path) -> list[dict[str, object]]:
@@ -513,32 +548,41 @@ def _upsert_history_entry(
     entries: list[dict[str, object]],
     new_entry: dict[str, object],
 ) -> list[dict[str, object]]:
-    """Return *entries* with *new_entry*'s week replaced (not duplicated), sorted.
+    """Return *entries* with *new_entry*'s row replaced (not duplicated), sorted.
 
-    When the prior row for the same week carries identical data fields, its
+    A row is identified by its week **and** its ceiling (#2264): a run at
+    ``open`` must not overwrite the ``all`` row the same week already has, or
+    the next ``all`` run would find nothing to compare with.
+
+    When the prior row carries identical data fields, its
     ``generated_at`` stamp is preserved so a re-run leaves the history file
     byte-identical (idempotent).
 
     Args:
         entries: Existing history rows.
-        new_entry: The row to upsert (keyed by ``week_start``).
+        new_entry: The row to upsert.
 
     Returns:
         The merged, week-sorted list of rows.
     """
-    week = new_entry.get("week_start")
-    prior = next((e for e in entries if e.get("week_start") == week), None)
+    key = _history_key(new_entry)
+    prior = next((e for e in entries if _history_key(e) == key), None)
     if prior is not None and all(
-        prior.get(key) == new_entry.get(key) for key in _HISTORY_DATA_KEYS
+        prior.get(name) == new_entry.get(name) for name in _HISTORY_DATA_KEYS
     ):
         # Copy rather than mutate the caller's dict (no surprising side-effect).
         new_entry = new_entry | {
             "generated_at": prior.get("generated_at", new_entry["generated_at"]),
         }
-    merged = [e for e in entries if e.get("week_start") != week]
+    merged = [e for e in entries if _history_key(e) != key]
     merged.append(new_entry)
-    merged.sort(key=lambda e: str(e.get("week_start", "")))
+    merged.sort(key=_history_key)
     return merged
+
+
+def _history_key(entry: dict[str, object]) -> tuple[str, str]:
+    """Return the ``(week, ceiling)`` pair that identifies a history row."""
+    return str(entry.get("week_start", "")), _entry_ceiling(entry)
 
 
 def _load_fragment(
@@ -795,7 +839,7 @@ def _render_growth_section(
         f"- This week: {this_week_count} unnamed fragment(s)",
     ]
     if previous is None:
-        lines.extend(("- Previous week: (no prior digest recorded)", ""))
+        lines.extend(("- Previous week: (no earlier digest to compare with)", ""))
         return "\n".join(lines) + "\n"
     delta = this_week_count - previous.fragment_count
     sign = "+" if delta >= 0 else ""

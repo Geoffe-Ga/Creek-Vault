@@ -722,7 +722,9 @@ Contract `0.6.0` (#1453) added two integer counters to every
 `creek.purge.*` result. `ledger_rows_removed` is the number of ingest-ledger
 rows a scoped purge physically erased — rows, not files, because one source
 unit accumulates an appended row per ingest and one erased fragment routinely
-takes several with it. `meta_artifacts_removed` is the number of files a
+takes several with it. Since #2131 it also counts the rows erased from each
+folder's `.id-index.jsonl` and from `Processing-Log/provenance.jsonl`.
+`meta_artifacts_removed` is the number of files a
 whole-vault purge destroyed under `00-Creek-Meta/`, which it now sweeps
 deny-by-default; see [Cleaning and purge](./cleaning-and-purge.md) for the
 exhaustive keep list. Each counter is zero for the operation the other one

@@ -653,9 +653,9 @@ def test_the_escaping_leaf_predicate_has_exactly_one_definition() -> None:
         "instead of the canonical one.\n\n"
         f"{scanner.escaping_child!r}\n{_containment.escaping_child!r}"
     )
-    assert reader.escaping_child is _containment.escaping_child, (
-        "creek.vault.reader defines a third copy of the escaping-leaf test. "
+    assert reader.contained_markdown is _containment.contained_markdown, (
+        "creek.vault.reader does not walk through the shared contained walk. "
         "The vault loader, the scanner walk and the ingest gate must share "
         "one definition of 'this leaf leaves the root', or a future fix to "
-        f"one silently leaves the others behind.\n\n{reader.escaping_child!r}"
+        f"one silently leaves the others behind.\n\n{reader.contained_markdown!r}"
     )

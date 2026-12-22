@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 from pydantic import ValidationError
 
+from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     raw_privacy_tier,
@@ -1397,7 +1398,7 @@ class VoiceExemplarCollector:
             return target
         data = fragment.model_dump(mode="json")
         post = frontmatter.Post(content="", **data)
-        target.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(target, frontmatter.dumps(post))
         return target
 
     def _write_summary(
@@ -1462,7 +1463,7 @@ class VoiceExemplarCollector:
         if judged:
             post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
         summary_path = register_dir / _SUMMARY_FILENAME
-        summary_path.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(summary_path, frontmatter.dumps(post))
         return summary_path
 
     @staticmethod
@@ -2411,7 +2412,7 @@ class VoiceProfileGenerator:
                 *(() if profile.judged else (NEEDS_JUDGMENT_TAG,)),
             ],
         )
-        target.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(target, frontmatter.dumps(post))
         return target
 
     def generate_all_profiles(self, vault_path: Path) -> list[Path]:
@@ -2627,7 +2628,7 @@ class VoiceProfileGenerator:
             tags=["voice", "rhetorical-patterns", register],
         )
         post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
-        target.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(target, frontmatter.dumps(post))
         return target
 
     @contextmanager

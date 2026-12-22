@@ -105,6 +105,10 @@ creek clean report --vault ~/Obsidian/Creek-Vault
 
    That content match has one failure mode, and it is reported rather than swallowed. The body is re-read from the fragment file under **strict** UTF-8, never taken from the lossy read the purge's match loader performs for a non-UTF-8 file (#910) — a body with U+FFFD substituted for its bad bytes cannot match a profile quoting the real ones, so the sweep would find nothing and still report success. When the strict read fails, the id-keyed passes still run (the `Register-Samples` stem and the `[[<id>]]` lexicon wikilink do not depend on the body, so those artifacts are still erased), a `WARNING` names the fragment id, the id appears on the result's `voice_body_undecodable`, the CLI prints `Voice sweep INCOMPLETE for: <id>`, the MCP payload reports `status: "partial"` and carries the `voice_body_undecodable` list (#1246, contract `0.4`), and the audit `outcome` line is written with `status="partial"` and `failure_reason="UnicodeDecodeError"`. An erasure that fell short never certifies itself as complete — on any surface. Whether a result is complete or partial is decided in one place, `PurgeResult.outcome_status`, which is what keeps the audit line and the MCP payload from disagreeing about the same purge.
 
+8. **Erases the vault writer's own records** ([#2131](https://github.com/Geoffe-Ga/Creek-Vault/issues/2131)). `VaultWriter` notes the id and filename of every page it writes in that folder's `.id-index.jsonl`, and its id and path in `00-Creek-Meta/Processing-Log/provenance.jsonl`. A filename is built from the title, and a `04-Praxis/` page's title is its source fragment's first sentence, so both files used to keep the erased words. Every scoped purge (`fragment` / `source` / `source-path` / `daterange`) now removes each row naming a page it deleted, by id in every folder's index and by filename in the page's own folder. The rows are counted in `ledger_rows_removed`, in a dry run as well as a real one.
+
+   `provenance.jsonl` is hash-chained, so the surviving rows are re-chained after a removal. That is right for this file and no other: it is an operational record, and the erasure itself is accounted for in `audit/purge.jsonl`, which no purge rewrites. A link that was already broken before the purge stays broken, so an earlier edit is still detected. An index line too damaged to parse is matched as text; if it names the purged page, the whole index file is removed and rebuilt from the folder's own notes on the next write, because the damaged line may also hold a neighbour's record.
+
 ### Concurrent writers
 
 Every purge — each `creek purge` command and each `creek.purge.*` MCP tool — runs its engine call inside the vault content-mutation lock (`00-Creek-Meta/locks/content-mutations.lock`), the lock `creek ingest`, `creek classify`, `creek link`, `creek compile` and the remote journal and upload paths take ([#2086](https://github.com/Geoffe-Ga/Creek-Vault/issues/2086)). Without it a purge could delete a fragment between a classify pass's load and its write, and the pass would then write the fragment straight back.
@@ -403,9 +407,6 @@ It also carries `praxis_pages_removed` (#2122): the number of
 fragment's first sentence, so the page is a copy of erased content rather
 than a reference to it, and the id scrub alone would leave the sentence
 behind. A page that names other sources too keeps the ordinary id scrub.
-Known residual, shared with every page `VaultWriter` writes: the
-title-derived filename stays in that folder's `.id-index.jsonl` and in
-`00-Creek-Meta/Processing-Log/provenance.jsonl`.
 
 It also carries `voice_artifacts_removed` (#1211): the number of
 derived `07-Voice/` notes deleted because they held the purged

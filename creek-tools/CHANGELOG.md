@@ -9,6 +9,31 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A scoped purge erases the vault writer's own records of a page (#2131).**
+  Each folder's `.id-index.jsonl` and `Processing-Log/provenance.jsonl` spell
+  a page's title-derived filename, and a `04-Praxis/` title is its source
+  fragment's first sentence. `creek purge fragment`, `source`, `source-path`
+  and `daterange` deleted the page and left both. They now remove every row
+  naming a deleted page, re-chain the provenance rows that remain, and count
+  the rows in `ledger_rows_removed`, in a dry run as well.
+- **An interrupted purge or report leaves the note it was rewriting whole
+  (#2276).** Purge's reference scrub, count update and classification reset,
+  the four voice notes and the four wavelength notes truncated an existing
+  note before writing it. They now stage and rename, keeping its mode and
+  owner. The staged writer also writes through a symlink, as `write_text`
+  did, where it used to replace the alias with a copy.
+- **A note linked from outside the vault reaches no draft, seed or state
+  report (#1789, #1794).** The loaders behind `creek mine`, `creek draft`,
+  `creek state`, the voice skill tree, the compiled-page index and the
+  wavelength reports each walked their folder themselves and read a symlink
+  that left it. They now share one contained walk. A linked published essay
+  still suppresses the seed it echoes, held at `intimate`. While a linked
+  fragment sits under `01-Fragments/`, `creek state` and the skill tree below `intimate` withhold
+  every eddy and thread title, because the refused note may have been what
+  held one back.
+- **The Unnamed digest compares only runs taken at the same tier ceiling
+  (#2264).** `unnamed-history.json` records each run's `tier_ceiling` and keeps
+  one row per week and ceiling. A row without one reads as `all`.
 - **Vault Machines run with proxy autostop off (#2310).** A managed vault
   Machine is created and converged with `autostart: true` and
   `autostop: "off"`, so the Fly proxy no longer stops a Machine whose job has

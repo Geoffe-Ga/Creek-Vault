@@ -62,9 +62,13 @@ _EXCLUSIVE_CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL
 _NEW_FILE_MODE = 0o644
 """Permission bits for files created by :func:`create_exclusive`.
 
-Also the mode :func:`atomic_rewrite_text` gives a note whose target has
+Also the mode :func:`atomic_rewrite_bytes` gives a note whose target has
 vanished, so a recreated note matches a freshly written one.
 """
+
+
+_REWRITE_STAGE_PREFIX = ".creek-rewrite."
+"""Name prefix of :func:`atomic_rewrite_bytes`'s stage files."""
 
 
 def write_all(fd: int, data: bytes) -> None:
@@ -266,6 +270,23 @@ def _adopt_identity(fd: int, identity: tuple[int, int, int] | None) -> None:
 
 
 def atomic_rewrite_text(path: Path, content: str) -> None:
+    """Rewrite *path* with *content* as UTF-8, atomically (#2191).
+
+    :func:`atomic_rewrite_bytes` for a caller holding text; see it for what
+    the rewrite keeps and what it promises.
+
+    Args:
+        path: The note to rewrite. Its parent directory must exist and be
+            writable, because the stage file is created there.
+        content: The full text to write, encoded as UTF-8.
+
+    Raises:
+        OSError: As :func:`atomic_rewrite_bytes`.
+    """
+    atomic_rewrite_bytes(path, content.encode("utf-8"))
+
+
+def atomic_rewrite_bytes(path: Path, data: bytes) -> None:
     """Rewrite *path* in place atomically, keeping its mode and owner (#2191).
 
     The in-place counterpart of :func:`atomic_write_text` for vault
@@ -282,6 +303,16 @@ def atomic_rewrite_text(path: Path, content: str) -> None:
     the same inode. A target that no longer exists is created at
     :data:`_NEW_FILE_MODE`.
 
+    A *path* that is a symlink is written through, again as ``write_text``
+    did: the rename lands on the link's target. Renaming over the link would
+    leave the note it aliased unchanged and turn the alias into a stale
+    second copy of it (#2276).
+
+    The stage file's name is fixed text, not the note's. A title-derived name
+    may already be as long as the filesystem allows, so building on it could
+    fail a rewrite ``write_text`` would have made, and a stage file orphaned
+    by a kill would otherwise spell the title of a note being purged.
+
     No ``fsync``: a pass rewrites thousands of notes on a CPU-paced
     managed vault, and per-file flushes change its cost (#2191). The
     rename alone makes a killed *process* safe, which is the failure
@@ -292,24 +323,25 @@ def atomic_rewrite_text(path: Path, content: str) -> None:
     Args:
         path: The note to rewrite. Its parent directory must exist and be
             writable, because the stage file is created there.
-        content: The full text to write, encoded as UTF-8.
+        data: The full contents to write.
 
     Raises:
         OSError: Propagated untouched from the staging create, the
             write, the ``chmod`` or the rename. Any stage file left
             behind is unlinked first.
     """
-    identity = _existing_identity(path)
+    target = Path(os.path.realpath(path)) if path.is_symlink() else path
+    identity = _existing_identity(target)
     fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        prefix=_REWRITE_STAGE_PREFIX, suffix=".tmp", dir=target.parent
     )
     try:
         try:
             _adopt_identity(fd, identity)
-            write_all(fd, content.encode("utf-8"))
+            write_all(fd, data)
         finally:
             os.close(fd)
-        os.replace(tmp_name, path)
+        os.replace(tmp_name, target)
     finally:
         tmp_path = Path(tmp_name)
         if tmp_path.exists():

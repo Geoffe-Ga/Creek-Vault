@@ -71,12 +71,8 @@ def _praxis_pages(vault: Path) -> list[Path]:
 def _notes_containing(vault: Path, needle: str) -> list[Path]:
     """Return every vault markdown note whose bytes contain *needle*.
 
-    Markdown only, deliberately. The writer's ``.id-index.jsonl`` and the
-    ``Processing-Log/provenance.jsonl`` both record the title-derived
-    *filename* of every page :class:`~creek.vault.writer.VaultWriter`
-    writes, and no purge path rewrites either of them — for fragments,
-    threads and eddies as much as for praxis pages. That residual predates
-    #2122 and is reported separately rather than half-fixed for one folder.
+    Markdown only: the writer's own records of the page's title-derived
+    filename are covered by ``tests/test_purge_page_records.py`` (#2131).
     """
     probe = needle.encode("utf-8")
     return [p for p in vault.rglob("*.md") if probe in p.read_bytes()]

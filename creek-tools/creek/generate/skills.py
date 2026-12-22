@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, TypeVar
 import frontmatter
 from pydantic import BaseModel, ValidationError
 
+from creek._containment import contained_markdown, survey_markdown
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     tier_of,
@@ -650,8 +651,8 @@ def _log_ceiling_withheld(withheld: int, override: PrivacyTierOverride) -> None:
     logger.info(_CEILING_WITHHELD_MESSAGE, override.value, withheld)
 
 
-def _read_all_fragments(fragments_root: Path) -> list[tuple[Fragment, str]]:
-    """Load every valid fragment under *fragments_root*, gating nothing.
+def _read_all_fragments(files: Iterable[Path]) -> list[tuple[Fragment, str]]:
+    """Load every valid fragment in *files*, gating nothing.
 
     Split out of :func:`_collect_fragments` for #1284, and the split is the
     fix rather than tidying. A thread's or eddy's tier is derived from the
@@ -670,15 +671,13 @@ _load_fragments_admitted` documents the same
     but it is still evidence about how sensitive the eddy it names is.
 
     Args:
-        fragments_root: The ``01-Fragments`` directory to walk.
+        files: The contained notes under ``01-Fragments``, sorted.
 
     Returns:
-        Every ``(fragment, body)`` pair on disk, in vault walk order.
+        Every ``(fragment, body)`` pair, in the order given.
     """
-    if not fragments_root.exists():
-        return []
     collected: list[tuple[Fragment, str]] = []
-    for md_file in sorted(fragments_root.rglob("*.md")):
+    for md_file in files:
         loaded = _load_fragment(md_file)
         if loaded is not None:
             collected.append(loaded)
@@ -753,11 +752,13 @@ def _collect_fragments(
 def _collect_typed(
     root: Path, *, expected_type: str, model_cls: type[_ModelT]
 ) -> list[_ModelT]:
-    """Load validated *model_cls* records from markdown files under *root*."""
-    if not root.exists():
-        return []
+    """Load validated *model_cls* records from markdown files under *root*.
+
+    A link that leaves *root* is refused (#1794): a title read here becomes a
+    skill's filename on disk.
+    """
     collected: list[_ModelT] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         model = _load_typed_model(
             md_file, expected_type=expected_type, model_cls=model_cls
         )
@@ -842,7 +843,8 @@ def _member_tiers(
     be incoherent with itself.
 
     Args:
-        corpus: Every fragment on disk, gated by nothing.
+        corpus: Every fragment on disk, gated by nothing, or nothing at all
+            when a note was refused and the evidence is incomplete (#1794).
         attr: ``"threads"`` or ``"eddies"`` — the membership field to read.
 
     Returns:
@@ -874,6 +876,12 @@ def _load_vault_snapshot(
     is anything admitted. Narrowing first and deriving second would resolve a
     mixed-tier eddy to its most permissive member.
 
+    A fragment linked from outside ``01-Fragments`` is never read (#1794), so
+    it can neither be quoted nor say how sensitive its eddies are. As in
+    :func:`~creek.generate.state._load_fragments_admitted`, one refused note
+    leaves every thread and eddy without evidence, which reads as
+    ``intimate``; the two tools must keep agreeing about the same eddy.
+
     Args:
         vault_path: Root of the Obsidian vault.
         allow_intimate: When ``False``, fragments tagged ``intimate`` are
@@ -887,7 +895,9 @@ def _load_vault_snapshot(
     Returns:
         A :class:`VaultSnapshot` containing validated records.
     """
-    corpus = _read_all_fragments(vault_path / _FRAGMENTS_SUBDIR)
+    survey = survey_markdown(vault_path / _FRAGMENTS_SUBDIR)
+    corpus = _read_all_fragments(survey.files)
+    evidence = [] if survey.refused else corpus
     fragments = _collect_fragments(
         corpus,
         allow_intimate=allow_intimate,
@@ -897,14 +907,14 @@ def _load_vault_snapshot(
         _collect_typed(
             vault_path / _THREADS_SUBDIR, expected_type="thread", model_cls=Thread
         ),
-        _member_tiers(corpus, "threads"),
+        _member_tiers(evidence, "threads"),
         override,
     )
     eddies, _eddy_tiers = admit_by_derived_tier(
         _collect_typed(
             vault_path / _EDDIES_SUBDIR, expected_type="eddy", model_cls=Eddy
         ),
-        _member_tiers(corpus, "eddies"),
+        _member_tiers(evidence, "eddies"),
         override,
     )
     return VaultSnapshot(

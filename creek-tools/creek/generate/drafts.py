@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Final
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import contained_markdown
 from creek.care.guardrail import CARE_POLICY
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
@@ -119,7 +120,7 @@ from creek.models import (
     Thread,
 )
 from creek.progress import CompositionStage, StageCallback, ignore_stage
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -669,33 +670,26 @@ def _load_fragments_by_id(
     :func:`~creek.classify.privacy_filter.filter_fragments_by_tier` so
     intimate content never leaks into the draft prompt under default
     policy and personal bodies are replaced by title-only summaries.
+
+    Loaded through :func:`~creek.vault.reader.iter_vault_fragments`, the same
+    walk the routing survey takes (#1789), so a file the survey cannot vouch
+    for is a file no prompt is composed from.
     """
-    if not root.exists():
-        return {}
-    pairs: list[tuple[Fragment, str]] = []
-    for md_file in sorted(root.rglob("*.md")):
-        post = _safe_post(md_file)
-        if post is None:
-            continue
-        metadata = dict(post.metadata)
-        if metadata.get("type") != "fragment":
-            continue
-        try:
-            fragment = Fragment.model_validate(metadata)
-        except ValidationError:
-            logger.debug("Skipping invalid fragment frontmatter: %s", md_file)
-            continue
-        pairs.append((fragment, post.content))
+    pairs = [(fragment, body) for _, fragment, body, _ in iter_vault_fragments(root)]
     filtered = filter_fragments_by_tier(pairs, override=privacy_override)
     return {f.id: (f, body) for f, body in filtered}
 
 
 def _load_threads_by_id(root: Path) -> dict[str, Thread]:
-    """Return ``{thread.id: thread}`` for every thread under *root*."""
-    if not root.exists():
-        return {}
+    """Return ``{thread.id: thread}`` for every thread under *root*.
+
+    A link that leaves *root* is refused (#1794). A thread's title and
+    description are rendered into the prompt with no tier to gate them, and
+    the last file to claim an id wins, so a planted note could also replace a
+    real thread.
+    """
     collected: dict[str, Thread] = {}
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         post = _safe_post(md_file)
         if post is None:
             continue
@@ -712,11 +706,12 @@ def _load_threads_by_id(root: Path) -> dict[str, Thread]:
 
 
 def _load_eddies_by_id(root: Path) -> dict[str, Eddy]:
-    """Return ``{eddy.id: eddy}`` for every eddy under *root*."""
-    if not root.exists():
-        return {}
+    """Return ``{eddy.id: eddy}`` for every eddy under *root*.
+
+    Contained for the same reasons as :func:`_load_threads_by_id` (#1794).
+    """
     collected: dict[str, Eddy] = {}
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         post = _safe_post(md_file)
         if post is None:
             continue

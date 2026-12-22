@@ -123,7 +123,9 @@ class PurgeAuditEntry(BaseModel):
             they named a purged fragment or the source unit it came
             from (#1453). Rows, not files: one source unit accumulates
             an appended row per ingest, so one erased fragment takes
-            several rows with it. Zero for a whole-vault purge, which
+            several rows with it. Since #2131 it also counts the rows
+            erased from each folder's ``.id-index.jsonl`` and from
+            ``Processing-Log/provenance.jsonl``. Zero for a whole-vault purge, which
             destroys the files outright and counts them below rather
             than counting the same erasure twice; dry-runs count what
             *would* be erased.

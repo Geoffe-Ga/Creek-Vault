@@ -457,7 +457,14 @@ def test_index_compaction_failure_is_retryable_and_recovers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stale live index mapping makes erasure incomplete until retry."""
+    """A stale live index mapping makes erasure incomplete until retry.
+
+    The purge engine erases the mapping itself since #2131, so it is stubbed
+    out here: compaction is the backstop for a row the engine did not reach.
+    """
+    monkeypatch.setattr(
+        "creek.purge.engine.forget_page_records", lambda *_args, **_kwargs: 0
+    )
     vault = _vault(tmp_path)
     original = VaultWriter.compact_index
     calls = 0

@@ -326,6 +326,17 @@ from most to least likely:
   snapshots, and any git history of the vault all retain content a
   purge removed from the working tree.
 - **Multi-tenant safety.** The vault is single-user by design.
+- **Vault loaders that still walk on their own.** The shared fragment
+  loader, `creek mine`, `creek draft`, `creek state`, the voice skill tree,
+  the compiled-page index and the wavelength reports read their folders through
+  `creek._containment.contained_markdown`, which refuses a symlink leaving
+  the folder (#1789, #1794). That is a list and not an invariant: other
+  walks, among them `creek/generate/voice.py`,
+  `creek/generate/compost_scan.py` and most of `creek/lint/checks/`, still
+  follow one (#1797). Two shapes pass the shared walk as well: a corpus
+  folder that is *itself* a symlink, because the folder named is the root
+  that is resolved, and a hard link, which no `lstat` can tell from the
+  original.
 - **Check-then-act windows (TOCTOU) in the symlink guards.** Both
   redaction containment guards are two-phase, and neither holds an open
   file descriptor across the gap, so a path admitted in phase one can be

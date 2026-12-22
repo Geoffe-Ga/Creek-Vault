@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Final
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import contained_markdown
+from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
 from creek.hierarchy import LevelPolicy, select_by_policy
 from creek.models import Dosage, Fragment, Frequency, Mode, Phase
@@ -208,8 +210,8 @@ def load_fragments_from_vault(
     """Load every classified fragment from ``01-Fragments/`` under *vault_path*.
 
     Files that fail to parse or that lack the ``type: fragment`` marker
-    are silently skipped. Returns an empty list when the folder is
-    absent.
+    are silently skipped, and a link that leaves ``01-Fragments`` is refused
+    with a warning (#1794). Returns an empty list when the folder is absent.
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -230,11 +232,8 @@ def load_fragments_from_vault(
     Returns:
         Every admitted fragment, in sorted on-disk order.
     """
-    root = vault_path / "01-Fragments"
-    if not root.exists():
-        return []
     fragments: list[Fragment] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(vault_path / "01-Fragments"):
         post = _safe_post(md_file)
         if post is None:
             continue
@@ -720,7 +719,7 @@ class WavelengthTracker:
         )
 
         note_path = target_dir / f"{stamp.isoformat()}-{period}.md"
-        note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(note_path, frontmatter.dumps(post))
         return note_path
 
     def _window_snapshots(
@@ -822,7 +821,7 @@ class WavelengthTracker:
         target_dir = vault_path.joinpath(*_PHASE_MAP_SUBPATH)
         target_dir.mkdir(parents=True, exist_ok=True)
         note_path = target_dir / f"{iso_year}-W{iso_week:02d}-wavelength.md"
-        note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(note_path, frontmatter.dumps(post))
         return note_path
 
     def generate_monthly_report(
@@ -884,7 +883,7 @@ class WavelengthTracker:
         target_dir = vault_path.joinpath(*_PHASE_MAP_SUBPATH)
         target_dir.mkdir(parents=True, exist_ok=True)
         note_path = target_dir / f"{month.year}-{month.month:02d}-wavelength.md"
-        note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(note_path, frontmatter.dumps(post))
         return note_path
 
     def weekly_snapshots(
@@ -1490,7 +1489,7 @@ class ModeProfileGenerator:
             tags=["wavelength", "mode-profile", mode],
         )
         target = target_dir / f"{mode}.md"
-        target.write_text(frontmatter.dumps(post), encoding="utf-8")
+        atomic_rewrite_text(target, frontmatter.dumps(post))
         return target
 
 
