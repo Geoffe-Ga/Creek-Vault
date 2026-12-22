@@ -655,7 +655,7 @@ def test_tags_hint_names_the_free_backfill_not_the_paid_one(
     # Rich soft-wraps at the console width, so collapse whitespace before
     # matching — otherwise the assertion is really about line breaks.
     out = " ".join(capsys.readouterr().out.split())
-    assert "Run `creek classify` (no --force) to backfill" in out
+    assert "Run `creek classify` (no --force) to add them" in out
     assert "--method llm --force" not in out
     assert "token" not in out.lower()
 

@@ -617,7 +617,7 @@ def test_fill_hints_the_count_and_names_the_remedy(
     cli_mod._print_fill_hints(vault)
 
     out = capsys.readouterr().out
-    lines = [line for line in out.splitlines() if "classification_method" in line]
+    lines = [line for line in out.splitlines() if "LLM-classified" in line]
     assert len(lines) == 1, out
     hint = " ".join(lines)
     assert "3" in hint
@@ -654,7 +654,7 @@ def test_fill_is_silent_when_nothing_is_mis_stamped(
     assert len(iter_vault_fragments(vault / "01-Fragments")) == 1
     cli_mod._print_fill_hints(vault)
 
-    assert "classification_method" not in capsys.readouterr().out
+    assert "LLM-classified" not in capsys.readouterr().out
 
 
 def test_unearned_llm_hint_failure_never_crashes_fill(
@@ -716,4 +716,4 @@ def test_classify_summary_reports_the_heal_even_at_zero(
     # Rich soft-wraps the summary at the terminal width, so compare against
     # the line with its wrapping collapsed rather than against raw output.
     unwrapped = " ".join(result.output.split())
-    assert "0 unearned llm stamp(s) healed" in unwrapped
+    assert "0 false LLM-classified mark(s) cleared" in unwrapped

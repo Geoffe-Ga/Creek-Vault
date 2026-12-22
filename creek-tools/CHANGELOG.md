@@ -81,6 +81,17 @@ to locate the originating commit for any reference below.
   release. `--disable-release-converge` switches it off. The identity rule is
   unchanged: routing still trusts only an exact Machine.
 
+- **Plainer CLI messages, and `--vault` for `creek gdrive` and `creek compost
+  calibrate` (#1840, #1571, #1005).** Help text, summaries and `creek fill`
+  hints say what happened and what to run next, without issue numbers or
+  internal names. Scripts that match the old text need updating: `Link
+  artefacts persisted:` is now `Link pages written:`, `similarity edge(s)` is
+  `similar pair(s)`, and `unearned llm stamp(s) healed` is `false
+  LLM-classified mark(s) cleared`. With `--vault`, `creek gdrive` and `creek
+  compost calibrate` read that vault's own config; without it they read the
+  working directory's, as before. `creek compile` prints the reason it refused
+  and exits `1` instead of showing a traceback.
+
 - **The decisions pass files a completed decision into
   `08-Decisions/Archive` (#2137).** Nothing used to move a decision there:
   `DecisionDetector.update_decision_phase` had no caller, so the folder stayed
