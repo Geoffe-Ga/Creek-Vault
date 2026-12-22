@@ -1087,12 +1087,18 @@ class TestLoaderResilience:
 class TestSaveFallback:
     """save_exemplars must handle a missing or moved source file."""
 
-    def test_falls_back_when_cached_source_missing(
+    def test_a_source_withdrawn_since_it_was_read_is_not_written(
         self,
         vault: Path,
         collector: VoiceExemplarCollector,
     ) -> None:
-        """If the cached source path is gone, save serialises in-memory."""
+        """A cached source that has gone is withdrawn, not serialised (#2337).
+
+        Until #2337 the save serialised the fragment's metadata from memory
+        when its read source had gone. A source that has gone since the walk
+        read it was withdrawn meanwhile, and nothing derived from it may be
+        written; only a fragment the walk never read from disk is serialised.
+        """
         frag = _build_fragment(
             frag_id="frag-gone",
             title="Will be removed",
@@ -1104,8 +1110,8 @@ class TestSaveFallback:
         source.unlink()
         result = collector.save_exemplars({"analytical": [frag]}, vault)
         target = vault / "07-Voice" / "Register-Samples" / "analytical" / "frag-gone.md"
-        assert target.exists()
-        assert "analytical" in result
+        assert not target.exists()
+        assert "analytical" not in result
 
     def test_fallback_serialisation_produces_valid_frontmatter(
         self,

@@ -16,10 +16,14 @@ the ``/v1`` job's tool, built to the rules ``creek.link`` follows:
   and writes ``07-Voice``, and a classification pass rewrites those tiers
   under :func:`~creek.vault.mutations.hold_content_mutation`. Reading them
   outside that lock could copy a fragment's body into the samples tree from a
-  tier that is already stale, so the whole pass holds it, and a timed-out
+  tier that is already stale, so the pass holds it, and a timed-out
   acquisition is the fixed
   :data:`~creek.vault.mutations.CONTENT_MUTATION_BUSY_REASON` refusal, which
-  the job publishes as ``failure_code: "busy"`` (#2075).
+  the job publishes as ``failure_code: "busy"`` (#2075). It lets the lock go
+  only while the managed pacer is consulted (#2337), so a paced sleep does not
+  refuse an upload ``busy`` for the length of the pass; each register is read
+  again under the lock before it is written, so no write comes from a read
+  taken before a release.
 * **The caller's ceiling** is the corpus ceiling of both halves (#968),
   additive to the collector's ``allow_intimate`` consent gate, which stays off:
   an ``intimate`` fragment never becomes a sample through this route.
@@ -56,7 +60,7 @@ from creek.generate.voice_judge import VoiceJudge, voice_judge_from_config
 from creek.vault.mutations import (
     CONTENT_MUTATION_BUSY_REASON,
     ContentMutationBusyError,
-    hold_content_mutation,
+    hold_content_mutation_in_batches,
 )
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
@@ -131,13 +135,14 @@ def voice_profiles_tool(
             exc=exc,
         )
     try:
-        with hold_content_mutation(vault_path):
+        with hold_content_mutation_in_batches(vault_path) as hold:
             summary = run_voice_pass(
                 vault_path,
                 override=to_privacy_override(privacy_tier_ceiling),
                 audience_weighting=config.voice_audience_weighting,
                 judge=voice_judge_for(config, request_key),
                 pacer=pacer,
+                hold=hold,
             )
     except RequestKeyRejectedError:
         return refusal_response(
@@ -147,7 +152,8 @@ def voice_profiles_tool(
         )
     except (ContentMutationBusyError, VaultLockTimeoutError):
         # The acquisition timing out is the busy refusal (#2087); the bare
-        # timeout arm keeps a lock timed out under the hold reading busy too,
+        # timeout arm keeps a lock timed out under the hold, or one the pass
+        # could not take back after a paced sleep (#2337), reading busy too,
         # as creek.link does, rather than becoming a codeless job failure.
         return refusal_response(
             tool=TOOL_NAME,
