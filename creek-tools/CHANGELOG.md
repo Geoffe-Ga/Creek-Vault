@@ -1514,6 +1514,20 @@ to locate the originating commit for any reference below.
   resolving the wrong stage fails those tests. `creek draft` on a config that
   sets no `generation` stage falls back to `default`, as every other stage does.
 
+- **Two new fleet alerts, and secret records that refuse to be serialized
+  (#1931, #1919).** Adepthood's receiver has admitted both kinds since
+  adepthood#4093, so the receiver-first order holds.
+  `pool_min_below_one` fires when the policy file's `[usage]` table declares
+  `pool_min_residency` below one. It repeats the vendor's declaration: the
+  vault cannot observe residency, so silence does not prove the pool is warm.
+  `runtime_secret_unreadable` fires when a deletion has failed and its secret
+  record cannot be decrypted, which no retry can fix; before, the report showed
+  only a deletion that never finished. `dataclasses.asdict`, `astuple`,
+  `copy.deepcopy` and `pickle` now raise on every provisioning record that holds
+  a secret, where `repr=False` alone let them return it in clear. The Fly fake
+  records request bodies, so the credential sweep now covers where the key
+  travels, on the failure and retry paths too.
+
 - **The bench report is schema version 2, and a failure can no longer hide in
   it (#1928, #1925, #1915, #1912, #1922).** Breaking for anyone holding a
   version-1 report: `load_report` and `bench cost --token-report` refuse it, so

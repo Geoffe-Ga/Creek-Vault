@@ -14,8 +14,10 @@ and nothing bills: the vendor admin API is the local fake below (Decision 4,
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import traceback
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -91,7 +93,7 @@ from tests.test_provisioning_production_adapters import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from creek_mcp.provisioning.models import ProvisioningJob
 
@@ -522,6 +524,7 @@ def test_the_credential_never_reaches_a_log_a_repr_or_a_report(
     assert bundle is not None
     secret = bundle.credential.vendor_key_value()
     driver.delete(fly_job(), None)
+    _assert_only_the_machine_carries(api, secret)
     haystacks = [
         caplog.text,
         repr(bundle),
@@ -536,7 +539,151 @@ def test_the_credential_never_reaches_a_log_a_repr_or_a_report(
     record = bundle.record()
     assert record["bundle_version"] == 1
     assert record["credential_kind"] == PoolCredentialKind.VENDOR_KEY.value
-    assert not any("key" in str(value).lower() for value in [record.get("credential")])
+    assert "credential" not in record
+
+
+def _outside_the_key_file(body: bytes, secret: str) -> tuple[str, int]:
+    """Split one Fly request body from the one place the key belongs.
+
+    The key reaches its Machine as the vendor-key file of a Machine config
+    (ADR-0016 Decision 1 item 3), and nowhere else.  This removes exactly
+    those entries, matched on path *and* value, so a key anywhere else in the
+    same body, or a second secret at that path, is still in what is returned.
+
+    Args:
+        body: The raw request body.
+        secret: The credential's value.
+
+    Returns:
+        The body without its key files, and how many it had.
+    """
+    if not body:
+        return "", 0
+    document = json.loads(body)
+    files = document.get("config", {}).get("files", [])
+    delivered = {
+        "guest_path": POOL_VENDOR_KEY_GUEST_PATH,
+        "raw_value": base64.b64encode(secret.encode()).decode(),
+    }
+    kept = [entry for entry in files if entry != delivered]
+    if len(kept) != len(files):
+        document["config"]["files"] = kept
+    return json.dumps(document), len(files) - len(kept)
+
+
+def _assert_only_the_machine_carries(api: FakeFlyAPI, secret: str) -> int:
+    """Sweep every recorded Fly request for *secret*, raw and base64-encoded.
+
+    Args:
+        api: The fake whose requests were recorded.
+        secret: The credential's value.
+
+    Returns:
+        How many requests delivered the key as its Machine file.
+    """
+    assert len(api.bodies) == len(api.requests)
+    encoded = base64.b64encode(secret.encode()).decode()
+    delivered = 0
+    for method, path, body in api.bodies:
+        rest, files = _outside_the_key_file(body, secret)
+        if files:
+            assert method == "POST" and "/machines" in path
+            delivered += 1
+        for form in (secret, encoded):
+            assert form not in f"{method} {path} {rest}", f"leaked in {method} body"
+    assert delivered, "the sweep never saw the key, so it proves nothing"
+    return delivered
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        lambda secret, encoded: {"metadata": secret},
+        lambda secret, encoded: {"config": {"env": {"KEY": encoded}}},
+        lambda secret, encoded: {
+            "config": {"files": [{"guest_path": "/tmp/x", "raw_value": encoded}]}
+        },
+    ],
+    ids=["raw_field", "encoded_env", "wrong_file"],
+)
+def test_the_request_sweep_catches_a_planted_credential(
+    plant: Callable[[str, str], dict[str, object]],
+) -> None:
+    """Non-vacuity: a key in any other part of any body turns the sweep red."""
+    api, _, secrets = _provisioned(fly_replay_enabled=True)
+    bundle = secrets.issued["activation-fly-001"].pool
+    assert bundle is not None
+    secret = bundle.credential.vendor_key_value()
+    assert _assert_only_the_machine_carries(api, secret) == 1
+    planted = plant(secret, base64.b64encode(secret.encode()).decode())
+    api.requests.append(("POST", "/v1/apps/planted/machines"))
+    api.bodies.append(
+        ("POST", "/v1/apps/planted/machines", json.dumps(planted).encode())
+    )
+
+    with pytest.raises(AssertionError, match="leaked in POST body"):
+        _assert_only_the_machine_carries(api, secret)
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [("POST", "/apps"), ("POST", "/volumes"), ("POST", "/machines")],
+)
+def test_a_failed_then_retried_provision_never_leaks_the_credential(
+    caplog: pytest.LogCaptureFixture, method: str, suffix: str
+) -> None:
+    """The failure path with a pool present, against a provider that echoes it.
+
+    The fake's error body repeats the key, as a careless provider might, so
+    the exception and the log prove they drop what the provider said.
+    """
+    caplog.set_level(logging.DEBUG)
+    api = ProviderNormalizedFlyAPI()
+    secrets = FakeSecretManager(set(), issuer=_issuer())
+    driver = fly_driver(api, secrets, fly_replay_enabled=True)
+    pool = secrets.issue(
+        "activation-fly-001", "adepthood-user-001", requester_identity="adepthood"
+    ).pool
+    assert pool is not None
+    secret = pool.credential.vendor_key_value()
+    api.failure_body = f"refused config carrying {secret}"
+    api.fail_once(method, suffix)
+
+    with pytest.raises(ProviderError) as failure:
+        driver.provision(fly_job())
+    driver.provision(fly_job())
+
+    assert failure.value.retryable
+    assert failure.value.__cause__ is None
+    rendered = "".join(traceback.format_exception(failure.value))
+    for haystack in (caplog.text, repr(failure.value), rendered):
+        assert secret not in haystack
+    # A refused create still sent the key once, so the retry sends it again.
+    expected = 2 if suffix == "/machines" else 1
+    assert _assert_only_the_machine_carries(api, secret) == expected
+
+
+def test_a_failed_then_retried_deletion_never_leaks_the_credential(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The other half of the lifecycle: a refused Machine delete, then a retry."""
+    caplog.set_level(logging.DEBUG)
+    api, driver, secrets = _provisioned(fly_replay_enabled=True)
+    pool = secrets.issued["activation-fly-001"].pool
+    assert pool is not None
+    secret = pool.credential.vendor_key_value()
+    api.failure_body = f"refused config carrying {secret}"
+    api.fail_once("DELETE", "/machines/machine-1")
+
+    with pytest.raises(ProviderError) as failure:
+        driver.delete(fly_job(), None)
+    driver.delete(fly_job(), None)
+
+    assert not any(api.machines.values())
+    rendered = "".join(traceback.format_exception(failure.value))
+    for haystack in (caplog.text, repr(failure.value), rendered):
+        assert secret not in haystack
+    assert _assert_only_the_machine_carries(api, secret) == 1
 
 
 def test_the_operational_record_carries_no_prompt_or_manifest_body() -> None:

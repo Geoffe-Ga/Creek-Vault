@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from creek_mcp.provisioning.budget import Alert, PolicyFile
     from creek_mcp.provisioning.inventory import FleetInventorySource, FleetStopper
     from creek_mcp.provisioning.models import FleetJob, FleetTelemetry
+    from creek_mcp.provisioning.reconcile import RuntimeSecretHealth
     from creek_mcp.provisioning.store import ActivationAdmissionPolicy
 
 _LOGGER = logging.getLogger(__name__)
@@ -296,12 +297,15 @@ def main(
     emit_output: bool = True,
     alert_sink: Callable[[tuple[str, ...]], None] | None = None,
     admission: ActivationAdmissionPolicy | None = None,
+    secret_health: RuntimeSecretHealth | None = None,
 ) -> int:
     """Run one fleet command; the supervised pilot suppresses private output.
 
     *admission* is the control plane's create fence.  ``reconcile`` resumes a
     recoverable failed create only through it, so without one (the standalone
     operator CLI) such a create is reported but never resumed (#2019).
+    *secret_health* names a failed deletion's unreadable secret record
+    (#1919); this CLI mounts no secret state, so only the pilot passes one.
     """
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -332,6 +336,7 @@ def main(
             emit_output=emit_output,
             alert_sink=alert_sink,
             admission=admission,
+            secret_health=secret_health,
             extra_alerts=() if credential_alert is None else (credential_alert,),
         )
     finally:
@@ -393,6 +398,7 @@ def _run_report(
     emit_output: bool,
     alert_sink: Callable[[tuple[str, ...]], None] | None,
     admission: ActivationAdmissionPolicy | None,
+    secret_health: RuntimeSecretHealth | None = None,
     extra_alerts: tuple[Alert, ...] = (),
 ) -> int:
     """Run one pass, optionally emitting the private operator report."""
@@ -404,6 +410,7 @@ def _run_report(
         extra_app_names=app_names,
         usage=policy_file.usage,
         admission=admission,
+        secret_health=secret_health,
     )
     try:
         report = reconciler.run_once(

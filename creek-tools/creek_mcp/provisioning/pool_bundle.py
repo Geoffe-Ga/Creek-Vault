@@ -51,6 +51,7 @@ from urllib.parse import urlsplit
 from creek.classify.llm.pool_boundary import POOL_URL_ENV
 from creek_mcp.bench.usage import TokenBasis
 from creek_mcp.model_package import MODEL_PACKAGE_FILE_ENV
+from creek_mcp.provisioning.secret_guard import SERIALIZATION_GUARD, SerializationGuard
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -121,7 +122,9 @@ class PoolCredential:
     """One activation's pool credential as an ordered set of guest files.
 
     The values never appear in a ``repr``, so a credential caught in a
-    traceback, a log record or a job record carries its kind only.
+    traceback, a log record or a job record carries its kind only, and
+    ``serialization_guard`` makes ``dataclasses.asdict`` and ``pickle`` refuse
+    it, alone or inside a bundle (#1919).
 
     Attributes:
         kind: Which shape this is.
@@ -131,6 +134,9 @@ class PoolCredential:
 
     kind: PoolCredentialKind
     files: tuple[tuple[str, bytes], ...] = field(repr=False)
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Refuse a credential that is incomplete for its declared kind."""

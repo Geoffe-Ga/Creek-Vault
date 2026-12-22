@@ -16,6 +16,7 @@ from creek_mcp.provisioning.models import (
     ResourceClass,
     ResourceState,
 )
+from creek_mcp.provisioning.secret_guard import SERIALIZATION_GUARD, SerializationGuard
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -41,6 +42,9 @@ class ProviderAllocation:
     allocation_id: str
     vault_url: str
     consumer_credential: str = field(repr=False)
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
 
 class ProviderError(RuntimeError):

@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from creek_mcp.provisioning.fly import FlyProviderDriver
+    from creek_mcp.provisioning.reconcile import RuntimeSecretHealth
     from creek_mcp.provisioning.store import ActivationAdmissionPolicy
 
 _LOGGER = logging.getLogger(__name__)
@@ -475,6 +476,7 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
                         availability=provider_availability,
                         timing=fleet_pass_timing,
                         release=_deferred_release(args, worker),
+                        secret_health=_DeferredSecretHealth(args),
                     ),
                     ready=_all_admit(fleet_fresh, provider_auth),
                 ),
@@ -523,6 +525,31 @@ def _vault_alert_collector(
         endpoint,
         FlyVaultAlertTargets(store, records, args.fly_app_prefix),
     )
+
+
+class _DeferredSecretHealth:
+    """Open the read-only secret records only when a deletion has failed (#1919).
+
+    The worker already refuses a bad state directory or master key at start.
+    One that stops opening later makes every record unreadable, so it is
+    answered as exactly that and alerted, never raised: a housekeeping
+    question must not stop the scheduler.
+    """
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        """Bind the parsed arguments; nothing is opened yet."""
+        self._args = args
+
+    def runtime_secret_is_unreadable(self, activation_id: str) -> bool:
+        """Return whether *activation_id*'s stored record cannot be read."""
+        try:
+            records = ReadOnlyFlySecretManager(
+                self._args.secret_state_directory,
+                master_key_file=self._args.secret_master_key_file,
+            )
+        except ValueError:
+            return True
+        return records.runtime_secret_is_unreadable(activation_id)
 
 
 class _DeferredRelease:
@@ -644,6 +671,7 @@ def _run_scheduler(
     availability: ProviderAvailability | None = None,
     timing: FleetPassTiming | None = None,
     release: Callable[[], None] | None = None,
+    secret_health: RuntimeSecretHealth | None = None,
 ) -> None:
     """Serialize reports and optional repairs on explicit bounded cadences.
 
@@ -660,6 +688,8 @@ def _run_scheduler(
     With *release*, a completed report is followed by one release-converge
     pass (#2208), after freshness is marked so its bounded mutations never
     age the report health reads; a degraded or unavailable report skips it.
+    With *secret_health*, a report names a failed deletion whose runtime-secret
+    record cannot be read (#1919).
     """
     next_reconcile = (
         monotonic() + args.reconcile_interval_seconds
@@ -678,6 +708,7 @@ def _run_scheduler(
                 provider,
                 vaults=vaults,
                 availability=availability,
+                secret_health=secret_health,
             ),
         )
         if report is _PassOutcome.COMPLETED:
@@ -758,6 +789,7 @@ def _run_fleet_pass(
     *,
     vaults: VaultAlertCollector | None = None,
     availability: ProviderAvailability | None = None,
+    secret_health: RuntimeSecretHealth | None = None,
 ) -> _PassOutcome:
     """Run one provider pass and hand its alerts to the retaining relay.
 
@@ -774,12 +806,14 @@ def _run_fleet_pass(
     With *vaults*, a completed pass also pulls every running vault's owed
     alerts into the relay before its flush, and acknowledges them to the
     vaults only after it (#2049).
+    With *secret_health*, the pass names a failed deletion whose secret record
+    cannot be read (#1919).
     """
-    run = (
-        fleet_cli.main
-        if admission is None
-        else functools.partial(fleet_cli.main, admission=admission)
-    )
+    run: Callable[..., int] = fleet_cli.main
+    if admission is not None:
+        run = functools.partial(run, admission=admission)
+    if secret_health is not None:
+        run = functools.partial(run, secret_health=secret_health)
     if alerts is None:
         exit_code = run(
             _fleet_arguments(args, command),

@@ -430,6 +430,10 @@ def test_alert_vocabulary_is_exactly_seven_kinds_and_each_condition_maps_to_one(
         "pool_admission_refused",
         "pool_vendor_rate_limited",
         "pool_quota_exhausted",
+        # ADR-0016 T19 (#1931): the pool's declared warm minimum is below one.
+        "pool_min_below_one",
+        # #1919: a failed deletion whose secret record cannot be decrypted.
+        "runtime_secret_unreadable",
     }
     assert alerts == (
         Alert(AlertKind.CONTINUOUS_RUNNING, "fly-hot", 86400, "86400", "86400"),
@@ -448,6 +452,8 @@ def test_alert_vocabulary_is_exactly_seven_kinds_and_each_condition_maps_to_one(
         "incomplete_create",
         # #1918: a rolled-away pool credential still owed its vendor revocation.
         "pending_revocation",
+        # #1919: a failed deletion wedged on an unreadable secret record.
+        "unreadable_bundle",
     }
     assert set(Disposition) == {"reported", "repaired"}
 
