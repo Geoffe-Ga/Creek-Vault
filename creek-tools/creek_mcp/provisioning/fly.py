@@ -768,6 +768,25 @@ class FlyProviderDriver:
         )
         return True
 
+    def policy_fingerprint(self) -> str:
+        """Return the SHA-256 of this driver's whole provider policy (#2208).
+
+        The release converger names each release's journal after it, so a new
+        vault image or any change to what a vault Machine is created with
+        starts a new journal.  The policy holds no secret; only the digest
+        leaves this method.
+
+        Returns:
+            The lowercase hex digest.
+        """
+        canonical = json.dumps(
+            dataclasses.asdict(self._policy),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
     def plan_vault_machine(self, allocation: RoutableAllocation) -> VaultMachinePlan:
         """Classify one store-owned allocation's Machine against policy (#1869).
 
