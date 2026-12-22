@@ -121,6 +121,9 @@ _POOL_EXIT_CODES: Final = {
     ProbeStatus.POOL_UNREACHABLE: 31,
     ProbeStatus.POOL_MODEL_MISSING: 32,
     ProbeStatus.POOL_IDENTITY_MISMATCH: 33,
+    ProbeStatus.POOL_ATTESTATION_FAILED: 34,
+    ProbeStatus.POOL_ANSWER_TOO_LARGE: 35,
+    ProbeStatus.POOL_ANSWER_UNDECODABLE: 36,
 }
 
 # The admin-key custody surface of #1930: three alert kinds and the closed

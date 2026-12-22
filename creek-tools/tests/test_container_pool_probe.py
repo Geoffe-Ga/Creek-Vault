@@ -20,6 +20,7 @@ import pytest
 
 from creek.classify.llm.pool_boundary import (
     POOL_GENERATE_PATH,
+    POOL_MAX_RESPONSE_BYTES,
     POOL_MODELS_PATH,
     POOL_URL_ENV,
 )
@@ -47,6 +48,8 @@ _POOL_EXIT_CODES = {
     ProbeStatus.POOL_UNREACHABLE: 31,
     ProbeStatus.POOL_MODEL_MISSING: 32,
     ProbeStatus.POOL_IDENTITY_MISMATCH: 33,
+    ProbeStatus.POOL_ANSWER_TOO_LARGE: 35,
+    ProbeStatus.POOL_ANSWER_UNDECODABLE: 36,
 }
 
 
@@ -182,6 +185,52 @@ def test_a_down_pool_is_unreachable(
     SocketSpy(monkeypatch)
 
     assert probe(settings, ProbeTarget.POOL).status is ProbeStatus.POOL_UNREACHABLE
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            b"x" * (POOL_MAX_RESPONSE_BYTES + 1),
+            ProbeStatus.POOL_ANSWER_TOO_LARGE,
+            id="too-large",
+        ),
+        pytest.param(
+            b"<html>proxy error</html>",
+            ProbeStatus.POOL_ANSWER_UNDECODABLE,
+            id="undecodable",
+        ),
+    ],
+)
+def test_an_answer_the_vault_discards_is_not_an_unreachable_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    body: bytes,
+    expected: ProbeStatus,
+) -> None:
+    """#1906: silence, noise and a flood each have their own exit code.
+
+    Read through ``main``, because the exit code and the one printed line are
+    all an operator gets — and neither may carry the answer or the address.
+    """
+    _pin(tmp_path, monkeypatch)
+    _settings(tmp_path, monkeypatch)
+    pool = FakePool(body=body)
+    url = pool.url
+    pool.pin(monkeypatch)
+    try:
+        with pytest.raises(SystemExit) as caught:
+            main(["--check", "pool"])
+    finally:
+        pool.close()
+
+    printed = capsys.readouterr()
+    assert caught.value.code == _POOL_EXIT_CODES[expected]
+    assert caught.value.code != _POOL_EXIT_CODES[ProbeStatus.POOL_UNREACHABLE]
+    assert printed.out.splitlines()[0] == expected.value
+    assert url not in printed.out + printed.err
+    assert "proxy error" not in printed.out + printed.err
 
 
 def test_no_pinned_destination_is_unconfigured_without_a_dial(

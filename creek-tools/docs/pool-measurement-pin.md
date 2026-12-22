@@ -122,15 +122,17 @@ pool-ready.
 |---|---|---|
 | `pool-ready` | 0 | The pool offers the pinned model at the pinned identity |
 | `pool-unconfigured` | 30 | No manifest, or no `CREEK_POOL_URL` — no network call was made |
-| `pool-unreachable` | 31 | The listing did not answer usably |
+| `pool-unreachable` | 31 | The listing did not answer in time, or answered with an error status |
 | `pool-model-missing` | 32 | The listing offers no such model |
 | `pool-identity-mismatch` | 33 | The listing implies a different identity digest |
 | `pool-attestation-failed` | 34 | Sidecar mode only: the sidecar's attestation report does not match the Machine's pin (section 4a). The listing is that report, so nothing is compared until it passes |
+| `pool-answer-too-large` | 35 | The listing answered with more than 1 MiB, so the vault stopped reading and discarded it |
+| `pool-answer-undecodable` | 36 | The listing answered with something that is not JSON, such as a proxy's error page, whatever its status |
 
 Dial budgets, from `creek/classify/llm/pool_boundary.py`: connect 1 s, request
 12 s, no retries, no second destination, and a cancel handle that closes the
-socket at the vault's deadline. Exits 31 and 33 are refusals, never a fallback
-to another model.
+socket at the vault's deadline. Exits 31, 33, 35 and 36 are refusals, never a
+fallback to another model.
 
 ## 2. The pin identity, and the re-pin window
 

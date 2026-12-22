@@ -75,6 +75,7 @@ from creek.classify.llm.pool_boundary import (
     POOL_CHAT_COMPLETIONS_PATH,
     POOL_EMBEDDINGS_PATH,
     POOL_MAX_REQUEST_BYTES,
+    POOL_MAX_RESPONSE_BYTES,
     POOL_PROMPT_CHARS_PER_TOKEN,
     POOL_PROMPT_TOKEN_CAP,
     POOL_REQUEST_ID_HEADER,
@@ -632,7 +633,12 @@ def test_identity_is_judged_from_the_attested_report(sidecar: FakeSidecar) -> No
         ((200, _report()), ProbeStatus.POOL_READY),
         ((200, _report(measurement="d" * 64)), ProbeStatus.POOL_ATTESTATION_FAILED),
         ((404, {}), ProbeStatus.POOL_UNREACHABLE),
+        (
+            (200, "x" * POOL_MAX_RESPONSE_BYTES),
+            ProbeStatus.POOL_ANSWER_TOO_LARGE,
+        ),
     ],
+    ids=["ready", "off-pin", "absent", "too-large"],
 )
 def test_the_pool_probe_reports_attestation(
     sidecar: FakeSidecar,

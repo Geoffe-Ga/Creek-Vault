@@ -46,6 +46,8 @@ from creek.classify.llm.pool_attestation import (
 )
 from creek.classify.llm.pool_boundary import (
     PoolBoundaryError,
+    PoolResponseTooLargeError,
+    PoolUndecodableAnswerError,
     attesting_sidecar_mode,
     pool_list_models,
     pool_response_ok,
@@ -114,6 +116,8 @@ class ProbeStatus(StrEnum):
     POOL_MODEL_MISSING = "pool-model-missing"
     POOL_IDENTITY_MISMATCH = "pool-identity-mismatch"
     POOL_ATTESTATION_FAILED = "pool-attestation-failed"
+    POOL_ANSWER_TOO_LARGE = "pool-answer-too-large"
+    POOL_ANSWER_UNDECODABLE = "pool-answer-undecodable"
 
 
 _EXIT_CODES: Final[dict[ProbeStatus, int]] = {
@@ -134,6 +138,8 @@ _EXIT_CODES: Final[dict[ProbeStatus, int]] = {
     ProbeStatus.POOL_MODEL_MISSING: 32,
     ProbeStatus.POOL_IDENTITY_MISMATCH: 33,
     ProbeStatus.POOL_ATTESTATION_FAILED: 34,
+    ProbeStatus.POOL_ANSWER_TOO_LARGE: 35,
+    ProbeStatus.POOL_ANSWER_UNDECODABLE: 36,
 }
 
 _UNAVAILABLE: Final[dict[ProbeTarget, ProbeStatus]] = {
@@ -286,6 +292,24 @@ def _pool_identity_status(manifest: ModelPackageManifest) -> ProbeStatus:
     return ProbeStatus.POOL_READY
 
 
+def _unusable_status(exc: BaseException | None) -> ProbeStatus:
+    """Return the state for a listing dial that ended in *exc* (#1906).
+
+    Args:
+        exc: What the pool boundary raised, or ``None`` when it answered with
+            a status the vault does not use.
+
+    Returns:
+        ``pool-answer-too-large`` or ``pool-answer-undecodable`` when the pool
+        did answer and the vault discarded it; ``pool-unreachable`` otherwise.
+    """
+    if isinstance(exc, PoolResponseTooLargeError):
+        return ProbeStatus.POOL_ANSWER_TOO_LARGE
+    if isinstance(exc, PoolUndecodableAnswerError):
+        return ProbeStatus.POOL_ANSWER_UNDECODABLE
+    return ProbeStatus.POOL_UNREACHABLE
+
+
 def _pool_listing() -> object:
     """Return the pool's identity listing, or the status that stopped it.
 
@@ -302,12 +326,12 @@ def _pool_listing() -> object:
             return attested_report(budget=_PROBE_TIMEOUT)
         except PoolAttestationError as exc:
             if exc.verdict is AttestationVerdict.UNREACHABLE:
-                return ProbeStatus.POOL_UNREACHABLE
+                return _unusable_status(exc.__cause__)
             return ProbeStatus.POOL_ATTESTATION_FAILED
     try:
         response = pool_list_models(budget=_PROBE_TIMEOUT)
-    except PoolBoundaryError:
-        return ProbeStatus.POOL_UNREACHABLE
+    except PoolBoundaryError as exc:
+        return _unusable_status(exc)
     if not pool_response_ok(response):
         return ProbeStatus.POOL_UNREACHABLE
     return response.payload

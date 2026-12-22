@@ -39,6 +39,7 @@ from creek.classify.llm.pool_boundary import (
     PoolBoundaryError,
     PoolRequestTooLargeError,
     PoolResponseTooLargeError,
+    PoolUndecodableAnswerError,
     PoolUnreachableError,
     pool_embed,
     pool_generate,
@@ -225,6 +226,20 @@ class TestResponseCap:
         assert issubclass(PoolResponseTooLargeError, PoolBoundaryError)
         assert not issubclass(PoolResponseTooLargeError, PoolUnreachableError)
         assert not issubclass(PoolUnreachableError, PoolResponseTooLargeError)
+
+    def test_an_undecodable_answer_is_named_apart_and_still_degrades(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its own type for the probe; the parent for every caller catching it."""
+        pool = FakePool(body=b"not json")
+        _pin(monkeypatch, pool.url)
+        try:
+            with pytest.raises(PoolUndecodableAnswerError):
+                pool_generate({"prompt": "p"})
+        finally:
+            pool.close()
+
+        assert issubclass(PoolUndecodableAnswerError, PoolUnreachableError)
 
     def test_the_identity_listing_inherits_the_cap(
         self, monkeypatch: pytest.MonkeyPatch
