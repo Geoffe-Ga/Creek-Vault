@@ -60,7 +60,7 @@ import re
 import shutil
 import tempfile
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,13 +86,16 @@ from creek.models import (
     VoiceRegister,
 )
 from creek.vault.links import read_header_meta
+from creek.vault.mutations import file_fingerprint
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from contextlib import AbstractContextManager
 
     from creek._pacing import CpuPacer
     from creek.generate.voice_judge import VoiceExtraction, VoiceJudge
+    from creek.vault.mutations import ContentMutationHold, Fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -170,10 +173,13 @@ class _ExemplarRecord:
         source_path: Original markdown path of the fragment, used by
             :meth:`VoiceExemplarCollector.save_exemplars` to copy the
             file into the register samples folder.
+        fingerprint: The source file's fingerprint when it was read, which
+            the write phase compares before trusting the read (#2337).
     """
 
     body: str
     source_path: Path
+    fingerprint: Fingerprint | None
 
 
 def _confidence_value(fragment: Fragment) -> str:
@@ -393,8 +399,20 @@ class _JsonlWriter:
             self._fp.close()
 
 
-def _iter_exemplars_from_jsonl(jsonl_path: Path) -> Iterator[Exemplar]:
-    """Yield :class:`Exemplar` objects from a streaming-accumulator JSONL file.
+def _spooled_fingerprint(value: object) -> Fingerprint | None:
+    """Return a spooled ``fingerprint`` value as a fingerprint, or ``None``."""
+    if (
+        isinstance(value, list)
+        and len(value) == len(("inode", "size", "mtime_ns"))
+        and all(isinstance(part, int) for part in value)
+    ):
+        inode, size, mtime_ns = value
+        return inode, size, mtime_ns
+    return None
+
+
+def _iter_exemplars_from_jsonl(jsonl_path: Path) -> Iterator[_Spooled]:
+    """Yield each exemplar a streaming-accumulator JSONL file holds, with its source.
 
     Lines that fail to parse are skipped with a debug log entry so a
     partial flush under interrupt does not poison the rest of the
@@ -414,14 +432,23 @@ def _iter_exemplars_from_jsonl(jsonl_path: Path) -> Iterator[Exemplar]:
                 continue
             fragment_data = payload.get("fragment")
             body = payload.get("body")
-            if not isinstance(fragment_data, dict) or not isinstance(body, str):
+            source = payload.get("source")
+            if (
+                not isinstance(fragment_data, dict)
+                or not isinstance(body, str)
+                or not isinstance(source, str)
+            ):
                 continue
             try:
                 fragment = Fragment.model_validate(fragment_data)
             except ValidationError:
                 logger.debug("Skipping invalid fragment payload in %s", jsonl_path)
                 continue
-            yield Exemplar(fragment=fragment, body=body)
+            yield _Spooled(
+                exemplar=Exemplar(fragment=fragment, body=body),
+                source=Path(source),
+                fingerprint=_spooled_fingerprint(payload.get("fingerprint")),
+            )
 
 
 def _load_fragment_with_body(
@@ -648,15 +675,128 @@ def load_owner_voice_samples(
     return [sample for sample in found if sample is not None]
 
 
-def _pace(pacer: CpuPacer | None) -> None:
-    """Consult *pacer* when there is one (#2226).
+def _released(hold: ContentMutationHold | None) -> AbstractContextManager[None]:
+    """Let *hold* go for a block, or do nothing when there is no hold (#2337).
+
+    Args:
+        hold: The pass's content-lock hold, or ``None`` (the CLI, a test).
+
+    Returns:
+        A context manager that releases the lock for its block.
+    """
+    return nullcontext() if hold is None else hold.released()
+
+
+def _pace(pacer: CpuPacer | None, hold: ContentMutationHold | None = None) -> None:
+    """Consult *pacer* when there is one, with *hold* let go meanwhile.
 
     The voice pass reads every fragment twice and copies each sample; on a
     managed vault's shared core that ran flat out until #2226. The ``/v1`` job
     passes the managed pacer; the CLI passes none, like ``creek report``.
+
+    A paced sleep never holds the content lock (#2337): the ``/v1`` job passes
+    its hold, and every consultation lets it go, so an upload is not refused
+    ``busy`` for the length of a paced pass. Whatever was read before the
+    release is read again before anything is written from it
+    (:func:`_reread`).
     """
-    if pacer is not None:
+    if pacer is None:
+        return
+    with _released(hold):
         pacer.pace()
+
+
+@dataclass(frozen=True)
+class _Admitted:
+    """A fragment file every voice gate admitted, as it was read.
+
+    Attributes:
+        register: The canonical register it belongs to.
+        fragment: Its model, carrying the declared tier (#1212).
+        body: Its prose body.
+        fingerprint: Its file's fingerprint, taken before the read.
+    """
+
+    register: str
+    fragment: Fragment
+    body: str
+    fingerprint: Fingerprint | None
+
+
+@dataclass(frozen=True)
+class _Spooled:
+    """One exemplar the profiles walk spooled, with where it was read from.
+
+    Attributes:
+        exemplar: The fragment and its body.
+        source: The file it was read from.
+        fingerprint: That file's fingerprint when it was read.
+    """
+
+    exemplar: Exemplar
+    source: Path
+    fingerprint: Fingerprint | None
+
+
+def _admit(
+    md_file: Path, *, override: PrivacyTierOverride, allow_intimate: bool
+) -> _Admitted | None:
+    """Read *md_file* and return it if the ceiling and consent gates admit it.
+
+    The fingerprint is taken before the read, so a write that races the read
+    can only make a later comparison fail, never pass.
+
+    Args:
+        md_file: A candidate fragment file.
+        override: The caller's tier ceiling (#968).
+        allow_intimate: The consent gate's setting.
+
+    Returns:
+        The admitted fragment, or ``None``.
+    """
+    fingerprint = file_fingerprint(md_file)
+    loaded = _load_fragment_with_body(md_file)
+    if loaded is None:
+        return None
+    fragment, body, raw = loaded
+    # Ceiling gate (#968), above the consent gate: an above-ceiling
+    # fragment must not reach the corpus even when the operator has
+    # opted the voice proxy in to intimate content.
+    if not within_ceiling(raw, override):
+        return None
+    register = _eligible_register(fragment, allow_intimate=allow_intimate)
+    if register is None:
+        return None
+    return _Admitted(register, fragment, body, fingerprint)
+
+
+def _reread(
+    source: Path,
+    *,
+    register: str,
+    override: PrivacyTierOverride,
+    allow_intimate: bool,
+) -> _Admitted | None:
+    """Read *source* again, under the lock, after it changed since it was read.
+
+    A pass that let the content lock go may not write from what it read
+    before (#2337): a fragment withdrawn, re-tiered or edited meanwhile is
+    read afresh, and kept only if every gate still admits it to *register*.
+
+    Args:
+        source: The fragment file.
+        register: The register it was read into.
+        override: The caller's tier ceiling.
+        allow_intimate: The consent gate's setting.
+
+    Returns:
+        The fragment as it now is, or ``None`` when it is gone, no longer
+        admitted, or has moved to another register.
+    """
+    admitted = _admit(source, override=override, allow_intimate=allow_intimate)
+    if admitted is None or admitted.register != register:
+        return None
+    return admitted
 
 
 class VoiceExemplarCollector:
@@ -688,6 +828,9 @@ class VoiceExemplarCollector:
         judge: The model that ranks each register, or ``None``.
         pacer: The CPU pacer consulted before each fragment read and after
             each sample written (#2226), or ``None`` to run unpaced.
+        hold: The content-lock hold the pass runs under, let go while the
+            pacer is consulted (#2337), or ``None`` when the caller keeps
+            whatever it holds for the whole pass.
         unjudged: Register to refusal, for the last :meth:`save_exemplars`.
     """
 
@@ -701,6 +844,7 @@ class VoiceExemplarCollector:
         audience_weighting: VoiceAudienceWeightingConfig | None = None,
         judge: VoiceJudge | None = None,
         pacer: CpuPacer | None = None,
+        hold: ContentMutationHold | None = None,
     ) -> None:
         """Initialise the collector.
 
@@ -738,6 +882,10 @@ class VoiceExemplarCollector:
             pacer: The CPU pacer the walk and the copies consult (#2226).
                 ``None`` runs unpaced; pacing never changes what is chosen
                 or written.
+            hold: The content-lock hold to let go while the pacer is
+                consulted (#2337). Each register is read again under it
+                before it is written, so letting go never writes a stale
+                read.
 
         Raises:
             ValueError: If ``max_per_register`` or ``min_per_register``
@@ -763,6 +911,7 @@ class VoiceExemplarCollector:
         self.audience_weighting = audience_weighting or VoiceAudienceWeightingConfig()
         self.judge = judge
         self.pacer = pacer
+        self.hold = hold
         self.unjudged: dict[str, VoiceJudgmentRefusedError] = {}
         self._records: dict[str, _ExemplarRecord] = {}
 
@@ -803,23 +952,17 @@ class VoiceExemplarCollector:
             # later broadens.
             if _is_other_authors_path(md_file):
                 continue
-            _pace(self.pacer)
-            loaded = _load_fragment_with_body(md_file)
-            if loaded is None:
+            _pace(self.pacer, self.hold)
+            admitted = _admit(
+                md_file, override=self.override, allow_intimate=self.allow_intimate
+            )
+            if admitted is None:
                 continue
-            fragment, body, raw = loaded
-            # Ceiling gate (#968), above the consent gate: an above-ceiling
-            # fragment must not reach the corpus even when the operator has
-            # opted the voice proxy in to intimate content.
-            if not within_ceiling(raw, self.override):
-                continue
-            register = self._eligible_register(fragment)
-            if register is None:
-                continue
-            buckets[register].append(fragment)
-            self._records[fragment.id] = _ExemplarRecord(
-                body=body,
+            buckets[admitted.register].append(admitted.fragment)
+            self._records[admitted.fragment.id] = _ExemplarRecord(
+                body=admitted.body,
                 source_path=md_file,
+                fingerprint=admitted.fingerprint,
             )
 
         self._warn_below_minimum(buckets)
@@ -852,18 +995,15 @@ class VoiceExemplarCollector:
         for md_file in sorted(fragments_dir.rglob("*.md")):
             if _is_other_authors_path(md_file):
                 continue
+            # Never let go of a hold here: nothing re-reads this walk.
             _pace(self.pacer)
-            loaded = _load_fragment_with_body(md_file)
-            if loaded is None:
-                continue
-            fragment, body, raw = loaded
-            # Ceiling gate (#968) — see collect_exemplars for why it sits
-            # above the consent gate rather than folded into it.
-            if not within_ceiling(raw, self.override):
-                continue
-            if self._eligible_register(fragment) is None:
-                continue
-            exemplars.append(Exemplar(fragment=fragment, body=body))
+            admitted = _admit(
+                md_file, override=self.override, allow_intimate=self.allow_intimate
+            )
+            if admitted is not None:
+                exemplars.append(
+                    Exemplar(fragment=admitted.fragment, body=admitted.body)
+                )
         return exemplars
 
     def _eligible_register(self, fragment: Fragment) -> str | None:
@@ -1034,6 +1174,7 @@ class VoiceExemplarCollector:
             Path of the summary note describing this run's cohort, or
             ``None`` when the register had nothing to rank.
         """
+        fragments = self._reread_changed(register, fragments)
         try:
             ranked = self.rank_exemplars(register, fragments)
             judged = True
@@ -1062,8 +1203,69 @@ class VoiceExemplarCollector:
             persisted.append(fragment)
             if on_persist is not None:
                 on_persist(written)
-            _pace(self.pacer)
-        return self._write_summary(register, persisted, register_dir, judged=judged)
+        summary = self._write_summary(register, persisted, register_dir, judged=judged)
+        self._pace_written(len(persisted))
+        return summary
+
+    def _reread_changed(
+        self, register: str, fragments: list[Fragment]
+    ) -> list[Fragment]:
+        """Return *fragments* as they are now, reading again any that changed.
+
+        Called under the lock before a register is ranked and written. The
+        walk let the lock go at every pacer consultation (#2337), so a
+        fragment may have been withdrawn, re-tiered or edited since it was
+        read; one whose file no longer matches its read is read again and
+        kept only if it is still admitted to *register*. A fragment with no
+        cached record was never read from disk here, and is kept as given.
+
+        Args:
+            register: The register being written.
+            fragments: Its candidates, as the walk read them.
+
+        Returns:
+            The candidates every gate admits now, in the walk's order.
+        """
+        kept: list[Fragment] = []
+        for fragment in fragments:
+            record = self._records.get(fragment.id)
+            if record is None or (
+                file_fingerprint(record.source_path) == record.fingerprint
+            ):
+                kept.append(fragment)
+                continue
+            del self._records[fragment.id]
+            fresh = _reread(
+                record.source_path,
+                register=register,
+                override=self.override,
+                allow_intimate=self.allow_intimate,
+            )
+            if fresh is None:
+                continue
+            self._records[fresh.fragment.id] = _ExemplarRecord(
+                body=fresh.body,
+                source_path=record.source_path,
+                fingerprint=fresh.fingerprint,
+            )
+            kept.append(fresh.fragment)
+        return kept
+
+    def _pace_written(self, written: int) -> None:
+        """Consult the pacer once per sample just written, the lock let go.
+
+        A register's samples, prune and summary are written as one unit under
+        the lock; the pacer is consulted afterwards rather than between the
+        copies, so its sleeps never fall inside a unit (#2337).
+
+        Args:
+            written: How many samples the register wrote.
+        """
+        if self.pacer is None or not written:
+            return
+        with _released(self.hold):
+            for _ in range(written):
+                self.pacer.pace()
 
     @staticmethod
     def _retained(fragments: list[Fragment], register_dir: Path) -> list[Fragment]:
@@ -2022,6 +2224,7 @@ class VoiceProfileGenerator:
         judge: VoiceJudge | None = None,
         on_unjudged: Callable[[str, VoiceJudgmentRefusedError], None] | None = None,
         pacer: CpuPacer | None = None,
+        hold: ContentMutationHold | None = None,
     ) -> None:
         """Initialise the generator.
 
@@ -2091,6 +2294,9 @@ class VoiceProfileGenerator:
                 forwarded into the *default* collector only, on the same
                 terms as *override*: :meth:`_stream_into` reads it back off
                 ``self._collector``.
+            hold: The content-lock hold let go while the pacer is consulted
+                (#2337), forwarded into the *default* collector only, on the
+                same terms as *pacer*.
 
         Raises:
             ValueError: If either bound is less than 1, or if
@@ -2113,6 +2319,7 @@ class VoiceProfileGenerator:
             override=override,
             audience_weighting=audience_weighting,
             pacer=pacer,
+            hold=hold,
         )
         self._extractor = extractor or VoicePatternExtractor()
         self._judge = judge
@@ -2337,7 +2544,9 @@ class VoiceProfileGenerator:
                 jsonl_path = register_paths.get(register)
                 if jsonl_path is None or not jsonl_path.exists():
                     continue
-                register_exemplars = list(_iter_exemplars_from_jsonl(jsonl_path))
+                register_exemplars = self._reread_changed(
+                    register, _iter_exemplars_from_jsonl(jsonl_path)
+                )
                 if not register_exemplars:
                     continue
                 if len(register_exemplars) < self.min_exemplars:
@@ -2357,6 +2566,38 @@ class VoiceProfileGenerator:
                 )
                 yield register, register_exemplars, patterns
                 del register_exemplars, patterns
+
+    def _reread_changed(
+        self, register: str, spooled: Iterator[_Spooled]
+    ) -> list[Exemplar]:
+        """Return *register*'s spooled exemplars as they are now (#2337).
+
+        The profiles walk let the content lock go at every pacer consultation,
+        so before a profile is measured, judged and written under the lock,
+        each spooled exemplar whose file no longer matches its read is read
+        again, and kept only if it is still admitted to *register*.
+
+        Args:
+            register: The register being written.
+            spooled: Its spooled exemplars, as the walk read them.
+
+        Returns:
+            The exemplars every gate admits now, in the walk's order.
+        """
+        kept: list[Exemplar] = []
+        for item in spooled:
+            if file_fingerprint(item.source) == item.fingerprint:
+                kept.append(item.exemplar)
+                continue
+            fresh = _reread(
+                item.source,
+                register=register,
+                override=self._collector.override,
+                allow_intimate=self._collector.allow_intimate,
+            )
+            if fresh is not None:
+                kept.append(Exemplar(fragment=fresh.fragment, body=fresh.body))
+        return kept
 
     def _write_rhetorical_note(
         self,
@@ -2445,36 +2686,37 @@ class VoiceProfileGenerator:
             # streaming voice-profile corpus, mirroring ``collect_exemplars``.
             if _is_other_authors_path(md_file):
                 continue
-            _pace(self._collector.pacer)
-            loaded = _load_fragment_with_body(md_file)
-            if loaded is None:
-                continue
-            fragment, body, raw = loaded
-            # Ceiling gate (#968), additive to the allow_intimate consent
-            # gate below — see ``VoiceExemplarCollector._eligible_register``.
-            if not within_ceiling(raw, self._collector.override):
-                continue
-            register = _eligible_register(
-                fragment,
+            _pace(self._collector.pacer, self._collector.hold)
+            # The ceiling gate (#968) and the allow_intimate consent gate,
+            # additively — see ``VoiceExemplarCollector._eligible_register``.
+            admitted = _admit(
+                md_file,
+                override=self._collector.override,
                 allow_intimate=self._collector.allow_intimate,
             )
-            if register is None:
+            if admitted is None:
                 continue
+            register = admitted.register
             handle = register_handles.get(register)
             if handle is None:
                 jsonl_path = tmp_path / f"{register}.jsonl"
                 handle = _JsonlWriter(jsonl_path)
                 register_handles[register] = handle
                 register_paths[register] = jsonl_path
+            fingerprint = admitted.fingerprint
             handle.append(
                 {
-                    "fragment": fragment.model_dump(mode="json"),
-                    "body": body,
+                    "fragment": admitted.fragment.model_dump(mode="json"),
+                    "body": admitted.body,
+                    # Where and as what it was read, so the write phase can
+                    # tell a stale read from a current one (#2337).
+                    "source": str(md_file),
+                    "fingerprint": None if fingerprint is None else list(fingerprint),
                 }
             )
             # Drop the local body reference before the next iteration
             # so the per-iteration peak is bounded by a single fragment.
-            del body, fragment, raw, loaded
+            del admitted
 
     @staticmethod
     def _render_profile_body(profile: VoiceProfile) -> str:
@@ -2521,6 +2763,7 @@ def generate_register_samples(
     judge: VoiceJudge | None = None,
     on_unjudged: Callable[[str, VoiceJudgmentRefusedError], None] | None = None,
     pacer: CpuPacer | None = None,
+    hold: ContentMutationHold | None = None,
 ) -> dict[str, Path]:
     """Collect the voice corpus and persist its register samples (#879).
 
@@ -2574,6 +2817,8 @@ def generate_register_samples(
         on_unjudged: Invoked once per register whose ranking was refused.
         pacer: The CPU pacer consulted before each fragment read and after
             each sample written (#2226), or ``None`` to run unpaced.
+        hold: The content-lock hold let go while the pacer is consulted
+            (#2337), or ``None``.
 
     Returns:
         Mapping of register → path of the written ``_Summary.md``, one entry
@@ -2584,6 +2829,7 @@ def generate_register_samples(
         audience_weighting=audience_weighting,
         judge=judge,
         pacer=pacer,
+        hold=hold,
     )
     buckets = collector.collect_exemplars(vault_path)
     summaries = collector.save_exemplars(
@@ -2652,6 +2898,7 @@ def run_voice_pass(
     audience_weighting: VoiceAudienceWeightingConfig,
     judge: VoiceJudge | None,
     pacer: CpuPacer | None = None,
+    hold: ContentMutationHold | None = None,
 ) -> VoicePassSummary:
     """Write the voice profiles and the register samples of *vault_path*.
 
@@ -2683,6 +2930,11 @@ def run_voice_pass(
             classification and link jobs do. ``None``, the CLI's choice as for
             every ``creek report``, runs unpaced. Pacing only sleeps: it never
             changes what the pass writes.
+        hold: The ``/v1`` job's content-lock hold (#2337). Every pacer
+            consultation lets it go, so a paced sleep never refuses an upload
+            ``busy``; each register is then read again under it before its
+            samples or profile are written, so no write comes from a read
+            taken before a release. ``None`` keeps whatever the caller holds.
 
     Returns:
         What the pass wrote and removed.
@@ -2702,6 +2954,7 @@ def run_voice_pass(
         judge=judge,
         on_unjudged=unjudged.__setitem__,
         pacer=pacer,
+        hold=hold,
     )
     profile_paths = VoiceProfileGenerator(
         override=override,
@@ -2709,6 +2962,7 @@ def run_voice_pass(
         judge=judge,
         on_unjudged=unjudged.__setitem__,
         pacer=pacer,
+        hold=hold,
     ).generate_all_profiles(vault_path)
     return VoicePassSummary(
         profile_paths=tuple(profile_paths),
