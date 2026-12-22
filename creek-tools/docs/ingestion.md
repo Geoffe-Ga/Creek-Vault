@@ -239,7 +239,8 @@ creek ingest --type code         --input ~/projects/diary     --vault ~/Obsidian
 
 ```bash
 # First run opens a browser for OAuth; subsequent runs are non-interactive.
-creek gdrive --download --staging ~/staging/gdrive
+# --vault picks whose config names the credentials and token.
+creek gdrive --download --vault ~/Obsidian/Creek-Vault --staging ~/staging/gdrive
 
 # The staging tree mirrors the Drive folder hierarchy. Run the
 # matching ingestor for each file family (ARCH-001 — there is no

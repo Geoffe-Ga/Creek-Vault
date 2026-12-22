@@ -857,10 +857,10 @@ def test_the_cli_line_names_due_vectors_only_when_there_are_some(
     )
 
     if clause is None:
-        assert "2 vector(s) computed, 0 similarity edge(s)" in rendered
+        assert "2 vector(s) computed, 0 similar pair(s)" in rendered
         assert "due" not in rendered
     else:
-        assert f"2 vector(s) computed; {clause}, 0 similarity" in rendered
+        assert f"2 vector(s) computed; {clause}, 0 similar pair(s)" in rendered
 
 
 def test_an_untiered_fragment_settles_on_its_title_for_a_hosted_route(

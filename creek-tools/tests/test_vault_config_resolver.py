@@ -36,6 +36,7 @@ import ast
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
@@ -133,23 +134,6 @@ _BOOTSTRAP_BARE_LOAD_CONFIG: Final[dict[tuple[str, str], str]] = {
     ): "Bootstrap: the HTTP surface's equivalent of _resolve_vault, resolving "
     "app.state.vault_path's fallback (per /v1 request, and once for /mcp at "
     "build). Same circularity.",
-    (
-        "creek.cli",
-        "_gdrive_revoke",
-    ): "The `gdrive` command declares no --vault flag, so it is cwd-scoped by "
-    "construction rather than by omission. Giving it one is tracked as #1571.",
-    (
-        "creek.cli",
-        "_gdrive_check",
-    ): "As _gdrive_revoke: `gdrive` has no --vault flag (#1571).",
-    (
-        "creek.cli",
-        "gdrive",
-    ): "As _gdrive_revoke: `gdrive` has no --vault flag (#1571).",
-    (
-        "creek.cli",
-        "_run_compost_calibration",
-    ): "`compost calibrate` declares no --vault flag either. Same follow-up, #1571.",
 }
 """Sites that legitimately read the cwd, each with the reason it may.
 
@@ -159,9 +143,9 @@ module-level allowlist would hide them.
 
 Deliberately **not** listed here is ``creek_mcp.tools.drive._loaded_config``.
 Its docstring calls the cwd resolution intentional — "the same way ``creek
-gdrive`` resolves it" — but the parallel does not hold: the CLI's ``gdrive``
-command declares no ``--vault`` flag, whereas all three MCP drive tools that
-call this helper (``_drive_status``-style bodies at the ``config =
+gdrive`` resolves it" — but the parallel does not hold: ``creek gdrive`` reads
+the cwd only when its ``--vault`` flag is omitted (#1571), whereas all three MCP
+drive tools that call this helper (``_drive_status``-style bodies at the ``config =
 _loaded_config()`` sites) take ``vault_path`` as a parameter. A remote caller
 naming vault A therefore drives the Google Drive connector — including its
 staging directory — that some other vault's config declared. It is the same
@@ -1253,6 +1237,178 @@ def test_voice_check_with_no_vault_flag_reads_the_resolved_roots_own_config(
         "creek voice-check emitted a voice_distance with --vault omitted, so "
         "the config it applied did not come from the resolved vault root."
     )
+
+
+# ---------------------------------------------------------------------------
+# #1571 — `creek gdrive` and `creek compost calibrate` take a --vault
+# ---------------------------------------------------------------------------
+
+
+def _drive_vault(tmp_path: Path, name: str) -> Path:
+    """Scaffold a vault whose Drive paths and embedding model name itself.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        name: Directory name, which also marks every config value checked.
+
+    Returns:
+        The vault root, holding a cached token of its own.
+    """
+    drive = tmp_path / f"{name}-drive"
+    drive.mkdir()
+    (drive / "token.json").write_text('{"refresh_token": "rt"}', encoding="utf-8")
+
+    def edit(data: dict[str, Any]) -> None:
+        data["google_drive"]["token_file"] = str(drive / "token.json")
+        data["google_drive"]["staging_dir"] = str(drive / "staging")
+        data["embeddings"]["model"] = f"model-of-{name}"
+
+    return _vault(tmp_path, name, edit)
+
+
+def _stand_in(vault: Path, station: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run from a directory whose own config is a copy of *vault*'s.
+
+    Args:
+        vault: The vault whose configuration the working directory repeats.
+        station: The directory to create and work from.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.delenv("CREEK_CONFIG", raising=False)
+    station.mkdir()
+    station.joinpath("creek_config.yaml").write_bytes(
+        vault.joinpath(*_CONFIG_SUBPATH).read_bytes()
+    )
+    monkeypatch.chdir(station)
+
+
+def _drive_config_used(
+    mode: str, vault_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """Run ``creek gdrive`` in *mode* and return the token path it acted on.
+
+    Args:
+        mode: ``--check``, ``--revoke`` or ``--download``.
+        vault_args: The ``--vault`` arguments, or an empty list.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The one ``google_drive.token_file`` handed to the Drive layer.
+    """
+    from creek.cli import app
+    from creek.ingest import gdrive
+    from creek.ingest.gdrive import DownloadResult, RevokeResult
+
+    used: list[str] = []
+
+    class _Client:
+        def __init__(self, config: Any) -> None:
+            used.append(config.token_file)
+
+        def is_available(self) -> bool:
+            return True
+
+    class _Connector:
+        def fetch_to(self, _staging: Path) -> DownloadResult:
+            return DownloadResult(downloaded=(), skipped=())
+
+    def _revoke(config: Any) -> RevokeResult:
+        used.append(config.token_file)
+        return RevokeResult(
+            token_file_existed=False, token_file_removed=False, remote_revoked=False
+        )
+
+    def _connect(_config: Any, *, client: Any, staging: Path) -> _Connector:
+        del client
+        used.append(str(staging.parent / "token.json"))
+        return _Connector()
+
+    quiet = SimpleNamespace(notes=[], drive_reachable=None)
+    monkeypatch.setattr(gdrive, "GoogleApiDriveClient", _Client)
+    monkeypatch.setattr(gdrive, "check_drive", lambda _config, **_kwargs: quiet)
+    monkeypatch.setattr(gdrive, "revoke_token", _revoke)
+    monkeypatch.setattr(gdrive, "build_drive_connector", _connect)
+
+    result = CliRunner().invoke(app, ["gdrive", mode, *vault_args])
+    assert result.exit_code == 0, result.output
+    (answer,) = set(used)
+    return answer
+
+
+@pytest.mark.parametrize("mode", ["--check", "--revoke", "--download"])
+def test_gdrive_reads_the_named_vaults_config(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--vault`` picks whose token and staging directory are used (#1571).
+
+    The working directory carries the *other* vault's config, so reading it
+    is visible as the wrong path rather than as a default.
+    """
+    named, other = _drive_vault(tmp_path, "named"), _drive_vault(tmp_path, "other")
+    _stand_in(other, tmp_path / "station", monkeypatch)
+
+    used = _drive_config_used(mode, ["--vault", str(named)], monkeypatch)
+
+    assert used == str(tmp_path / "named-drive" / "token.json")
+
+
+@pytest.mark.parametrize("mode", ["--check", "--revoke", "--download"])
+def test_gdrive_without_a_vault_flag_still_reads_the_working_directory(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omitting ``--vault`` changes nothing for an existing schedule (#1571).
+
+    The working directory's config *names* a vault whose own config differs,
+    which is the case where resolving that vault first would move the token
+    and staging directory under a command nobody edited.
+    """
+    here, named = _drive_vault(tmp_path, "here"), _drive_vault(tmp_path, "named")
+    _stand_in(here, tmp_path / "station", monkeypatch)
+    pointer = Path("creek_config.yaml")
+    data = yaml.safe_load(pointer.read_text(encoding="utf-8"))
+    data["vault_path"] = str(named)
+    pointer.write_text(yaml.dump(data, sort_keys=False), encoding="utf-8")
+
+    used = _drive_config_used(mode, [], monkeypatch)
+
+    assert used == str(tmp_path / "here-drive" / "token.json")
+
+
+@pytest.mark.parametrize("flagged", [True, False], ids=["vault", "no-flag"])
+def test_compost_calibrate_embeds_with_the_right_vaults_model(
+    flagged: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``compost calibrate`` scores with the named vault's model (#1571)."""
+    import creek.cli as cli_module
+    from creek.generate import compost_embedding
+
+    named, other = _drive_vault(tmp_path, "named"), _drive_vault(tmp_path, "other")
+    _stand_in(other, tmp_path / "station", monkeypatch)
+    models: list[str] = []
+
+    class _Linker:
+        def __init__(self, *, config: Any) -> None:
+            models.append(config.model)
+
+    monkeypatch.setattr(cli_module, "EmbeddingLinker", _Linker)
+    monkeypatch.setattr(
+        compost_embedding,
+        "make_similarity_fn",
+        lambda _exemplars, _linker: lambda _text: 0.0,
+    )
+    fixture = tmp_path / "fixture.yaml"
+    fixture.write_text(
+        yaml.dump([{"id": "a", "title": "A", "body": "b", "expected": False}]),
+        encoding="utf-8",
+    )
+    argv = ["compost", "calibrate", "--no-verifier", "--fixture", str(fixture)]
+    if flagged:
+        argv += ["--vault", str(named)]
+
+    result = CliRunner().invoke(cli_module.app, argv)
+
+    assert result.exit_code == 0, result.output
+    assert models == ["model-of-named" if flagged else "model-of-other"]
 
 
 def test_new_vault_config_tests_are_neither_skipped_nor_deselected() -> None:
