@@ -22,7 +22,7 @@ never goes to a cloud model.
 
 ## The stack
 
-- **creek-tools** (`creek-tools/`): Python >=3.11. The `creek` Typer CLI
+- **creek-tools** (`creek-tools/`): Python >=3.11.5. The `creek` Typer CLI
   (packages `creek/` — ingest → classify → link → index → draft over an
   Obsidian vault) and the `creek_mcp/` MCP server. Tests: pytest in
   `creek-tools/tests/` with markers `integration`/`e2e`. Env: `uv` with a

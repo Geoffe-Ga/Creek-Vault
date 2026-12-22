@@ -403,6 +403,10 @@ _SEPTEMBER_AUDIT_FLOORS = (
     # 5.24.1 and is fixed at 5.25.0. Transitive-only (embeddings extra ->
     # sentence-transformers), so the floor is a uv constraint (DEP-003).
     _AuditFloor("transformers", Version("5.24.1"), Version("5.25.0")),
+    # 2026-12: CVE-2026-126190 reaches every soupsieve release through 3.0.4
+    # and is fixed at 4.0. Transitive-only (documents extra -> markdownify ->
+    # beautifulsoup4), so the floor is a uv constraint (DEP-003).
+    _AuditFloor("soupsieve", Version("3.0.4"), Version("4.0")),
 )
 
 #: The anyio floor. No CVE here — the floor simply records the version

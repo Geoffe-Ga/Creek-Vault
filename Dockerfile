@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1.7
 
 # Immutable multi-platform index for Docker Official Image
-# python:3.12.14-slim-bookworm, recorded 2026-09-06.  Keeping the patch and
+# python:3.12.16-slim-bookworm, recorded 2026-12-22.  Keeping the patch and
 # digest together makes the image identity a reviewable input to later
 # measured-image attestation rather than a moving tag.
-FROM python:3.12.14-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254 AS dependencies
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS dependencies
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -28,13 +28,13 @@ COPY creek-tools/pyproject.toml creek-tools/uv.lock ./
 # is deliberately absent (it also needs system binaries; the image ingestor
 # degrades without it). tests/test_container_image_contract.py pins the exact
 # set and walks uv.lock to prove the model stack stays out.
-RUN python -m pip install --no-cache-dir "uv==0.11.16" \
+RUN python -m pip install --no-cache-dir "uv==0.13.4" \
     && uv sync --locked --no-dev --no-install-project \
        --extra anthropic --extra openai \
        --extra documents --extra spreadsheets --extra presentations \
        --extra embeddings-cache
 
-FROM python:3.12.14-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 LABEL org.opencontainers.image.source="https://github.com/Geoffe-Ga/Creek-Vault" \
       org.opencontainers.image.title="Creek single-vault runtime" \

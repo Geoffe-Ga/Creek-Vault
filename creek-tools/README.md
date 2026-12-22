@@ -10,7 +10,7 @@ The pipeline is **local-first by default**: classification uses Ollama, embeddin
 
 ## Install
 
-`creek-tools` requires **Python ≥ 3.11**. From the repository root:
+`creek-tools` requires **Python ≥ 3.11.5**. From the repository root:
 
 ```bash
 cd creek-tools
