@@ -45,7 +45,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import frontmatter
 import pytest
@@ -2369,6 +2369,106 @@ def test_the_default_grounder_carries_its_fragment_provenance(
     assert grounding.source_ids == ["frag-a", "frag-b"]
 
 
+def _gather_claims(
+    monkeypatch: pytest.MonkeyPatch, claims: list[tuple[str, str]]
+) -> None:
+    """Make the default grounder return *claims*, as ``(title, fragment id)``."""
+    from creek.author.models import EvidenceBundle as _Bundle
+    from creek.author.models import EvidenceClaim as _Claim
+
+    bundle = _Bundle(
+        claims=[_Claim(claim=title, source_fragments=[ref]) for title, ref in claims]
+    )
+    monkeypatch.setattr(RetrievalSpecialist, "gather", lambda *_args, **_kwargs: bundle)
+
+
+_OVERSIZED_TITLE: Final[str] = "a neighbour far too long to send. " * 2000
+"""A snippet no prompt under the pool's cap can carry."""
+
+
+def test_a_neighbour_dropped_from_the_prompt_is_counted_and_selects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A reflection grounded in less than it retrieved says so (#1923).
+
+    The dropped neighbour's id must not select a compiled page either, or the
+    answer would call "related" something the model never read.
+    """
+    _gather_claims(
+        monkeypatch, [("A kept title", "frag-kept"), (_OVERSIZED_TITLE, "frag-dropped")]
+    )
+    seen: list[list[str]] = []
+
+    def _record(seeds, vault_arg, ceiling):
+        """Record the seeds handed to the lookup."""
+        del vault_arg, ceiling
+        seen.append(list(seeds))
+        return RelatedCompiled([], [], [])
+
+    factory = _RecordingFactory(_notes_payload())
+    with caplog.at_level("INFO", logger="creek_mcp.tools.reflect"):
+        result = reflect_tool(
+            vault_path=_vault(tmp_path),
+            content=_ENTRY,
+            llm_factory=factory,
+            related_lookup=_record,
+            privacy_tier_ceiling=TierCeiling.OPEN,
+        )
+
+    assert factory.prompt is not None
+    assert "A kept title" in factory.prompt
+    assert _OVERSIZED_TITLE not in factory.prompt
+    assert result["grounding_dropped"] == 1
+    assert seen == [["frag-kept"]]
+    assert "kept=1 dropped=1" in caplog.text
+    for private in ("A kept title", "a neighbour far too long", "frag-", _ENTRY):
+        assert private not in caplog.text
+
+
+def test_the_entrys_own_id_still_selects_when_every_neighbour_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap never drops the entry, so the pages it belongs to stay related."""
+    vault = _vault(tmp_path)
+    _write_fragment(vault, "frag-1923entry01", _ENTRY, tier="open")
+    _gather_claims(monkeypatch, [(_OVERSIZED_TITLE, "frag-dropped")])
+    seen: list[list[str]] = []
+
+    def _record(seeds, vault_arg, ceiling):
+        """Record the seeds handed to the lookup."""
+        del vault_arg, ceiling
+        seen.append(list(seeds))
+        return RelatedCompiled([], [], [])
+
+    result = reflect_tool(
+        vault_path=vault,
+        entry_ref="frag-1923entry01",
+        llm_factory=_RecordingFactory(_notes_payload()),
+        related_lookup=_record,
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+
+    assert result["grounding_dropped"] == 1
+    assert seen == [["frag-1923entry01"]]
+
+
+def test_a_reflection_that_sent_all_its_grounding_reports_no_drop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key is absent, not zero, so an ordinary answer is unchanged."""
+    _gather_claims(monkeypatch, [("A kept title", "frag-kept")])
+
+    result = reflect_tool(
+        vault_path=_vault(tmp_path),
+        content=_ENTRY,
+        llm_factory=_RecordingFactory(_notes_payload()),
+        related_lookup=lambda *_args: RelatedCompiled([], [], []),
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+
+    assert "grounding_dropped" not in result
+
+
 def test_a_retrieval_seed_alone_selects_the_compiled_layer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3243,7 +3343,9 @@ def test_a_session_that_cannot_warm_stores_nothing_and_retries(
         _ENTRY, vault, to_privacy_override(TierCeiling.OPEN), session=session
     )
 
-    assert grounding == ([], []), "a failed warm did not degrade to no grounding"
+    assert (grounding.lines, grounding.source_ids) == ([], []), (
+        "a failed warm did not degrade to no grounding"
+    )
     assert vars(session)["_specialist"] is None, "a failed build was cached"
     assert vars(session)["_vault"] is None, "a failed build recorded its vault"
 

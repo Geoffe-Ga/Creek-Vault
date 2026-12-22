@@ -128,6 +128,26 @@ Given without the metered pair they would be silently ignored, and a cost flag
 that looks applied but is not is exactly the shape of a wrong number someone
 budgets against. Refused instead.
 """
+_MACHINE_MONTH_ONLY_FLAGS: Final[tuple[tuple[str, str, object, str | None], ...]] = (
+    ("allowance", "--allowance", None, "--monthly-cap"),
+    ("seconds_per_reflection", "--seconds-per-reflection", None, None),
+    ("linger_seconds", "--linger-seconds", None, None),
+    ("duty_low", "--duty-low", Decimal(_DEFAULT_DUTY_LOW), None),
+    ("duty_high", "--duty-high", Decimal(_DEFAULT_DUTY_HIGH), None),
+    ("cpu_kind", "--cpu-kind", None, None),
+    ("cpus", "--cpus", None, None),
+    ("memory_mb", "--memory-mb", None, None),
+    ("rootfs_gb", "--rootfs-gb", None, None),
+    ("volume_gb", "--volume-gb", None, None),
+)
+"""Flags that mean nothing to the metered shape: name, default, replacement.
+
+The same guard in the other direction (#1925). ``--allowance 100`` beside the
+metered pair was dropped and the estimate priced the default cap of 20, so the
+account-month figure read five times too low. The last element names the
+metered flag that does the same job, or is ``None`` when metering has no such
+idea: a per-token pool has no machine to size and no duty cycle.
+"""
 _FAILURES: Final[tuple[type[BaseException], ...]] = (
     OSError,
     RuntimeError,
@@ -382,7 +402,8 @@ def _metadata(args: argparse.Namespace) -> RunMetadata:
             "model_tag": _model_tag(args) if live or pooled else _FAKE_MODEL_TAG,
             "pool_vendor": (args.pool_vendor or _FAKE_POOL_VENDOR) if pooled else None,
             "pool_identity": args.pool_identity if pooled else None,
-            "digest": args.digest,
+            "weights_digest": None if pooled else args.digest,
+            "measurement_set_digest": args.digest if pooled else None,
             "num_ctx": args.num_ctx,
             "num_predict": args.num_predict,
             "harness_version": HARNESS_VERSION,
@@ -542,21 +563,39 @@ def _run_cost(args: argparse.Namespace) -> str:
 def _metered_requested(args: argparse.Namespace) -> bool:
     """Return whether the metered estimate was asked for, all flags or none.
 
+    A half-given pair is refused first, as itself: the operator did ask for
+    the metered shape, so blaming a metered-only flag would misname the fault.
+
     Raises:
-        _RefusalError: When only one of the metered pair was given, or a
-            metered-only flag was given without the pair.
+        _RefusalError: When only one of the metered pair was given, or a flag
+            was given that the requested shape would ignore.
     """
-    values = (args.metered_model, args.token_report)
-    if not any(value is None for value in values):
+    given = [value is not None for value in (args.metered_model, args.token_report)]
+    if any(given) and not all(given):
+        msg = f"{', '.join(_METERED_FLAGS)} must be given together"
+        raise _RefusalError(msg)
+    if all(given):
+        _refuse_machine_month_flags(args)
         return True
     for attribute, flag, default in _METERED_ONLY_FLAGS:
         if getattr(args, attribute) != default:
             msg = f"{flag} applies only with {', '.join(_METERED_FLAGS)}"
             raise _RefusalError(msg)
-    if all(value is None for value in values):
-        return False
-    msg = f"{', '.join(_METERED_FLAGS)} must be given together"
-    raise _RefusalError(msg)
+    return False
+
+
+def _refuse_machine_month_flags(args: argparse.Namespace) -> None:
+    """Refuse a Machine-month flag beside the metered pair, naming both.
+
+    Raises:
+        _RefusalError: Naming the first such flag, and the metered flag that
+            replaces it when there is one.
+    """
+    for attribute, flag, default, replacement in _MACHINE_MONTH_ONLY_FLAGS:
+        if getattr(args, attribute) != default:
+            hint = f"; use {replacement}" if replacement else ""
+            msg = f"{flag} does not apply with {', '.join(_METERED_FLAGS)}{hint}"
+            raise _RefusalError(msg)
 
 
 def _write_metered(args: argparse.Namespace, sheet: PriceSheet) -> str:

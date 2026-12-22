@@ -63,6 +63,7 @@ from tests.pool_support import PINNED_MODEL, FakePool, generation, identity_list
 from tests.v1_api_support import REFLECTIONS_PATH, build_app, headers, seed_vault
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _CONFIG_SUBPATH: Final[tuple[str, ...]] = ("00-Creek-Meta", "creek_config.yaml")
@@ -153,6 +154,18 @@ class TestStageLabelling:
         """
         source = stage_inference_source(_stage("pool"), {POOL_VENDOR_ENV: offered})
         assert source is None
+
+    @pytest.mark.parametrize("compose", [attested_pool_source, request_key_source])
+    def test_a_vendor_ending_in_a_newline_publishes_nothing(
+        self, compose: Callable[[str], str | None]
+    ) -> None:
+        """The runtime check refuses exactly what the published pattern refuses.
+
+        Python's ``$`` also matches before a trailing newline; the ECMA-262
+        ``pattern`` a consumer validates against does not (#1923).
+        """
+        assert compose("acme") is not None
+        assert compose("acme\n") is None
 
     @pytest.mark.parametrize("provider", [pytest.param("ollama", id="ollama")])
     def test_a_provider_whose_dial_never_leaves_the_device_is_local(

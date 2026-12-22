@@ -37,7 +37,7 @@ def _run(**overrides: object) -> RunMetadata:
         "endpoint_scope": "loopback",
         "grounding": "default",
         "model_tag": "mistral:7b",
-        "digest": _DIGEST,
+        "weights_digest": _DIGEST,
         "num_ctx": 4096,
         "num_predict": 128,
         "harness_version": HARNESS_VERSION,
@@ -50,7 +50,7 @@ def _run(**overrides: object) -> RunMetadata:
 def test_live_run_requires_digest() -> None:
     """A live run without a model digest is refused."""
     with pytest.raises(ValidationError, match="digest"):
-        _run(digest=None)
+        _run(weights_digest=None)
 
 
 def test_live_run_requires_git_sha() -> None:
@@ -62,9 +62,13 @@ def test_live_run_requires_git_sha() -> None:
 def test_fake_run_allows_missing_digest() -> None:
     """The hermetic fake mode has no weights to pin."""
     run = _run(
-        mode="fake", provider="fake", endpoint_scope="fake", digest=None, git_sha=None
+        mode="fake",
+        provider="fake",
+        endpoint_scope="fake",
+        weights_digest=None,
+        git_sha=None,
     )
-    assert run.digest is None
+    assert run.pinned_digest is None
     assert run.endpoint_scope == "fake"
 
 
@@ -73,7 +77,7 @@ def test_endpoint_scope_must_agree_with_mode() -> None:
     with pytest.raises(ValidationError, match="endpoint_scope"):
         _run(endpoint_scope="fake")
     with pytest.raises(ValidationError, match="endpoint_scope"):
-        _run(mode="fake", provider="fake", digest=None, git_sha=None)
+        _run(mode="fake", provider="fake", weights_digest=None, git_sha=None)
     assert _run(endpoint_scope="remote").endpoint_scope == "remote"
 
 
@@ -85,6 +89,8 @@ def _pool(**overrides: object) -> RunMetadata:
         "model_tag": "gpt-oss-120b",
         "pool_vendor": "tinfoil",
         "pool_identity": "tinfoil/gpt-oss-120b@v3",
+        "weights_digest": None,
+        "measurement_set_digest": _DIGEST,
     }
     fields.update(overrides)
     return _run(**fields)
@@ -128,16 +134,48 @@ def test_pool_identity_rejects_free_text() -> None:
 
 def test_fake_pool_run_is_pinned_without_a_digest() -> None:
     """``--provider pool --mode fake`` records the identity it drove."""
-    run = _pool(mode="fake", endpoint_scope="fake", digest=None, git_sha=None)
+    run = _pool(
+        mode="fake", endpoint_scope="fake", measurement_set_digest=None, git_sha=None
+    )
     assert run.provider == "pool"
     assert run.pool_identity == "tinfoil/gpt-oss-120b@v3"
 
 
 @pytest.mark.parametrize("digest", ["mistral", "sha256:" + "a" * 63, "A" * 64])
 def test_digest_pattern_rejects_bare_tag(digest: str) -> None:
-    """Only a full ``sha256:<64 hex>`` digest pins weights."""
-    with pytest.raises(ValidationError, match="digest"):
-        _run(digest=digest)
+    """Only a full ``sha256:<64 hex>`` digest pins anything, under either name."""
+    with pytest.raises(ValidationError, match="weights_digest"):
+        _run(weights_digest=digest)
+    with pytest.raises(ValidationError, match="measurement_set_digest"):
+        _pool(measurement_set_digest=digest)
+
+
+def test_the_two_digests_are_never_the_same_field() -> None:
+    """A pool run and a weights run cannot be digest-compared by accident (#1915).
+
+    Both runs pin the same 64 hex characters. As one ``digest`` field they read
+    as "the same weights"; as two, each run leaves the other's field empty.
+    """
+    weights, pool = _run(), _pool()
+    assert weights.pinned_digest == pool.pinned_digest == _DIGEST
+    assert (weights.weights_digest, weights.measurement_set_digest) == (_DIGEST, None)
+    assert (pool.weights_digest, pool.measurement_set_digest) == (None, _DIGEST)
+    assert "digest" not in weights.model_dump()
+    assert "pinned_digest" not in weights.model_dump()
+
+
+def test_a_digest_under_the_wrong_name_is_refused() -> None:
+    """Weights nobody hashed and attestations nobody made cannot be recorded."""
+    with pytest.raises(ValidationError, match="weights_digest does not apply"):
+        _pool(weights_digest=_DIGEST)
+    with pytest.raises(ValidationError, match="belong to the pool"):
+        _run(measurement_set_digest=_DIGEST)
+
+
+def test_a_live_pool_run_requires_its_measurement_set_digest() -> None:
+    """The pool's pin is required live, and the refusal says which one."""
+    with pytest.raises(ValidationError, match="measurement_set_digest for the pool"):
+        _pool(measurement_set_digest=None)
 
 
 def test_license_id_rejects_free_text() -> None:
@@ -158,7 +196,7 @@ def test_metadata_is_frozen_and_closed() -> None:
         _run(prompt="anything")
     run = _run()
     with pytest.raises(ValidationError, match="frozen"):
-        run.digest = None
+        run.weights_digest = None
 
 
 def test_host_metadata_has_no_identifying_fields(tmp_path: Path) -> None:

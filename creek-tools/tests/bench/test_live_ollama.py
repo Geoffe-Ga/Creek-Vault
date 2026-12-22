@@ -91,7 +91,7 @@ def test_live_bench_produces_a_pinned_content_free_report(
     ]
     assert cli.main(argv) == 0
     report = load_report(out)
-    assert report.run.digest == digest
+    assert report.run.weights_digest == digest
     written = out.read_text(encoding="utf-8")
     for index in range(_ENTRIES):
         assert entry_text(seed=_SEED, index=index, words=_WORDS) not in written

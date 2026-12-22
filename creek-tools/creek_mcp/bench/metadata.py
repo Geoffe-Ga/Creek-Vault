@@ -19,7 +19,7 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 DIGEST_PATTERN: Final[str] = r"^sha256:[0-9a-f]{64}$"
-"""A content digest that pins model weights exactly."""
+"""A content digest, whichever artifact the field holding it names."""
 
 GIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 """A full commit sha that pins the harness exactly."""
@@ -40,14 +40,22 @@ UNKNOWN: Final[str] = "unknown"
 CpuKind = Literal["shared", "performance", "unknown"]
 """The Fly CPU class; not detectable from inside the guest."""
 
-_LIVE_NEEDS_DIGEST: Final[str] = "digest is required for a live run"
+_LIVE_NEEDS_DIGEST: Final[str] = (
+    "a digest is required for a live run: measurement_set_digest for the pool "
+    "provider, weights_digest for any other"
+)
 _LIVE_NEEDS_SHA: Final[str] = "git_sha is required for a live run"
 _SCOPE_MISMATCH: Final[str] = "endpoint_scope must be fake exactly when mode is fake"
 _POOL_NEEDS_PIN: Final[str] = (
     "pool_vendor and pool_identity are required for the pool provider"
 )
 _POOL_ONLY_FIELDS: Final[str] = (
-    "pool_vendor and pool_identity belong to the pool provider only"
+    "pool_vendor, pool_identity and measurement_set_digest belong to the pool "
+    "provider only"
+)
+_POOL_HAS_NO_WEIGHTS: Final[str] = (
+    "weights_digest does not apply to the pool provider: a vendor publishes no "
+    "digest of its weights"
 )
 
 
@@ -64,11 +72,17 @@ class RunMetadata(BaseModel):
             injects an empty grounder (the hermetic fake mode, which must not
             load an embedding model).
         model_tag: The model name the provider was asked for.
-        digest: The content digest that pins what served the run; required
-            live. For a runtime that is ``ollama`` these are the weights; for
-            the ``pool`` provider it is the attested measurement-set digest
-            (ADR-0016 Decision 3 item 2), since a vendor publishes no blob
-            digest for its weights.
+        weights_digest: The digest of the model weights the runtime served;
+            required for a live run on any provider but the pool, and always
+            ``None`` for the pool. Two runs with equal ``weights_digest`` ran
+            the same weights.
+        measurement_set_digest: The attested measurement-set digest a pool run
+            pinned (ADR-0016 Decision 3 item 2); required for a live pool run,
+            and always ``None`` for every other provider. It identifies what
+            the vendor attested, and says nothing about the weights: a vendor
+            publishes no digest of those. The two were one ``digest`` field
+            until schema version 2 (#1915), so comparing it across providers
+            compared unrelated things.
         pool_vendor: Who runs the pool — a short label, never a hostname;
             ``None`` for every other provider.
         pool_identity: The identity the run pinned and every request named
@@ -90,7 +104,8 @@ class RunMetadata(BaseModel):
     endpoint_scope: Literal["fake", "loopback", "private", "remote"] = "fake"
     grounding: Literal["none", "default"]
     model_tag: Annotated[str, Field(pattern=_MODEL_TAG_PATTERN)]
-    digest: Annotated[str, Field(pattern=DIGEST_PATTERN)] | None = None
+    weights_digest: Annotated[str, Field(pattern=DIGEST_PATTERN)] | None = None
+    measurement_set_digest: Annotated[str, Field(pattern=DIGEST_PATTERN)] | None = None
     quantization: Annotated[str, Field(pattern=_QUANTIZATION_PATTERN)] | None = None
     parameter_count: Annotated[str, Field(pattern=_PARAMETER_COUNT_PATTERN)] | None = (
         None
@@ -103,10 +118,22 @@ class RunMetadata(BaseModel):
     harness_version: Annotated[str, Field(pattern=_VERSION_PATTERN)]
     git_sha: Annotated[str, Field(pattern=GIT_SHA_PATTERN)] | None = None
 
+    @property
+    def pinned_digest(self) -> str | None:
+        """The digest a live run on this provider has to verify.
+
+        A convenience for the runner, which verifies whichever one applies. It
+        is a property and not a field, so no report carries a digest whose
+        meaning depends on ``provider``.
+        """
+        if self.provider == "pool":
+            return self.measurement_set_digest
+        return self.weights_digest
+
     @model_validator(mode="after")
     def _live_runs_are_pinned(self) -> Self:
         """Refuse a live run that could not be reproduced from its report."""
-        if self.mode == "live" and self.digest is None:
+        if self.mode == "live" and self.pinned_digest is None:
             raise ValueError(_LIVE_NEEDS_DIGEST)
         if self.mode == "live" and self.git_sha is None:
             raise ValueError(_LIVE_NEEDS_SHA)
@@ -120,7 +147,9 @@ class RunMetadata(BaseModel):
         A measurement only supports a cohort decision if the report says
         which pool, at which identity, produced it (ADR-0016 Decision 7); and
         a non-pool run carrying pool fields would claim a pool it never
-        drove.
+        drove. A digest under the wrong name is the same fault: it would read
+        as a statement about weights nobody hashed, or an attestation nobody
+        made.
 
         Returns:
             This metadata, unchanged.
@@ -132,7 +161,9 @@ class RunMetadata(BaseModel):
         if self.provider == "pool":
             if any(value is None for value in named):
                 raise ValueError(_POOL_NEEDS_PIN)
-        elif any(value is not None for value in named):
+            if self.weights_digest is not None:
+                raise ValueError(_POOL_HAS_NO_WEIGHTS)
+        elif any(value is not None for value in (*named, self.measurement_set_digest)):
             raise ValueError(_POOL_ONLY_FIELDS)
         return self
 

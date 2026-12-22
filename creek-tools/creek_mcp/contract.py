@@ -20,8 +20,22 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.59.0"
+CONTRACT_VERSION: Final[str] = "0.60.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.60.0 (#1511, #1923), additive: two MCP results say what they used to leave
+out. ``creek.report`` with ``report_type="decisions"`` gains ``withheld``, how
+many fragments the unconditional intimate screen refused, and ``notice``, the
+fixed sentence the CLI prints, present only when that is not zero; both are
+counts-only, and zero below ``ceiling=intimate``. ``creek.reflect`` gains
+``grounding_dropped``, present only when retrieved snippets were dropped to
+fit the prompt cap, and on both surfaces a dropped neighbour no longer selects
+a ``related_praxis``, ``related_eddies`` or ``related_threads`` entry.
+``GET /v1/capabilities`` serves ``inference_pool: true`` only when the vault's
+own ``generation`` route is the pool, which is what its published description
+says; a vault with a pool pinned but another route used to serve ``true`` and
+then answer another ``inference_source``. No ``/v1`` route, wire field, status
+or error code moves. ``0.59`` stays served.
 
 0.59.0 (#2129), additive: ``POST /v1/uploads`` no longer refuses an upload
 that meets the vault content-mutation lock held (a classify or link pass,

@@ -43,8 +43,17 @@ from __future__ import annotations
 
 from typing import Final
 
-HARNESS_VERSION: Final[str] = "1.2.0"
-"""Version of the harness and its report schema, recorded in every run.
+HARNESS_VERSION: Final[str] = "2.0.0"
+"""Version of the harness program, recorded in every run.
+
+The **major** version is :data:`creek_mcp.bench.report.REPORT_SCHEMA_VERSION`,
+the version of the report's shape, so the two cannot drift apart
+(``tests/bench/test_report_surface.py``). Bump the minor version when the
+harness measures something differently and the report's shape does not move.
+
+2.0.0 split ``run.digest`` into ``run.weights_digest`` and
+``run.measurement_set_digest`` (#1915) and made an unsupported quality
+dimension's ``score`` null (#1922). Neither is readable as 1.x.
 
 1.1.0 added the measured per-reflection token block (#1893): ``prompt_tokens``,
 ``output_tokens`` and ``max_output_tokens`` on every trial, a token summary per
@@ -56,4 +65,5 @@ report, and a reader needing measured counts can require this version.
 ``throughput`` block per sweep and phase, ``latency.ttft_p95_s``, and
 ``ttft_s`` / ``token_basis`` on every trial. Additive on the same terms, so
 ``report.schema_version`` is again unchanged; a reader needing the latency
-budgets, time-to-first-token or tokens/s must require this version."""
+budgets, time-to-first-token or tokens/s must require this version. Since
+2.0.0 an additive change moves the schema version too."""

@@ -94,6 +94,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 from creek._containment import escaping_child
@@ -548,23 +549,45 @@ class GroundingSession:
 class _Grounding(NamedTuple):
     """One grounding pass: the prompt lines, and the fragments they came from.
 
+    The ids are carried so :mod:`creek_mcp.compiled_pages` can *select*
+    candidate eddy and praxis pages from the same pass rather than running a
+    second embedding sweep (issue #873's constraint). They select only: every
+    candidate page's provenance is re-checked against the ceiling there, so
+    these ids confer no authority.
+
     Attributes:
         lines: The grounding snippets fed to :func:`_build_prompt` — corpus
-            fragment *titles* under the default grounder, never body text.
-        source_ids: The ids of the fragments the compiled-layer lookup may
-            *select* from. :func:`_default_retrieve` populates this with the
-            fragments its own lines were drawn from, in retrieval order;
-            :func:`_gather_grounding` returns the same list led by the
-            reflected entry's own ``entry_ref`` when it resolved a fragment.
-            Carried so :mod:`creek_mcp.compiled_pages` can
-            *select* candidate eddy and praxis pages from the same pass rather
-            than running a second embedding sweep (issue #873's constraint).
-            They select only: every candidate page's provenance is re-checked
-            against the ceiling there, so these ids confer no authority.
+            fragment *titles* under the default grounder, never body text,
+            most relevant first.
+        line_ids: The ids of the fragments each line was drawn from, parallel
+            to *lines*. Empty for an injected grounder, which returns none.
+        entry_ids: The reflected entry's own ``entry_ref``, when it resolved a
+            fragment. It leads the seeds, and no cap drops it.
     """
 
     lines: list[str]
-    source_ids: list[str]
+    line_ids: list[list[str]]
+    entry_ids: list[str]
+
+    def seeds(self, kept: int) -> list[str]:
+        """Return the ids that may select compiled pages for this prompt.
+
+        Only the first *kept* lines count: a neighbour whose snippet was
+        dropped to fit the prompt cap did not ground the reflection, so it may
+        not name a page as related to it (#1923).
+
+        Args:
+            kept: How many of *lines* the prompt carries.
+
+        Returns:
+            The entry's own id, then the kept lines' ids, in retrieval order.
+        """
+        return [*self.entry_ids, *chain.from_iterable(self.line_ids[:kept])]
+
+    @property
+    def source_ids(self) -> list[str]:
+        """Every id this pass drew on, as if no line were dropped."""
+        return self.seeds(len(self.lines))
 
 
 class _RouteDecision(NamedTuple):
@@ -768,10 +791,12 @@ class _Prompt(NamedTuple):
     Attributes:
         text: The prompt.
         voice: ``OWNER`` when the owner's style is in it (#2126).
+        kept: How many grounding snippets, from the most relevant, it carries.
     """
 
     text: str
     voice: ReplyVoice
+    kept: int
 
 
 def _capped_prompt(
@@ -809,8 +834,8 @@ def _capped_prompt(
         max_notes: The caller's requested note count.
 
     Returns:
-        The prompt to send and its voice, or ``None`` when even the
-        ungrounded Higher Self prompt exceeds the cap.
+        The prompt to send, its voice and how much grounding it kept, or
+        ``None`` when even the ungrounded Higher Self prompt exceeds the cap.
     """
     styles = (style, HIGHER_SELF_STYLE) if style.block else (style,)
     for candidate in styles:
@@ -818,19 +843,19 @@ def _capped_prompt(
             entry, grounding, max_notes=max_notes, style=candidate
         )
         if prompt is not None:
-            return _Prompt(prompt, candidate.voice)
+            return prompt
     return None
 
 
 def _grounded_within_cap(
     entry: str, grounding: list[str], *, max_notes: int, style: ReplyStyle
-) -> str | None:
+) -> _Prompt | None:
     """Drop grounding from the least relevant end until *style*'s prompt fits."""
     snippets = grounding.copy()
     while True:
         prompt = _build_prompt(entry, snippets, max_notes=max_notes, style=style)
         if pool_prompt_within_cap(prompt):
-            return prompt
+            return _Prompt(prompt, style.voice, len(snippets))
         if not snippets:
             return None
         snippets.pop()
@@ -1108,17 +1133,17 @@ def _gather_grounding(
             A decision that forbids grounding yields no lines at all.
 
     Returns:
-        The grounding lines for the prompt, and the seed ids that select
+        The grounding lines for the prompt, with the ids that may select
         candidate compiled pages.
     """
     override = to_privacy_override(ceiling)
     decision = route or _RouteDecision()
     if retrieve is not None:
-        grounding, retrieved_ids = _Grounding(retrieve(entry, vault_path, override), [])
+        grounding = _Grounding(retrieve(entry, vault_path, override), [], [])
     elif not decision.allowed:
-        grounding, retrieved_ids = [], []
+        grounding = _Grounding([], [], [])
     else:
-        grounding, retrieved_ids = _default_retrieve(
+        grounding = _default_retrieve(
             entry,
             vault_path,
             override,
@@ -1133,7 +1158,32 @@ def _gather_grounding(
     # here, because ``related_compiled`` re-checks the tier of every fragment
     # each candidate page was compiled from.
     from_entry = [entry_ref] if entry_ref and entry_tier is not None else []
-    return _Grounding(grounding, from_entry + retrieved_ids)
+    return grounding._replace(entry_ids=from_entry)
+
+
+def _dropped_grounding(grounding: _Grounding, prompt: _Prompt) -> int:
+    """Return how many snippets the prompt cap dropped, recording any (#1923).
+
+    A reflection grounded in less than it retrieved must not look like one
+    grounded in all of it, so the drop is logged for both surfaces, and the MCP
+    answer carries the count. Two integers and nothing else: no title, id or
+    prompt text.
+
+    Args:
+        grounding: What the grounding pass retrieved.
+        prompt: The prompt that fitted the cap.
+
+    Returns:
+        The number of snippets retrieved but not sent.
+    """
+    dropped = len(grounding.lines) - prompt.kept
+    if dropped:
+        logger.info(
+            "reflection grounding dropped to fit the prompt cap kept=%d dropped=%d",
+            prompt.kept,
+            dropped,
+        )
+    return dropped
 
 
 def _reflection_response(
@@ -1144,6 +1194,7 @@ def _reflection_response(
     ceiling: TierCeiling,
     tier: PrivacyTier,
     voice: ReplyVoice = ReplyVoice.HIGHER_SELF,
+    grounding_dropped: int = 0,
 ) -> dict[str, Any]:
     """Render the answered-reflection response, omitting what does not qualify.
 
@@ -1162,6 +1213,8 @@ def _reflection_response(
         ceiling: The caller's declared ceiling, echoed back.
         tier: The tier the model call was actually routed at.
         voice: Which voice the prompt carried (#2126).
+        grounding_dropped: How many retrieved snippets the prompt cap dropped
+            (#1923).
 
     Returns:
         The ``ok`` / ``empty`` response dict.
@@ -1182,12 +1235,13 @@ def _reflection_response(
     # Every key is OMITTED when nothing qualifies, never present-and-empty: a
     # consumer written before #873 must parse a reflection with no compiled
     # neighbours byte-for-byte as it did before.
-    if related.praxis:
-        result["related_praxis"] = related.praxis
-    if related.eddies:
-        result["related_eddies"] = related.eddies
-    if related.threads:
-        result["related_threads"] = related.threads
+    optional: dict[str, Any] = {
+        "related_praxis": related.praxis,
+        "related_eddies": related.eddies,
+        "related_threads": related.threads,
+        "grounding_dropped": grounding_dropped,
+    }
+    result.update({key: value for key, value in optional.items() if value})
     return result
 
 
@@ -1330,6 +1384,11 @@ def reflect_tool(
         from is itself within *privacy_tier_ceiling*, and a page whose
         provenance cannot be enumerated in full is withheld
         (:mod:`creek_mcp.compiled_pages`).
+
+        ``grounding_dropped`` is present, and positive, when retrieved snippets
+        were dropped to fit the prompt cap (#1923). Those neighbours reached
+        neither the prompt nor the selection of the ``related_*`` keys. ``/v1``
+        does not publish the count; the operator log records it there too.
     """
     # Logged unconditionally, above the ceiling gate in :func:`_admit_entry`, so
     # a refused above-ceiling attempt is still recorded (tool, ceiling, consumer,
@@ -1392,6 +1451,7 @@ def reflect_tool(
             ceiling=privacy_tier_ceiling,
             reason=PROMPT_TOO_LONG_REASON,
         )
+    dropped = _dropped_grounding(grounding, prompt)
     try:
         max_tokens = _reflection_output_token_budget(max_notes)
         llm = llm_factory(tier, max_tokens=max_tokens)
@@ -1410,7 +1470,7 @@ def reflect_tool(
     raw_notes, essay = _parse_notes(response_text)
     notes = _clean_notes(raw_notes, entry, max_notes=max_notes)
     related = _related(
-        grounding.source_ids,
+        grounding.seeds(prompt.kept),
         vault_path,
         privacy_tier_ceiling,
         related_lookup,
@@ -1422,6 +1482,7 @@ def reflect_tool(
         ceiling=privacy_tier_ceiling,
         tier=tier,
         voice=prompt.voice,
+        grounding_dropped=dropped,
     )
 
 
@@ -1777,11 +1838,8 @@ def _default_retrieve(
                 )
         return _Grounding(
             lines=[claim.claim for claim in bundle.claims],
-            source_ids=[
-                fragment_id
-                for claim in bundle.claims
-                for fragment_id in claim.source_fragments
-            ],
+            line_ids=[claim.source_fragments.copy() for claim in bundle.claims],
+            entry_ids=[],
         )
     except Exception as exc:
         # This log line is the #964 remedy. The attribute this comprehension
@@ -1812,4 +1870,4 @@ def _default_retrieve(
         # content into a log that carries no tier and is not covered by the
         # ceiling.
         logger.debug("Grounding degraded to none (%s)", type(exc).__name__)
-        return _Grounding([], [])
+        return _Grounding([], [], [])

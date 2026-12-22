@@ -474,6 +474,73 @@ def test_a_prompt_nowhere_near_r2s_size_does_not_answer_its_budget() -> None:
     assert row.verdict is Verdict.INSUFFICIENT_DATA
 
 
+def _failed_pool_trial(outcome: Outcome) -> Trial:
+    """A level-4 trial that failed, in the shape the runner records one.
+
+    ``probe.record_usage`` and ``probe.record_ttft`` run only on success, so a
+    failure carries no prompt count, no basis and no first-token time.
+    """
+    return _trial(
+        sweep=Sweep.CONCURRENCY,
+        concurrency=R2_POOL_CONCURRENCY,
+        latency_s=0.1,
+        generation_s=None,
+        outcome=outcome,
+    )
+
+
+_POOL_ROWS = (BudgetName.POOL_GENERATE_P95, BudgetName.POOL_TTFT_P95)
+
+
+@pytest.mark.parametrize(
+    "outcome", [Outcome.TIMEOUT, Outcome.OOM, Outcome.INSUFFICIENT_QUOTA]
+)
+def test_a_failure_without_a_usage_record_still_fails_the_pool_rows(
+    outcome: Outcome,
+) -> None:
+    """Three fast R2-sized successes do not outvote one failure (#1928).
+
+    The control run, without the failure, fits. So the failure is what flips
+    both rows, while the measured figures stay the successes' own.
+    """
+    successes = [
+        _pool_trial(generation_s=3.0, ttft_s=1.0)
+        for _ in range(R2_POOL_CONCURRENCY - 1)
+    ]
+    control = budget_table(successes, describes_model_host=_ON_HARNESS_HOST)
+    table = budget_table(
+        [*successes, _failed_pool_trial(outcome)],
+        describes_model_host=_ON_HARNESS_HOST,
+    )
+    assert table.pool_prompt_size_measured is True
+    for name, measured in zip(_POOL_ROWS, (3.0, 1.0), strict=True):
+        assert _row(control, name).verdict is Verdict.FITS, name
+        assert _row(table, name).verdict is Verdict.EXCEEDS, name
+        assert _row(table, name).measured_seconds == pytest.approx(measured), name
+
+
+def test_a_level_four_run_that_only_failed_exceeds_with_nothing_measured() -> None:
+    """Every trial failing is a failure, not missing data."""
+    trials = [_failed_pool_trial(Outcome.TIMEOUT) for _ in range(R2_POOL_CONCURRENCY)]
+    table = budget_table(trials, describes_model_host=_ON_HARNESS_HOST)
+    assert table.pool_prompt_size_measured is False
+    for name in _POOL_ROWS:
+        assert _row(table, name).measured_seconds is None, name
+        assert _row(table, name).verdict is Verdict.EXCEEDS, name
+
+
+def test_an_undersized_success_does_not_feed_the_pool_figures() -> None:
+    """An off-size prompt at level 4 moves neither measured figure."""
+    trials = [
+        _pool_trial(generation_s=3.0, ttft_s=1.0),
+        _pool_trial(prompt_tokens=80, generation_s=99.0, ttft_s=99.0),
+    ]
+    table = budget_table(trials, describes_model_host=_ON_HARNESS_HOST)
+    for name, measured in zip(_POOL_ROWS, (3.0, 1.0), strict=True):
+        assert _row(table, name).measured_seconds == pytest.approx(measured), name
+        assert _row(table, name).verdict is Verdict.FITS, name
+
+
 def test_a_byte_upper_bound_prompt_count_is_not_a_measurement() -> None:
     """Only a provider-reported count can answer R2's prompt condition."""
     trials = [

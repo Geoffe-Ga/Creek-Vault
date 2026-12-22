@@ -692,7 +692,8 @@ def test_allowed_remote_pool_records_remote_scope(
     report = load_report(tmp_path / "report.json")
     assert report.run.endpoint_scope == "remote"
     assert report.run.provider == "pool"
-    assert report.run.digest == _POOL_DIGEST
+    assert report.run.measurement_set_digest == _POOL_DIGEST
+    assert report.run.weights_digest is None
     assert report.host.describes_model_host is False
     assert pool.generate_calls > 0
 
@@ -884,6 +885,20 @@ def test_metered_cost_refuses_a_stale_sheet(
     assert not out.exists()
 
 
+def test_metered_cost_refuses_a_report_of_another_schema_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A version-1 report is refused by name, not read with new meanings (#1915)."""
+    report = _token_report(tmp_path, basis="provider_reported")
+    document = json.loads(report.read_text(encoding="utf-8"))
+    document["schema_version"] = 1
+    report.write_text(json.dumps(document), encoding="utf-8")
+    out = tmp_path / "metered-cost.json"
+    assert cli.main(_metered_argv(tmp_path, report, out)) == 2
+    assert "schema_version" in capsys.readouterr().err
+    assert not out.exists()
+
+
 def test_partial_metered_flags_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -903,8 +918,89 @@ def test_partial_metered_flags_refused(
     assert "--token-report" in capsys.readouterr().err
 
 
-def test_metered_only_flag_without_the_pair_is_refused(
+def test_a_half_given_pair_is_named_before_a_metered_only_flag(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The fault is the missing half, not the flag that rides along (#1925)."""
+    argv = [
+        "cost",
+        "--price-file",
+        str(_metered_price_file(tmp_path)),
+        "--today",
+        "2026-10-07",
+        "--metered-model",
+        _METERED_MODEL,
+        "--monthly-cap",
+        "5",
+        "--out",
+        str(tmp_path / "metered-cost.json"),
+    ]
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "must be given together" in err
+    assert "--monthly-cap" not in err
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "replacement"),
+    [
+        ("--allowance", "100", "--monthly-cap"),
+        ("--seconds-per-reflection", "9", None),
+        ("--linger-seconds", "30", None),
+        ("--duty-low", "0.1", None),
+        ("--duty-high", "0.9", None),
+        ("--cpu-kind", "shared", None),
+        ("--cpus", "4", None),
+        ("--memory-mb", "2048", None),
+        ("--rootfs-gb", "2", None),
+        ("--volume-gb", "5", None),
+    ],
+)
+def test_a_machine_month_flag_with_the_pair_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    value: str,
+    replacement: str | None,
+) -> None:
+    """The guard holds in the other direction too (#1925).
+
+    ``--allowance 100`` was dropped and the default cap of 20 priced instead,
+    under-reading the account-month budget five times over. The report path
+    does not exist, so the refusal is proven to come before anything is read.
+    """
+    out = tmp_path / "metered-cost.json"
+    argv = _metered_argv(tmp_path, tmp_path / "absent.json", out, flag, value)
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert f"{flag} does not apply with" in err
+    assert ("use " in err) is (replacement is not None)
+    if replacement is not None:
+        assert f"use {replacement}" in err
+    assert not out.exists()
+
+
+def test_every_cost_flag_belongs_to_a_shape_or_to_both() -> None:
+    """A new cost flag must be assigned, or one direction silently drops it."""
+    shared = {"command", "price_file", "today", "out", "metered_model", "token_report"}
+    guarded = {
+        entry[0] for entry in (*cli._METERED_ONLY_FLAGS, *cli._MACHINE_MONTH_ONLY_FLAGS)
+    }
+    parsed = cli._parser().parse_args(["cost", "--price-file", "p", "--out", "o"])
+    assert set(vars(parsed)) == shared | guarded
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--metered-currency", "EUR"),
+        ("--monthly-cap", "5"),
+        ("--tokens-spent-input", "1"),
+        ("--tokens-spent-output", "1"),
+    ],
+)
+def test_metered_only_flag_without_the_pair_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str, value: str
 ) -> None:
     """A metered-only flag on the Machine-month path is refused, not ignored."""
     argv = [
@@ -913,10 +1009,10 @@ def test_metered_only_flag_without_the_pair_is_refused(
         str(_price_file(tmp_path, "2026-10-01")),
         "--today",
         "2026-10-07",
-        "--monthly-cap",
-        "5",
+        flag,
+        value,
         "--out",
         str(tmp_path / "cost.json"),
     ]
     assert cli.main(argv) == 2
-    assert "--monthly-cap" in capsys.readouterr().err
+    assert f"{flag} applies only with" in capsys.readouterr().err

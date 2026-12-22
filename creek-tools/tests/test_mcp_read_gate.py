@@ -3520,7 +3520,8 @@ def test_report_probe_leaves_no_canary_in_the_artifact_it_writes(
     The shared assertion in
     ``test_gated_tools_leak_no_above_ceiling_content_at_the_open_ceiling`` is
     **structurally vacuous for this tool**. ``report_tool`` returns
-    ``report_paths`` and nothing else — never a tag, a title, or a body — so its
+    ``report_paths`` and, for ``decisions`` alone, a withheld count and its
+    fixed notice (#1511) — never a tag, a title, or a body — so its
     envelope is canary-free at ``ceiling=open`` whether or not the ceiling is
     enforced, and it was canary-free for the whole life of #968. The envelope
     check still earns its place as a tripwire against a future response shape

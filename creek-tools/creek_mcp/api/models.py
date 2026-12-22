@@ -106,6 +106,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.59",
     "0.58",
     "0.57",
     "0.56",
@@ -994,9 +995,11 @@ def _parameterised_source(prefix: str, vendor: str) -> str | None:
         :data:`INFERENCE_SOURCE_PATTERN`, else ``None``. Checked against the
         published pattern itself rather than against a second copy of the
         rule, so the runtime value and the committed schema cannot disagree.
+        A full match, because Python's ``$`` also matches before a trailing
+        newline and the published ECMA-262 pattern's does not (#1923).
     """
     composed = f"{prefix}{vendor}"
-    return composed if re.match(INFERENCE_SOURCE_PATTERN, composed) else None
+    return composed if re.fullmatch(INFERENCE_SOURCE_PATTERN, composed) else None
 
 
 CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {

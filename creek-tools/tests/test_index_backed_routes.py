@@ -13,7 +13,8 @@ request. These tests pin the acceptance criteria of #2200:
   non-fragment note and an unreadable file, so tier ceilings and withheld
   counts are unchanged;
 * when the index cannot answer, the seam walks the vault rather than allowing;
-* a row whose file changed underneath it is re-read, never served.
+* a row whose file changed underneath it is re-read, never served;
+* a row whose stored value does not parse never answers: the seam walks (#2292).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import builtins
 import io
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -41,7 +42,7 @@ from creek.models import (
     PrivacyTier,
     SourcePlatform,
 )
-from creek.vault.index import open_index
+from creek.vault.index import index_path, open_index
 from creek.vault.reader import iter_vault_fragments
 from creek.vault.writer import VaultWriter
 from creek_mcp import pipeline_status
@@ -543,6 +544,73 @@ def test_an_unavailable_index_walks_rather_than_allows(
     assert _upload_tier(vault, ["frag-r000002"]) == PrivacyTier.INTIMATE
     assert _upload_tier(vault, ["frag-missing"]) == PrivacyTier.INTIMATE
     assert _classify(vault, "frag-r000002")[0] == PrivacyTier.INTIMATE
+
+
+_SET_COLUMN: Final[dict[str, str]] = {
+    "declared_tier": "UPDATE fragments SET declared_tier = ?",
+    "privacy_tier": "UPDATE fragments SET privacy_tier = ?",
+    "eddies": "UPDATE fragments SET eddies = ?",
+}
+"""The columns a route parses, each with the statement that overwrites it."""
+
+
+def _set_every_row(vault: Path, column: str, value: str) -> None:
+    """Overwrite *column* on every index row, as a hand edit would.
+
+    The files are untouched, so each row's stamp still matches and no refresh
+    re-reads it: the bad value is what a route would be served.
+
+    Args:
+        vault: A vault whose index is built.
+        column: One of :data:`_SET_COLUMN`'s columns.
+        value: The value to store.
+    """
+    with closing(sqlite3.connect(index_path(vault))) as connection, connection:
+        changed = connection.execute(
+            _SET_COLUMN[column],
+            (value,),
+        ).rowcount
+    assert changed
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("declared_tier", "secret"),
+        ("privacy_tier", "secret"),
+        ("eddies", "[[Eddy 1]"),
+    ],
+)
+def test_a_row_that_does_not_parse_never_answers(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, column: str, value: str
+) -> None:
+    """Every route walks past a row whose stored value names nothing (#2292)."""
+    _mixed_vault(vault)
+    _record_uploads(vault, ["frag-r000000", "frag-r000001", "frag-r000002"])
+    _build_index(vault)
+    _set_every_row(vault, column, value)
+
+    answered = _parity_reads(vault)
+    with monkeypatch.context() as patch:
+        _without_index(patch)
+        walked = _parity_reads(vault)
+
+    assert answered == walked
+
+
+def test_a_bad_row_is_logged_by_type_and_never_by_value(
+    vault: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The stored value is vault-side text, so the log names the error's type only."""
+    _seed(vault, 4)
+    _build_index(vault)
+    _set_every_row(vault, "declared_tier", "canary-tier-value")
+
+    with caplog.at_level("WARNING", logger="creek_mcp.vault_index"):
+        assert _existing_tier(vault, "frag-r000000") == PrivacyTier.OPEN
+
+    assert "ValueError" in caplog.text
+    assert "canary-tier-value" not in caplog.text
 
 
 def test_the_indexed_gate_tier_is_the_shared_fail_closed_reading(
