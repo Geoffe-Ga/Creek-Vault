@@ -105,8 +105,16 @@ fi
 #     https://github.com/advisories/GHSA-w596-4wvx-j9j6
 #     Re-audit by 2026-11-23, or sooner if ``interrogate`` drops its
 #     ``py`` dependency.
+#   - GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): ImageMath integer divide /
+#     modulo of INT32_MIN by -1 crashes the process. pillow 13.0.0 is the
+#     latest release and PyPI lists no fix (checked 2026-12-22). Not
+#     reachable: no creek-tools or crawdad code, and no installed
+#     dependency besides Pillow itself, uses ImageMath.
+#     https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9
+#     Review by 2027-01-21, or as soon as Pillow ships a fix (#2339).
 pip-audit \
     --ignore-vuln PYSEC-2022-42969 \
+    --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
     || { echo "✗ pip-audit found vulnerable dependencies" >&2; exit 1; }
 
 if $FULL; then

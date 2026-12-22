@@ -289,4 +289,4 @@ Quality thresholds are non-negotiable — see [`CLAUDE.md`](CLAUDE.md) for the f
 
 ## License
 
-MIT.
+All rights reserved. See [`LICENSE`](../LICENSE).

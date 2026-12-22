@@ -119,6 +119,14 @@ Product and seam work — the `/v1` contract, per-user provisioning (#1724),
 privacy correctness — is unaffected. Context: adepthood
 `prompts/claude-comms/backlog-prioritization-audit-2026-09-01.md`.
 
+## No AI Stand-ins
+
+Never build a no-AI stand-in for an AI feature: no keyword, regex, word-overlap
+or rule fallback that answers where the model should judge (word-matching
+"reflections", keyword classifiers, rule-based detectors that pass). Without a
+model, the feature refuses or reports "not checked" — it never passes, and it
+never passes off a heuristic as the feature. Owner rule, 2026-12-22.
+
 ## Workflow: Stay Green
 
 Follow the 4-gate process:
