@@ -24,11 +24,9 @@ entries: ``10-Liminal/Unnamed`` is filled by ``creek save --target unnamed``
 ``11-Other-Authors/<slug>`` by ingest, from a note whose frontmatter names its
 ``source.author_slug``. The three praxis cadences are written by the classify
 post-pass (:func:`creek.classify.praxis_writer.write_praxis_pages`, #2122);
-``tests/test_folder_writers.py`` runs it too. One entry is registered but not
-reachable: ``08-Decisions/Archive``'s move
-(``DecisionDetector.update_decision_phase``) has no caller on any surface, and
-the lane records that as a known gap (#2137) rather than calling the folder
-writerless.
+``tests/test_folder_writers.py`` runs it too. ``08-Decisions/Archive`` is
+filled by the same decisions pass that fills ``Active``: it files each note
+whose owner advanced its ``status:`` to a complete phase (#2137).
 
 How a note is attributed to a folder: each ``.md`` file counts toward the
 deepest registered folder that contains it, so a nested registered folder is

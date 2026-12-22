@@ -4439,6 +4439,12 @@ def _report_decisions(vault_path: Path, override: PrivacyTierOverride) -> None:
             else "no new decision candidates found."
         )
         console.print(f"[yellow]No decision notes generated: {tail}[/yellow]")
+    if report.archived:
+        moved = ", ".join(str(p.relative_to(vault_path)) for p in report.archived)
+        console.print(
+            f"[bold green]Decision notes archived ({len(report.archived)}): "
+            f"{moved}[/bold green]",
+        )
     notice = withheld_notice(report.withheld)
     if notice is not None:
         console.print(f"[yellow]{notice}[/yellow]")

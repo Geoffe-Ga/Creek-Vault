@@ -1330,6 +1330,39 @@ def test_report_decisions_generates_note(vault: Path) -> None:
     assert _read_audit(vault)[-1]["tool"] == "creek.report"
 
 
+@pytest.mark.usefixtures("voice_model")
+def test_report_decisions_announces_an_archived_note(vault: Path) -> None:
+    """An archived note is reported, and filed under its own name (#2137)."""
+    frags = vault / "01-Fragments" / "Notes"
+    frags.mkdir(parents=True, exist_ok=True)
+    (frags / "frag-decide51.md").write_text(
+        '---\ntype: fragment\nid: frag-decide51\ntitle: "Should I plant an orchard"\n'
+        "privacy_tier: open\n"
+        "source:\n  platform: journal\n  author: self\n---\nbody\n",
+        encoding="utf-8",
+    )
+    first = report_tool(
+        vault_path=vault,
+        report_type="decisions",
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+    (drafted,) = first["report_paths"]
+    note = vault / drafted
+    post = frontmatter.load(str(note))
+    post["status"] = "reflecting"
+    note.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+    result = report_tool(
+        vault_path=vault,
+        report_type="decisions",
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+
+    assert result["status"] == "ok"
+    assert result["report_paths"] == [f"08-Decisions/Archive/{note.name}"]
+    assert (vault / "08-Decisions" / "Archive" / note.name).is_file()
+
+
 def test_report_decisions_no_candidates_returns_empty_paths(vault: Path) -> None:
     """A decisions report on a signal-free vault is ok with no paths, no file."""
     result = report_tool(
