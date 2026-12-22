@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import closing
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Final
 
@@ -27,7 +28,12 @@ import yaml
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from creek.classify.classify_engine import _PreparedFragment
+from creek.classify.classify_engine import (
+    RequestScopedClassifier,
+    _PreparedFragment,
+    run_classify,
+)
+from creek.classify.llm import LLMClassifier
 from creek.classify.llm import providers as providers_module
 from creek.classify.llm.local_boundary import (
     LOOPBACK_ONLY_ENV,
@@ -40,7 +46,9 @@ from creek.classify.llm.pool_boundary import (
     POOL_VENDOR_ENV,
     pool_wire_tier,
 )
+from creek.classify.llm.providers import build_provider
 from creek.classify.llm.request_key import RequestKey
+from creek.classify.llm.router import NON_INTIMATE_ROUTE
 from creek.config import CreekConfig, LLMConfig, load_vault_config
 from creek.models import PrivacyTier
 from creek_mcp.api.models import (
@@ -101,6 +109,10 @@ _PERSONAL_TEXT: Final[str] = "The ferry timetable changes in spring."
 _INTIMATE_TEXT: Final[str] = "The kitchen light was still on at four."
 _VERDICT: Final[str] = "```yaml\nfrequency:\n  primary: F3\n```"
 """One usable classification answer, as either destination returns it."""
+_WEIGHTED_VERDICT: Final[str] = (
+    "```yaml\nfrequencies:\n  - value: F3\n    weight: 0.8\n```"
+)
+"""The same answer in the shape a weighted pass asks for."""
 
 
 def _attested(*_args: object, **_kwargs: object) -> None:
@@ -110,6 +122,39 @@ def _attested(*_args: object, **_kwargs: object) -> None:
 def _answer(*_args: object, **_kwargs: object) -> str:
     """Return one reflection turn in place of the enclave's own answer."""
     return _TURN
+
+
+def _destinations(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pool_answer: str = _VERDICT,
+    local_answer: str = _VERDICT,
+) -> tuple[FakePool, FakePool]:
+    """Open the pinned pool and the local runtime a pool-routed vault dials.
+
+    Args:
+        monkeypatch: Pins the pool for this test.
+        pool_answer: What the pool answers every prompt with.
+        local_answer: What the local runtime answers every prompt with.
+
+    Returns:
+        The pool and the local runtime, both real loopback listeners.
+    """
+    monkeypatch.delenv(POOL_VENDOR_ENV, raising=False)
+    pool = FakePool.routing(
+        {
+            "/v1/models": identity_listing(),
+            "/v1/generate": generation(text=pool_answer),
+        }
+    )
+    local = FakePool.routing(
+        {
+            "/api/tags": {"models": [{"name": PINNED_MODEL}]},
+            "/api/generate": {"response": local_answer, "done_reason": "stop"},
+        }
+    )
+    pool.pin(monkeypatch)
+    return pool, local
 
 
 def _stage(provider: str, **settings: str) -> LLMConfig:
@@ -405,13 +450,32 @@ class TestAMixedTierPassDialsTwoDestinations:
     A pool-routed classification stage is the normal managed shape, and the
     router never shows the pool an INTIMATE fragment. So one pass over both
     tiers dials the pool *and* the local ``default``, and publishes one label.
+    ``split_route`` (contract 0.61) is what says the label is not the whole of it.
     Both destinations here are real loopback listeners, so every claim below
     is about bytes that left the process.
     """
 
     @staticmethod
-    def _vault(tmp_path: Path, ollama_url: str) -> Path:
-        """Scaffold a pool-routed vault holding one fragment of each tier."""
+    def _vault(
+        tmp_path: Path,
+        ollama_url: str,
+        *,
+        tiers: tuple[str, ...] = ("personal", "intimate"),
+        provider: str = "pool",
+        classification: dict[str, bool] | None = None,
+    ) -> Path:
+        """Scaffold a vault holding one fragment of each of *tiers*.
+
+        Args:
+            tmp_path: The test's directory.
+            ollama_url: The local runtime's address.
+            tiers: The tiers to seed, one fragment each.
+            provider: The ``classification`` stage's provider.
+            classification: Overrides for the ``classification`` section.
+
+        Returns:
+            The vault root.
+        """
         vault = tmp_path / "vault"
         notes = vault / "01-Fragments" / "Notes"
         notes.mkdir(parents=True)
@@ -419,13 +483,15 @@ class TestAMixedTierPassDialsTwoDestinations:
         data: dict[str, Any] = CreekConfig().model_dump(mode="json")
         data["vault_path"] = str(vault)
         data["llm"]["default"].update(model=PINNED_MODEL, ollama_url=ollama_url)
-        data["llm"]["classification"] = {**data["llm"]["default"], "provider": "pool"}
+        data["llm"]["classification"] = {**data["llm"]["default"], "provider": provider}
+        data["classification"].update(classification or {})
         vault.joinpath(*_CONFIG_SUBPATH).write_text(
             yaml.dump(data, sort_keys=False), encoding="utf-8"
         )
-        for tier, body in (("personal", _PERSONAL_TEXT), ("intimate", _INTIMATE_TEXT)):
+        bodies = {"personal": _PERSONAL_TEXT, "intimate": _INTIMATE_TEXT}
+        for tier in tiers:
             post = frontmatter.Post(
-                content=f"{body}\n",
+                content=f"{bodies[tier]}\n",
                 type="fragment",
                 id=f"frag-{tier}",
                 title=tier,
@@ -438,28 +504,12 @@ class TestAMixedTierPassDialsTwoDestinations:
     def test_the_label_names_the_route_that_left_and_never_claims_local(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Two destinations, one label, and the error only ever over-states."""
-        monkeypatch.delenv(POOL_VENDOR_ENV, raising=False)
-        pool = FakePool.routing(
-            {
-                "/v1/models": identity_listing(),
-                "/v1/generate": generation(text=_VERDICT),
-            }
-        )
-        local = FakePool.routing(
-            {
-                "/api/tags": {"models": [{"name": PINNED_MODEL}]},
-                "/api/generate": {"response": _VERDICT, "done_reason": "stop"},
-            }
-        )
-        pool.pin(monkeypatch)
-        try:
+        """Two destinations, one label, and ``split_route`` says there were two."""
+        pool, local = _destinations(monkeypatch)
+        with closing(pool), closing(local):
             result = classify_module.classify_tool(
                 vault_path=self._vault(tmp_path, local.url)
             )
-        finally:
-            pool.close()
-            local.close()
 
         assert result["status"] == "ok", result
         assert result["classified"] == 2, result
@@ -471,6 +521,114 @@ class TestAMixedTierPassDialsTwoDestinations:
         assert _INTIMATE_TEXT in to_local
         assert _PERSONAL_TEXT not in to_local
         assert result["inference_source"] == INFERENCE_SOURCE_POOL_CREEK
+        assert result["split_route"] is True
+
+    @pytest.mark.parametrize(
+        ("tiers", "provider", "asked_pool", "asked_local", "split"),
+        [
+            pytest.param(("personal",), "pool", True, False, False, id="pool-alone"),
+            pytest.param(("intimate",), "pool", False, True, True, id="intimate-alone"),
+            pytest.param((), "pool", False, False, False, id="nothing-to-ask"),
+            pytest.param(
+                ("personal", "intimate"), "ollama", False, True, False, id="all-local"
+            ),
+        ],
+    )
+    def test_a_split_is_what_was_dialled_not_what_was_configured(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tiers: tuple[str, ...],
+        provider: str,
+        *,
+        asked_pool: bool,
+        asked_local: bool,
+        split: bool,
+    ) -> None:
+        """Each pool-routed vault *could* split; only a pass that did says so."""
+        pool, local = _destinations(monkeypatch)
+        with closing(pool), closing(local):
+            result = classify_module.classify_tool(
+                vault_path=self._vault(
+                    tmp_path, local.url, tiers=tiers, provider=provider
+                )
+            )
+
+        assert result["status"] == "ok", result
+        assert (("POST", "/v1/generate") in pool.requests) is asked_pool
+        assert (("POST", "/api/generate") in local.requests) is asked_local
+        assert result["split_route"] is split
+
+    def test_a_weighted_pass_reports_its_split_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The weighted path asks through its own entry point, and is still seen."""
+        pool, local = _destinations(monkeypatch)
+        with closing(pool), closing(local):
+            result = classify_module.classify_tool(
+                vault_path=self._vault(
+                    tmp_path,
+                    local.url,
+                    classification={"weighted_classification": True},
+                )
+            )
+
+        assert ("POST", "/v1/generate") in pool.requests
+        assert ("POST", "/api/generate") in local.requests
+        assert result["split_route"] is True
+
+    def test_a_local_model_that_was_asked_and_failed_is_still_a_split(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The text left for the second route whether or not an answer came."""
+        monkeypatch.setattr(LLMClassifier, "RETRY_DELAY", 0.0)
+        pool, local = _destinations(monkeypatch, local_answer="not a verdict")
+        with closing(pool), closing(local):
+            result = classify_module.classify_tool(
+                vault_path=self._vault(tmp_path, local.url)
+            )
+
+        assert result["llm_call_failed"] == 1, result
+        assert _INTIMATE_TEXT in json.dumps(local.bodies)
+        assert result["split_route"] is True
+
+    @pytest.mark.parametrize("weighted", [False, True], ids=["plain", "weighted"])
+    def test_a_writers_key_pass_whose_local_route_may_not_serve_is_not_split(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, weighted: bool
+    ) -> None:
+        """A ruled-out local model is never sent the INTIMATE text (#2362)."""
+        answer = _WEIGHTED_VERDICT if weighted else _VERDICT
+        pool, local = _destinations(
+            monkeypatch, pool_answer=answer, local_answer=answer
+        )
+        with closing(pool), closing(local):
+            vault = self._vault(
+                tmp_path,
+                local.url,
+                classification={"weighted_classification": weighted},
+            )
+            config = load_vault_config(vault)
+            stage = config.model_router.resolve("classification", NON_INTIMATE_ROUTE)
+            summaries, saw_intimate = {}, {}
+            for serves in (False, True):
+                summaries[serves] = run_classify(
+                    vault_path=vault,
+                    config=config,
+                    method="llm",
+                    force=True,
+                    request_scoped=RequestScopedClassifier(
+                        provider=build_provider(stage),
+                        config=stage,
+                        intimate_route_serves=serves,
+                    ),
+                )
+                saw_intimate[serves] = _INTIMATE_TEXT in json.dumps(local.bodies)
+
+        assert summaries[False].llm_call_failed == 1
+        assert summaries[False].classified == 1
+        assert saw_intimate == {False: False, True: True}
+        assert summaries[False].split_route is False
+        assert summaries[True].split_route is True
 
 
 class TestMinorGateEdges:

@@ -663,6 +663,17 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.61.0` (#1921) adds `split_route` to the classification response (which you
+read inside `JobStatusResponse.result`). `inference_source` there names the
+route `open` and `personal` fragments used. When that route may not see
+`intimate` content (the pool, a cloud key, a writer's key), `intimate` fragments
+go to the vault's own model instead. `split_route: true` means this pass did
+that; `false` means every fragment it asked a model about used the named route.
+So before telling a writer their entries went to the pool, read both: with
+`split_route: true` their intimate entries did not. The key is absent when your
+declared minor predates it and on a job recorded before it. `0.60` stays in the
+window.
+
 `0.60.0` (#1511, #1923) moves no `/v1` route, field, status or error code.
 `GET /v1/capabilities` now serves `inference_pool: true` only when this vault's
 own `generation` route is the shared pool, so it agrees with the

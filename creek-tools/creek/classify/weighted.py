@@ -75,7 +75,7 @@ from creek.models import (
 )
 
 if TYPE_CHECKING:
-    from creek.config import LLMConfig
+    from creek.classify.llm.orchestrator import LLMClassifier
     from creek.ingest.base import IngestedFragment
     from creek.models import Fragment, FragmentLevel
 
@@ -1054,7 +1054,7 @@ class WeightedClassificationResult:
 
 def classify_weighted(
     fragment: IngestedFragment,
-    config: LLMConfig,
+    classifier: LLMClassifier,
 ) -> WeightedClassificationResult:
     """Classify a fragment, returning a weighted ontology profile.
 
@@ -1072,19 +1072,29 @@ def classify_weighted(
     that cannot tell the two apart stamps a provenance the run did not
     earn (#1330). So the wrapper reports ``succeeded=False`` when the
     provider is unavailable and when the call raises — and equally for
-    a whitespace-only body, which short-circuits before a classifier is
-    even built: no LLM ran there either.
+    a whitespace-only body, which short-circuits before the classifier is
+    consulted: no LLM ran there either.
+
+    The caller's *classifier* is used as it stands, never rebuilt from its
+    configuration: it carries the provider a request-scoped pass must spend,
+    and the verdict that a route may not serve this pass at all (#2362).
 
     Args:
         fragment: The fragment (paired with its body via
             :class:`IngestedFragment`) to classify.
-        config: LLM provider configuration (provider, model, threshold).
+        classifier: The classifier to ask. One that is unavailable is never
+            dialled.
 
     Returns:
         The detected :class:`WeightedFragmentClassification` paired with
         whether an LLM actually produced it. When classification could
         not run the classification is empty (all-zeros) and
         ``succeeded`` is ``False``.
+
+    Raises:
+        RequestKeyRejectedError: When the vendor refuses the writer's
+            request-scoped key. As on the single-pick path (#1877), every
+            further call would be refused too, so it ends the run.
     """
     if not fragment.body.strip():
         return WeightedClassificationResult(
@@ -1092,15 +1102,7 @@ def classify_weighted(
             succeeded=False,
         )
 
-    # Import inside the function to avoid pulling the heavy classify
-    # package into module-load time — :mod:`creek.classify.weighted`
-    # is itself imported from :mod:`creek.models` to resolve the
-    # ``Fragment.weighted`` forward reference, and a top-level
-    # ``from creek.classify.llm import LLMClassifier`` would deepen
-    # the cycle past the partial-load tolerance that today works.
-    from creek.classify.llm import LLMClassifier
-
-    classifier = LLMClassifier(config)
+    config = classifier.config
     if not classifier.available:
         logger.warning(
             "LLM provider %r unavailable; returning empty weighted classification",
@@ -1111,6 +1113,22 @@ def classify_weighted(
             succeeded=False,
         )
 
+    # Import inside the function to avoid pulling the heavy classify
+    # package into module-load time — :mod:`creek.classify.weighted`
+    # is itself imported from :mod:`creek.models` to resolve the
+    # ``Fragment.weighted`` forward reference, and a top-level import of
+    # :mod:`creek.classify.llm.providers` would deepen the cycle past the
+    # partial-load tolerance that today works.
+    from creek.classify.llm.providers import (
+        PROVIDER_CALL_FAILURES,
+        RequestKeyRejectedError,
+    )
+
+    failures: tuple[type[Exception], ...] = (
+        *PROVIDER_CALL_FAILURES,
+        OSError,
+        ValueError,
+    )
     prompt = build_weighted_classification_prompt(
         body=fragment.body,
         title=fragment.fragment.title,
@@ -1120,12 +1138,14 @@ def classify_weighted(
     try:
         response = classifier.invoke_prompt(prompt)
         parsed = parse_weighted_yaml(response)
-    except (RuntimeError, OSError, ValueError) as exc:
+    except RequestKeyRejectedError:
+        raise
+    except failures as exc:
         # ValueError covers malformed YAML and schema violations from
-        # the parser; RuntimeError/OSError cover provider transport
-        # failures. Both report ``succeeded=False`` so the caller can
-        # tell a failed call from a genuine all-unclassified verdict
-        # and decide whether to proceed without weighted guidance.
+        # the parser; the rest cover provider transport failures. Both
+        # report ``succeeded=False`` so the caller can tell a failed call
+        # from a genuine all-unclassified verdict and decide whether to
+        # proceed without weighted guidance.
         logger.warning(
             "Weighted fragment classification failed (%s); returning empty result",
             type(exc).__name__,

@@ -238,13 +238,13 @@ def _pass_inference_source(
     When that route may not see INTIMATE content (the pool, a cloud key, a
     writer's key), the router sends INTIMATE fragments to the local
     ``default`` instead, so a pass over mixed tiers dials two destinations and
-    this names one of them (#1921).
+    this names one of them. The result's ``split_route`` is ``True`` whenever
+    that happened (#1921).
 
     The imprecision runs one way. A stage that may see INTIMATE content is
     never redirected, so the label can over-state exposure — ``pool:creek``
     on a pass whose INTIMATE fragments stayed local — but it can never say
-    ``local`` about a pass that reached the pool. Publishing the split itself
-    would change the ``/v1`` contract, which #1921 tracks.
+    ``local`` about a pass that reached the pool.
 
     Args:
         config: The classified vault's own configuration.
@@ -555,4 +555,8 @@ def _classify_pass(
         # or ``None`` for a pass that called no model at all. Absent from the
         # wire rather than guessed — see :func:`_pass_inference_source`.
         "inference_source": _pass_inference_source(config, request_scoped, request_key),
+        # Issue #1921: whether any fragment went to a route other than the one
+        # ``inference_source`` names. A fact about what was dialled, so it says
+        # nothing where the label is absent either.
+        "split_route": summary.split_route,
     }

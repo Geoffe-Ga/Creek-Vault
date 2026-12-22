@@ -8,6 +8,7 @@
   "preserved_manual": 2,
   "privacy_tiers_assigned": 0,
   "retiered": 0,
+  "split_route": true,
   "status": "ok",
   "tags_extracted": 5,
   "tier_ceiling": "personal",

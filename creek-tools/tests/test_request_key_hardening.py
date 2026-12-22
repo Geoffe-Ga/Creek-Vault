@@ -224,12 +224,16 @@ def test_simultaneous_failures_raise_the_earliest_submitted(tmp_path: Path) -> N
         classify_engine._dispatch_files(files, _process, workers=_WORKERS)
 
 
-def test_a_request_scoped_run_ends_at_the_first_rejection(tmp_path: Path) -> None:
+@pytest.mark.parametrize("weighted", [False, True], ids=["plain", "weighted"])
+def test_a_request_scoped_run_ends_at_the_first_rejection(
+    tmp_path: Path, *, weighted: bool
+) -> None:
     """A rejected key stops the pass: one refused call per in-flight file at most.
 
     Before #1877 every fragment in the vault made three delayed calls and the
     pass reported itself complete. Here no fragment is retried and the files
-    not yet started are never dispatched.
+    not yet started are never dispatched. The weighted path calls the writer's
+    own provider too, so it stops the same way (#2362).
     """
     vault = tmp_path / "vault"
     for index in range(_FILE_COUNT):
@@ -241,6 +245,7 @@ def test_a_request_scoped_run_ends_at_the_first_rejection(tmp_path: Path) -> Non
     provider = _RejectingProvider()
     config = CreekConfig()
     config.llm.default.max_concurrent = 1
+    config.classification.weighted_classification = weighted
     stage = LLMConfig(provider="anthropic", max_concurrent=1)
 
     with (

@@ -27,6 +27,14 @@ to locate the originating commit for any reference below.
   note before writing it. They now stage and rename, keeping its mode and
   owner. The staged writer also writes through a symlink, as `write_text`
   did, where it used to replace the alias with a copy.
+- **A weighted classify pass uses the model each fragment's tier was given
+  (#2362).** With `weighted_classification` on, the pass built its own model
+  client from the tier's settings. A local model ruled out for INTIMATE text
+  was sent it anyway, and a writer's request-scoped key was not used. The pass
+  now asks the tier's own classifier: a fragment no allowed model can judge is
+  left unclassified and counted in `llm_call_failed`, and a refused key ends
+  the pass, as they already did without the setting. An Ollama that stops
+  answering mid-pass fails its fragment, not the whole pass.
 - **A note linked from outside the vault reaches no draft, seed or state
   report (#1789, #1794).** The loaders behind `creek mine`, `creek draft`,
   `creek state`, the voice skill tree, the compiled-page index and the
@@ -53,6 +61,12 @@ to locate the originating commit for any reference below.
   is 86400. A policy file that set 14400, the earlier example, no longer
   loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
+- **A classification pass says when it used two models (contract 0.61,
+  #1921).** On a vault whose classification stage is the shared pool, a cloud
+  key or a writer's key, `intimate` fragments go to the vault's own model, but
+  the result named one `inference_source` for the whole pass. The result now
+  carries `split_route`, `true` when any fragment went to a route other than
+  the named one. A caller below 0.61 is answered as before.
 - **Two MCP results and the handshake stop overstating what happened
   (contract 0.60, #1511, #1923).** `creek.report` with
   `report_type="decisions"` now says how many fragments the intimate screen

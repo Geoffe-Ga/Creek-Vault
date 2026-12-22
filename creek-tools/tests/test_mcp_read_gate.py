@@ -5448,6 +5448,7 @@ class _ClassifyEgressRecorder:
     def __init__(self, config: LLMConfig) -> None:
         """Capture the resolved config; its ``provider`` is the assertion."""
         self.config = config
+        self.asked = False
 
     @property
     def available(self) -> bool:
@@ -5474,6 +5475,7 @@ class _ClassifyEgressRecorder:
         tell title-egress from body-egress — and the title is the vector this
         module treats as first-class everywhere else.
         """
+        self.asked = True
         # Build the prompt with the PRODUCTION builder, from the same
         # (config, fragment, content) triple the engine just dispatched --
         # this is verbatim what the real
