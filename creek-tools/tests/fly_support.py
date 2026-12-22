@@ -52,6 +52,8 @@ ROUTING_PUBLIC_URL = "https://vault-router.example.com"
 MCP_ISSUER = "https://adepthood.example"
 MCP_RESOURCE_URL = f"{ROUTING_PUBLIC_URL}/mcp"
 _FLY_VOLUME_NAME = re.compile(r"[a-z0-9_]{1,30}")
+_FLY_AUTOSTOP_ECHO: dict[object, object] = {"off": False, "stop": True}
+"""How the Machines API reads ``autostop`` back: booleans for off and stop."""
 FLY_DEFAULT_SNAPSHOT_RETENTION = 5
 """Fly's own snapshot retention, in days, for a volume created without one."""
 
@@ -449,7 +451,7 @@ class ProviderNormalizedFlyAPI(FakeFlyAPI):
             )
             mount.update(name=volume["name"], size_gb=volume["size_gb"])
             service = config["services"][0]
-            service["autostop"] = True
+            service["autostop"] = _FLY_AUTOSTOP_ECHO[service["autostop"]]
             service["force_instance_key"] = None
             return httpx.Response(200, json=machine, request=request)
         return response

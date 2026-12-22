@@ -16,7 +16,10 @@ from typing import Any
 
 import pytest
 
+from creek._pacing import MANAGED_VAULT_CPU_DUTY_CYCLE
+from creek_mcp.bench.pipeline.report import DEFAULT_ENVELOPE
 from creek_mcp.provisioning.budget import (
+    CONTINUOUS_RUNNING_FLOOR,
     Alert,
     AlertKind,
     CostEstimate,
@@ -38,6 +41,7 @@ from creek_mcp.provisioning.models import (
 )
 
 _PROVISIONING = Path(__file__).resolve().parents[1] / "creek_mcp" / "provisioning"
+_DOCS = Path(__file__).resolve().parents[1] / "docs"
 _GIB = 1024**3
 _NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)
 _POLICY: dict[str, Any] = {
@@ -48,7 +52,7 @@ _POLICY: dict[str, Any] = {
     "running_hour_rate": "0.01",
     "snapshot_gb_month_rate": None,
     "egress_gb_rate": None,
-    "max_continuous_running_seconds": 7200,
+    "max_continuous_running_seconds": 86400,
     "stuck_deletion_seconds": 1800,
     "review_activated_vaults": 10,
     "review_provisioned_volumes": 20,
@@ -124,7 +128,7 @@ def test_fleet_policy_requires_every_operator_value_and_validates(
         with pytest.raises((ValueError, TypeError), match=next(iter(bad))):
             _policy(**bad)
     policy = _policy()
-    assert policy.max_continuous_running == timedelta(hours=2)
+    assert policy.max_continuous_running == timedelta(hours=24)
     assert policy.stuck_deletion_after == timedelta(minutes=30)
     assert policy.monthly_budget == Decimal("100.00")
     assert policy.snapshot_gb_month_rate is None
@@ -136,7 +140,7 @@ def test_fleet_policy_requires_every_operator_value_and_validates(
         "[budget]\ncurrency = 'USD'\nmonthly_budget = 100.00\n"
         "volume_gb_month_rate = 0.20\nstopped_rootfs_gb_month_rate = 0.10\n"
         "running_hour_rate = 0.1\nsnapshot_gb_month_rate = 0.02\n"
-        "[policy]\nmax_continuous_running_seconds = 7200\n"
+        "[policy]\nmax_continuous_running_seconds = 86400\n"
         "stuck_deletion_seconds = 1800\n"
         "[review]\nactivated_vaults = 10\nprovisioned_volumes = 20\n"
         "months_over_budget = 2\n"
@@ -157,6 +161,53 @@ def test_fleet_policy_requires_every_operator_value_and_validates(
     toml.write_text("not toml at all = = =", encoding="utf-8")
     with pytest.raises(ValueError, match="TOML"):
         load_policy_file(toml)
+
+
+def test_the_continuous_running_floor_is_the_longest_pass_at_the_envelope() -> None:
+    """The floor is derived, not chosen: envelope CPU at the duty cycle (#2310).
+
+    A first pass inside the envelope uses at most its CPU-seconds, and the
+    pacer stretches that to ``cpu / duty`` of wall time: ten hours at v1.
+    """
+    paced = DEFAULT_ENVELOPE.max_first_pass_cpu_seconds / MANAGED_VAULT_CPU_DUTY_CYCLE
+
+    assert timedelta(seconds=paced) == CONTINUOUS_RUNNING_FLOOR
+    assert timedelta(hours=10) == CONTINUOUS_RUNNING_FLOOR
+
+
+@pytest.mark.parametrize("seconds", [3600, 14400, 35999])
+def test_a_backstop_below_the_floor_is_refused(seconds: int) -> None:
+    """A policy cannot quietly reintroduce a cut through a healthy pass (#2310)."""
+    with pytest.raises(ValueError, match="max_continuous_running_seconds") as raised:
+        _policy(max_continuous_running_seconds=seconds)
+
+    assert str(raised.value) == (
+        "max_continuous_running_seconds must be at least 36000, "
+        "the longest healthy pass at the capacity envelope"
+    )
+
+
+@pytest.mark.parametrize("seconds", [36000, 86400])
+def test_a_backstop_at_or_above_the_floor_is_accepted(seconds: int) -> None:
+    """The floor itself and the documented ``86400`` both load."""
+    policy = _policy(max_continuous_running_seconds=seconds)
+
+    assert policy.max_continuous_running == timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize(
+    "document", ["provisioning-control-plane.md", "managed-vault-fly-pilot.md"]
+)
+def test_the_documented_backstop_is_a_day_and_clears_the_floor(document: str) -> None:
+    """The documented example and recommendation are ``86400`` (#2310)."""
+    text = (_DOCS / document).read_text(encoding="utf-8")
+    values = {
+        int(value)
+        for value in re.findall(r"max_continuous_running_seconds = (\d+)", text)
+    }
+
+    assert values == {86400}
+    assert all(timedelta(seconds=v) >= CONTINUOUS_RUNNING_FLOOR for v in values)
 
 
 def test_no_reference_price_literal_lives_in_provisioning_code(tmp_path: Path) -> None:
@@ -330,7 +381,7 @@ def test_alert_vocabulary_is_exactly_seven_kinds_and_each_condition_maps_to_one(
             "fly-hot",
             ResourceClass.MACHINE,
             "job-hot",
-            7200,
+            86400,
         ),
         Divergence(
             DivergenceKind.INCOMPLETE_CREATE,
@@ -381,7 +432,7 @@ def test_alert_vocabulary_is_exactly_seven_kinds_and_each_condition_maps_to_one(
         "pool_quota_exhausted",
     }
     assert alerts == (
-        Alert(AlertKind.CONTINUOUS_RUNNING, "fly-hot", 7200, "7200", "7200"),
+        Alert(AlertKind.CONTINUOUS_RUNNING, "fly-hot", 86400, "86400", "86400"),
         Alert(AlertKind.DUPLICATE_RESOURCE, "fly-dup", None, None, None),
         Alert(AlertKind.INCOMPLETE_CREATE, "fly-incomplete", None, None, None),
         Alert(AlertKind.ORPHAN_RESOURCE, "fly-orphan", None, None, None),

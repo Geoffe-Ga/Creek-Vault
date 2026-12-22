@@ -303,6 +303,36 @@ def test_apply_converges_a_stale_image_and_verifies_readiness(
     driver.prepare_replay(allocations.allocations[0])
 
 
+@pytest.mark.parametrize("autostop", ["stop", True])
+def test_a_machine_under_proxy_autostop_is_stale_and_converged_off(
+    tmp_path: Path,
+    autostop: object,
+) -> None:
+    """The pre-#2310 autostop is ordinary drift: refused, then rewritten (#2310).
+
+    Nothing special-cases the old value: routing refuses it retryably, the
+    dry run names ``services`` as the only drift, and the converge writes the
+    requested ``"off"`` exactly as it writes any other stale field.
+    """
+    api, _secrets, driver, allocations = _fleet()
+    _converge(allocations, driver, ConvergeJournal(tmp_path / "image.json"))
+    machine = _machine(api, driver)
+    machine["state"] = "stopped"
+    machine["config"]["services"][0]["autostop"] = autostop
+
+    with pytest.raises(ProviderError) as raised:
+        driver.prepare_replay(allocations.allocations[0])
+    planned = _converge(allocations, driver, None, apply=False)
+    report = _converge(allocations, driver, ConvergeJournal(tmp_path / "j.json"))
+
+    assert raised.value.reason is FailureReason.PROVIDER_UNAVAILABLE
+    assert raised.value.retryable is True
+    assert planned.allocations[0].drift == ("services",)
+    assert _outcomes(report) == [ConvergeOutcome.CONVERGED]
+    assert machine["config"]["services"][0]["autostop"] == "off"
+    driver.prepare_replay(allocations.allocations[0])
+
+
 def test_apply_converges_stale_runtime_settings(tmp_path: Path) -> None:
     """A Machine from before #1843/#1864 takes the current runtime config."""
     api, _secrets, driver, allocations = _fleet()

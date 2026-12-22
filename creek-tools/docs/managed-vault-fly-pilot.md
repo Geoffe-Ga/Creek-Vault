@@ -400,8 +400,9 @@ the same for the automatic pass and the operator command:
   `processes`, `init` and `user`, `guest`, `services`, `restart` and `files`
   may differ. The update writes exactly what a new provision would write.
 - **Stopped Machines only.** A running vault is `skipped-running`, untouched:
-  a job in progress is never interrupted. It keeps the old image until its
-  proxy autostop scales it to zero, and a later pass converges it.
+  a job in progress is never interrupted. It keeps the old image until the
+  vault's own idle exit stops it (see [Machine lifetime](#machine-lifetime-2204)),
+  and a later pass converges it.
 - **No volume or credential change**, except the volume's snapshot settings.
   The volume is never detached, replaced or recreated. A volume whose
   snapshot retention or automatic backup differs from policy is updated to
@@ -419,8 +420,9 @@ holds an exclusive lock on the release's journal and does one step:
 1. **Canary.** The first pass converges one vault alone
    (`CANARY_SIZE = 1`): it records the prior config, updates the stopped
    Machine, re-verifies it exactly and proves readiness the way a route does
-   (start, bounded wait, re-verify). The Machine is left running, and its
-   autostop scales it back to zero.
+   (start, bounded wait, re-verify). The Machine is left running, and the
+   vault's own idle exit stops it about five minutes later, once nothing
+   keeps it up.
 2. **Confirm the canary.** On a later pass the canary must be healthy again
    (`CANARY_CONFIRMATIONS = 1`): still identity-exact, no drift, and started
    within the routing readiness timeout. Until it is, no other vault is
@@ -652,11 +654,45 @@ proxy's `autostart` does too. Pulls of owed alerts on the private listener
 are not activity, so a vault that is only being pulled for alerts still
 stops.
 
-**This release does not change the proxy setting.** Vault Machines keep
-`autostop: "stop"`, so the proxy can still stop a Machine whose job has no
-traffic, as before. A job cut off that way resumes at the next start (#2203),
-so it costs time, never work. Turning the proxy's autostop off, so that only
-the process decides, is #2310. The reconcile backstop is unchanged.
+**The proxy never stops a vault (#2310).** Vault Machines are created and
+converged with `autostart: true` and `autostop: "off"` (the Machines API reads
+`"off"` back as `false`). Only the process decides that it is done, so a job
+with no traffic is never cut off by the proxy. Routing accepts only that
+service: a Machine still carrying the earlier `autostop: "stop"` (read back
+as `true`) is behind policy, answers the retryable
+`Fly Machine awaits release convergence` refusal and is rewritten by the
+converge ([Upgrade existing vault Machines](#upgrade-existing-vault-machines-1869)) like any other stale field. Every Machine created before #2310
+is in that state until converged.
+
+**The reconcile backstop.** `reconcile` stops a live Machine observed running
+for `max_continuous_running_seconds`, which cuts any job in flight, spends one
+of its three resumes (#2203) and, with autostop off, leaves the Machine
+stopped until the next request reaches it. It guards against a vault that
+never exits; it is not a pacing tool, so it must exceed the longest healthy
+pass at the envelope. Set it in the operator policy file to:
+
+```toml
+[policy]
+max_continuous_running_seconds = 86400
+```
+
+The policy loader refuses any value below 36000 seconds
+(`CONTINUOUS_RUNNING_FLOOR`): envelope v1's whole first pass is at most 1,800
+CPU-seconds, ten hours of wall time at the vault's 5% duty cycle (ADR-0019).
+The earlier example of 14400 (four hours) would now be refused; a pass at
+50,000 fragments runs longer than that.
+
+**After a deploy that changes this setting**, check one vault by hand:
+
+1. Deploy the control plane and the vault image, then converge every vault
+   (automatically, or with the [operator command](#operator-command)).
+2. On one converged vault, start a pass and send it no traffic. Confirm with
+   `fly machine status <machine-id> --app <vault-app>` that it stays
+   `started` until the job ends and reaches `stopped` a few minutes after
+   (the idle exit's five minutes plus one 15 s check).
+3. Confirm the operator policy file's `max_continuous_running_seconds` is at
+   least 36000; 86400 is recommended. The loader refuses a smaller value, so
+   a control plane that starts has passed this check.
 
 ## 4. Configure reporting and alert delivery
 
