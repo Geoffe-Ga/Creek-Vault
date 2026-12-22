@@ -55,7 +55,7 @@ stopped_rootfs_gb_month_rate = 0.10
 running_hour_rate = 0.01
 
 [policy]
-max_continuous_running_seconds = 3600
+max_continuous_running_seconds = 86400
 stuck_deletion_seconds = 1800
 
 [review]

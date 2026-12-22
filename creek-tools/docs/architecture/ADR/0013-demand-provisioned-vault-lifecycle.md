@@ -316,3 +316,22 @@ recorded in [ADR-0019](0019-managed-vault-use-case-and-capacity-envelope.md) (#2
   activated vaults. The review trigger at 500 activated vaults stays, and
   [ADR-0017](0017-release-pilot-budget-15-allocations-usd-60.md)'s cap of 15
   live allocations is unchanged until the owner raises it.
+
+## Noted 2026-12-22 (#2204, #2310)
+
+This record stays as written. Decision 3 already gives shutdown to the worker,
+not to proxy idleness; the code now implements it.
+
+- **The vault owns its exit (#2204).** The vault process exits by itself once
+  no request, durable job or composition keeps it up, and restart policy `no`
+  leaves the Machine stopped.
+- **The proxy no longer stops a vault (#2310).** Vault Machines are created
+  and converged with proxy `autostop` off and `autostart` on, so the proxy
+  only wakes a vault. The control-plane helper that stopped a Machine after a
+  job, `run_background_job`, is removed: nothing called it, and the vault's
+  own exit replaced it.
+- **The backstop is the reconcile, set above a healthy pass.** Decision 3's
+  backstop is now the reconcile's `max_continuous_running_seconds`, refused
+  below the longest healthy pass at the
+  [ADR-0019](0019-managed-vault-use-case-and-capacity-envelope.md) envelope
+  (ten hours at the 5% duty cycle) and recommended at one day.

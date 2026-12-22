@@ -503,9 +503,12 @@ are `iad`, one shared CPU, 1 GB RAM, a 1 GB root filesystem, and a 5 GB encrypte
 volume. They are ordinary configuration values and can be changed by the
 deployment. The driver creates a custom private network and deliberately calls
 no IP-allocation endpoint, so there is no dedicated IPv4. The resulting
-Machine starts stopped, has `min_machines_running=0`, uses proxy autostop only
-as a backstop, and mounts the same encrypted volume at `/vault` after every
-stop/start cycle.
+Machine starts stopped, has `min_machines_running=0`, keeps proxy `autostart`
+on and proxy `autostop` off (`"off"`, which Fly reads back as `false`; #2310),
+and mounts the same encrypted volume at `/vault` after every stop/start cycle.
+The vault process exits by itself when idle (#2204), so nothing but the vault
+decides that a job is done; the reconcile backstop below stops a vault that
+never exits.
 
 The injected `FlySecretManager` owns idempotent issuance and revocation of the
 single-consumer registry plus per-Machine TLS material. Its values are installed
@@ -579,10 +582,10 @@ An accepted DELETE alone is insufficient; a still-listed app or unavailable or
 invalid inventory leaves deletion unconfirmed and retryable.
 
 Authenticated request handling may call `start()` and return without scheduling
-a stop. Durable background execution calls `run_background_job()`, whose fixed
-sequence is drain, commit, close, and stop. Both success and failure close the
-vault and explicitly stop the Machine; HTTP-request lifetime is never the
-shutdown signal.
+a stop. The control plane never stops a vault when a job ends: the vault's own
+process drains its durable jobs, closes the vault and exits when idle (#2204,
+ADR-0013 Decision 3), and with restart policy `no` Fly leaves the Machine
+stopped. HTTP-request lifetime is never the shutdown signal.
 
 Successful ordinary-Fly create work performs the authenticated one-time
 credential handoff and moves directly to `ready` inside the same lease-valid
@@ -727,7 +730,7 @@ running_hour_rate = 0.0082
 # egress_gb_rate = 0.02
 
 [policy]
-max_continuous_running_seconds = 14400
+max_continuous_running_seconds = 86400   # one day; refused below 36000 (#2310)
 stuck_deletion_seconds = 3600
 
 [review]            # ADR-0013 Decision 7 thresholds, supplied by the operator
@@ -740,6 +743,20 @@ months_over_budget = 3
 # egress_bytes = 0
 # running_seconds = 0
 ```
+
+`max_continuous_running_seconds` is the reconcile backstop: a guard against a
+vault that never exits, not a pacing tool. It must exceed the longest healthy
+pass at the capacity envelope, because a stop cuts whatever job is running,
+costs one of that job's three resumes (#2203), and leaves the Machine stopped
+until the next request reaches it (its proxy autostop is off). The policy file
+is refused below `CONTINUOUS_RUNNING_FLOOR` in `creek_mcp/provisioning/budget.py`,
+36000 seconds: envelope v1's whole first pass is at most 1,800 CPU-seconds
+(ADR-0019 decision 1, `DEFAULT_ENVELOPE`), and the vault's pacer stretches CPU
+to `cpu / 0.05` of wall time (`MANAGED_VAULT_CPU_DUTY_CYCLE`), ten hours. The
+recommended value, 86400 (one day), leaves room above that for request
+traffic before and after a pass. ADR-0019's measured 13,000-fragment pass took
+about 1 h 51 min of wall time, so a pass at 50,000 fragments runs well past the
+old 14400 example.
 
 ### Alerts
 
