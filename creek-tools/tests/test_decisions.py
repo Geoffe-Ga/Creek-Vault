@@ -2307,3 +2307,201 @@ def test_a_fragment_no_route_saw_is_not_recorded_as_judged_no(
     assert len(again.decision_prompts) == 1
     assert unseen.title in again.decision_prompts[0]
     assert seen.title not in again.decision_prompts[0]
+
+
+# ---------------------------------------------------------------------------
+# #2137 — the decisions pass archives a decision whose phase is complete
+#
+# "Complete" is the codebase's completed set: every valid phase outside
+# ``_ACTIVE_STATUSES`` (``enacted`` and ``reflecting``). The owner advances
+# ``status:`` by hand; the pass reads that declaration and files the note into
+# ``08-Decisions/Archive``. It judges nothing, so it asks no model.
+# ---------------------------------------------------------------------------
+
+
+def _set_status(note: Path, status: str) -> None:
+    """Advance *note*'s ``status:`` the way the owner does, by editing it."""
+    post = frontmatter.load(str(note))
+    post["status"] = status
+    note.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+
+def _archive_dir(vault: Path) -> Path:
+    """The vault's ``08-Decisions/Archive`` folder."""
+    return vault / "08-Decisions" / "Archive"
+
+
+def _drafted_note(vault: Path, fragment: Fragment) -> Path:
+    """Seed *fragment*, run the pass once, and return the note it drafts."""
+    _seed_fragment(vault, fragment)
+    (note,) = generate_decisions(vault, judge=_judge()).notes
+    return note
+
+
+@pytest.mark.parametrize("phase", sorted(_VALID_PHASES - _ACTIVE_STATUSES))
+def test_decisions_pass_archives_a_complete_decision(
+    vault_path: Path, keyword_fragment: Fragment, phase: str
+) -> None:
+    """A decision whose phase is complete moves to Archive under its own name."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    _set_status(note, phase)
+    recorded = note.read_bytes()
+
+    report = generate_decisions(vault_path, judge=_judge())
+
+    archived = _archive_dir(vault_path) / note.name
+    assert report.archived == (archived,)
+    assert report.notes == ()
+    assert not note.exists()
+    assert archived.read_bytes() == recorded
+
+
+def test_decisions_pass_keeps_links_to_an_archived_decision(
+    vault_path: Path, keyword_fragment: Fragment
+) -> None:
+    """A ``[[wikilink]]`` to the decision still names it after the move.
+
+    The move keeps the note's stem, the convention ``update_decision_phase``
+    documents, so a link by name resolves in its new folder and the linking
+    note is left byte-for-byte alone.
+    """
+    note = _drafted_note(vault_path, keyword_fragment)
+    linker = vault_path / "02-Threads" / "career.md"
+    linker.parent.mkdir(parents=True)
+    linker.write_text(f"See [[{note.stem}]].\n", encoding="utf-8")
+    _set_status(note, DecisionStatus.ENACTED.value)
+
+    generate_decisions(vault_path, judge=_judge())
+
+    assert linker.read_text(encoding="utf-8") == f"See [[{note.stem}]].\n"
+    assert [p.stem for p in _archive_dir(vault_path).glob("*.md")] == [note.stem]
+
+
+@pytest.mark.parametrize("phase", sorted(_ACTIVE_STATUSES))
+def test_decisions_pass_leaves_an_open_decision_active(
+    vault_path: Path, keyword_fragment: Fragment, phase: str
+) -> None:
+    """A decision still in an active phase stays where it is."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    _set_status(note, phase)
+
+    report = generate_decisions(vault_path, judge=_judge())
+
+    assert report.archived == ()
+    assert note.exists()
+    assert not list(_archive_dir(vault_path).glob("*.md"))
+
+
+def test_decisions_pass_archiving_is_idempotent(
+    vault_path: Path, keyword_fragment: Fragment
+) -> None:
+    """A re-run moves nothing again and writes no second note."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    _set_status(note, DecisionStatus.REFLECTING.value)
+
+    first = generate_decisions(vault_path, judge=_judge())
+    archived = first.archived[0].read_bytes()
+    second = generate_decisions(vault_path, judge=_judge())
+
+    assert len(first.archived) == 1
+    assert second.archived == ()
+    assert second.notes == ()
+    assert [p.read_bytes() for p in _archive_dir(vault_path).glob("*.md")] == [archived]
+    assert not list((vault_path / "08-Decisions" / "Active").glob("*.md"))
+
+
+def test_decisions_pass_archives_without_asking_a_model(
+    vault_path: Path, keyword_fragment: Fragment
+) -> None:
+    """Archiving reads the owner's phase; with nothing to judge, no model is needed."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    _set_status(note, DecisionStatus.ENACTED.value)
+
+    report = generate_decisions(vault_path, judge=None)
+
+    assert report.archived == (_archive_dir(vault_path) / note.name,)
+
+
+def test_a_refused_decisions_pass_archives_nothing(
+    vault_path: Path, keyword_fragment: Fragment, neutral_fragment: Fragment
+) -> None:
+    """A run that refuses for want of a model writes nothing, moves included."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    _set_status(note, DecisionStatus.ENACTED.value)
+    _seed_fragment(vault_path, neutral_fragment.model_copy(update={"id": "frag-new1"}))
+
+    with pytest.raises(LiminalJudgmentRefusedError):
+        generate_decisions(vault_path, judge=None)
+
+    assert note.exists()
+    assert not list(_archive_dir(vault_path).glob("*.md"))
+
+
+def test_decisions_pass_does_not_archive_above_the_ceiling(
+    vault_path: Path,
+) -> None:
+    """A note whose source fragment the run's ceiling refuses is left alone.
+
+    The archived paths travel back to the caller, and a Decision note's name is
+    its source fragment's title, so a run may move only notes it may name.
+    """
+    personal = _tiered_fragment(
+        "frag-personal", "Should I move house", PrivacyTier.PERSONAL
+    )
+    note = _drafted_note(vault_path, personal)
+    _set_status(note, DecisionStatus.ENACTED.value)
+
+    report = generate_decisions(
+        vault_path, override=PrivacyTierOverride.OPEN, judge=_judge()
+    )
+
+    assert report.archived == ()
+    assert note.exists()
+
+
+def test_decisions_pass_does_not_archive_a_note_with_no_source(
+    vault_path: Path,
+) -> None:
+    """A note naming no source fragment has no tier to admit it, so it stays."""
+    note = vault_path / "08-Decisions" / "Active" / "hand-written.md"
+    note.write_text(
+        frontmatter.dumps(
+            frontmatter.Post(content="Mine.\n", type="decision", status="enacted")
+        ),
+        encoding="utf-8",
+    )
+
+    report = generate_decisions(vault_path, judge=_judge())
+
+    assert report.archived == ()
+    assert note.exists()
+
+
+def test_decisions_pass_steps_over_an_unreadable_active_note(
+    vault_path: Path, keyword_fragment: Fragment
+) -> None:
+    """One note that will not parse costs itself, not the sweep."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    _set_status(note, DecisionStatus.ENACTED.value)
+    broken = vault_path / "08-Decisions" / "Active" / "broken.md"
+    broken.write_text("---\nstatus: [unclosed\n---\n", encoding="utf-8")
+
+    report = generate_decisions(vault_path, judge=_judge())
+
+    assert report.archived == (_archive_dir(vault_path) / note.name,)
+    assert broken.exists()
+
+
+def test_decisions_pass_takes_an_ordinal_beside_an_archive_namesake(
+    vault_path: Path, keyword_fragment: Fragment
+) -> None:
+    """A namesake already in Archive is never overwritten (#1430 convention)."""
+    note = _drafted_note(vault_path, keyword_fragment)
+    namesake = _archive_dir(vault_path) / note.name
+    namesake.write_text("someone else's\n", encoding="utf-8")
+    _set_status(note, DecisionStatus.ENACTED.value)
+
+    report = generate_decisions(vault_path, judge=_judge())
+
+    assert report.archived == (_archive_dir(vault_path) / f"{note.stem}-1.md",)
+    assert namesake.read_text(encoding="utf-8") == "someone else's\n"

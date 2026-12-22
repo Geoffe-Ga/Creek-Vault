@@ -121,13 +121,7 @@ _OCR_TEXT: Final[str] = "Whiteboard: garden beds, paths and the shed."
 _COMPILE_TARGET: Final[str] = "frequency-f5"
 """The ``06-Frequencies`` index page the compile stage writes."""
 
-_KNOWN_UNFILLED: Final[dict[str, str]] = {
-    "08-Decisions/Archive": (
-        "generate.decisions files new candidates into Active only; the move to "
-        "Archive is DecisionDetector.update_decision_phase, which no CLI "
-        "command, MCP tool or /v1 route calls (#2137)."
-    ),
-}
+_KNOWN_UNFILLED: Final[dict[str, str]] = {}
 """Folders whose registered writer exists but cannot be reached from any surface.
 
 Each entry is a real defect, recorded rather than hidden: the lane still checks
@@ -467,6 +461,22 @@ def _report(kind: str) -> Callable[[_Run], None]:
     return _stage
 
 
+def _decisions(run: _Run) -> None:
+    """Draft decisions over MCP, complete one as its owner would, and archive it.
+
+    The first report files the model's candidates into ``Active``. The owner
+    then advances one note's ``status:`` to ``enacted`` by editing it, which is
+    how a decision's phase moves today, and the second report files that note
+    into ``Archive`` (#2137).
+    """
+    run.tool("creek.report", report_type="decisions")
+    note = min((run.vault / "08-Decisions" / "Active").glob("*.md"))
+    post = frontmatter.load(str(note))
+    post["status"] = "enacted"
+    note.write_text(frontmatter.dumps(post), encoding="utf-8")
+    run.tool("creek.report", report_type="decisions")
+
+
 def _voice(run: _Run) -> None:
     """Rebuild the profiles and samples over ``/v1``, then the rhetoric over ``/mcp``.
 
@@ -579,7 +589,7 @@ _STAGES: Final[tuple[_Stage, ...]] = (
     _Stage("link.eddies", _Surface.V1, _link_eddies),
     _Stage("link.threads", _Surface.V1, _link_threads),
     _Stage("voice-drafts", _Surface.V1, _voice_drafts),
-    _Stage("generate.decisions", _Surface.MCP, _report("decisions")),
+    _Stage("generate.decisions", _Surface.MCP, _decisions),
     _Stage("generate.voice", _Surface.V1, _voice),
     _Stage("generate.lexicon", _Surface.MCP, _report("lexicon")),
     _Stage("generate.wavelength", _Surface.MCP, _wavelength),

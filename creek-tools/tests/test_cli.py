@@ -2186,6 +2186,37 @@ def test_report_decisions_generates_note(tmp_path: Path) -> None:
     assert any((vault / "08-Decisions" / "Active").glob("*.md"))
 
 
+@pytest.mark.usefixtures("voice_model")
+def test_report_decisions_archives_a_complete_decision(tmp_path: Path) -> None:
+    """A note the owner advanced to a complete phase is archived and named (#2137)."""
+    vault = tmp_path / "vault"
+    (vault / "00-Creek-Meta").mkdir(parents=True)
+    frags = vault / "01-Fragments" / "Conversations"
+    frags.mkdir(parents=True)
+    (frags / "frag-decide98.md").write_text(
+        '---\ntype: fragment\nid: frag-decide98\ntitle: "Should I learn the cello"\n'
+        "privacy_tier: open\n"
+        "source:\n  platform: journal\n  author: self\n---\nbody\n",
+        encoding="utf-8",
+    )
+    command = ["report", "--type", "decisions", "--vault", str(vault)]
+    assert runner.invoke(app, command).exit_code == 0
+    (note,) = (vault / "08-Decisions" / "Active").glob("*.md")
+    post = frontmatter.load(str(note))
+    post["status"] = "enacted"
+    note.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+    result = runner.invoke(app, command)
+
+    assert result.exit_code == 0, result.output
+    archived = Path("08-Decisions") / "Archive" / note.name
+    assert (vault / archived).is_file()
+    squashed = _squashed(result.stdout)
+    assert _squashed(f"Decision notes archived (1): {archived}") in squashed, (
+        result.stdout
+    )
+
+
 def test_report_decisions_withholds_a_fragment_with_no_privacy_tier_key(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,

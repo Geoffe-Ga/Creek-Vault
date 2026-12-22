@@ -312,19 +312,22 @@ def _generate_decisions(request: _ReportRequest) -> list[Path]:
     ten of which could never populate it, for one reachable cell — the wrong
     trade to make inside a bug fix. The envelope gap is tracked in #1511.
 
+    The notes the run archived (#2137) are announced beside the ones it
+    wrote: each is a path this call changed, under the same ceiling, since
+    the pass archives only notes whose source fragment the ceiling admitted.
+
     Args:
         request: The resolved report request.
 
     Returns:
-        One path per written Decision note.
+        One path per written Decision note, then one per archived one.
     """
-    return list(
-        generate_decisions(
-            request.vault_path,
-            override=request.override,
-            judge=_liminal_judge(request),
-        ).notes,
+    report = generate_decisions(
+        request.vault_path,
+        override=request.override,
+        judge=_liminal_judge(request),
     )
+    return [*report.notes, *report.archived]
 
 
 def _generate_rhetorical_patterns(request: _ReportRequest) -> list[Path]:

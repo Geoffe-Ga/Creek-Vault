@@ -86,6 +86,15 @@ _VALID_PHASES: frozenset[str] = frozenset(
     },
 )
 
+_COMPLETE_PHASES: frozenset[str] = _VALID_PHASES - _ACTIVE_STATUSES
+"""The phases that complete a decision, and so file it into ``Archive/`` (#2137).
+
+Derived rather than listed, so it can never disagree with the folder rule
+:meth:`DecisionDetector.update_decision_phase` and
+:meth:`creek.vault.writer.VaultWriter.write_decision` already apply: every
+valid phase that is not active (``enacted``, ``reflecting``).
+"""
+
 _SOURCE_FRAGMENTS_HEADING: str = "## source fragments"
 """Lowercased body heading whose first bullet names a note's source fragment.
 
@@ -456,31 +465,7 @@ class DecisionDetector:
         if source_path is None:
             msg = f"Decision {decision_id!r} not found in vault"
             raise ValueError(msg)
-
-        # Determine correct folder, and where in it this note may land
-        target_subfolder = "Active" if phase in _ACTIVE_STATUSES else "Archive"
-        target_dir = decisions_dir / target_subfolder
-        target_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = (
-            source_path
-            if source_path.parent == target_dir
-            else _resolve_decision_note_path(target_dir, source_path.stem, None)
-        )
-
-        # Update frontmatter
-        post = load_post_or_raise(source_path)
-        post["status"] = phase
-        source_path.write_text(frontmatter.dumps(post), encoding="utf-8")
-
-        # Move if needed. ``rename`` rather than ``os.replace``: the resolved
-        # destination is always a free path, so nothing here is meant to be
-        # overwritten, and on the platforms where the two differ ``rename`` is
-        # the one that refuses. The probe-then-move window against a
-        # *concurrent* writer is the same one ``create_decision_note``'s
-        # probe-then-write carries and is not this fix's subject.
-        if dest_path != source_path:
-            source_path.rename(dest_path)
-        return dest_path
+        return _move_to_phase(source_path, phase, decisions_dir)
 
     @staticmethod
     def _find_decision_by_id(
@@ -699,6 +684,114 @@ def decision_from_note(note_path: Path) -> Decision:
     return Decision.model_validate(metadata)
 
 
+def _move_to_phase(source_path: Path, phase: str, decisions_dir: Path) -> Path:
+    """Stamp *phase* on the note at *source_path* and file it into its folder.
+
+    The move shared by :meth:`DecisionDetector.update_decision_phase`, which
+    finds the note by ``id``, and :func:`_archive_complete_decisions`, which
+    already holds its path (#2137). See the former for why the destination is
+    resolved before the rewrite and never lands on an occupied path.
+
+    The front matter is rewritten only when its ``status`` differs from
+    *phase*: a note whose owner already recorded the phase moves byte-for-byte,
+    keeping their formatting.
+
+    Args:
+        source_path: The Decision note on disk.
+        phase: A phase in :data:`_VALID_PHASES`, as its plain value.
+        decisions_dir: The vault's ``08-Decisions`` folder.
+
+    Returns:
+        Path to the (possibly moved) decision note.
+
+    Raises:
+        RuntimeError: If :data:`_MAX_FILENAME_ORDINALS` consecutive
+            destination filenames are all occupied by other notes.
+    """
+    target_subfolder = "Active" if phase in _ACTIVE_STATUSES else "Archive"
+    target_dir = decisions_dir / target_subfolder
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = (
+        source_path
+        if source_path.parent == target_dir
+        else _resolve_decision_note_path(target_dir, source_path.stem, None)
+    )
+
+    post = load_post_or_raise(source_path)
+    if post.get("status") != phase:
+        post["status"] = phase
+        source_path.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+    # ``rename`` rather than ``os.replace``: the resolved destination is always
+    # a free path, so nothing here is meant to be overwritten, and on the
+    # platforms where the two differ ``rename`` is the one that refuses. The
+    # probe-then-move window against a *concurrent* writer is the same one
+    # ``create_decision_note``'s probe-then-write carries.
+    if dest_path != source_path:
+        source_path.rename(dest_path)
+    return dest_path
+
+
+def _complete_phase(note: Path, admitted: frozenset[str]) -> str | None:
+    """Return the complete phase *note* records, if this run may archive it.
+
+    Two conditions. The note's ``status:`` is one of :data:`_COMPLETE_PHASES`:
+    the owner's own declaration, read as written and never inferred, so no
+    keyword or rule stands in for a judgment. And its source fragment is one
+    this run admitted (:func:`_admitted_decision_fragments`): the archived
+    path is reported back to the caller and carries that fragment's title, so
+    a run moves only the notes it may name. A note naming no source fragment
+    has no tier to admit it and fails closed.
+
+    Args:
+        note: A note in ``08-Decisions/Active``.
+        admitted: Ids of the fragments this run's privacy screens admitted.
+
+    Returns:
+        The note's complete phase, or ``None`` to leave it where it is.
+    """
+    post = _load_post(note)
+    if post is None:
+        return None
+    status = post.get("status")
+    if not isinstance(status, str) or status not in _COMPLETE_PHASES:
+        return None
+    if _decision_source_fragment_id(post) not in admitted:
+        return None
+    return status
+
+
+def _archive_complete_decisions(
+    vault_path: Path,
+    admitted: frozenset[str],
+) -> tuple[Path, ...]:
+    """File every complete decision in ``Active/`` into ``Archive/`` (#2137).
+
+    Reads only the top level of ``08-Decisions/Active`` — the folder
+    :meth:`DecisionDetector.create_decision_note` writes and
+    :meth:`DecisionDetector._find_decision_by_id` searches — in name order, so
+    a run's report is stable. Idempotent: a moved note has left ``Active/``,
+    so a re-run finds nothing to do. Unreadable notes are skipped.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+        admitted: Ids of the fragments this run's privacy screens admitted.
+
+    Returns:
+        The archived notes' new paths, in move order.
+    """
+    decisions_dir = vault_path / "08-Decisions"
+    active = decisions_dir / "Active"
+    if not active.is_dir():
+        return ()
+    archived: list[Path] = []
+    for note in sorted(active.glob("*.md")):
+        phase = _complete_phase(note, admitted)
+        if phase is not None:
+            archived.append(_move_to_phase(note, phase, decisions_dir))
+    return tuple(archived)
+
+
 def _existing_decision_fragment_ids(vault_path: Path) -> set[str]:
     """Return the source fragment ids already captured by Decision notes (#581).
 
@@ -881,10 +974,14 @@ class DecisionsReport:
             only — never a ceiling refusal, which is what the operator asked
             for. :func:`withheld_notice` turns it into the wording both the
             log and the console use.
+        archived: New paths of the Decision notes this run moved from
+            ``Active/`` to ``Archive/`` because their phase is complete
+            (#2137), in move order. Empty when none was.
     """
 
     notes: tuple[Path, ...]
     withheld: int
+    archived: tuple[Path, ...] = ()
 
 
 def withheld_notice(withheld: int) -> str | None:
@@ -957,6 +1054,14 @@ def generate_decisions(
     the pre-#1334 way heals on the next run: the survivor is left byte-for-byte
     alone and the fragment it displaced is written to the next free ordinal.
 
+    Then the run files every decision whose phase is complete into
+    ``08-Decisions/Archive`` (:func:`_archive_complete_decisions`, #2137). The
+    phase is the owner's: the ``status:`` they advanced the note to, read as
+    written, so that step asks no model and runs even when nothing awaits
+    judgment. It runs only after judgment succeeds, so a refused run still
+    writes nothing, and it moves only notes whose source fragment this run's
+    privacy screens admitted.
+
     Args:
         vault_path: Root of the Obsidian vault.
         override: Tier ceiling (#968), applied to each fragment's *raw*
@@ -1012,7 +1117,7 @@ def generate_decisions(
         empty when there are no new decision candidates — or when every
         candidate was screened, and telling those two cases apart is exactly
         why ``withheld`` travels back to the caller instead of dying in the
-        log (#1487).
+        log (#1487). ``archived`` carries the notes moved to ``Archive/``.
     """
     passages, withheld = _admitted_decision_fragments(vault_path, override)
     notice = withheld_notice(withheld)
@@ -1026,12 +1131,16 @@ def generate_decisions(
         if passage.fragment.id not in already
         and ledger.get(passage.fragment.id) != _digest(passage.body)
     ]
-    if not pending:
-        return DecisionsReport(notes=(), withheld=withheld)
-    if judge is None:
-        raise LiminalJudgmentRefusedError(unavailable=True)
-    written = _write_judged(vault_path, pending, judge, ledger)
-    return DecisionsReport(notes=written, withheld=withheld)
+    written: tuple[Path, ...] = ()
+    if pending:
+        if judge is None:
+            raise LiminalJudgmentRefusedError(unavailable=True)
+        written = _write_judged(vault_path, pending, judge, ledger)
+    archived = _archive_complete_decisions(
+        vault_path,
+        frozenset(passage.fragment.id for passage in passages),
+    )
+    return DecisionsReport(notes=written, withheld=withheld, archived=archived)
 
 
 def _write_judged(

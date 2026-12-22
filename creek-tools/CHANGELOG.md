@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The decisions pass files a completed decision into
+  `08-Decisions/Archive` (#2137).** Nothing used to move a decision there:
+  `DecisionDetector.update_decision_phase` had no caller, so the folder stayed
+  empty on every vault. When the owner advances a note's `status:` to a
+  complete phase (`enacted` or `reflecting`), the next `creek report --type
+  decisions` or MCP `creek.report` moves it from `Active/` under its own name,
+  so links to it keep resolving. The phase is the owner's, read as written;
+  the move asks no model, is idempotent, and touches only notes whose source
+  fragment the run's privacy screens admit. The CLI prints the archived notes
+  and MCP lists them in `report_paths`.
+
 - **A placeholder eddy or thread page that cannot be removed keeps its
   members' links (#2229).** When a model named a cluster that had only a
   placeholder page and removing that page failed (`OSError`), the writer kept
