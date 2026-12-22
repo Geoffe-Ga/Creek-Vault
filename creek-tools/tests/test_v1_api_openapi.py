@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.59.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.60.0.json"
 )
-"""The published document at contract 0.59.0.
+"""The published document at contract 0.60.0.
+
+0.60.0 (#1511, #1923) moves nothing on ``/v1``: only the version and the
+served minors change (``creek.report`` and ``creek.reflect`` gain MCP result
+keys, and ``inference_pool`` follows the vault's own route).
 
 0.59.0 (#2129) moves ``info.version``; ``POST /v1/uploads`` documents its
 ``202`` as ``UploadAcceptedResponse`` (``UploadManifestResponse`` or the new

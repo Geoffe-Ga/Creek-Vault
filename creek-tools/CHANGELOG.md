@@ -23,6 +23,29 @@ to locate the originating commit for any reference below.
   is 86400. A policy file that set 14400, the earlier example, no longer
   loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
+- **Two MCP results and the handshake stop overstating what happened
+  (contract 0.60, #1511, #1923).** `creek.report` with
+  `report_type="decisions"` now says how many fragments the intimate screen
+  withheld (`withheld`, and the CLI's own `notice` when it is not zero), so an
+  agent can tell "no candidates" from "candidates were refused".
+  `creek.reflect` reports `grounding_dropped` when neighbours were dropped to
+  fit the prompt cap, the operator log records the counts on both surfaces,
+  and a dropped neighbour no longer selects a `related_*` page.
+  `GET /v1/capabilities` serves `inference_pool: true` only when the vault's
+  `generation` route is the pool, not wherever a pool is pinned. No `/v1`
+  route, field, status or error code moves; `0.59` stays served.
+
+- **An index row whose stored value does not parse no longer answers `500`
+  (#2292).** A hand-edited or renamed tier in the fragment index raised a
+  `ValueError` out of every index-backed route. The route now walks the vault
+  instead, as it does when the index cannot be opened.
+
+- **The OAuth resource layers refuse a `websocket` scope (#2267).** The
+  protected-resource metadata, challenge and per-allocation layers relayed any
+  non-`http` scope to the app below. They now defer to the one shared
+  allowlist: `lifespan` passes, anything else is refused. No `http` behaviour
+  changes.
+
 - **The AI-style tells are report-only measurements (#2162).** Owner decision,
   2026-12-22: the tells in `creek/generate/ai_style/` (lexical, rhetorical,
   discourse, and the `voice_distance` built from them) are kept, and they
