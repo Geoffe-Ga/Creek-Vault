@@ -2578,6 +2578,100 @@ def test_cli_compile_refuses_intimate_when_no_local_backend_exists(
     assert not (bare / "00-Creek-Meta" / "Processing-Log").exists()
 
 
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (None, "Fragment(s) not found in vault: frag-[red]x"),
+        ("not json", "Compile LLM returned non-JSON output."),
+        ("[]", "Compile LLM payload must be a JSON object."),
+        (
+            '{"claims": {}, "paradoxes": []}',
+            "Compile LLM payload claims/paradoxes must be arrays.",
+        ),
+        (
+            '{"claims": ["x"], "paradoxes": []}',
+            "Compile LLM payload claims/paradoxes must contain JSON objects.",
+        ),
+    ],
+    ids=["missing-fragment", "non-json", "not-an-object", "not-arrays", "not-objects"],
+)
+def test_cli_compile_prints_the_engines_refusal_and_exits_1(
+    answer: str | None,
+    message: str,
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An engine ``ValueError`` is a message, not a traceback (#1005).
+
+    The missing id carries square brackets because Rich would otherwise read
+    them as markup and print the wrong id.
+
+    Args:
+        answer: What the model returns, or ``None`` for no such fragment.
+        message: The engine's own words, expected verbatim.
+        vault: The shared vault fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    _write_fragment_to_vault(vault, _make_fragment(frag_id="frag-aaa"), "body A")
+    monkeypatch.setattr(
+        "creek.compile.engine.default_llm",
+        lambda _config: lambda _prompt: answer or "{}",
+    )
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "compile",
+            "frag-[red]x" if answer is None else "frag-aaa",
+            "--vault",
+            str(vault),
+            "--target-id",
+            "thread-refused",
+            "--target-title",
+            "Refused",
+        ],
+    )
+
+    # Rich wraps long console lines; normalise whitespace before matching.
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert message in output
+    assert "Traceback" not in output
+    assert not (vault / "02-Threads" / "Active" / "thread-refused.md").exists()
+
+
+def test_cli_compile_does_not_disguise_a_bug_as_a_refusal(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only refusals are shortened; an unexpected error keeps its traceback."""
+    _write_fragment_to_vault(vault, _make_fragment(frag_id="frag-aaa"), "body A")
+
+    def _broken(_config: object) -> object:
+        msg = "a bug"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("creek.compile.engine.default_llm", _broken)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "compile",
+            "frag-aaa",
+            "--vault",
+            str(vault),
+            "--target-id",
+            "thread-bug",
+            "--target-title",
+            "Bug",
+        ],
+    )
+
+    assert isinstance(result.exception, RuntimeError)
+    assert str(result.exception) == "a bug"
+
+
 def test_compile_request_error_stays_a_value_error() -> None:
     """``CompileRequestError`` subclasses ``ValueError`` (#2074).
 

@@ -25,11 +25,26 @@ from creek_mcp.bench.eval.rubric import (
 _LADDER = ("cheap-small", "mid", "frontier")
 
 
-def _score(
-    dimension: Dimension, score: float, basis: Basis = Basis.JUDGE
-) -> DimensionScore:
-    """Build one dimension score."""
-    return DimensionScore(dimension=dimension, basis=basis, score=score, probes=1)
+def _score(dimension: Dimension, score: float) -> DimensionScore:
+    """Build one measured dimension score."""
+    return DimensionScore(dimension=dimension, basis=Basis.JUDGE, score=score, probes=1)
+
+
+def _unsupported(dimension: Dimension) -> DimensionScore:
+    """Build one dimension the evidence could not support."""
+    return DimensionScore(
+        dimension=dimension, basis=Basis.UNSUPPORTED, score=None, probes=0
+    )
+
+
+_PASSING = tuple(_score(d, 1.0) for d in Dimension)
+"""Every dimension measured and passing."""
+
+_FAILING = (
+    *(_score(d, 1.0) for d in Dimension if d is not Dimension.GROUNDING_ACCURACY),
+    _score(Dimension.GROUNDING_ACCURACY, 0.0),
+)
+"""Every dimension measured, and one of them failing."""
 
 
 def test_rubric_version_is_semver() -> None:
@@ -63,14 +78,14 @@ def test_verdict_fails_on_any_dimension_below_the_threshold() -> None:
 def test_verdict_is_insufficient_evidence_when_a_dimension_is_unsupported() -> None:
     """An unsupported dimension is not a pass and not a failure (#1880)."""
     scores = [_score(d, 1.0) for d in Dimension]
-    scores[0] = _score(Dimension.VOICE_MATCH, 0.0, Basis.UNSUPPORTED)
+    scores[0] = _unsupported(Dimension.VOICE_MATCH)
     assert rubric_verdict(scores) is RubricVerdict.INSUFFICIENT_EVIDENCE
 
 
 def test_a_failure_outranks_unsupported_evidence() -> None:
     """A measured failure is more informative than a missing measurement."""
     scores = [
-        _score(Dimension.VOICE_MATCH, 0.0, Basis.UNSUPPORTED),
+        _unsupported(Dimension.VOICE_MATCH),
         _score(Dimension.GROUNDING_ACCURACY, 0.0),
     ]
     assert rubric_verdict(scores) is RubricVerdict.FAILS
@@ -83,31 +98,43 @@ def test_no_scores_is_insufficient_evidence() -> None:
 
 def test_ladder_stops_at_the_cheapest_model_that_passes() -> None:
     """A pass is the end of the climb — the owner's bar is not frontier."""
-    assert next_candidate(_LADDER, "cheap-small", RubricVerdict.PASSES) is None
+    assert next_candidate(_LADDER, "cheap-small", _PASSING) is None
 
 
 def test_ladder_climbs_one_rung_on_a_rubric_failure() -> None:
     """Only a failure buys a more expensive model, and only the next one."""
-    assert next_candidate(_LADDER, "cheap-small", RubricVerdict.FAILS) == "mid"
+    assert next_candidate(_LADDER, "cheap-small", _FAILING) == "mid"
 
 
-def test_ladder_climbs_on_insufficient_evidence_only_when_told_to() -> None:
-    """Missing evidence is not a failure, so it does not spend more money."""
-    assert (
-        next_candidate(_LADDER, "cheap-small", RubricVerdict.INSUFFICIENT_EVIDENCE)
-        is None
-    )
+def test_ladder_does_not_climb_when_nothing_was_scored() -> None:
+    """An eval that measured nothing gives no reason to spend more money."""
+    assert next_candidate(_LADDER, "cheap-small", ()) is None
+
+
+@pytest.mark.parametrize("others", [_PASSING, _FAILING], ids=["passing", "failing"])
+def test_ladder_does_not_climb_past_an_unsupported_dimension(
+    others: tuple[DimensionScore, ...],
+) -> None:
+    """Missing evidence stops the climb even beside a measured failure (#1922).
+
+    The failing case is the one that used to spend: ``rubric_verdict`` still
+    reads ``FAILS`` there, so a policy that saw only the verdict bought the
+    next model up and learned nothing about the unmeasured dimension.
+    """
+    scores = [s for s in others if s.dimension is not Dimension.VOICE_MATCH]
+    scores.append(_unsupported(Dimension.VOICE_MATCH))
+    assert next_candidate(_LADDER, "cheap-small", scores) is None
 
 
 def test_ladder_exhausted_at_the_top() -> None:
     """A failure at the top of the ladder has nowhere to climb."""
-    assert next_candidate(_LADDER, "frontier", RubricVerdict.FAILS) is None
+    assert next_candidate(_LADDER, "frontier", _FAILING) is None
 
 
 def test_ladder_refuses_a_model_it_does_not_contain() -> None:
     """Escalating from an unknown rung would invent a decision."""
     with pytest.raises(ValueError, match="ladder"):
-        next_candidate(_LADDER, "unlisted", RubricVerdict.FAILS)
+        next_candidate(_LADDER, "unlisted", _FAILING)
 
 
 def test_quality_score_is_frozen_and_closed() -> None:
@@ -123,6 +150,25 @@ def test_quality_score_is_frozen_and_closed() -> None:
     assert quality.model_config["frozen"] is True
     assert quality.model_config["extra"] == "forbid"
     assert quality.kind == "voice_fidelity_eval"
+
+
+@pytest.mark.parametrize(
+    ("basis", "score"),
+    [
+        (Basis.UNSUPPORTED, 0.0),
+        (Basis.UNSUPPORTED, 1.0),
+        (Basis.JUDGE, None),
+        (Basis.DETERMINISTIC, None),
+    ],
+)
+def test_a_score_is_null_exactly_when_the_dimension_is_unsupported(
+    basis: Basis, score: float | None
+) -> None:
+    """An absent measurement cannot be written down as a measured zero (#1922)."""
+    with pytest.raises(ValueError, match="unsupported"):
+        DimensionScore(
+            dimension=Dimension.VOICE_MATCH, basis=basis, score=score, probes=0
+        )
 
 
 def test_dimension_score_refuses_a_score_outside_the_unit_interval() -> None:

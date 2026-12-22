@@ -865,7 +865,7 @@ def _generation_provider(
     provider = build_provider(cfg)
     if not provider_may_serve(provider):
         raise RuntimeError(msg)
-    _record_source(provenance, stage_inference_source(cfg.provider))
+    _record_source(provenance, stage_inference_source(cfg))
     return provider
 
 
@@ -1056,7 +1056,7 @@ def _build_author_llm(
         may_serve=provider_may_serve,
     )
     if client is not None:
-        _record_source(provenance, stage_inference_source(voice.provider))
+        _record_source(provenance, stage_inference_source(voice))
     return client
 
 

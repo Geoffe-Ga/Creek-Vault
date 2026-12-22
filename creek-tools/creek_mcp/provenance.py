@@ -40,9 +40,14 @@ so the route is left unlabelled instead. Whether the enclave deserves a
 provenance value of its own is a contract question, and a contract question is
 answered by a minor that publishes one — not by widening this vocabulary in
 passing. The predicate is therefore
-:func:`~creek.classify.llm.providers.provider_egresses`, which asks about the
+:func:`~creek.classify.llm.providers.stage_egresses`, which asks about the
 destination, rather than ``provider_is_cloud``, which asks about the consent
 gate.
+
+**``local`` is a claim about the resolved destination** (#1934), not about the
+provider's name: an Ollama stage earns it only when its ``ollama_url`` is a
+loopback address. One pointed at a LAN host crossed the network, so it is a
+fourth unlabelled route. The address that decided it is never recorded.
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ from creek.classify.llm.pool_boundary import (
     attested_pool_vendor,
     pool_attesting_vendor,
 )
-from creek.classify.llm.providers import provider_egresses
+from creek.classify.llm.providers import stage_egresses
 from creek_mcp.api.models import (
     INFERENCE_SOURCE_LOCAL,
     INFERENCE_SOURCE_POOL_CREEK,
@@ -66,6 +71,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from creek.classify.llm.request_key import RequestKey
+    from creek.config import LLMConfig
 
 POOL_PROVIDER: str = "pool"
 """The ``LLMConfig.provider`` string the shared inference pool registers as."""
@@ -100,24 +106,27 @@ class InferenceProvenance:
 
 
 def stage_inference_source(
-    provider: str, environ: Mapping[str, str] | None = None
+    stage: LLMConfig, environ: Mapping[str, str] | None = None
 ) -> str | None:
-    """Return the provenance value for a generation stage, or ``None``.
+    """Return the provenance value for a resolved stage, or ``None``.
+
+    Takes the whole stage rather than its provider name, because a name alone
+    cannot say where an Ollama prompt went (#1934).
 
     Args:
-        provider: The resolved stage's ``LLMConfig.provider``.
+        stage: The resolved stage's configuration.
         environ: Environment to read the attesting vendor from; ``os.environ``
             when omitted.
 
     Returns:
         ``pool:creek`` for the Creek-run pool, ``pool:attested:<vendor>`` only
-        for a vendor an attestation gate covers, ``local`` for a provider whose
+        for a vendor an attestation gate covers, ``local`` for a stage whose
         dial never leaves the device, and ``None`` for any other route that
         egresses — a pool vendor nothing attests, an operator's own cloud key,
-        or the attested enclave — because none of ADR-0016's four values
-        names it truthfully.
+        the attested enclave, or an Ollama on another machine — because none
+        of ADR-0016's four values names it truthfully.
     """
-    if provider == POOL_PROVIDER:
+    if stage.provider == POOL_PROVIDER:
         return _pool_inference_source(environ)
     # Asked of the destination, not of the consent gate.
     # ``provider_is_cloud`` means "an operator cloud key, consent-gated",
@@ -125,7 +134,7 @@ def stage_inference_source(
     # confidential-compute host — so keying on it published ``local`` about an
     # answer that had left the device, the one claim ADR-0016 T15 has a socket
     # spy to refute (#1894).
-    return None if provider_egresses(provider) else INFERENCE_SOURCE_LOCAL
+    return None if stage_egresses(stage) else INFERENCE_SOURCE_LOCAL
 
 
 def _pool_inference_source(environ: Mapping[str, str] | None) -> str | None:

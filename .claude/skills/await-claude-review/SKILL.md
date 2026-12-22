@@ -108,7 +108,7 @@ This comment may carry the very same author login as the review verdict comment 
 - `VERDICT == CHANGES_REQUESTED` → caller enters fix loop. The `Action:` line will reference a comment ID to read for in-depth feedback. Pull that comment via `mcp__github__pull_request_read` `get_comments` and feed the body into `address-feedback`.
 - `VERDICT == COMMENTS` → **no further iteration**, whatever the `Action:` line says. Pull the referenced comment the same way and hand it to `address-feedback` Step 1A, which files each actionable item as a follow-up issue with a severity-matched P-label and then runs its merge gate.
 - **Any other value** (`HELD`, `NOT ATTESTED`, `CONFLICTED`, `MERGEABILITY UNKNOWN`, `STALE`, `DISPUTED`, `UNPARSED`, or one added later) → **do not merge and do not enter the fix loop.** Report the `Action:` line to the user and stop. The list above is not exhaustive by design: the rule is that only an exactly-`LGTM` or exactly-`COMMENTS` verdict clears, so a value you do not recognise refuses.
-- `CI: x/y Green` where `x < y` → CI is not actually green; do not merge even on `LGTM`. Investigate the failing run before proceeding.
+- `CI: x/y Green` where `x < y` → CI is not actually green; do not merge even on `LGTM`. Investigate the failing run before proceeding. On `CHANGES REQUESTED` the missing one can be `claude-review` itself, which is red because of that verdict (#2117): that needs no separate investigation, only the fix loop.
 
 **Currency check still applies.** The trigger fires on a `workflow_run` for a specific HEAD SHA, but the comment may arrive minutes after the push. Use the standard `created_at >= headPushedAt` guard before treating it as authoritative for the current HEAD.
 
@@ -120,7 +120,7 @@ This comment may carry the very same author login as the review verdict comment 
 
 A **local terminal** Claude Code session has no `mcp__github__subscribe_pr_activity` tool at all — no `<github-webhook-activity>` event will ever arrive, and Steps 1–3 below cannot run as written. The substitute keeps the same event semantics by exploiting the one wake primitive local sessions do have: **a background Bash task's exit re-invokes the session**, so a process that exits exactly when the verdict/CI state settles IS the wake.
 
-- **Preferred (repos that ship it, like this one):** launch the per-lane hot watcher as a background task — `scripts/ralph/watch-pr.sh <PR>` (`run_in_background: true`) — and end the turn. It polls `scripts/ralph/pr-ready.sh` and exits printing `WATCH <PR> <token>` the moment the token leaves `pending`/`awaiting-review`/`main-not-green`/`review-quota-exhausted`/`ci-unreadable` (verdict landed, CI failed, lane went stale, PR merged/closed, or ~30 min timeout — a lane held because `main` itself is red keeps waiting, issue #1159, and so does one held because the `claude-review` reviewer is provably out of quota, issue #1160). Its pidfile makes relaunching idempotent (`already-watching`), and every wait outcome exits 0. On wake, route the token exactly as a webhook event: `ready`/verdict tokens → Step 4's currency check; `ci-failed` → Step 5; `review-failed` → **not** Step 5 — every failing check is `claude-review` itself, so the code is fine and the reviewer broke (issue #1200): re-run that review run (`gh run rerun --failed <id>`) and re-classify, never dispatch a fix worker; `ci-unreadable` → **not** Step 5 either — the classifier could not read or reconcile the status rollup, so nothing is proven red; keep waiting rather than dispatching a fix worker at a possibly-green tree (issue #1408).
+- **Preferred (repos that ship it, like this one):** launch the per-lane hot watcher as a background task — `scripts/ralph/watch-pr.sh <PR>` (`run_in_background: true`) — and end the turn. It polls `scripts/ralph/pr-ready.sh` and exits printing `WATCH <PR> <token>` the moment the token leaves `pending`/`awaiting-review`/`main-not-green`/`review-quota-exhausted`/`ci-unreadable` (verdict landed, CI failed, lane went stale, PR merged/closed, or ~30 min timeout — a lane held because `main` itself is red keeps waiting, issue #1159, and so does one held because the `claude-review` reviewer is provably out of quota, issue #1160). Its pidfile makes relaunching idempotent (`already-watching`), and every wait outcome exits 0. On wake, route the token exactly as a webhook event: `ready`/verdict tokens → Step 4's currency check; `ci-failed` → Step 5; `changes-requested` → the fix loop, including when the only red check is `claude-review`, which fails on purpose on that verdict (#2117); `review-failed` → **not** Step 5 — every failing check is `claude-review` itself and no fresh `CHANGES_REQUESTED` explains it, so the code is fine and the reviewer broke (issue #1200): re-run that review run (`gh run rerun --failed <id>`) and re-classify, never dispatch a fix worker; `ci-unreadable` → **not** Step 5 either — the classifier could not read or reconcile the status rollup, so nothing is proven red; keep waiting rather than dispatching a fix worker at a possibly-green tree (issue #1408).
 - **Fallback (no watcher script):** run `gh pr checks <PR> --watch` plus a verdict poll (`gh pr view <PR> --json comments` filtered by the canonical regex) as a background task that exits when either settles — same shape, hand-rolled.
 - **Never foreground-sleep or poll in-turn.** The webhook prohibition on polling is about *foreground* waiting; a background watcher whose exit is the wake is the local-session equivalent of subscribing and ending the turn.
 
@@ -185,10 +185,10 @@ When the wake event is the owner-authored iteration-trigger comment:
 
 ### Step 5: On CI Failure for Current HEAD
 
-A CI failure event for `head.sha` may mean the reviewer action itself failed (timeout, rate limit, permissions) — in which case **the verdict comment will never arrive** and waiting is futile. Inspect the failed check:
+A red `claude-review` job has two meanings (#2117). It fails **on purpose** after posting `CHANGES_REQUESTED`, so that GitHub can hold the merge: the review worked and the verdict is on the thread. Or the reviewer itself broke (timeout, rate limit, permissions), in which case **the verdict comment will never arrive** and waiting is futile. The verdict tells them apart, so read it before you re-run anything:
 
 1. `mcp__github__pull_request_read` with `method: "get_check_runs"` for `head.sha`.
-2. If the failed run is the **review action** (look for the workflow that runs `@claude` review): post `@claude please review` via `mcp__github__add_issue_comment` to retrigger, then stay subscribed.
+2. If the failed run is the **review action** (the `claude-review` job), do Step 4 first. A fresh `CHANGES_REQUESTED` for the current HEAD → return `CHANGES_REQUESTED` to the caller; **do not re-run the review**. No fresh verdict → the reviewer broke: post `@claude please review` via `mcp__github__add_issue_comment` to retrigger, then stay subscribed. A fresh `LGTM` or `COMMENTS` beside a red `claude-review` does not clear: a later review run broke, so retrigger it and wait.
 3. If the failed run is **other CI** (lint, tests, build): surface the failure to the user and recommend handing off to `ci-debugging`. Stay subscribed — the reviewer action may still post.
 
 ### Step 6: Cleanup
@@ -217,7 +217,7 @@ The caller should call `mcp__github__unsubscribe_pr_activity` once the PR merges
 
 1. Subscribe after push, end turn.
 2. Wake: `<github-webhook-activity>` for a CI failure on `head.sha`.
-3. `get_check_runs` → the failing job is `claude-review` (timeout). No other failures.
+3. `get_check_runs` → the failing job is `claude-review` (timeout). No other failures, and `get_comments` shows no verdict posted after `headPushedAt`.
 4. Post `@claude please review` to retrigger the action. Stay subscribed.
 5. Subsequent wake delivers the verdict comment normally.
 

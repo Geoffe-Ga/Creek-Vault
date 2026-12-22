@@ -483,8 +483,8 @@ def test_author_withholds_intimate_text_leaked_by_the_deterministic_render(
 
     Post-fix the CLI routes through ``run_author`` (contract-bearing) *and*
     withholds the body when any finding carries the ``privacy_compliance``
-    dimension, while still printing the summary line and naming the dimension
-    it refused on.
+    dimension, while still printing the summary line and saying that privacy is why
+    it refused.
     """
     vault = _vault(tmp_path)
     write_raw_fragment_file(
@@ -514,7 +514,7 @@ def test_author_withholds_intimate_text_leaked_by_the_deterministic_render(
     plain = _collapse(result.output)
     assert _collapse(_INTIMATE_SENTENCE) not in plain, plain
     assert "verdict=ESCALATE" in plain, plain
-    assert "privacy_compliance" in plain, plain
+    assert "privacy problem(s) found" in plain, plain
     assert result.exit_code != 0, plain
 
 
@@ -586,7 +586,7 @@ def test_author_withholds_intimate_text_leaked_from_a_non_fragments_subtree(
     plain = _collapse(result.output)
     assert _collapse(_INTIMATE_SENTENCE) not in plain, plain
     assert "verdict=ESCALATE" in plain, plain
-    assert "privacy_compliance" in plain, plain
+    assert "privacy problem(s) found" in plain, plain
     assert result.exit_code != 0, plain
 
 
@@ -638,7 +638,7 @@ def test_author_withholds_intimate_text_leaked_by_the_live_voice_client(
     plain = _collapse(result.output)
     assert _collapse(_INTIMATE_SENTENCE) not in plain, plain
     assert "verdict=ESCALATE" in plain, plain
-    assert "privacy_compliance" in plain, plain
+    assert "privacy problem(s) found" in plain, plain
     assert result.exit_code != 0, plain
 
 
@@ -930,7 +930,7 @@ def test_a_deployed_contract_cannot_raise_the_privacy_ceiling(
 
     plain = _collapse(result.output)
     assert _collapse(_INTIMATE_SENTENCE) not in plain, plain
-    assert "privacy_compliance" in plain, plain
+    assert "privacy problem(s) found" in plain, plain
     assert "verdict=ESCALATE" in plain, plain
     assert result.exit_code != 0, plain
 
@@ -1046,7 +1046,7 @@ def test_a_configured_ceiling_below_the_contract_still_governs(
 
     plain = _collapse(result.output)
     assert _collapse(_INTIMATE_SENTENCE) not in plain, plain
-    assert "privacy_compliance" in plain, plain
+    assert "privacy problem(s) found" in plain, plain
     assert result.exit_code != 0, plain
 
 
@@ -1103,6 +1103,6 @@ def test_a_dry_run_against_a_tampered_contract_is_unaffected(
 
     plain = _collapse(result.output)
     assert result.exit_code == 0, plain
-    assert "privacy_compliance" not in plain, plain
+    assert "privacy problem(s) found" not in plain, plain
     # The plan/evidence summary is counts only; no body, and so no leak.
     assert _collapse(_INTIMATE_SENTENCE) not in plain, plain

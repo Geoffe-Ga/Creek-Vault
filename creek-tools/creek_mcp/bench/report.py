@@ -37,30 +37,34 @@ from creek_mcp.bench.tokens import TokensPerReflection
 from creek_mcp.bench.trial import Phase, Sweep, Trial
 from creek_mcp.httpapi.middleware import limits
 
-REPORT_SCHEMA_VERSION: Final[int] = 1
-"""Bumped whenever a field changes meaning or is removed.
+REPORT_SCHEMA_VERSION: Final[int] = 2
+"""The version of :class:`BenchReport`'s shape: its fields and vocabularies.
 
-Not bumped when ``quality_score`` started carrying a
-:class:`~creek_mcp.bench.eval.rubric.QualityScore` (#1898). The field was
-shipped documented as reserved for exactly that evaluation and was always
-``null``, so filling it widens the type compatibly rather than changing what
-the field means: a reader that handled ``null`` still reads every report this
-version produces. What *would* be a bump is the rubric's own arithmetic
-changing, and that has its own version —
-:data:`creek_mcp.bench.eval.RUBRIC_VERSION`, recorded inside the score.
+Bumped whenever a reader written for the last version could misread the next
+one: a field is added, removed or retyped, starts or stops being required, or
+changes meaning, or a closed vocabulary (an outcome, a provider, a verdict)
+gains or loses a member. Additive changes count. Under the older rule, which
+exempted them, four changes landed under version ``1`` with nothing to tell
+their reports apart (#1915).
 
-Not bumped for R2's budget table either (#1895). ``budgets``, ``throughput``,
-``latency.ttft_p95_s`` and the trials' ``ttft_s`` / ``token_basis`` are all
-*new* fields, and no field already in the schema changed meaning or was
-removed: ``budget_seconds`` is still the deadline this process enforces and
-``verdict`` is still the per-sweep verdict against it, with R2 answered beside
-them in ``budgets.verdict`` rather than folded into either. A reader of this
-version still parses every field it already knew, so the additive rule above
-applies and :data:`creek_mcp.bench.HARNESS_VERSION` carries the change (1.2.0)
-— which is the version a reader needing latency budgets or TTFT must require.
-The three earlier changes #1915 records as having landed under version ``1``
-are a different question — one of them, ``run.digest``, genuinely did change
-meaning — and this note does not settle them.
+**Nobody has to remember this.** ``tests/bench/report_surface.json`` records the
+shape beside this number, and ``tests/bench/test_report_surface.py`` fails when
+either moves without the other. A change of *meaning* that leaves the shape
+alone is the one case no test can see; rename the field instead, so it can.
+
+:data:`creek_mcp.bench.HARNESS_VERSION` covers the program that wrote the
+report. Its major version is this number.
+
+- **2** (#1915). ``run.digest``, which held a weights digest for one provider
+  and an attested measurement-set digest for another, is now
+  ``run.weights_digest`` and ``run.measurement_set_digest``. An unsupported
+  quality dimension's ``score`` is ``null``, not ``0.0`` (#1922). This version
+  is also the first to own the changes that shipped under ``1``:
+  ``trials[].outcome`` gained ``rate_limited`` and ``insufficient_quota``;
+  ``run`` gained ``pool_vendor``, ``pool_identity`` and the ``pool`` provider;
+  and ``tokens_per_reflection`` and ``budgets`` were added as required fields.
+- **1**. Every earlier report. :func:`load_report` refuses it: re-run the
+  measurement rather than editing the number.
 """
 
 
@@ -179,7 +183,7 @@ class BenchReport(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     kind: Literal["benchmark"] = "benchmark"
     run: RunMetadata
     host: HostMetadata
@@ -306,5 +310,17 @@ def write_report(report: BenchReport, path: Path) -> None:
 
 
 def load_report(path: Path) -> BenchReport:
-    """Read a report written by :func:`write_report`, validating it fully."""
+    """Read a report written by :func:`write_report`, validating it fully.
+
+    Args:
+        path: The report to read.
+
+    Returns:
+        The validated report.
+
+    Raises:
+        ValueError: When the file is not a valid report of this
+            :data:`REPORT_SCHEMA_VERSION`. An older version is refused rather
+            than read with this one's meanings.
+    """
     return BenchReport.model_validate_json(path.read_text(encoding="utf-8"))

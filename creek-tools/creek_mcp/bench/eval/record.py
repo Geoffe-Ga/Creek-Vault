@@ -8,12 +8,19 @@ reporting requirement would trade a privacy invariant for a convenience.
 
 So there are two artifacts. The *score* rides in the report — enums, numbers
 and a semver. The *prompts* ride here, in a file the eval writes itself, which
-is honest about being prompt-bearing. Everything in it is synthetic by
-construction: the reference is
-:data:`~creek_mcp.bench.eval.voice_corpus.VOICE_ENTRIES`, written for this
-harness, and the candidates are supplied by a caller who was handed nothing
-else. The record never carries a model identity — the payloads it holds are the
-blinded ones the judge saw.
+is honest about being prompt-bearing. The record never carries a model identity
+— the payloads it holds are the blinded ones the judge saw.
+
+**Contained, because nothing proves the text is synthetic (#1912).** A
+synthetic run's reference is
+:data:`~creek_mcp.bench.eval.voice_corpus.VOICE_ENTRIES`, but
+:func:`~creek_mcp.bench.eval.runner.score_against` also accepts an owner's
+vault sample, and nothing stops a caller from passing a candidate written from
+real prose. So :func:`write_record` writes only into a fresh directory under
+the system temp directory, through the same
+:func:`~creek_mcp.bench.corpus.confined_root` gate as both corpus builders. A
+record cannot be written into a vault, or anywhere else an operational record
+is kept.
 
 :func:`write_record` is the only serializer and :func:`load_record` the only
 reader, mirroring ``write_report`` / ``load_report`` in the capacity harness.
@@ -27,6 +34,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from creek_mcp.bench.corpus import confined_root
 from creek_mcp.bench.eval.judge import JudgeRequest
 from creek_mcp.bench.eval.rubric import Dimension, QualityScore
 
@@ -36,7 +44,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class EvalRecord:
-    """One eval run's reproducible, prompt-bearing artifact.
+    """One eval run's reproducible, prompt-bearing artifact, for debugging only.
+
+    It holds prompt and output text: what the candidate wrote and the prose it
+    was compared with. It is therefore **never an operational record**. The
+    content-free rule those follow does not describe this artifact, which is
+    why it has to be contained instead. Share the
+    :class:`~creek_mcp.bench.report.BenchReport`; keep this one local.
 
     Attributes:
         quality: The same score that goes into the benchmark report.
@@ -104,8 +118,21 @@ class EvalRecord:
 
 
 def write_record(record: EvalRecord, path: Path) -> None:
-    """Serialize *record* as JSON to *path* — the eval's only serializer."""
-    path.write_text(
+    """Serialize *record* as JSON to *path* — the eval's only serializer.
+
+    Args:
+        record: The record to write, prompts included.
+        path: The file to create. Its directory must be absent or empty, and
+            strictly under the system temp directory once symlinks are
+            resolved; it is created when absent.
+
+    Raises:
+        CorpusConfinementError: When the directory is not admissible. Nothing
+            is written.
+    """
+    directory = confined_root(path.parent)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / path.name).write_text(
         json.dumps(record.to_json_dict(), indent=2) + "\n", encoding="utf-8"
     )
 

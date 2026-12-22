@@ -35,6 +35,7 @@ from creek.classify.llm.consent import (
 from creek.classify.llm.local_boundary import (
     NonLoopbackOllamaError,
     environment_ca_trust,
+    is_loopback_url,
     ollama_get,
     ollama_post,
 )
@@ -105,6 +106,7 @@ __all__ = [
     "provider_intimate_eligible",
     "provider_is_cloud",
     "reported_pool_identity",
+    "stage_egresses",
     "verify_enclave_attestation",
 ]
 
@@ -1173,12 +1175,13 @@ class OllamaProvider:
     """On-device inference: the one place INTIMATE content may be read."""
 
     egresses: bool = False
-    """The dial stays on the device: loopback, and loopback-only when pinned.
+    """The backend *can* stay on the device; whether a stage does is its URL's fact.
 
-    The one registered backend that may publish ``local`` provenance. A
-    self-hosted operator can still point ``ollama_url`` at a LAN host, which
-    this class-level flag cannot see; a managed vault cannot, because the
-    container sets
+    The one registered backend that may publish ``local`` provenance, and only
+    for a loopback ``ollama_url``. A self-hosted operator can point that URL
+    at a LAN host, which a class-level flag cannot see, so anything making a
+    claim about where a prompt went asks :func:`stage_egresses` instead
+    (#1934). A managed vault cannot reach that case: the container sets
     :data:`~creek.classify.llm.local_boundary.LOOPBACK_ONLY_ENV` and every
     non-loopback endpoint is refused before the dial.
     """
@@ -2783,18 +2786,21 @@ def provider_is_cloud(provider: str) -> bool:
 
 
 def provider_egresses(provider: str) -> bool:
-    """Report whether a prompt sent to *provider* leaves the device (#1894).
+    """Report whether *provider*'s prompts leave the device by design (#1894).
 
-    The honest destination question, and deliberately **not**
-    :func:`provider_is_cloud`. That flag means "an operator cloud key, behind
-    the cloud-egress consent gate", which is a question about billing and
-    consent; two registered backends answer ``False`` to it and still open a
-    socket to a remote host — the attested enclave (unreadable, not local) and
-    the shared pool (one pinned destination beyond loopback). Anything that
-    needs to know whether the content left the machine must read this instead,
-    above all the published ``inference_source``: ADR-0016 T15 requires that
-    label to match a socket spy's observed destination on every route, and
-    ``local`` about an enclave answer is the one value it could contradict.
+    A fact about the backend, read before any configuration. A claim about
+    where one stage's prompt went — above all a published ``local`` — must
+    ask :func:`stage_egresses`, which also reads the configured URL (#1934).
+
+    Deliberately **not** :func:`provider_is_cloud`. That flag means "an
+    operator cloud key, behind the cloud-egress consent gate", which is a
+    question about billing and consent; two registered backends answer
+    ``False`` to it and still open a socket to a remote host — the attested
+    enclave (unreadable, not local) and the shared pool (one pinned
+    destination beyond loopback). ADR-0016 T15 requires the published
+    ``inference_source`` to match a socket spy's observed destination on every
+    route, and ``local`` about an enclave answer is the one value it could
+    contradict.
 
     Read from the class-level ``egresses`` flag without instantiating, exactly
     as :func:`provider_is_cloud` reads ``is_cloud``. The provider registry's
@@ -2817,6 +2823,32 @@ def provider_egresses(provider: str) -> bool:
     """
     provider_cls = _PROVIDER_REGISTRY.get(provider)
     return provider_cls is None or provider_cls.egresses
+
+
+def stage_egresses(config: LLMConfig) -> bool:
+    """Report whether a prompt sent to this resolved stage leaves the device.
+
+    ``local`` is a claim about the resolved destination, not about the
+    provider's name (#1934). :func:`provider_egresses` settles every backend
+    whose design is to dial out; Ollama's design is to stay home, but its
+    ``ollama_url`` is free-form, so its answer is the URL's: only a literal
+    loopback endpoint
+    (:func:`~creek.classify.llm.local_boundary.is_loopback_url`) stays on the
+    device. A LAN host, a public host, a name that merely resolves to
+    loopback and a malformed value all answer ``True``. No lookup is made and
+    nothing is logged, so the address that decided the answer is not echoed.
+
+    Args:
+        config: The resolved stage's configuration.
+
+    Returns:
+        ``True`` unless the stage's destination is known to be this device.
+    """
+    if provider_egresses(config.provider):
+        return True
+    if _PROVIDER_REGISTRY[config.provider] is OllamaProvider:
+        return not is_loopback_url(config.ollama_url)
+    return False
 
 
 def provider_intimate_eligible(provider: str) -> bool:

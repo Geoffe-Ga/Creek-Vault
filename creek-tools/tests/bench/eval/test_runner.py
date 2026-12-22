@@ -59,7 +59,7 @@ def test_a_run_scores_all_four_dimensions(tmp_path: Path) -> None:
 def test_a_run_writes_a_reproducible_artifact(tmp_path: Path) -> None:
     """The artifact names its seed and rubric version (AC1)."""
     result = run_eval(_plan(), tmp_path / "corpus")
-    out = tmp_path / "eval.json"
+    out = tmp_path / "record" / "eval.json"
     write_record(result.record, out)
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["seed"] == 17
@@ -75,19 +75,28 @@ def test_two_runs_at_one_seed_produce_identical_scores(tmp_path: Path) -> None:
     assert first.quality == second.quality
 
 
-def test_a_different_seed_does_not_move_a_fixed_output_s_score(
+def test_a_different_seed_changes_the_labels_and_nothing_the_judge_reads(
     tmp_path: Path,
 ) -> None:
-    """Presentation order is reseeded; the score of a fixed output is not (AC2)."""
+    """Reseeding relabels a payload; it must not reach what is scored (AC2).
+
+    Asserted on the payloads, not on the scores. Every scorer is a mean over
+    the candidates, so comparing two runs' scores holds whatever the seed did
+    (#1922). A judge call depends on nothing but its request, so a request
+    that differs only by its opaque id is the property that can break.
+    """
     candidates = (in_voice_candidate("alpha"), slop_candidate("beta"))
-    low = run_eval(_plan(candidates=candidates, seed=1), tmp_path / "low")
-    high = run_eval(_plan(candidates=candidates, seed=99), tmp_path / "high")
-    assert {d: s.score for d, s in low.quality.per_dimension.items()} == {
-        d: s.score for d, s in high.quality.per_dimension.items()
-    }
-    low_ids = [request.candidate_id for request in low.record.requests]
-    high_ids = [request.candidate_id for request in high.record.requests]
-    assert low_ids != high_ids, "the opaque labels are reseeded"
+    runs = [
+        run_eval(_plan(candidates=candidates, seed=seed), tmp_path / str(seed)).record
+        for seed in (1, 99)
+    ]
+    labels = [{request.candidate_id for request in run.requests} for run in runs]
+    assert labels[0].isdisjoint(labels[1]), "the opaque labels are reseeded"
+    unlabelled = [
+        {replace(request, candidate_id="") for request in run.requests} for run in runs
+    ]
+    assert len(unlabelled[0]) == len(candidates)
+    assert unlabelled[0] == unlabelled[1]
 
 
 def test_the_judge_never_receives_the_candidate_model_identity(
@@ -166,7 +175,7 @@ def test_the_record_never_names_a_candidate_model(tmp_path: Path) -> None:
     """The blinding survives serialisation of the prompt-bearing artifact."""
     candidates = (in_voice_candidate("alpha-tiny"), slop_candidate("beta-frontier"))
     result = run_eval(_plan(candidates=candidates), tmp_path / "corpus")
-    out = tmp_path / "eval.json"
+    out = tmp_path / "record" / "eval.json"
     write_record(result.record, out)
     written = out.read_text(encoding="utf-8")
     for candidate in candidates:
@@ -202,18 +211,34 @@ def test_a_failing_model_escalates_one_rung(tmp_path: Path) -> None:
     assert result.next_model(("cheap", "mid", "frontier"), "cheap") == "mid"
 
 
+def test_a_failing_model_does_not_escalate_with_voice_unmeasured(
+    tmp_path: Path,
+) -> None:
+    """#1880's default leaves voice unsupported, so a failure buys nothing yet."""
+    plan = _plan(candidates=(slop_candidate(),), voice_evidence_present=False)
+    result = run_eval(plan, tmp_path / "corpus")
+    assert result.quality.verdict is RubricVerdict.FAILS
+    assert result.next_model(("cheap", "mid", "frontier"), "cheap") is None
+
+
 def test_the_plan_can_shrink_the_corpus(tmp_path: Path) -> None:
     """A smaller corpus is still in #1875's 10-20 range."""
     result = run_eval(_plan(entries=10), tmp_path / "corpus")
     assert result.corpus.entry_count == 10
 
 
-def test_candidate_text_is_never_mutated(tmp_path: Path) -> None:
-    """Scoring reads the candidate; it never edits what it scored."""
-    candidate = in_voice_candidate()
-    before = candidate.text
-    run_eval(_plan(candidates=(candidate,)), tmp_path / "corpus")
-    assert replace(candidate).text == before
+def test_the_judge_scores_the_candidate_text_verbatim(tmp_path: Path) -> None:
+    """No strip, no truncation, no normalising between a candidate and its score.
+
+    The text carries leading and trailing whitespace and a blank line, so any
+    clean-up on the way to the judge shows up here.
+    """
+    text = "  I woke early.\n\n\tThe kettle took its time.  \n"
+    judge = RecordingJudge()
+    candidate = replace(in_voice_candidate(), text=text)
+    result = run_eval(_plan(candidates=(candidate,), judge=judge), tmp_path / "corpus")
+    assert [request.candidate_text for request in judge.requests] == [text]
+    assert [request.candidate_text for request in result.record.requests] == [text]
 
 
 def test_a_run_refuses_a_cloud_judge_declared_hermetic(tmp_path: Path) -> None:

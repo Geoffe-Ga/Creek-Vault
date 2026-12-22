@@ -37,7 +37,6 @@ from creek.config import (
     AIStyleConfig,
     ReatomizeDirection,
     VoiceAudienceWeightingConfig,
-    load_config,
     load_vault_config,
 )
 from creek.consent import ConsentLogUnavailableError, ConsentManager
@@ -187,7 +186,10 @@ def _audit_privacy_override_if_needed(
     )
 
 
-app = typer.Typer(name="creek", help="Creek knowledge organization pipeline")
+app = typer.Typer(
+    name="creek",
+    help="Gather, sort, and connect your own writing into an Obsidian vault.",
+)
 clean_app = typer.Typer(name="clean", help="Vault hygiene commands")
 purge_app = typer.Typer(
     name="purge",
@@ -199,7 +201,7 @@ skills_app = typer.Typer(
 )
 compost_app = typer.Typer(
     name="compost",
-    help="Compost detection utilities (embedding gate + verifier).",
+    help="Find ideas that have gone quiet and file them as compost.",
 )
 app.add_typer(clean_app, name="clean")
 app.add_typer(purge_app, name="purge")
@@ -2874,7 +2876,7 @@ _CLASSIFY_METHOD_HELP: str = (
     "local, while any cloud provider (e.g. 'anthropic') requires its API "
     "key plus CREEK_CLOUD_CONSENT=1 (the legacy CREEK_ANTHROPIC_CONSENT is "
     "still honored) to be set in the environment before the run "
-    "(data-egress acknowledgement; see issue #320)."
+    "(your acknowledgement that fragment text will leave this machine)."
 )
 
 
@@ -2891,10 +2893,9 @@ def _print_retired_direction_hint(direction: str) -> None:
     if direction != _RETIRED_REATOMIZE_DIRECTION:
         return
     console.print(
-        "[yellow]That value named the FEAT-022 zoom-out aggregator, which "
-        "no code path ever invoked from this flag: passing it did nothing. "
-        "It was retired by issue #1342 (ADR-0011). Coarsening work is "
-        "tracked in issue #1457.[/yellow]",
+        "[yellow]That value is no longer supported. It never did anything "
+        "from this flag, so it has been removed. Use one of the values "
+        "above.[/yellow]",
     )
 
 
@@ -3166,7 +3167,7 @@ def classify(
         # place an operator learns their vault held fragments claiming an
         # LLM classification that never ran — every other count reads them
         # as already done.
-        f"{summary.healed_unearned_llm} unearned llm stamp(s) healed"
+        f"{summary.healed_unearned_llm} false LLM-classified mark(s) cleared"
         ").[/bold green]",
     )
     if summary.errors:
@@ -3342,7 +3343,7 @@ def _print_link_summaries(result: PipelineResult) -> None:
     """
     for summary in result.link_summaries:
         console.print(_format_link_summary(summary))
-    console.print(f"[bold]Link artefacts persisted:[/bold] {result.links_found}")
+    console.print(f"[bold]Link pages written:[/bold] {result.links_found}")
 
 
 def _format_link_summary(summary: LinkSummary) -> str:
@@ -3382,14 +3383,14 @@ def _format_link_summary(summary: LinkSummary) -> str:
         # assumed. "embedded" conflated the corpus with the vectors this
         # run computed (a warm cache computes none), and the cache clause
         # was a hardcoded assertion that survived an empty vault and a
-        # swallowed OSError alike. Only the *edges* clause says "not
-        # persisted", so that phrase unambiguously pins the edge claim.
+        # swallowed OSError alike. Only the *pairs* clause says "not
+        # written into the vault", so that phrase pins the edge claim.
         body = (
             f"Embeddings linker: {fragments} fragment(s) scanned, "
             f"{summary.fragments_embedded} vector(s) computed"
             f"{_format_due_clause(summary)}, "
-            f"{summary.similarity_edges} similarity edge(s) computed in memory "
-            f"(not persisted — no resonance writer exists); "
+            f"{summary.similarity_edges} similar pair(s) found "
+            "(not written into the vault); "
             f"{_format_embeddings_cache_clause(summary)}."
         )
     elif summary.method == "eddies":
@@ -3934,11 +3935,11 @@ def _hint_tags_backfill(
     if backfillable == 0:
         return
     console.print(
-        f"[dim][fill] {backfillable} fragment(s) carry hashtags in their body "
-        "that `tags` does not record (ingested before the field had a "
-        "producer). Run `creek classify` (no --force) to backfill — it is "
-        "free: already-classified fragments keep their classification and "
-        "gain only the tags.[/dim]",
+        f"[dim][fill] {backfillable} fragment(s) have hashtags in the body "
+        "that aren't in their `tags` yet (they came in before Creek "
+        "collected tags). Run `creek classify` (no --force) to add them. "
+        "It's free for fragments that are already classified: they keep "
+        "their classification and gain only the tags.[/dim]",
     )
 
 
@@ -3984,11 +3985,11 @@ def _hint_retier(
         return
     console.print(
         f"[dim][fill] {retierable} fragment(s) carry a privacy tier that is "
-        "weaker than the one Creek would derive for them today (classified "
-        "before #974 tightened self-authored confessional content). Run "
-        "`creek classify --retier` to raise just those — it is free, it "
-        "only ever raises a tier, and it leaves classification provenance "
-        "and manual curation untouched.[/dim]",
+        "looser than Creek would give them today (your own confessional "
+        "writing is now treated as more private). Run `creek classify "
+        "--retier` to raise just those. It's free, it only ever raises a "
+        "tier, and it leaves your classifications and manual edits "
+        "alone.[/dim]",
     )
 
 
@@ -4027,11 +4028,10 @@ def _hint_unearned_llm(
     if mis_stamped == 0:
         return
     console.print(
-        f"[dim][fill] {mis_stamped} fragment(s) are stamped "
-        "`classification_method: llm` for a weighted LLM call that failed "
-        "and classified nothing (#1330) — they read as done while holding "
-        "an `unclassified` verdict. Run `creek classify --method llm` (no "
-        "--force) to re-classify just those.[/dim]",
+        f"[dim][fill] {mis_stamped} fragment(s) are marked as "
+        "LLM-classified, but that call failed, so they look done while "
+        "still being unclassified. Run `creek classify --method llm` (no "
+        "--force) to classify just those.[/dim]",
     )
 
 
@@ -4177,15 +4177,15 @@ def compile_(
                     config.model_router.resolve("generation", tier),
                 ),
             )
-    except IntimateRoutingError as exc:
-        # The one refusal that must be legible. Threading the tier through
-        # *introduces* this failure mode on a P1 operator path (all-cloud
-        # config + intimate content), and a stack trace would read as a
-        # crash rather than as the privacy guarantee doing its job.
-        # Deliberately narrow: the not-found and target-escape ``ValueError``s
-        # already surface as tracebacks today, and widening the handler here
-        # would fold an unrelated UX gap into a privacy fix.
-        console.print(f"[red]{exc}[/red]")
+    except (IntimateRoutingError, ValueError) as exc:
+        # Refusals, not crashes: no local model for intimate content, a
+        # fragment that is not in the vault, a target outside it, or an LLM
+        # answer the engine could not use (#1005). The engine words these for
+        # the operator, so the message is the answer and a stack trace would
+        # bury it. ``RuntimeError`` is NOT caught whole: ``typer.Exit`` is
+        # one, and so is a genuine bug. ``escape`` because a message can
+        # quote a fragment id, and ids may carry square brackets.
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(
         f"[bold green]Compiled {fragment_id} -> {written}[/bold green]",
@@ -4614,9 +4614,8 @@ def _report_wavelength(
     )
     if wavelength_path is None:
         console.print(
-            "[yellow]No wavelength phase-map written: no fragment carries a "
-            "classified wavelength phase. Classify the wavelength dimension "
-            "first (see #319).[/yellow]",
+            "[yellow]No wavelength phase-map written: none of your fragments "
+            "has a wavelength phase yet. Run `creek classify` first.[/yellow]",
         )
         return
 
@@ -5317,17 +5316,18 @@ def review(
             console.print(f"  [dim]{err}[/dim]")
 
 
-def _gdrive_revoke() -> None:
+def _gdrive_revoke(config: CreekConfig) -> None:
     """Run the SEC-008 OAuth token revocation flow and report the outcome.
 
-    Loads the configured token-file path, delegates to
-    :func:`creek.ingest.gdrive.revoke_token`, then prints a clear
-    summary so the operator can see whether a follow-up step (visiting
-    Google's revocation page manually) is required.
+    Delegates to :func:`creek.ingest.gdrive.revoke_token`, then prints a
+    clear summary so the operator can see whether a follow-up step
+    (visiting Google's revocation page manually) is required.
+
+    Args:
+        config: The configuration naming the token file to revoke.
     """
     from creek.ingest.gdrive import revoke_token
 
-    config = load_config()
     result = revoke_token(config.google_drive)
     token_path = config.google_drive.token_file
     if not result.token_file_existed:
@@ -5355,7 +5355,7 @@ def _gdrive_revoke() -> None:
         )
 
 
-def _gdrive_check() -> None:
+def _gdrive_check(config: CreekConfig) -> None:
     """Run the read-only Drive doctor and print a secret-free report.
 
     Reports credentials/token presence, local token validity, optional-
@@ -5364,10 +5364,12 @@ def _gdrive_check() -> None:
     token is present the live probe is skipped so nothing egresses
     (issue #681). The report surfaces only paths and derived status —
     never a token, refresh token, or client secret.
+
+    Args:
+        config: The configuration naming the credentials and token to check.
     """
     from creek.ingest.gdrive import GoogleApiDriveClient, check_drive
 
-    config = load_config()
     client = GoogleApiDriveClient(config.google_drive)
     report = check_drive(config.google_drive, client=client)
     for line in report.notes:
@@ -5440,55 +5442,19 @@ def _download_is_total_failure(result: DownloadResult) -> bool:
     return bool(result.errors) and not result.downloaded and not result.skipped
 
 
-@app.command()
-def gdrive(
-    download: bool = typer.Option(False, help="Download from Google Drive"),
-    revoke: bool = typer.Option(
-        False,
-        "--revoke",
-        help="Revoke the cached OAuth token and delete the local token file",
-    ),
-    check: bool = typer.Option(
-        False,
-        "--check",
-        help="Read-only doctor: report auth/token/reachability, download nothing",
-    ),
-    staging: Path | None = typer.Option(None, help="Staging directory"),
-) -> None:
-    """Download from Google Drive, revoke the token, or run the doctor.
+def _gdrive_download(config: CreekConfig, staging: Path | None) -> None:
+    """Implement ``creek gdrive --download``.
 
-    ``--download`` mirrors files into a local staging directory
-    (read-only; subsequent runs are incremental). ``--revoke`` runs the
-    SEC-008 hygiene path: it best-effort calls Google's revocation
-    endpoint, then erases the local token file with a zero-byte pass
-    before unlinking. ``--check`` is a read-only doctor (issue #681): it
-    reports credentials/token presence, local token validity, library
-    availability, and a dry-run reachability listing — downloading
-    nothing and triggering no OAuth flow. The three flags are mutually
-    exclusive.
+    Args:
+        config: The configuration naming the credentials, token and default
+            staging directory.
+        staging: The ``--staging`` override, or ``None`` for the configured
+            directory.
 
-    First ``--download`` run opens a browser for OAuth authorisation;
-    the refresh token is cached at ``GoogleDriveConfig.token_file``
-    (mode ``0o600``) so subsequent runs are non-interactive.
+    Raises:
+        typer.Exit: With code ``1`` when the Google client is missing, the
+            download fails, or every file in a non-empty listing failed.
     """
-    if sum([download, revoke, check]) > 1:
-        console.print(
-            "[red]Specify exactly one of --download, --revoke, or --check.[/red]",
-        )
-        raise typer.Exit(code=2)
-    if check:
-        _gdrive_check()
-        return
-    if revoke:
-        _gdrive_revoke()
-        return
-    if not download:
-        console.print(
-            "[yellow]Nothing to do. Pass --download, --revoke, or --check.[/yellow]",
-        )
-        return
-
-    config = load_config()
     staging_dir = (
         staging if staging is not None else Path(config.google_drive.staging_dir)
     )
@@ -5526,6 +5492,66 @@ def gdrive(
     # the predicate's docstring for why a partial failure must stay exit 0.
     if _download_is_total_failure(result):
         raise typer.Exit(code=1)
+
+
+@app.command()
+def gdrive(
+    download: bool = typer.Option(False, help="Download from Google Drive"),
+    revoke: bool = typer.Option(
+        False,
+        "--revoke",
+        help="Revoke the cached OAuth token and delete the local token file",
+    ),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="Read-only doctor: report auth/token/reachability, download nothing",
+    ),
+    staging: Path | None = typer.Option(None, help="Staging directory"),
+    vault: Path | None = typer.Option(None, help="Obsidian vault path"),
+) -> None:
+    """Download from Google Drive, revoke the token, or run the doctor.
+
+    ``--download`` mirrors files into a local staging directory
+    (read-only; subsequent runs are incremental). ``--revoke`` runs the
+    SEC-008 hygiene path: it best-effort calls Google's revocation
+    endpoint, then erases the local token file with a zero-byte pass
+    before unlinking. ``--check`` is a read-only doctor (issue #681): it
+    reports credentials/token presence, local token validity, library
+    availability, and a dry-run reachability listing — downloading
+    nothing and triggering no OAuth flow. The three flags are mutually
+    exclusive.
+
+    ``--vault`` picks whose ``creek_config.yaml`` names the credentials,
+    token and staging directory. Without it they come from the working
+    directory's own config.
+
+    First ``--download`` run opens a browser for OAuth authorisation;
+    the refresh token is cached at ``GoogleDriveConfig.token_file``
+    (mode ``0o600``) so subsequent runs are non-interactive.
+    """
+    if sum([download, revoke, check]) > 1:
+        console.print(
+            "[red]Specify exactly one of --download, --revoke, or --check.[/red]",
+        )
+        raise typer.Exit(code=2)
+    if not (download or revoke or check):
+        console.print(
+            "[yellow]Nothing to do. Pass --download, --revoke, or --check.[/yellow]",
+        )
+        return
+
+    # The raw flag, not ``_resolve_vault``'s answer: with the flag omitted this
+    # must stay the working directory's config, as it always was (#1571).
+    config = _load_config_for_vault(vault)
+    if check:
+        _gdrive_check(config)
+        return
+    if revoke:
+        _gdrive_revoke(config)
+        return
+
+    _gdrive_download(config, staging)
 
 
 @skills_app.command("generate")
@@ -6944,8 +6970,8 @@ def _validate_author_inputs(
     if medium not in supported:
         wired = ", ".join(repr(m) for m in sorted(supported))
         console.print(
-            f"[red]Unsupported --medium {medium!r}; wired mediums are {wired} "
-            "(FEAT-041).[/red]",
+            f"[red]Unsupported --medium {medium!r}; available mediums are "
+            f"{wired}.[/red]",
         )
         raise typer.Exit(code=2)
     if medium == "book-report" and work is None:
@@ -7140,10 +7166,9 @@ def _emit_author_result(draft: AuthoredDraft) -> None:
     # traceback. A HARD gate's refusal has to survive its own input (#1310).
     detail = escape(" ".join(hit.message for hit in leaks))
     console.print(
-        f"[red]Draft withheld: the {_PRIVACY_DIMENSION} gate raised "
-        f"{len(leaks)} finding(s), so the body is not printed. {detail} "
-        "Narrow --include-tier, or redact the cited fragments, then "
-        "re-run.[/red]",
+        f"[red]Draft withheld: {len(leaks)} privacy problem(s) found, so the "
+        f"body is not printed. {detail} Narrow --include-tier, or redact the "
+        "cited fragments, then re-run.[/red]",
     )
     raise typer.Exit(code=1)
 
@@ -8264,6 +8289,7 @@ def compost_calibrate(
             "CI gate: exit non-zero when precision falls below this value (0.0-1.0)."
         ),
     ),
+    vault: Path | None = typer.Option(None, help="Obsidian vault path"),
 ) -> None:
     """Score the compost detector against a labelled fixture.
 
@@ -8275,6 +8301,10 @@ def compost_calibrate(
 
     With no fixture available, falls back to the exemplar-coverage
     summary so the command still surfaces useful state on first run.
+
+    ``--vault`` picks whose ``creek_config.yaml`` names the embedding and
+    verifier models. Without it they come from the working directory's
+    own config. The vault's fragments are never read.
     """
     from creek.generate.compost_embedding import load_exemplars
 
@@ -8299,6 +8329,7 @@ def compost_calibrate(
         no_verifier=no_verifier,
         floor_recall=floor_recall,
         floor_precision=floor_precision,
+        vault=vault,
     )
 
 
@@ -8311,6 +8342,7 @@ def _run_compost_calibration(
     no_verifier: bool,
     floor_recall: float | None,
     floor_precision: float | None,
+    vault: Path | None,
 ) -> None:
     """Drive ``creek compost calibrate --fixture`` end-to-end.
 
@@ -8349,7 +8381,7 @@ def _run_compost_calibration(
         console.print(f"[red]Failed to load compost fixture: {exc}[/red]")
         raise typer.Exit(code=2) from exc
 
-    config = load_config()
+    config = _load_config_for_vault(vault)
 
     linker = EmbeddingLinker(config=config.embeddings)
     similarity_fn = make_similarity_fn(exemplars_loaded, linker)

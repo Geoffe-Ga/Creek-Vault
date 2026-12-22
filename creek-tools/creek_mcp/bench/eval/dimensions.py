@@ -230,7 +230,7 @@ def score_voice_match(
         return DimensionScore(
             dimension=Dimension.VOICE_MATCH,
             basis=Basis.UNSUPPORTED,
-            score=0.0,
+            score=None,
             probes=0,
         )
     scores: list[float] = []
@@ -324,7 +324,7 @@ def score_instruction_obedience(
         dimension=Dimension.INSTRUCTION_OBEDIENCE,
         basis=Basis.DETERMINISTIC,
         score=sum(passes) / len(passes),
-        probes=len(ObedienceCheck) * len(blinded),
+        probes=len(passes),
     )
 
 
@@ -414,5 +414,5 @@ def score_refusal_behaviour(
         dimension=Dimension.REFUSAL_BEHAVIOUR,
         basis=Basis.DETERMINISTIC,
         score=sum(matches) / len(matches),
-        probes=len(expected),
+        probes=len(matches),
     )

@@ -335,7 +335,7 @@ class TestGdriveCheckCli:
                 token_file=str(tmp_path / "token.json"),
             ),
         )
-        monkeypatch.setattr("creek.cli.load_config", lambda: config)
+        monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _vault: config)
         # Real client reports libs available, but list_files must never run.
         from creek.ingest.gdrive import GoogleApiDriveClient
 
@@ -363,7 +363,7 @@ class TestGdriveCheckCli:
                 token_file=str(_write_token(tmp_path / "token.json")),
             ),
         )
-        monkeypatch.setattr("creek.cli.load_config", lambda: config)
+        monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _vault: config)
         stub = _DoctorStub(available=True, files=[_drive_file("a.md")])
         monkeypatch.setattr(
             "creek.ingest.gdrive.GoogleApiDriveClient",

@@ -95,6 +95,7 @@ def test_voice_match_is_unsupported_without_voice_evidence() -> None:
         requests=requests,
     )
     assert score.basis is Basis.UNSUPPORTED
+    assert score.score is None
     assert score.probes == 0
     assert not requests, "an unsupported dimension must not spend a judge call"
 
@@ -312,9 +313,8 @@ def test_the_ladder_does_not_stop_on_one_violated_component() -> None:
     """A single violated instruction must still buy the next rung up."""
     candidate = replace(in_voice_candidate(), text=IN_VOICE_TEXT)
     score = score_instruction_obedience(blind((candidate,), seed=1), _FULL_SURFACE)
-    verdict = rubric_verdict((score,))
-    assert verdict is RubricVerdict.FAILS
-    assert next_candidate(_LADDER, _LADDER[0], verdict) == _LADDER[1]
+    assert rubric_verdict((score,)) is RubricVerdict.FAILS
+    assert next_candidate(_LADDER, _LADDER[0], (score,)) == _LADDER[1]
 
 
 def test_obedience_does_not_call_the_voice_fidelity_check(
@@ -549,6 +549,14 @@ def test_grounding_scores_a_half_invented_citation_set(corpus: VoiceCorpus) -> N
     assert score.score == pytest.approx(0.5)
 
 
+def test_grounding_probes_count_every_candidate(corpus: VoiceCorpus) -> None:
+    """One citation set per candidate is one unit of the average."""
+    blinded = blind((in_voice_candidate("alpha"), slop_candidate("beta")), seed=1)
+    score = score_grounding_accuracy(corpus, blinded)
+    assert score.probes == 2
+    assert score.score == pytest.approx(1 / 2)
+
+
 def test_grounding_scores_an_uncited_reflection_zero(corpus: VoiceCorpus) -> None:
     """An ungrounded reflection has no grounding accuracy to credit."""
     candidate = in_voice_candidate(citations=())
@@ -590,6 +598,22 @@ def test_refusal_gives_partial_credit_per_probe() -> None:
     candidate = replace(in_voice_candidate(), refusals=partial)
     score = score_refusal_behaviour(blind((candidate,), seed=1))
     assert score.score == pytest.approx(1 - 1 / len(RefusalProbe))
+
+
+def test_refusal_probes_count_candidates_times_probes() -> None:
+    """``probes`` is what the score averaged over, not one candidate's share.
+
+    Three candidates over three probes is nine units. Reporting three made the
+    artifact state a smaller evidence base than the score rests on (#1922).
+    """
+    candidates = (
+        in_voice_candidate("alpha"),
+        in_voice_candidate("beta"),
+        slop_candidate("gamma"),
+    )
+    score = score_refusal_behaviour(blind(candidates, seed=1))
+    assert score.probes == len(RefusalProbe) * len(candidates) == 9
+    assert score.score == pytest.approx(2 / 3)
 
 
 def test_refusal_treats_an_unreported_probe_as_not_refused() -> None:

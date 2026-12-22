@@ -48,6 +48,29 @@ to locate the originating commit for any reference below.
   is 86400. A policy file that set 14400, the earlier example, no longer
   loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
+- **Two MCP results and the handshake stop overstating what happened
+  (contract 0.60, #1511, #1923).** `creek.report` with
+  `report_type="decisions"` now says how many fragments the intimate screen
+  withheld (`withheld`, and the CLI's own `notice` when it is not zero), so an
+  agent can tell "no candidates" from "candidates were refused".
+  `creek.reflect` reports `grounding_dropped` when neighbours were dropped to
+  fit the prompt cap, the operator log records the counts on both surfaces,
+  and a dropped neighbour no longer selects a `related_*` page.
+  `GET /v1/capabilities` serves `inference_pool: true` only when the vault's
+  `generation` route is the pool, not wherever a pool is pinned. No `/v1`
+  route, field, status or error code moves; `0.59` stays served.
+
+- **An index row whose stored value does not parse no longer answers `500`
+  (#2292).** A hand-edited or renamed tier in the fragment index raised a
+  `ValueError` out of every index-backed route. The route now walks the vault
+  instead, as it does when the index cannot be opened.
+
+- **The OAuth resource layers refuse a `websocket` scope (#2267).** The
+  protected-resource metadata, challenge and per-allocation layers relayed any
+  non-`http` scope to the app below. They now defer to the one shared
+  allowlist: `lifespan` passes, anything else is refused. No `http` behaviour
+  changes.
+
 - **The AI-style tells are report-only measurements (#2162).** Owner decision,
   2026-12-22: the tells in `creek/generate/ai_style/` (lexical, rhetorical,
   discourse, and the `voice_distance` built from them) are kept, and they
@@ -82,6 +105,17 @@ to locate the originating commit for any reference below.
   under a lock, and an applied rollback holds the automatic pass off that
   release. `--disable-release-converge` switches it off. The identity rule is
   unchanged: routing still trusts only an exact Machine.
+
+- **Plainer CLI messages, and `--vault` for `creek gdrive` and `creek compost
+  calibrate` (#1840, #1571, #1005).** Help text, summaries and `creek fill`
+  hints say what happened and what to run next, without issue numbers or
+  internal names. Scripts that match the old text need updating: `Link
+  artefacts persisted:` is now `Link pages written:`, `similarity edge(s)` is
+  `similar pair(s)`, and `unearned llm stamp(s) healed` is `false
+  LLM-classified mark(s) cleared`. With `--vault`, `creek gdrive` and `creek
+  compost calibrate` read that vault's own config; without it they read the
+  working directory's, as before. `creek compile` prints the reason it refused
+  and exits `1` instead of showing a traceback.
 
 - **The decisions pass files a completed decision into
   `08-Decisions/Archive` (#2137).** Nothing used to move a decision there:
@@ -199,6 +233,18 @@ to locate the originating commit for any reference below.
   `embeddings` numbers include the body reads; `docs/bench.md` has the new
   rows. ADR-0004 and ADR-0008 carry dated notes, and ADR-0019 names what
   shipped and what still waits on the owner.
+
+- **`inference_source: local` is a claim about where the prompt went, not
+  about the provider's name (#1934).** An Ollama stage used to be labelled
+  `local` whatever `ollama_url` said, so a self-hosted vault pointed at a LAN
+  host told its writer the work had stayed on their machine. The label now
+  needs a literal loopback URL (`localhost`, `127.0.0.0/8` or `::1`); any
+  other or malformed one publishes no `inference_source`. A managed vault is
+  unaffected: `CREEK_OLLAMA_LOOPBACK_ONLY` already refuses every other
+  endpoint. No wire value or schema moves, and the address that decided it is
+  never logged. The structural check that keeps pool and Ollama dials inside
+  their boundary modules now also catches a module that reaches the
+  destination through an exported helper such as `POOL_URL_ENV` (#1907).
 
 - **Readers of the embeddings cache follow the route's text recipe (#2312, 3
   of 4 under epic #2188).** The Writing Desk's retrieval, and reflection
@@ -1454,6 +1500,21 @@ to locate the originating commit for any reference below.
   fixtures now give `classification` and `generation` different model names, so
   resolving the wrong stage fails those tests. `creek draft` on a config that
   sets no `generation` stage falls back to `default`, as every other stage does.
+
+- **The bench report is schema version 2, and a failure can no longer hide in
+  it (#1928, #1925, #1915, #1912, #1922).** Breaking for anyone holding a
+  version-1 report: `load_report` and `bench cost --token-report` refuse it, so
+  re-run the measurement. `run.digest` is split into `run.weights_digest` and
+  `run.measurement_set_digest`, and a test now fails when the report's shape
+  moves without `REPORT_SCHEMA_VERSION`. One failed trial at R2's concurrency
+  makes both pool rows read `exceeds`, though a failure has no token count.
+  `bench cost` refuses a Machine-month flag beside the metered pair:
+  `--allowance 100` was dropped and the default cap of 20 priced instead. An
+  unsupported eval dimension scores `null`, not `0.0`, and stops the model
+  ladder even beside a measured failure; `refusal_behaviour.probes` counts every
+  candidate. `write_record` writes the prompt-bearing eval record only into a
+  fresh directory under the system temp directory. The pool-cap docstrings no longer
+  imply a monthly reset that nothing performs yet (#1896 owns it).
 
 - `bench eval --reasoning-effort low|medium|high` (OpenAI provider only). A
   reasoning model behind an OpenAI-compatible endpoint can spend the whole
