@@ -113,9 +113,9 @@ class EvalResult:
     def next_model(self, ladder: Sequence[str], current: str) -> str | None:
         """Return the next model to try on *ladder*, or ``None`` to stop.
 
-        A thin pass-through to :func:`…rubric.next_candidate` so a caller
-        holding a result does not have to re-derive the verdict. A pass stops
-        the climb: the owner's bar is explicitly not frontier.
+        A thin pass-through to :func:`…rubric.next_candidate` over this run's
+        scores. A pass stops the climb: the owner's bar is explicitly not
+        frontier. So does an unsupported dimension, whatever else failed.
 
         Args:
             ladder: Candidate models, cheapest first.
@@ -127,7 +127,7 @@ class EvalResult:
         Raises:
             ValueError: When *current* is not on *ladder*.
         """
-        return next_candidate(ladder, current, self.quality.verdict)
+        return next_candidate(ladder, current, self.quality.per_dimension.values())
 
 
 def run_eval(plan: EvalPlan, corpus_root: Path) -> EvalResult:

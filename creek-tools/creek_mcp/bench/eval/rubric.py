@@ -13,9 +13,16 @@ annotations: pydantic resolves field types at class creation.
 
 from collections.abc import Iterable, Sequence
 from enum import StrEnum
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    model_validator,
+)
 
 from creek_mcp.bench.eval import PASS_THRESHOLD, RUBRIC_VERSION
 
@@ -23,6 +30,7 @@ RUBRIC_VERSION_PATTERN: Final[str] = r"^[0-9]+\.[0-9]+\.[0-9]+$"
 """Closed pattern for the recorded rubric version."""
 
 _NOT_ON_LADDER: Final[str] = "current model is not on the ladder"
+_SCORE_BASIS: Final[str] = "score must be null exactly when basis is unsupported"
 
 
 class Dimension(StrEnum):
@@ -88,9 +96,12 @@ class DimensionScore(BaseModel):
     Attributes:
         dimension: Which dimension this is.
         basis: Deterministic, judged, or unsupported (see :class:`Basis`).
-        score: The normalised score in ``[0, 1]``. ``0.0`` on an unsupported
-            dimension, which :func:`rubric_verdict` reads as missing evidence
-            rather than as a failure.
+        score: The normalised score in ``[0, 1]``, or ``None`` exactly when
+            the dimension is unsupported. An absent measurement is never a
+            number: a ``0.0`` here would read as a measured total failure to
+            anyone who did not also check ``basis`` (#1922), which is the
+            confusion :class:`~creek_mcp.bench.eval.judge.JudgeUnavailableError`
+            exists to refuse.
         probes: How many units the score averaged over — candidates, or
             candidates times checks. ``0`` when the dimension was unsupported.
     """
@@ -99,8 +110,15 @@ class DimensionScore(BaseModel):
 
     dimension: Dimension
     basis: Basis
-    score: Annotated[float, Field(ge=0.0, le=1.0)]
+    score: Annotated[float, Field(ge=0.0, le=1.0)] | None
     probes: NonNegativeInt
+
+    @model_validator(mode="after")
+    def _scored_exactly_when_supported(self) -> Self:
+        """Refuse a number with no evidence, or evidence with no number."""
+        if (self.score is None) != (self.basis is Basis.UNSUPPORTED):
+            raise ValueError(_SCORE_BASIS)
+        return self
 
 
 class QualityScore(BaseModel):
@@ -136,9 +154,10 @@ def rubric_verdict(scores: Iterable[DimensionScore]) -> RubricVerdict:
     """Combine per-dimension scores into one verdict.
 
     A measured failure dominates: it is more informative than a missing
-    measurement, and it is the only thing that buys a more expensive model.
-    Missing evidence comes next, so an eval that scored nothing can never read
-    as a pass.
+    measurement. Missing evidence comes next, so an eval that scored nothing
+    can never read as a pass. ``FAILS`` therefore does not say that every
+    dimension was measured, which is why :func:`next_candidate` reads the
+    scores and not only this verdict.
 
     Args:
         scores: The per-dimension scores.
@@ -149,9 +168,9 @@ def rubric_verdict(scores: Iterable[DimensionScore]) -> RubricVerdict:
         ``INSUFFICIENT_EVIDENCE`` when any dimension is unsupported or none was
         scored; else ``PASSES``.
     """
-    collected = list(scores)
-    scored = [score for score in collected if score.basis is not Basis.UNSUPPORTED]
-    if any(score.score < PASS_THRESHOLD for score in scored):
+    collected = [score.score for score in scores]
+    scored = [score for score in collected if score is not None]
+    if any(score < PASS_THRESHOLD for score in scored):
         return RubricVerdict.FAILS
     if not scored or len(scored) != len(collected):
         return RubricVerdict.INSUFFICIENT_EVIDENCE
@@ -159,7 +178,7 @@ def rubric_verdict(scores: Iterable[DimensionScore]) -> RubricVerdict:
 
 
 def next_candidate(
-    ladder: Sequence[str], current: str, verdict: RubricVerdict
+    ladder: Sequence[str], current: str, scores: Iterable[DimensionScore]
 ) -> str | None:
     """Return the next model to try on *ladder*, or ``None`` to stop.
 
@@ -167,18 +186,22 @@ def next_candidate(
     ratification on #1849: the quality bar is explicitly *not* frontier, so the
     eval starts at the cheapest catalogue model and moves up **only on a rubric
     failure**. A pass stops the climb — a cheaper model that clears the bar is
-    the answer, not a reason to go on sampling. Missing evidence does not spend
-    money either: the remedy for an unsupported dimension is to supply the
-    evidence, not to buy a bigger model.
+    the answer, not a reason to go on sampling.
+
+    Missing evidence never spends money, **even beside a measured failure**
+    (#1922). :func:`rubric_verdict` reads ``FAILS`` whenever any dimension
+    failed, so a policy that saw only the verdict would climb with voice match
+    unmeasured, and the next rung would come back unmeasured too. The remedy
+    for an unsupported dimension is to supply the evidence, then climb.
 
     Args:
         ladder: Candidate models, cheapest first.
         current: The rung just evaluated.
-        verdict: That rung's rubric verdict.
+        scores: That rung's per-dimension scores.
 
     Returns:
-        The next rung up, or ``None`` when the rubric passed, the evidence was
-        missing, or *current* is already the top rung.
+        The next rung up, or ``None`` when the rubric passed, any dimension
+        was unsupported, or *current* is already the top rung.
 
     Raises:
         ValueError: When *current* is not on *ladder*; escalating from an
@@ -186,7 +209,10 @@ def next_candidate(
     """
     if current not in ladder:
         raise ValueError(_NOT_ON_LADDER)
-    if verdict is not RubricVerdict.FAILS:
+    collected = list(scores)
+    if any(score.basis is Basis.UNSUPPORTED for score in collected):
+        return None
+    if rubric_verdict(collected) is not RubricVerdict.FAILS:
         return None
     index = ladder.index(current) + 1
     return ladder[index] if index < len(ladder) else None
