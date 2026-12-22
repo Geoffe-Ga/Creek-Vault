@@ -31,12 +31,15 @@ inside a header.
 ``creek:remote`` and ``creek:ungated`` are server-side markers on a verified
 token, not things a client may request.
 
-The two ASGI layers here are framework-free so the vault's ``/v1`` process, the
+The ASGI layers here belong to no one app, so the vault's ``/v1`` process, the
 standalone ``creek-tools-mcp`` network server and the Fly edge router can all
-place them: :class:`ProtectedResourceMetadataMiddleware` answers the metadata
-paths before any authentication runs, and :class:`ResourceChallengeMiddleware`
-replaces the challenge on a ``401``/``403`` with the one that points at it.
-Neither ever names a fragment, a tier, a vault path or another vault.
+place them. Each defers to :func:`creek_mcp.httpapi.context.pass_through` for a
+scope that is not ``http``, so none relays a ``websocket`` whatever it is
+mounted in front of (#2267). :class:`ProtectedResourceMetadataMiddleware`
+answers the metadata paths before any authentication runs, and
+:class:`ResourceChallengeMiddleware` replaces the challenge on a
+``401``/``403`` with the one that points at it. Neither ever names a fragment,
+a tier, a vault path or another vault.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
+from creek_mcp.httpapi.context import HTTP_SCOPE, pass_through
 from creek_mcp.mcp_path import (
     MCP_PATH,
     PROTECTED_RESOURCE_PATHS,
@@ -97,7 +101,6 @@ _CHALLENGE_ERRORS: Final[Mapping[int, str]] = {
 _HTTPS: Final[str] = "https"
 _HTTP: Final[str] = "http"
 _GET: Final[str] = "GET"
-_HTTP_SCOPE: Final[str] = "http"
 _RESPONSE_START: Final[str] = "http.response.start"
 _CHALLENGE_HEADER: Final[bytes] = b"www-authenticate"
 _PATH_SEPARATOR: Final[str] = "/"
@@ -393,11 +396,10 @@ class ProtectedResourceMetadataMiddleware:
             receive: The ASGI receive channel.
             send: The ASGI send channel.
         """
-        if (
-            scope["type"] != _HTTP_SCOPE
-            or scope.get("method") != _GET
-            or scope.get("path") not in self._paths
-        ):
+        if scope["type"] != HTTP_SCOPE:
+            await pass_through(self.app, scope, receive, send)
+            return
+        if scope.get("method") != _GET or scope.get("path") not in self._paths:
             await self.app(scope, receive, send)
             return
         await _send_json(send, self._body)
@@ -437,9 +439,10 @@ class ResourceChallengeMiddleware:
             receive: The ASGI receive channel.
             send: The ASGI send channel.
         """
-        if scope["type"] != _HTTP_SCOPE or (
-            self._paths is not None and scope.get("path") not in self._paths
-        ):
+        if scope["type"] != HTTP_SCOPE:
+            await pass_through(self.app, scope, receive, send)
+            return
+        if self._paths is not None and scope.get("path") not in self._paths:
             await self.app(scope, receive, send)
             return
 
@@ -538,7 +541,10 @@ class AllocationResourceMiddleware:
             receive: The ASGI receive channel.
             send: The ASGI send channel.
         """
-        path = scope.get("path") if scope["type"] == _HTTP_SCOPE else None
+        if scope["type"] != HTTP_SCOPE:
+            await pass_through(self.app, scope, receive, send)
+            return
+        path = scope.get("path")
         described = allocation_path_of_metadata(path)
         if described is not None and scope.get("method") == _GET:
             document = self._resource(described).metadata_document()

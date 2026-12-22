@@ -6,7 +6,8 @@ Every foreground ``/v1`` route and MCP tool that needs fragment metadata asks
 happens when the index cannot answer: the route's own walking implementation
 runs instead. A privacy decision is therefore never weaker than the walk's —
 an unavailable index (a read-only vault, a locked or corrupt file SQLite
-refuses) costs the old latency, never an "allow".
+refuses) costs the old latency, never an "allow". So does a row whose stored
+values do not parse, such as a hand-edited tier (#2292): it never answers.
 
 The index is :meth:`~creek.vault.index.VaultIndex.refresh`-ed before it answers.
 That is a ``stat``-only walk which opens no unchanged file, so a fragment
@@ -19,7 +20,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Final, TypeVar
 
 from creek._containment import escaping_child
 from creek.models import Fragment
@@ -37,6 +38,19 @@ LoadedFragment = tuple[Path, Fragment, str, dict[str, object]]
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+
+_INDEX_FAILURES: Final[tuple[type[Exception], ...]] = (
+    sqlite3.Error,
+    OSError,
+    ValueError,
+)
+"""What an index that cannot answer raises.
+
+``ValueError`` is a stored value that does not parse (#2292): a
+``declared_tier`` naming no :class:`~creek.models.PrivacyTier`, or a link list
+that is not JSON. The row's stamp still matches its file, so the refresh does
+not re-read it, and the walk answers for as long as the row stands.
+"""
 
 FRAGMENTS_SUBDIR = "01-Fragments"
 """The subtree the per-entry seams read, as their walks did."""
@@ -78,9 +92,9 @@ def read_through_index(
             if refresh:
                 index.refresh()
             return read(index)
-    except (sqlite3.Error, OSError) as exc:
-        # The exception's type only: an index error names no content, but a
-        # path in an OSError would.
+    except _INDEX_FAILURES as exc:
+        # The exception's type only: a path in an OSError, or a stored value in
+        # a ValueError, would name content.
         logger.warning(
             "The fragment index could not answer (%s); walking the vault instead",
             type(exc).__name__,

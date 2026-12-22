@@ -48,6 +48,8 @@ from typing import TYPE_CHECKING
 
 from creek.classify.llm.consent import is_managed_vault
 from creek.classify.llm.pool_boundary import pool_url_configured
+from creek.classify.llm.router import NON_INTIMATE_ROUTE
+from creek.config import load_vault_config
 from creek_mcp.api.models import (
     AGENT_MCP_SINCE_MINOR,
     CAPABILITY_SINCE_MINOR,
@@ -84,6 +86,7 @@ from creek_mcp.httpapi.vault import (
     request_key_providers,
 )
 from creek_mcp.policy import Transport
+from creek_mcp.provenance import POOL_PROVIDER
 from creek_mcp.tools.handshake import AuthMode, handshake_tool, vault_available
 
 if TYPE_CHECKING:
@@ -183,22 +186,55 @@ def advertised_embedding_request_key_providers(
     return [RequestKeyProvider(name) for name in embedding_request_key_providers()]
 
 
-def advertised_inference_pool(declared_minor: str | None) -> bool | None:
+def _generation_on_pool(vault: Path | None) -> bool:
+    """Return whether *vault*'s next keyless model answer comes from the pool.
+
+    Two conditions, and the cheap one first: a pool destination is pinned in
+    the Machine environment, **and** the vault's own ``generation`` stage
+    resolves to it. The first alone is a platform fact, and a vault with the
+    pool pinned but its generation routed to a local model used to advertise
+    the pool and then answer ``inference_source: "local"`` (#1923). Resolving a
+    stage builds no provider and dials nothing.
+
+    **Blocking**: reads and parses the vault's config. Called from the
+    handshake's worker, never on the event loop.
+
+    Args:
+        vault: The vault behind this request, or ``None`` when there is none.
+
+    Returns:
+        ``True`` only when both hold. A vault whose config cannot be read has
+        no route to resolve and answers nothing, so it reports no pool.
+    """
+    if vault is None or not pool_url_configured():
+        return False
+    try:
+        router = load_vault_config(vault).model_router
+    except UNREADABLE_CONFIG:
+        return False
+    # Every ceiling ``/v1`` admits takes the one route the non-intimate tiers
+    # share, so the answer does not depend on the ceiling this caller declared.
+    return router.resolve("generation", NON_INTIMATE_ROUTE).provider == POOL_PROVIDER
+
+
+def advertised_inference_pool(
+    declared_minor: str | None, vault: Path | None
+) -> bool | None:
     """Return whether to tell this caller the pool answers here, or ``None``.
 
     The field-level twin of :func:`advertised_request_key_providers`, gated on
     :data:`~creek_mcp.api.models.PROVENANCE_SINCE_MINOR`.
 
-    **What it reports, exactly.** Whether a shared-pool destination is pinned
-    in this Machine's environment — the platform fact, which is the only thing
-    a handshake can answer without reading and parsing the vault's config on
-    the event loop. It is the *pre-flight* signal ADR-0016 Decision 1 item 11
-    asks for, so a consumer can detect the route before dialling; the
-    per-answer truth is ``inference_source`` on the answer itself, and a
-    consumer that needs to know what actually served one reads that.
+    **What it reports, exactly.** Whether this vault's own routing sends a
+    model call to the shared pool (:func:`_generation_on_pool`), so it agrees
+    with the ``inference_source`` the next keyless answer carries. It is the
+    *pre-flight* signal ADR-0016 Decision 1 item 11 asks for, so a consumer can
+    detect the route before dialling. A request that carries the writer's own
+    key is answered by that vendor and says so on the answer.
 
     Args:
         declared_minor: The caller's ``X-Creek-Contract-Version``, or ``None``.
+        vault: The vault behind this request, or ``None`` when there is none.
 
     Returns:
         ``None`` to omit the field; otherwise whether this vault's model calls
@@ -208,7 +244,7 @@ def advertised_inference_pool(declared_minor: str | None) -> bool | None:
         declared_minor, PROVENANCE_SINCE_MINOR
     ):
         return None
-    return pool_url_configured()
+    return _generation_on_pool(vault)
 
 
 def keyless_inference_available(environ: Mapping[str, str] | None = None) -> bool:
@@ -219,8 +255,8 @@ def keyless_inference_available(environ: Mapping[str, str] | None = None) -> boo
     without a shared pool pinned in the Machine environment there is nothing a
     keyless call could reach. Everywhere else the vault's own routing decides
     per request, exactly as before, so ``True`` promises an attempt and not
-    an answer. Like :func:`advertised_inference_pool` it reads the platform
-    environment only, never the vault config, so it costs nothing on the loop.
+    an answer. It reads the platform environment only, never the vault config,
+    so it costs nothing on the loop.
 
     Args:
         environ: Environment to read; ``os.environ`` when omitted.
@@ -373,6 +409,36 @@ def _vault_is_usable(
     if not audited:
         return True
     return _negotiate(vault, context, advertised)
+
+
+def _probe(
+    request: Request,
+    context: RequestContext,
+    advertised: list[str],
+    *,
+    audited: bool,
+) -> tuple[bool, bool | None]:
+    """Answer both questions this handshake asks of the vault's files.
+
+    One function so one worker dispatch covers both: the readiness probe, and
+    the generation route behind ``inference_pool``, which reads the vault's
+    config too.
+
+    Args:
+        request: The request in flight.
+        context: The request's context.
+        advertised: The capability names this caller is being told about.
+        audited: Whether to record the handshake; see :func:`_vault_is_usable`.
+
+    Returns:
+        Whether a usable vault stands behind this server, and the
+        ``inference_pool`` value for this caller (``None`` to omit it).
+    """
+    available = _vault_is_usable(request, context, advertised, audited=audited)
+    pool = advertised_inference_pool(
+        request.headers.get(CONTRACT_VERSION_HEADER), configured_vault(request)
+    )
+    return available, pool
 
 
 def _minor_is_negotiable(request: Request) -> bool:
@@ -547,7 +613,7 @@ async def handle_capabilities(request: Request) -> Response:
     :class:`~creek_mcp.httpapi.middleware.access_log.AccessLogMiddleware` still
     records the call itself.
 
-    **The readiness probe runs in a worker thread.** :func:`_vault_is_usable` is
+    **The readiness probe runs in a worker thread.** :func:`_probe` is
     entirely blocking filesystem I/O — config read and YAML parse, a stat, and
     an audit append that holds a thread lock and an ``fcntl`` exclusive lock
     across an ``fsync``. Called inline it would stop the event loop, so one
@@ -584,9 +650,9 @@ async def handle_capabilities(request: Request) -> Response:
     declared = request.headers.get(CONTRACT_VERSION_HEADER)
     advertised = advertised_capabilities(declared)
     negotiable = _minor_is_negotiable(request)
-    available = await read_off_loop(
+    available, inference_pool = await read_off_loop(
         partial(
-            _vault_is_usable,
+            _probe,
             request,
             context,
             [capability.value for capability in advertised],
@@ -599,7 +665,7 @@ async def handle_capabilities(request: Request) -> Response:
         available=available,
         request_keys=advertised_request_key_providers(declared),
         embedding_keys=advertised_embedding_request_key_providers(declared),
-        inference_pool=advertised_inference_pool(declared),
+        inference_pool=inference_pool,
         keyless_inference=advertised_keyless_inference(declared),
         agent_mcp=(
             getattr(request.app.state, "agent_mcp", None)

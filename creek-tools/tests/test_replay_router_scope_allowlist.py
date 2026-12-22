@@ -8,6 +8,9 @@ non-``http`` scope relayed downstream and a ``websocket`` is refused. A layer
 that waved a ``websocket`` through would be a hole the moment the stack was
 reordered or the class reused, even while the layers above it happen to
 refuse first.
+
+With ``agent=`` set the router also mounts the three OAuth resource layers
+(#2267), so both compositions are pinned.
 """
 
 from __future__ import annotations
@@ -27,11 +30,23 @@ from creek_mcp.httpapi.middleware.limits import (
     RequestTimeoutMiddleware,
 )
 from creek_mcp.httpapi.routing import (
+    AgentRouting,
     RoutingAuthMiddleware,
     build_fly_replay_routing_app,
 )
+from creek_mcp.oauth_resource import (
+    AllocationResourceMiddleware,
+    ProtectedResourceMetadataMiddleware,
+    ResourceChallengeMiddleware,
+)
 from creek_mcp.provisioning.routing import FlyReplayTarget, RoutingPrincipal
 from creek_mcp.provisioning.store import ProvisioningStore
+from tests.agent_token_support import agent_verifier
+from tests.test_per_allocation_edge_routing import (
+    _EDGE_MCP_URL,
+    _FakeAllocations,
+    _FakeSharedPrincipals,
+)
 from tests.test_provisioning_routing import FakeRoutingVerifier
 
 if TYPE_CHECKING:
@@ -51,19 +66,47 @@ _PATH: Final[str] = "/v1/classifications"
 _SMALL_CAP: Final[int] = 1
 """A body cap every request declaring a body would exceed."""
 
-_EXPECTED_STACK: Final[tuple[object, ...]] = (
-    AccessLogMiddleware,
-    ErrorBoundaryMiddleware,
-    ConcurrencyLimitMiddleware,
-    RequestTimeoutMiddleware,
-    RoutingAuthMiddleware,
-    DeclaredBodySizeLimitMiddleware,
-    CeilingAdmissionMiddleware,
+_PLAIN: Final[str] = "agent=None"
+"""The composition with no agent route."""
+
+_AGENT: Final[str] = "agent"
+"""The composition with per-allocation agent routing (#1963, #2003)."""
+
+_EXPECTED_STACKS: Final[dict[str, tuple[object, ...]]] = {
+    _PLAIN: (
+        AccessLogMiddleware,
+        ErrorBoundaryMiddleware,
+        ConcurrencyLimitMiddleware,
+        RequestTimeoutMiddleware,
+        RoutingAuthMiddleware,
+        DeclaredBodySizeLimitMiddleware,
+        CeilingAdmissionMiddleware,
+    ),
+    _AGENT: (
+        AccessLogMiddleware,
+        ErrorBoundaryMiddleware,
+        ProtectedResourceMetadataMiddleware,
+        ResourceChallengeMiddleware,
+        AllocationResourceMiddleware,
+        ConcurrencyLimitMiddleware,
+        RequestTimeoutMiddleware,
+        RoutingAuthMiddleware,
+        DeclaredBodySizeLimitMiddleware,
+        CeilingAdmissionMiddleware,
+    ),
+}
+"""The replay router's middleware per composition, in mounted order."""
+
+_LAYERS: Final[tuple[tuple[str, int], ...]] = tuple(
+    (composition, index)
+    for composition, stack in _EXPECTED_STACKS.items()
+    for index in range(len(stack))
 )
-"""The replay router's middleware, in mounted order."""
+"""Every mounted layer, as its composition and position."""
 
 _LAYER_IDS: Final[tuple[str, ...]] = tuple(
-    getattr(layer, "__name__", repr(layer)) for layer in _EXPECTED_STACK
+    f"{composition}-{getattr(_EXPECTED_STACKS[composition][index], '__name__', index)}"
+    for composition, index in _LAYERS
 )
 
 
@@ -124,39 +167,58 @@ async def _discard(message: Message) -> None:
     del message
 
 
-def _replay_app(tmp_path: Path) -> Starlette:
+def _agent_routing() -> AgentRouting:
+    """Return an agent route with per-allocation resources and no records.
+
+    Returns:
+        The route; no request in this module gets as far as asking it.
+    """
+    return AgentRouting(
+        agent_verifier(resource_url=_EDGE_MCP_URL),
+        _FakeSharedPrincipals(),
+        allocations=_FakeAllocations({}),
+    )
+
+
+def _replay_app(tmp_path: Path, composition: str) -> Starlette:
     """Return the replay router as it is assembled for the Fly edge.
 
     Args:
         tmp_path: Pytest's per-test directory, for the provisioning store.
+        composition: :data:`_PLAIN` or :data:`_AGENT`.
 
     Returns:
         The assembled replay app.
     """
     store = ProvisioningStore(tmp_path / "routing.sqlite3")
     verifier = FakeRoutingVerifier(RoutingPrincipal("adepthood", "user-001", "s" * 64))
-    return build_fly_replay_routing_app(store, verifier, _ReplayProvider())
+    agent = _agent_routing() if composition == _AGENT else None
+    return build_fly_replay_routing_app(store, verifier, _ReplayProvider(), agent=agent)
 
 
-def _wrap(tmp_path: Path, index: int, spy: ASGIApp) -> ASGIApp:
+def _wrap(tmp_path: Path, composition: str, index: int, spy: ASGIApp) -> ASGIApp:
     """Wrap *spy* in the replay stack's layer at *index*, as it is configured.
 
     Args:
         tmp_path: Pytest's per-test directory.
+        composition: Which composition's stack to take the layer from.
         index: The layer's position in the mounted order.
         spy: The app below.
 
     Returns:
         The layer, built with the same arguments the replay app gives it.
     """
-    layer = _replay_app(tmp_path).user_middleware[index]
+    layer = _replay_app(tmp_path, composition).user_middleware[index]
     factory: object = layer.cls
-    assert factory is _EXPECTED_STACK[index]
+    assert factory is _EXPECTED_STACKS[composition][index]
     built: ASGIApp = layer.cls(spy, *layer.args, **layer.kwargs)
     return built
 
 
-def test_the_scope_tests_cover_the_whole_replay_stack(tmp_path: Path) -> None:
+@pytest.mark.parametrize("composition", _EXPECTED_STACKS)
+def test_the_scope_tests_cover_the_whole_replay_stack(
+    tmp_path: Path, composition: str
+) -> None:
     """The parametrization below *is* the replay stack, in order.
 
     The non-vacuity twin: a layer added to the stack and missing here would
@@ -164,40 +226,50 @@ def test_the_scope_tests_cover_the_whole_replay_stack(tmp_path: Path) -> None:
 
     Args:
         tmp_path: Pytest's per-test directory.
+        composition: The composition under test.
     """
-    app = _replay_app(tmp_path)
+    app = _replay_app(tmp_path, composition)
     mounted: tuple[object, ...] = tuple(layer.cls for layer in app.user_middleware)
-    assert mounted == _EXPECTED_STACK
+    assert mounted == _EXPECTED_STACKS[composition]
 
 
-@pytest.mark.parametrize("index", range(len(_EXPECTED_STACK)), ids=_LAYER_IDS)
+@pytest.mark.parametrize(("composition", "index"), _LAYERS, ids=_LAYER_IDS)
 def test_a_websocket_scope_never_reaches_the_app_below(
-    tmp_path: Path, index: int
+    tmp_path: Path, composition: str, index: int
 ) -> None:
     """Every replay layer refuses a ``websocket`` rather than relaying it.
 
     Args:
         tmp_path: Pytest's per-test directory.
+        composition: The composition the layer is mounted in.
         index: The layer under test.
     """
     spy = _ScopeSpy()
     scope = {"type": _WEBSOCKET_SCOPE, "path": _PATH}
     with pytest.raises(UnsupportedScopeError):
-        run_async(_wrap(tmp_path, index, spy), scope, _no_messages, _discard)
+        run_async(
+            _wrap(tmp_path, composition, index, spy), scope, _no_messages, _discard
+        )
     assert spy.seen == []
 
 
-@pytest.mark.parametrize("index", range(len(_EXPECTED_STACK)), ids=_LAYER_IDS)
-def test_a_lifespan_scope_still_passes_through(tmp_path: Path, index: int) -> None:
+@pytest.mark.parametrize(("composition", "index"), _LAYERS, ids=_LAYER_IDS)
+def test_a_lifespan_scope_still_passes_through(
+    tmp_path: Path, composition: str, index: int
+) -> None:
     """The one allowed passthrough stays allowed on every replay layer.
 
     Args:
         tmp_path: Pytest's per-test directory.
+        composition: The composition the layer is mounted in.
         index: The layer under test.
     """
     spy = _ScopeSpy()
     run_async(
-        _wrap(tmp_path, index, spy), {"type": LIFESPAN_SCOPE}, _no_messages, _discard
+        _wrap(tmp_path, composition, index, spy),
+        {"type": LIFESPAN_SCOPE},
+        _no_messages,
+        _discard,
     )
     assert spy.seen == [LIFESPAN_SCOPE]
 
@@ -224,13 +296,15 @@ def test_the_declared_body_cap_passes_a_lifespan_through() -> None:
     assert spy.seen == [LIFESPAN_SCOPE]
 
 
+@pytest.mark.parametrize("composition", _EXPECTED_STACKS)
 def test_a_websocket_scope_does_not_reach_the_assembled_replay_app(
-    tmp_path: Path,
+    tmp_path: Path, composition: str
 ) -> None:
     """End to end: the assembled replay app refuses and sends nothing.
 
     Args:
         tmp_path: Pytest's per-test directory.
+        composition: The composition under test.
     """
     sent: list[str] = []
 
@@ -254,5 +328,7 @@ def test_a_websocket_scope_does_not_reach_the_assembled_replay_app(
         "server": ("127.0.0.1", 443),
     }
     with pytest.raises(UnsupportedScopeError):
-        run_async(_replay_app(tmp_path), scope, _no_messages, observed_send)
+        run_async(
+            _replay_app(tmp_path, composition), scope, _no_messages, observed_send
+        )
     assert sent == []

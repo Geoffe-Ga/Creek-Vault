@@ -239,9 +239,11 @@ async def pass_through(
 ) -> None:
     """Hand a non-``http`` *scope* to *app*, if it is one the stack allows.
 
-    The single statement of the allowlist. Seven middlewares defer to it, so
-    the rule is written once and cannot be seven rules that drift — the same
-    reason :data:`HTTP_SCOPE` is a constant rather than seven string literals.
+    The single statement of the allowlist. Every middleware defers to it, the
+    OAuth resource layers of :mod:`creek_mcp.oauth_resource` included (#2267),
+    so the rule is written once and cannot be several rules that drift — the
+    same reason :data:`HTTP_SCOPE` is a constant rather than a string literal
+    in each layer.
 
     Args:
         app: The next application in the stack.
