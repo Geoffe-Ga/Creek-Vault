@@ -1322,7 +1322,7 @@ class TestVoiceConfigRoundtrip:
     """Round-trip the epic-551 voice config knobs through YAML."""
 
     def test_voice_config_roundtrips_through_yaml(self, tmp_path: Path) -> None:
-        """Audience weighting + voice-distance target survive dump → load."""
+        """Audience weighting + the voice-distance ceiling survive dump → load."""
         original = CreekConfig(
             vault_path=tmp_path / "vault",
             voice_audience_weighting=VoiceAudienceWeightingConfig(
@@ -1330,10 +1330,7 @@ class TestVoiceConfigRoundtrip:
                 privacy_tier_authority={"open": 1.5, "personal": 1.0, "intimate": 0.0},
                 representativeness_authority={"self": 1.0, "reference": 0.3},
             ),
-            ai_style=AIStyleConfig(
-                voice_distance_upper=0.4,
-                voice_distance_target=0.2,
-            ),
+            ai_style=AIStyleConfig(voice_distance_upper=0.4),
         )
         config_file = tmp_path / "creek_config.yaml"
         config_file.write_text(
@@ -1349,17 +1346,12 @@ class TestVoiceConfigRoundtrip:
         assert weighting.privacy_tier_authority["intimate"] == 0.0
         assert weighting.representativeness_authority["reference"] == 0.3
         assert loaded.ai_style.voice_distance_upper == 0.4
-        assert loaded.ai_style.voice_distance_target == 0.2
 
     def test_default_voice_config_has_validated_defaults(self) -> None:
         """The default config exposes sane, validated voice knobs."""
         config = CreekConfig()
         assert config.voice_audience_weighting.enabled is True
-        # Target never exceeds the accepted-divergence ceiling.
-        assert (
-            config.ai_style.voice_distance_target
-            <= config.ai_style.voice_distance_upper
-        )
+        assert 0.0 < config.ai_style.voice_distance_upper <= 1.0
 
 
 # ---------------------------------------------------------------------------

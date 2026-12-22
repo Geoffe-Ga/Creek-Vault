@@ -3,8 +3,9 @@
 These are the *substantive* AI tells — significance/legacy puffery,
 superficial trailing ``-ing`` analysis, promotional peacockery, and vague
 attribution. They point at deeper problems (ungrounded synthesis, padding,
-opinion-as-fact), so they are **surface-only**: the scanner flags them for
-review/rewrite, never auto-strips them. Like every FEAT-040 tell they are
+opinion-as-fact), so they are **surface-only**: the scanner reports them for
+review, never strips or rewrites, and never passes, fails or blocks a draft
+(report-only since #2162). Like every FEAT-040 tell they are
 vault-relative — a writer whose own prose runs grand or promotional has a
 high baseline and is not flagged for it.
 

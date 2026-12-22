@@ -1,34 +1,38 @@
-"""Voice-fidelity is wired through the conductor's primary path (#506).
+"""The Writing Desk reports voice and never judges a draft by it (#2162).
 
-The reflection node's ``check_voice_fidelity`` was implemented and unit-tested
-under #471/#473 but stayed *dormant* in :meth:`Conductor.run`: the review call
-never received the owner's persisted ``VoiceFingerprint`` or the
-``AIStyleConfig``, so the check always short-circuited. These tests pin the
-wiring: ``run`` loads the owner's fingerprint + config once, threads them into
-``reflection.review``, and surfaces ``voice_fidelity`` findings on the draft —
-while degrading gracefully (and identically to before) when no fingerprint has
-been built.
+Since #506 the conductor loaded the owner's fingerprint and the reflection
+node mapped the AI-style scan to ``voice_fidelity`` findings, so a divergent
+body turned ``PASS`` into ``REVISE``, was re-rendered, and escalated once the
+rounds ran out. The owner's #2162 decision makes the tells report-only
+measurements: they never pass, fail or block a draft. These tests pin that
+the desk's verdict and rounds no longer depend on the tells, and that the
+measurement is still reported: ``creek author`` prints the rating and logs it.
 """
 
 from __future__ import annotations
 
+import inspect
+import json
 from typing import TYPE_CHECKING
 
+from rich.console import Console
+
+from creek.author import checks
 from creek.author.agents import default_specialists
 from creek.author.conductor import Conductor
+from creek.author.models import AuthoredDraft
 from creek.author.reflection import ReflectionNode
-from creek.author.voice import VoiceAgent
+from creek.cli import report_author_voice
 from creek.config import AIStyleConfig
 from creek.generate.ai_style import (
     FeatureStat,
     VoiceFingerprint,
     save_fingerprint,
 )
+from creek.generate.ai_style.rating import VOICE_RATINGS_RELPATH, load_voice_scorer
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
     from creek.author.client import AuthorLLMClient
     from creek.author.models import EvidenceBundle, Medium
@@ -58,8 +62,8 @@ def _persist_fingerprint(vault: Path, fragment_count: int = 5) -> VoiceFingerpri
     """Persist a non-empty voice fingerprint under *vault* and return it.
 
     The fingerprint carries an em-dash feature stat so it is a genuine,
-    non-empty fingerprint (``fragment_count`` >= 1) that ``check_voice_fidelity``
-    will measure against rather than skip.
+    non-empty fingerprint, thick enough (five fragments by default) for
+    :func:`~creek.generate.ai_style.rating.load_voice_scorer` to rate against.
 
     Args:
         vault: The vault root to persist under.
@@ -105,106 +109,110 @@ class _FixedVoice:
         return self._body
 
 
-def test_run_surfaces_voice_fidelity_finding_via_real_scanner(tmp_path: Path) -> None:
-    """A divergent body fires a real ``voice_fidelity`` finding through ``run``.
+_DIVERGENT = "A claim about q, citing source 2025-xx-xx for the figure."
+"""A body the real scanner flags: ``placeholder_date`` has a fixed-0 margin and
+fires on any occurrence regardless of the fingerprint."""
 
-    The draft carries an unfilled ``2025-xx-xx`` placeholder date — the
-    ``placeholder_date`` mechanical tell has a fixed-0 margin and fires on any
-    occurrence regardless of fingerprint, so the *real* scanner (not a mock)
-    produces the divergence. This proves ``review`` received a non-None
-    fingerprint + config and the finding reached the draft.
+
+class _CountingVoice(_FixedVoice):
+    """A fixed voice double that counts its renders."""
+
+    def __init__(self, body: str) -> None:
+        """Store the body and start the render count at zero."""
+        super().__init__(body)
+        self.renders = 0
+
+    def render(
+        self,
+        query: str,
+        evidence: EvidenceBundle,
+        vault: Path | None = None,
+        *,
+        medium: Medium | None = None,
+        contract: MediumContract | None = None,
+        client: AuthorLLMClient | None = None,
+    ) -> str:
+        """Count the render, then return the fixed body."""
+        self.renders += 1
+        return super().render(
+            query, evidence, vault, medium=medium, contract=contract, client=client
+        )
+
+
+def test_a_divergent_body_is_neither_revised_nor_escalated_for_voice(
+    tmp_path: Path,
+) -> None:
+    """The tells fire on the body, and the verdict does not move.
+
+    With a fingerprint persisted and three rounds available, a body the scan
+    measures as off-voice is rendered once and passes: no ``voice_fidelity``
+    finding exists to send it back.
     """
     _seed_fragment(tmp_path, "frag-a", "Alpha note about q")
     _persist_fingerprint(tmp_path)
-    # The deterministic VoiceAgent path would never emit a placeholder date, so
-    # a fixed voice double supplies the divergent body the scanner flags.
-    divergent = "A claim about q, citing source 2025-xx-xx for the figure."
+    scorer = load_voice_scorer(tmp_path)
+    assert scorer is not None
+    assert scorer.report(_DIVERGENT).findings  # the tells do fire on this body
+    voice = _CountingVoice(_DIVERGENT)
     conductor = Conductor(
         specialists=default_specialists(),
-        voice=_FixedVoice(divergent),
+        voice=voice,
         reflection=ReflectionNode(),
-        max_rounds=1,
-    )
-
-    draft = conductor.run(medium="research", query="q", vault=tmp_path)
-
-    assert any(f.dimension == "voice_fidelity" for f in draft.findings)
-
-
-def test_run_dormant_without_built_fingerprint(tmp_path: Path) -> None:
-    """No persisted fingerprint → no ``voice_fidelity`` finding and no crash.
-
-    Behaviour is identical to before #506: the empty-fingerprint path returns
-    ``None``, so ``check_voice_fidelity`` skips entirely.
-    """
-    _seed_fragment(tmp_path, "frag-a", "Alpha note about q")
-    # Same divergent body — but with NO fingerprint persisted the voice check
-    # must stay dormant.
-    divergent = "A claim about q, citing source 2025-xx-xx for the figure."
-    conductor = Conductor(
-        specialists=default_specialists(),
-        voice=_FixedVoice(divergent),
-        reflection=ReflectionNode(),
-        max_rounds=1,
+        max_rounds=3,
     )
 
     draft = conductor.run(medium="research", query="q", vault=tmp_path)
 
     assert all(f.dimension != "voice_fidelity" for f in draft.findings)
+    assert draft.verdict == "PASS"
+    assert draft.rounds == 1
+    assert voice.renders == 1
 
 
-def test_load_voice_inputs_returns_fingerprint_when_persisted(tmp_path: Path) -> None:
-    """``_load_voice_inputs`` returns ``(config, fingerprint)`` for a real one."""
-    persisted = _persist_fingerprint(tmp_path, fragment_count=3)
-    conductor = Conductor(
-        specialists=[],
-        voice=VoiceAgent(),
-        reflection=ReflectionNode(),
-        max_rounds=1,
-    )
-
-    config, fingerprint = conductor._load_voice_inputs(tmp_path)
-
-    assert isinstance(config, AIStyleConfig)
-    assert fingerprint is not None
-    assert fingerprint.fragment_count == persisted.fragment_count
+def test_the_reflection_node_takes_no_voice_inputs() -> None:
+    """Nothing can hand the reflection node a fingerprint to judge by."""
+    params = set(inspect.signature(ReflectionNode.review).parameters)
+    assert "fingerprint" not in params
+    assert "ai_style_config" not in params
+    assert not hasattr(checks, "check_voice_fidelity")
 
 
-def test_load_voice_inputs_returns_none_fingerprint_when_absent(tmp_path: Path) -> None:
-    """``_load_voice_inputs`` returns ``(config, None)`` when no fingerprint exists."""
-    conductor = Conductor(
-        specialists=[],
-        voice=VoiceAgent(),
-        reflection=ReflectionNode(),
-        max_rounds=1,
-    )
+def test_creek_author_reports_the_voice_rating(tmp_path: Path) -> None:
+    """``creek author`` prints the end-state rating and logs it, never gates.
 
-    config, fingerprint = conductor._load_voice_inputs(tmp_path)
-
-    assert isinstance(config, AIStyleConfig)
-    assert fingerprint is None
-
-
-def test_load_voice_inputs_degrades_on_malformed_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A config that fails Pydantic validation degrades to ``(None, None)``.
-
-    `ValidationError` is not a `ValueError` subclass in Pydantic v2, so the desk
-    must name it explicitly; otherwise a malformed `creek_config.yaml` would
-    crash the conductor (#506 review).
+    The CLI line carries numbers and closed feature keys only, like the MCP
+    ``voice_rating`` the desk tool already answers with.
     """
-    config_path = tmp_path / "00-Creek-Meta" / "creek_config.yaml"
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    # ``max_author_rounds`` is bound [1, 10]; 99 fails validation.
-    config_path.write_text("author:\n  max_author_rounds: 99\n", encoding="utf-8")
-    # Pin the config path so a leaked CREEK_CONFIG can't shadow this fixture.
-    monkeypatch.setenv("CREEK_CONFIG", str(config_path))
-    conductor = Conductor(
-        specialists=[],
-        voice=VoiceAgent(),
-        reflection=ReflectionNode(),
-        max_rounds=1,
+    _seed_fragment(tmp_path, "frag-a", "Alpha note about q")
+    _persist_fingerprint(tmp_path)
+    draft = AuthoredDraft(
+        medium="research", query="q", body=_DIVERGENT, verdict="PASS", rounds=1
     )
+    console = Console(record=True, width=200)
 
-    assert conductor._load_voice_inputs(tmp_path) == (None, None)
+    report_author_voice(tmp_path, draft, console=console)
+
+    line = console.export_text()
+    assert "voice: off your usual voice" in line
+    assert "placeholder_date" in line
+    assert _DIVERGENT not in line
+    [entry] = [
+        json.loads(row)
+        for row in (tmp_path / VOICE_RATINGS_RELPATH).read_text().splitlines()
+    ]
+    assert entry["tool"] == "creek author"
+    assert entry["in_voice"] is False
+
+
+def test_creek_author_says_when_voice_is_not_measured(tmp_path: Path) -> None:
+    """No fingerprint: the line says "not measured", never "in voice"."""
+    draft = AuthoredDraft(
+        medium="research", query="q", body=_DIVERGENT, verdict="PASS", rounds=1
+    )
+    console = Console(record=True, width=200)
+
+    report_author_voice(tmp_path, draft, console=console)
+
+    line = console.export_text()
+    assert "voice: not measured" in line
+    assert "in voice" not in line

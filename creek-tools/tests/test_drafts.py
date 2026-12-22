@@ -3545,8 +3545,8 @@ def _voice_fingerprint() -> VoiceFingerprint:
 
 
 def _eager_ai_style(**overrides: object) -> AIStyleConfig:
-    """AI-style config that wants to rewrite almost any divergence."""
-    base: dict[str, object] = {"voice_distance_upper": 0.001, "max_revision_passes": 1}
+    """AI-style config whose ceiling almost any divergence exceeds."""
+    base: dict[str, object] = {"voice_distance_upper": 0.001}
     base.update(overrides)
     return AIStyleConfig(**base)
 
@@ -3619,12 +3619,16 @@ class TestVoiceFidelityGuardWiring:
         path = gen.save_draft(_tropey_draft(), vault)
         assert "voice_distance" not in frontmatter.load(str(path)).metadata
 
-    def test_save_draft_rewrites_body_toward_voice(
+    def test_save_draft_never_rewrites_an_off_voice_body(
         self,
         vault: Path,
         skills_root: Path,
     ) -> None:
-        """A lower-distance rewrite replaces the saved body."""
+        """An off-voice body is saved as composed and only measured (#2162).
+
+        The draft LLM is wired and would return plain prose, yet the saved
+        body keeps its tells: the voice measurement is report-only.
+        """
         plain = "The cat sat by the window. Rain fell. I made tea and read."
         gen = DraftGenerator(
             llm=lambda _p: plain,
@@ -3633,9 +3637,10 @@ class TestVoiceFidelityGuardWiring:
             ai_style_config=_eager_ai_style(),
         )
         path = gen.save_draft(_tropey_draft(), vault)
-        content = frontmatter.load(str(path)).content
-        assert "tapestry" not in content
-        assert "cat sat" in content
+        post = frontmatter.load(str(path))
+        assert "tapestry" in post.content
+        assert "cat sat" not in post.content
+        assert post.metadata["voice_distance"] > 0.001
 
     def test_save_draft_no_llm_keeps_body_but_measures(
         self,
@@ -3686,39 +3691,6 @@ class TestVoiceFidelityGuardWiring:
         assert meta["voice_distance"] > 0.0
         assert isinstance(meta["voice_findings"], list)
         assert meta["voice_findings"]
-
-    def test_grounding_check_short_circuits_on_empty_fragments(
-        self,
-        vault: Path,
-        skills_root: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Empty source fragments skip the vault scan and yield no grounding veto."""
-        called = {"n": 0}
-
-        def _fake_loader(*_args: object, **_kwargs: object) -> dict[str, object]:
-            called["n"] += 1
-            return {}
-
-        monkeypatch.setattr(
-            "creek.generate.drafts._load_fragments_by_id",
-            _fake_loader,
-        )
-        gen = DraftGenerator(
-            llm=lambda _p: "x",
-            skills_root=skills_root,
-            embedding_fn=lambda _t: [1.0, 0.0],
-            grounding_thresholds=GroundingThresholds(
-                derivative_upper=0.85,
-                grounding_lower=0.3,
-                grounding_fraction_lower=0.3,
-            ),
-        )
-        # Even with grounding fully wired, an empty source list means there is
-        # nothing to ground against — so no vault scan and no veto closure.
-        result = gen._voice_grounding_check(vault, ())
-        assert result is None
-        assert called["n"] == 0
 
 
 # ---------------------------------------------------------------------------

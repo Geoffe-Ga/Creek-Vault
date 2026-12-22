@@ -20,9 +20,9 @@ The privacy check resolves each cited fragment's
 :func:`creek.vault.reader.try_load_fragment`, walking the corpus subtrees
 file by file rather than through :func:`~creek.vault.reader.iter_vault_fragments`
 (or the desk's own ``_load_corpus``), both of which materialise every fragment
-in the vault into a list before the caller sees the first record. The voice
-check reuses the FEAT-040.x AI-style scanner
-(:func:`creek.generate.ai_style.scanner.scan`).
+in the vault into a list before the caller sees the first record. There is
+no voice check here: the AI-style tells are report-only measurements (#2162),
+reported beside the verdict rather than judged in it.
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ import yaml
 from creek.author.models import ReflectionFinding, UnjudgedCheck
 from creek.classify.privacy_filter import raw_privacy_tier
 from creek.config import load_vault_config
-from creek.generate.ai_style.scanner import scan
 from creek.generate.grounding import scan_biographical_sentences
 from creek.generate.liminal_judge import (
     LiminalJudge,
@@ -65,8 +64,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.author.models import EvidenceBundle, FindingDimension
-    from creek.config import AIStyleConfig
-    from creek.generate.ai_style.model import VoiceFingerprint
     from creek.generate.grounding import EmbeddingFn
     from creek.models import MediumContract
 
@@ -170,8 +167,7 @@ def check_biographical_grounding(
     against all of them is fabrication.
 
     The check is dormant — and returns no findings — when *embedding_fn* is
-    ``None``, mirroring how :func:`check_voice_fidelity` stays dormant without
-    a fingerprint. This keeps the deterministic reflection node free of the
+    ``None``. This keeps the deterministic reflection node free of the
     sentence-transformer import unless a caller wires the embedder in.
 
     Args:
@@ -1030,51 +1026,4 @@ def check_attribution_correctness(
                     ),
                 )
             )
-    return findings
-
-
-def check_voice_fidelity(
-    body: str,
-    fingerprint: VoiceFingerprint | None,
-    config: AIStyleConfig | None,
-) -> list[ReflectionFinding]:
-    """Flag voice divergences via the FEAT-040.x AI-style scanner.
-
-    Reuses :func:`creek.generate.ai_style.scanner.scan`: each
-    :class:`~creek.generate.ai_style.model.Finding` becomes a ``MID``
-    ``voice_fidelity`` finding, and a ``voice_distance`` over the config's
-    ``voice_distance_upper`` bound adds one ``HIGH`` finding. When no
-    fingerprint or config is available the voice cannot be measured, so no
-    finding is raised.
-
-    Args:
-        body: The drafted prose under review.
-        fingerprint: The owner's voice fingerprint, or ``None`` to skip.
-        config: The AI-style configuration, or ``None`` to skip.
-
-    Returns:
-        ``voice_fidelity`` findings mapped from the scan report.
-    """
-    if fingerprint is None or config is None:
-        return []
-    report = scan(body, fingerprint=fingerprint, config=config)
-    findings = [
-        ReflectionFinding(
-            dimension="voice_fidelity",
-            severity="MID",
-            message=finding.message,
-        )
-        for finding in report.findings
-    ]
-    if report.voice_distance > config.voice_distance_upper:
-        findings.append(
-            ReflectionFinding(
-                dimension="voice_fidelity",
-                severity="HIGH",
-                message=(
-                    f"Voice distance {report.voice_distance:.2f} exceeds the "
-                    f"configured ceiling {config.voice_distance_upper:.2f}."
-                ),
-            )
-        )
     return findings

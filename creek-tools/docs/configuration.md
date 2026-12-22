@@ -519,19 +519,18 @@ voice_audience_weighting:
 
 **Upgrade note.** The values `creek init` writes above are byte-identical to the code defaults the voice path was already using before this section was wired to the vault's file (issue #1313).
 
-## `ai_style` — voice fidelity / de-slop
+## `ai_style` — voice fidelity
 
 ```yaml
 ai_style:
   enabled: true
-  voice_distance_upper: 0.35   # accepted-divergence ceiling
-  voice_distance_target: 0.25  # the de-slop rewrite loop drives toward this
+  voice_distance_upper: 0.35   # reported as off-voice above this; never a gate
   min_fingerprint_fragments: 5 # below this the fingerprint is "thin"
 ```
 
-`voice_distance` is the union of the per-tell-family divergences that clear their own margins, so one family diverging by more than about one occurrence per 371 words clears the default `voice_distance_upper` of 0.35, and prose in your own measured voice scores exactly `0.0000`. The score measures slop only: under-using one of your *signature* moves (a feature you use far more than the generic baseline, such as standalone one-line paragraphs in a journal) is listed separately as a **signature gap** — in `creek voice-check`'s output and in the de-slop rewrite prompt — but never scored (#1945). An essay is not a stack of journal entries, and before #1945 that one gap made a real journaler's own register samples score a median 0.91. The fingerprint also pools every rate by words, so many short notes cannot outvote a few long documents, and markdown headings are not counted as one-line paragraphs. A fingerprint built before #1945 is ignored until `creek report --type fingerprint` rebuilds it. (Before #1936 it was a weighted mean over every family, including the ones that matched you, so a draft needed roughly nine simultaneously tripped families to clear the same ceiling and the check effectively never fired.)
+`voice_distance` is the union of the per-tell-family divergences that clear their own margins, so one family diverging by more than about one occurrence per 371 words clears the default `voice_distance_upper` of 0.35, and prose in your own measured voice scores exactly `0.0000`. The score measures slop only: under-using one of your *signature* moves (a feature you use far more than the generic baseline, such as standalone one-line paragraphs in a journal) is listed separately as a **signature gap** — in `creek voice-check`'s output — but never scored (#1945). An essay is not a stack of journal entries, and before #1945 that one gap made a real journaler's own register samples score a median 0.91. The fingerprint also pools every rate by words, so many short notes cannot outvote a few long documents, and markdown headings are not counted as one-line paragraphs. A fingerprint built before #1945 is ignored until `creek report --type fingerprint` rebuilds it. (Before #1936 it was a weighted mean over every family, including the ones that matched you, so a draft needed roughly nine simultaneously tripped families to clear the same ceiling and the check effectively never fired.)
 
-`voice_distance_target` is the value the post-composition de-slop rewrite loop drives toward; it is distinct from `voice_distance_upper` (the accepted ceiling) and is **clamped** to the ceiling if configured above it. The guard always stamps a `voice_guard_status` on the draft (`rewritten`, `measured_only:*`, or `skipped:*`) — it never silently passes a mannered draft through. See [generation](./generation.md#voice-fidelity-feat-040).
+The tells behind `voice_distance` are **report-only measurements** (#2162): `voice_distance_upper` decides what is *reported* as off-voice, and nothing is rewritten, rejected or blocked because of it. `voice_distance_target` and `max_revision_passes` configured the rewrite loop the tells used to drive; the loop is gone, and a file that still sets either key loads unchanged and ignores it. The guard always stamps a `voice_guard_status` on the draft (`measured` or `skipped:*`). See [generation](./generation.md#the-ai-style-tells-are-report-only-measurements-2162).
 
 ## `author` — the Writing Desk
 

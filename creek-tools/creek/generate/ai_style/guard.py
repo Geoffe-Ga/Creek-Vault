@@ -1,35 +1,27 @@
-"""Voice-fidelity guard + bounded revision loop for ``creek draft`` (FEAT-040.9).
+"""Voice-fidelity guard for ``creek draft``: sanitize, measure, report (FEAT-040.9).
 
-The integration capstone. After a draft is composed, this guard:
+After a draft is composed, this guard:
 
-1. **Sanitizes** (FEAT-040.3/.4) — mechanical and markup tells repaired,
+1. **Sanitizes** (FEAT-040.3/.4) — mechanical and markup artifacts repaired,
    typography normalised only against the user's own grain.
-2. **Scans** (FEAT-040.5/.6/.7) against the voice fingerprint, producing a
+2. **Measures** (FEAT-040.5/.6/.7) against the voice fingerprint, producing a
    :class:`~creek.generate.ai_style.model.ScanReport` with a scalar
    ``voice_distance`` and directional (over/under-use) findings.
-3. **Revises** — when the distance exceeds
-   :attr:`~creek.config.AIStyleConfig.voice_distance_upper` and a rewrite LLM
-   is available, runs a bounded loop that rewrites *toward the user's measured
-   voice* (the directional deltas and the fingerprint-derived voice targets),
-   re-sanitizes, and re-scans. The objective is **minimising voice distance**,
-   not zeroing a tell checklist.
+3. **Reports** the measurement: frontmatter fields on the saved draft and one
+   plain-words line on stderr.
 
-It mirrors :mod:`creek.generate.grounding`: deterministic-first, frontmatter
-stamped, surfaced on stderr. Three invariants keep it safe:
-
-* **Regression-guarded** — a rewrite is kept only when it *lowers* distance;
-  a pass that raises (or fails to lower) distance is discarded.
-* **Never trade grounding for voice** — an optional grounding check vetoes a
-  rewrite that drops the draft below its grounding floor, so the guard
-  composes with FEAT-032 rather than fighting it.
-* **Bounded** — at most :attr:`~creek.config.AIStyleConfig.max_revision_passes`
-  rewrites, and ``no_llm`` (or a disabled subsystem) reduces the guard to
-  sanitize-and-measure with no network hop.
+**The AI-style tells are report-only measurements** (owner decision on #2162).
+They never pass, fail, block, reject or rewrite a draft. Until #2162 a
+distance over :attr:`~creek.config.AIStyleConfig.voice_distance_upper`
+triggered a model rewrite and the same distance decided whether to keep it,
+which let a regex catalog stand in for a judgment of the prose. That loop and
+its two config keys (``voice_distance_target``, ``max_revision_passes``) are
+gone; the composed body is saved as composed (after sanitizing) and the
+distance travels with it for the owner to read.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 
@@ -40,18 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from creek.config import AIStyleConfig
-    from creek.generate.ai_style.model import Finding, ScanReport, VoiceFingerprint
-
-VoiceRewriteLLM = Callable[[str], str]
-"""Signature for the rewrite LLM: ``(prompt) -> revised body``."""
-
-GroundingCheck = Callable[[str], bool]
-"""Signature for the optional grounding veto: ``(body) -> still grounded?``.
-
-Returns ``True`` when the candidate body still clears its grounding floor.
-A rewrite for which this returns ``False`` is discarded so voice fidelity is
-never bought at the cost of grounding (compose with FEAT-032, don't fight it).
-"""
+    from creek.generate.ai_style.model import Finding, VoiceFingerprint
 
 VOICE_DISTANCE_KEY = "voice_distance"
 """Frontmatter key for the final scalar voice distance."""
@@ -63,37 +44,21 @@ VOICE_GUARD_STATUS_KEY = "voice_guard_status"
 """Frontmatter key for the machine-readable guard outcome.
 
 Always present once the guard (or its draft-path caller) has run, so a draft
-never carries silently-unchanged prose without a recorded reason. Values:
+never carries an unexplained measurement or a silent gap. Values:
 ``skipped:disabled`` / ``skipped:no_fingerprint`` / ``skipped:thin_fingerprint``
-(the draft-path skip reasons), ``measured_only:no_llm`` /
-``measured_only:no_rewriter`` / ``measured_only:below_target`` /
-``measured_only:above_target`` / :data:`VOICE_GUARD_REWRITE_FAILED` (ran but
-did not rewrite), and ``rewritten``."""
+(the draft-path skip reasons) and :data:`VOICE_GUARD_MEASURED`. Drafts saved
+before #2162 may carry the retired rewrite-loop codes (``rewritten``,
+``measured_only:*``); they are read back verbatim, never reinterpreted."""
 
-VOICE_GUARD_REWRITE_FAILED = "measured_only:rewrite_failed"
-"""Status for a draft whose rewrite hop raised and was recovered from (#1936).
+VOICE_GUARD_MEASURED = "measured"
+"""Status for a draft the guard sanitized and measured.
 
-The draft-path caller catches a failing rewrite LLM, re-measures
-deterministically, and stamps this — so a provider timeout costs the polish
-pass and nothing else. Distinct from ``measured_only:above_target``, which
-means the pass was never attempted or was attempted and *declined* on the
-merits; this one means it broke.
+The only outcome of a guard that ran: the measurement is reported and the
+body is never changed because of it (#2162).
 """
 
 _STATUS_IN_WORDS: dict[str, str] = {
-    "rewritten": "rewritten toward your voice",
-    "measured_only:no_llm": "measured but not rewritten (--no-llm)",
-    "measured_only:no_rewriter": "measured but not rewritten (no rewrite step set up)",
-    "measured_only:below_target": "measured and already close enough to leave alone",
-    "measured_only:above_target": (
-        "measured and further from your voice than the target, but not rewritten "
-        "— either your config allows no rewrite passes, or a pass ran and was "
-        "discarded for not improving the draft, so it was left as is"
-    ),
-    VOICE_GUARD_REWRITE_FAILED: (
-        "measured, but the rewrite step failed and was skipped — your draft was "
-        "saved unchanged apart from the deterministic clean-up"
-    ),
+    VOICE_GUARD_MEASURED: "measured and reported, never used to change the draft",
     "skipped:disabled": "skipped — turned off in config",
     "skipped:no_fingerprint": (
         "skipped — no voice fingerprint yet; run `creek report --type fingerprint` "
@@ -139,31 +104,18 @@ class VoiceFindingEntry(TypedDict):
 
 
 @dataclass(frozen=True)
-class _Candidate:
-    """A body paired with its scan report, threaded through the revision loop."""
-
-    body: str
-    report: ScanReport
-
-
-@dataclass(frozen=True)
 class VoiceFidelityReport:
-    """The guard's verdict for one draft.
+    """The guard's measurement of one draft.
 
     Attributes:
-        body: The final body — sanitized, and rewritten toward voice when a
-            rewrite lowered the distance. This is what ``save_draft`` writes.
-        voice_distance: The final aggregate distance from the user's voice
-            in ``[0, 1]``. ``0.0`` means no tell family diverged past its own
+        body: The sanitized body. This is what ``save_draft`` writes; the
+            measurement below never changes it.
+        voice_distance: The aggregate distance from the user's voice in
+            ``[0, 1]``. ``0.0`` means no tell family diverged past its own
             margin — which is exactly when ``findings`` is empty (#1936).
-        findings: The residual directional divergences after the final pass.
+        findings: The directional divergences the scan reported.
         thin_fingerprint: ``True`` when the fingerprint was below the
             configured minimum and the distance was softened accordingly.
-        passes: How many rewrite passes were actually attempted (``0`` when
-            the draft was already within bounds, ``no_llm``, or disabled).
-            Attempts, not adoptions: a pass that was generated and discarded
-            counts here (it cost an LLM call) but does not make :attr:`status`
-            ``rewritten`` (#1936).
         status: The machine-readable guard outcome stamped on the draft
             (see :data:`VOICE_GUARD_STATUS_KEY`) — never silently empty.
     """
@@ -172,7 +124,6 @@ class VoiceFidelityReport:
     voice_distance: float
     findings: tuple[Finding, ...]
     thin_fingerprint: bool
-    passes: int
     status: str
 
     def summary_line(self) -> str:
@@ -185,11 +136,7 @@ class VoiceFidelityReport:
         """
         count = len(self.findings)
         noun = "place" if count == 1 else "places"
-        tail = (
-            "nothing left worth a look"
-            if count == 0
-            else f"{count} {noun} worth a look"
-        )
+        tail = "nothing worth a look" if count == 0 else f"{count} {noun} worth a look"
         return (
             f"voice check: {status_in_words(self.status)} — the draft sits "
             f"{self.voice_distance:.2f} from your usual voice, with {tail} "
@@ -255,165 +202,28 @@ def build_voice_fidelity_frontmatter(
     return payload
 
 
-def build_voice_rewrite_prompt(
-    body: str,
-    report: ScanReport,
-    *,
-    style_preamble: str = "",
-) -> str:
-    """Assemble the targeted-rewrite prompt for one revision pass.
-
-    The prompt names the directional divergences (over-used AI tells *and*
-    under-used signature moves to restore), echoes the fingerprint-derived
-    voice targets, and forbids inventing facts or dropping grounded content —
-    the rewrite must move toward the user's voice, not toward emptiness.
-
-    Args:
-        body: The current (sanitized) draft body.
-        report: The scan report whose findings drive the instruction.
-        style_preamble: The FEAT-040.8 ``## Voice targets`` preamble; empty
-            string to omit.
-
-    Returns:
-        The full rewrite prompt.
-    """
-    parts: list[str] = []
-    if style_preamble.strip():
-        parts.append(style_preamble.strip())
-    flagged = [*report.findings, *report.signature_gaps]
-    if flagged:
-        divergences = "\n".join(
-            f"- ({finding.direction}-use) {finding.message}" for finding in flagged
-        )
-        parts.append(f"## Voice divergences to repair\n{divergences}")
-    parts.extend(
-        (
-            "## Ask\n"
-            "Revise the draft below to move toward the writer's measured voice: "
-            "use their plain copulas and sentence rhythm, cut the puffery and "
-            "transitions they do not use, de-pad triads, and restore any "
-            "characteristic moves flagged as under-used. Do not invent facts and "
-            "do not drop any grounded content — change how it reads, not what it "
-            "claims. Return only the revised draft.",
-            f"## Draft\n{body}",
-        ),
-    )
-    return "\n\n".join(parts)
-
-
-def _revise_toward_voice(
-    best: _Candidate,
-    *,
-    fingerprint: VoiceFingerprint,
-    config: AIStyleConfig,
-    llm: VoiceRewriteLLM,
-    style_preamble: str,
-    grounding_check: GroundingCheck | None,
-    context: str,
-) -> tuple[_Candidate, int, int]:
-    """Run the bounded rewrite loop, returning the best candidate and its counts.
-
-    A pass is kept only when it strictly lowers distance and (when a check is
-    supplied) preserves grounding; otherwise the loop stops with the current
-    best. The deterministic rewrite means a non-improving pass would repeat,
-    so stopping on the first non-improvement is both correct and cheap.
-
-    Returns:
-        ``(best, attempted, kept)``. The two counts differ exactly when a
-        pass was generated and then discarded, and they are reported
-        separately because ``attempted`` is the cost (one LLM call each) while
-        ``kept`` is the only thing that licenses the ``rewritten`` status —
-        conflating them stamped a false attestation on a body nothing had
-        changed (#1936).
-    """
-    attempted = 0
-    kept = 0
-    while (
-        best.report.voice_distance > config.voice_distance_target
-        and attempted < config.max_revision_passes
-    ):
-        attempted += 1
-        prompt = build_voice_rewrite_prompt(
-            best.body, best.report, style_preamble=style_preamble
-        )
-        candidate_body = sanitize(llm(prompt), fingerprint=fingerprint, config=config)
-        candidate_report = scan(
-            candidate_body, fingerprint=fingerprint, config=config, context=context
-        )
-        if candidate_report.voice_distance >= best.report.voice_distance:
-            break
-        if grounding_check is not None and not grounding_check(candidate_body):
-            break
-        best = _Candidate(candidate_body, candidate_report)
-        kept += 1
-    return best, attempted, kept
-
-
-def _guard_status(
-    *,
-    kept: int,
-    no_llm: bool,
-    has_llm: bool,
-    distance: float,
-    target: float,
-) -> str:
-    """Return the machine-readable guard outcome for a draft that was scanned.
-
-    Args:
-        kept: Rewrite passes whose output was actually adopted — *not* the
-            number attempted. A pass that was generated and then discarded for
-            raising distance or dropping grounding leaves the body exactly as
-            it was, so it cannot license ``rewritten``: that draft is
-            ``measured_only:above_target``, which is the literal truth, since
-            the loop only runs while distance exceeds the target and a
-            discarded pass does not move it (#1936).
-        no_llm: Whether the rewrite hop was suppressed (``--no-llm``).
-        has_llm: Whether a rewrite LLM was supplied.
-        distance: The final measured voice distance.
-        target: The de-slop target the rewrite loop drives toward.
-
-    Returns:
-        ``rewritten`` when a pass was adopted, otherwise a ``measured_only:*``
-        reason explaining why the body was not changed.
-    """
-    if kept > 0:
-        return "rewritten"
-    if no_llm:
-        return "measured_only:no_llm"
-    if not has_llm:
-        return "measured_only:no_rewriter"
-    if distance <= target:
-        return "measured_only:below_target"
-    return "measured_only:above_target"
-
-
 def run_voice_fidelity_guard(
     body: str,
     *,
     fingerprint: VoiceFingerprint,
     config: AIStyleConfig,
-    llm: VoiceRewriteLLM | None = None,
-    no_llm: bool = False,
-    style_preamble: str = "",
-    grounding_check: GroundingCheck | None = None,
     context: str = "article",
 ) -> VoiceFidelityReport:
-    """Sanitize, measure, and bounded-rewrite *body* toward the user's voice.
+    """Sanitize *body* and measure it against the user's voice.
+
+    The measurement is reported, never acted on: no distance, however high,
+    changes the returned body beyond the sanitize step (#2162).
 
     Args:
         body: The composed draft body (frontmatter excluded).
         fingerprint: The user's voice fingerprint.
-        config: The AI-style configuration (ceiling, pass cap, toggles).
-        llm: The rewrite LLM ``(prompt) -> body``; ``None`` skips the rewrite.
-        no_llm: When ``True``, sanitize and measure only — no rewrite hop.
-        style_preamble: The FEAT-040.8 voice-targets preamble for the rewrite.
-        grounding_check: Optional veto rejecting a rewrite that drops grounding.
+        config: The AI-style configuration (toggles, margins, weights).
         context: Scan context (``"article"`` or ``"comment"``).
 
     Returns:
-        A :class:`VoiceFidelityReport` carrying the final body, distance,
-        residual findings, and pass count. When the subsystem is disabled the
-        body is returned untouched with a zero distance and no findings.
+        A :class:`VoiceFidelityReport` carrying the sanitized body, distance
+        and findings. When the subsystem is disabled the body is returned
+        untouched with a zero distance and no findings.
     """
     if not config.enabled:
         return VoiceFidelityReport(
@@ -421,35 +231,14 @@ def run_voice_fidelity_guard(
             voice_distance=0.0,
             findings=(),
             thin_fingerprint=False,
-            passes=0,
             status="skipped:disabled",
         )
     sanitized = sanitize(body, fingerprint=fingerprint, config=config)
     report = scan(sanitized, fingerprint=fingerprint, config=config, context=context)
-    best = _Candidate(sanitized, report)
-    passes = 0
-    kept = 0
-    if llm is not None and not no_llm:
-        best, passes, kept = _revise_toward_voice(
-            best,
-            fingerprint=fingerprint,
-            config=config,
-            llm=llm,
-            style_preamble=style_preamble,
-            grounding_check=grounding_check,
-            context=context,
-        )
     return VoiceFidelityReport(
-        body=best.body,
-        voice_distance=best.report.voice_distance,
-        findings=tuple(best.report.findings),
-        thin_fingerprint=best.report.thin_fingerprint,
-        passes=passes,
-        status=_guard_status(
-            kept=kept,
-            no_llm=no_llm,
-            has_llm=llm is not None,
-            distance=best.report.voice_distance,
-            target=config.voice_distance_target,
-        ),
+        body=sanitized,
+        voice_distance=report.voice_distance,
+        findings=tuple(report.findings),
+        thin_fingerprint=report.thin_fingerprint,
+        status=VOICE_GUARD_MEASURED,
     )

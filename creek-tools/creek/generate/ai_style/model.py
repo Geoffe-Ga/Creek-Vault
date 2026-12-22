@@ -189,7 +189,7 @@ class ScanReport:
             configured ``min_fingerprint_fragments`` and flagging was softened.
         signature_gaps: Every *signature* feature the owner characteristically
             uses and this text under-uses past its margin (#1945). Reported for
-            review and for the rewrite prompt, but never scored: an essay is
+            review, never scored: an essay is
             not a stack of one-line journal entries, and counting the gap made
             the owner's own long-form writing fail the voice gate. So these
             are not in :attr:`findings`, and :attr:`family_evidence` is

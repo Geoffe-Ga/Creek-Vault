@@ -4741,7 +4741,8 @@ def _print_voice_check_summary(
     console.print(
         f"voice_distance: {report.voice_distance:.4f} "
         f"(max {max_distance:.4f}) → {verdict}"
-        f"{thin if report.thin_fingerprint else ''}",
+        f"{thin if report.thin_fingerprint else ''} "
+        "[dim](reported only; never fails a file)[/dim]",
     )
     if report.findings:
         noun = "finding" if len(report.findings) == 1 else "findings"
@@ -4805,9 +4806,10 @@ def voice_check(
         "--max-distance",
         help=(
             "Voice-distance ceiling. A file whose distance exceeds this is "
-            "treated as diverging and the command exits non-zero. When "
+            "reported as diverging; the command never fails on it. When "
             "omitted, defaults to the vault's configured "
-            "voice_distance_upper (the same ceiling creek draft enforces)."
+            "voice_distance_upper (the ceiling creek draft and creek lint "
+            "report against)."
         ),
     ),
     json_out: bool = typer.Option(
@@ -4824,14 +4826,14 @@ def voice_check(
     fingerprint`` and ``creek draft`` consume), scans FILE's content, and
     prints the resulting ``voice_distance`` plus any divergence findings.
 
-    Exit codes: ``0`` when the file is in voice (distance within
-    ``--max-distance``); ``1`` when it diverges; ``2`` for a missing file.
-    When no fingerprint can be resolved (no persisted artefact and no
-    eligible fragments) the command emits a notice pointing at ``creek
-    report --type fingerprint`` and exits ``0`` (nothing to compare
-    against — fail open so pre-commit / CI hooks do not block on an
-    un-profiled vault). The scan is fully offline; no LLM or consent is
-    involved.
+    The AI-style tells are report-only measurements (#2162): whether the
+    file is in voice or diverges past ``--max-distance``, the command
+    reports it and exits ``0``. It never fails on the measurement, so no
+    pre-commit or CI hook can turn the tells into a gate. ``2`` means a
+    missing file. When no fingerprint can be resolved (no persisted artefact
+    and no eligible fragments) the command emits a notice pointing at
+    ``creek report --type fingerprint`` and exits ``0``. The scan is fully
+    offline; no LLM or consent is involved.
     """
     from creek.generate.ai_style.scanner import scan
 
@@ -4887,9 +4889,6 @@ def voice_check(
             in_voice=in_voice,
             max_distance=effective_max_distance,
         )
-
-    if not in_voice:
-        raise typer.Exit(code=1)
 
 
 @app.command(name="voice-authenticity")
@@ -6421,9 +6420,9 @@ def draft(
         False,
         "--no-llm",
         help=(
-            "Run the voice-fidelity guard in measure-only mode — sanitize and "
-            "score the draft against your voice fingerprint, but skip the LLM "
-            "rewrite pass (no extra network hop)."
+            "Skip every model hop after composition (the --cohesion pass). "
+            "The voice check always measures and reports without a model, "
+            "and never rewrites the draft."
         ),
     ),
     cohesion: bool = typer.Option(
@@ -7052,6 +7051,47 @@ def _preflight_medium_contract(medium: str, vault_path: Path) -> None:
         raise typer.Exit(code=1) from exc
 
 
+def report_author_voice(
+    vault: Path, draft: AuthoredDraft, *, console: Console = console
+) -> None:
+    """Print and log the finished desk draft's end-state voice rating.
+
+    The AI-style tells are report-only measurements (#2162): the rating is
+    printed beside the verdict and appended to the vault's voice-ratings
+    ledger, and nothing about the draft depends on it. The line carries only
+    numbers and closed feature keys, never prose. With no fingerprint that can
+    judge (none built, too thin, or the subsystem off) it says the voice was
+    not measured, so silence is never read as "in voice".
+
+    Args:
+        vault: The vault whose fingerprint rates the draft.
+        draft: The desk's finished draft.
+        console: Where the line is printed.
+    """
+    from creek.generate.ai_style.rating import load_voice_scorer, record_voice_rating
+
+    scorer = load_voice_scorer(vault)
+    rating = None if scorer is None else scorer.rate(draft.body)
+    record_voice_rating(
+        vault, tool="creek author", rating=rating, attempts=max(draft.rounds, 1)
+    )
+    if rating is None:
+        console.print(
+            "voice: not measured — no voice fingerprint thick enough to rate "
+            "against; run `creek report --type fingerprint` to build one",
+            markup=False,
+        )
+        return
+    where = "in your usual voice" if rating.in_voice else "off your usual voice"
+    diverging = ", ".join(rating.diverging) or "none"
+    console.print(
+        f"voice: {where} — distance {rating.voice_distance:.2f} against the "
+        f"{rating.voice_distance_upper:.2f} ceiling; diverging: {diverging} "
+        "(reported only, never used to judge the draft)",
+        markup=False,
+    )
+
+
 def _emit_author_result(draft: AuthoredDraft) -> None:
     """Print the run summary, then either the draft body or a privacy refusal.
 
@@ -7272,6 +7312,7 @@ def author(
             fid for entry in draft_result.provenance for fid in entry.fragment_ids
         ],
     )
+    report_author_voice(vault_path, draft_result)
     _emit_author_result(draft_result)
 
 

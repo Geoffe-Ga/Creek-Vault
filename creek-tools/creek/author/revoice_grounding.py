@@ -43,18 +43,17 @@ MAX_EXCERPT_CHARS: Final = 600
 """Characters kept from each excerpt, cut back to a sentence end."""
 
 RETRY_FEEDBACK: Final[dict[Diagnostic, str]] = {
-    Diagnostic.OFF_VOICE: (
-        "The attempt read as generic prose, not my voice. Match the owner style "
-        "profile and the samples of my own writing, and repair the voice "
-        "divergences listed here."
-    ),
     Diagnostic.HEADINGS_CHANGED: "A heading changed. Keep every heading exactly.",
     Diagnostic.CITATIONS_DROPPED: (
         "Citations, footnote references or links were removed. Keep every one "
         "exactly as written."
     ),
 }
-"""Fixed, content-free retry instructions keyed by the failed check."""
+"""Fixed, content-free retry instructions keyed by the failed fidelity check.
+
+Off-voice has no entry: the AI-style tells are report-only measurements
+(#2162), so an off-voice rating never earns a retry or reaches the model as
+feedback."""
 
 
 @dataclass(frozen=True)

@@ -92,9 +92,8 @@ operator deliberately raises it.
 
 ## Reflection dimensions and escalation
 
-The reflection node scores a draft across six rubric dimensions:
+The reflection node scores a draft across these rubric dimensions:
 
-- `voice_fidelity`
 - `ontological_accuracy`
 - `citation_completeness`
 - `privacy_compliance`
@@ -131,9 +130,14 @@ conductor retries within the round budget. A draft that cannot be authored at
 all — or that never clears `REVISE` before the budget is exhausted — returns
 `ESCALATE`, with the offending findings attached for a human to act on.
 
-> Note: `voice_fidelity` is implemented in the reflection node but stays dormant
-> in the desk today — the owner's voice fingerprint is not yet threaded into the
-> run, so this dimension does not yet fire end-to-end.
+> Note: voice is **reported, never judged** here (#2162). The AI-style tells
+> are report-only measurements, so the reflection node raises no
+> `voice_fidelity` finding and a draft's voice never sends it back for another
+> round or escalates it. The end-state voice rating is reported beside the
+> verdict instead: `creek author` prints a `voice:` line, `creek.author`
+> answers with `voice_rating`, and both append it to
+> `00-Creek-Meta/voice-ratings.jsonl`. A medium contract's `voice_fidelity`
+> rubric weight is still accepted and, like every rubric weight, unscored.
 
 ## Configuration
 

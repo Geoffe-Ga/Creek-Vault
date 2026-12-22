@@ -487,13 +487,16 @@ def test_a_light_touch_on_an_in_voice_passage_succeeds_first_time(
     assert len(provider.prompts) == 1
 
 
-def test_off_voice_output_is_returned_after_one_retry_and_logged(
+def test_off_voice_output_is_returned_first_time_and_logged(
     vault: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Off-voice is never refused: retried once, returned, rated and warned."""
+    """Off-voice is reported only (#2162): no retry, returned, rated and warned.
+
+    The tells measure the rewrite; they do not send it back for another try.
+    """
     _skills(vault)
     install_owner_fingerprint(vault)
-    provider = _Provider(text=SLOP)
+    provider = _Provider(texts=[SLOP, OUTPUT])
     with caplog.at_level(logging.WARNING, logger="creek.generate.ai_style.rating"):
         response = revoice_tool(
             vault_path=vault,
@@ -508,30 +511,15 @@ def test_off_voice_output_is_returned_after_one_retry_and_logged(
     assert check["diagnostics"] == ["off_voice"]
     assert check["voice_rating"]["in_voice"] is False
     assert "ai_vocab_density" in check["voice_rating"]["diverging"]
-    assert check["attempts"] == 2
-    assert response["usage"] == {"input_tokens": 84, "output_tokens": 34}
-    assert "## What the previous attempt got wrong" not in provider.prompts[0][1]
-    retry = provider.prompts[1][1]
-    assert "The attempt read as generic prose, not my voice." in retry
-    assert "(over-use)" in retry
+    assert check["attempts"] == 1
+    assert len(provider.prompts) == 1
+    assert response["usage"] == {"input_tokens": 42, "output_tokens": 17}
     [rating] = _ledger(vault)
     assert rating["in_voice"] is False
-    assert rating["attempts"] == 2
+    assert rating["attempts"] == 1
     assert "off-voice result from creek.revoice" in caplog.text
     assert INPUT not in json.dumps(response["voice_check"])
     assert SLOP not in json.dumps(_ledger(vault))
-
-
-def test_the_better_rated_attempt_is_returned(vault: Path) -> None:
-    """When the retry is worse, the first attempt answers."""
-    _skills(vault)
-    install_owner_fingerprint(vault)
-    worse = SLOP + " Furthermore, it underscores a vibrant, multifaceted Friday."
-    provider = _Provider(texts=[SLOP, worse])
-    response = revoice_tool(vault_path=vault, text=INPUT, llm_factory=provider.factory)
-    assert response["status"] == "ok"
-    assert response["text"] == SLOP
-    assert response["voice_check"]["attempts"] == 2
 
 
 def test_fixture_failed_after_is_refused_end_to_end(vault: Path) -> None:
@@ -558,6 +546,10 @@ def test_fixture_failed_after_is_refused_end_to_end(vault: Path) -> None:
     retry = provider.prompts[1][1]
     assert "## My own writing" in retry
     assert "housekeeping" in retry  # an admitted owner sample
+    # The retry is earned by the lost citations and names only them: the
+    # tells are report-only (#2162), so no voice divergence reaches the model.
+    assert "The attempt read as generic prose, not my voice." not in retry
+    assert "-use)" not in retry
     captured = repr(provider.prompts)
     assert "PERSONAL_SAMPLE_CANARY" not in captured
     assert "multifaceted cognitive capacity" not in captured

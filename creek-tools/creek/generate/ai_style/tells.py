@@ -170,7 +170,7 @@ def effective_polarity(
     * **signature** tells (genuine authentic-voice features, e.g. the one-line
       rhythm) derive per-user: at or above ``signature_threshold`` the user
       characteristically employs it → ``signature`` (under-use is reported
-      as a signature gap that the rewrite restores, but is not scored in
+      as a signature gap for the owner to read, but is not scored in
       voice distance since #1945); below the threshold the tell is
       **inert** (``None``) — the user does not use it, so neither over- nor
       under-use is *their* concern, and it never fires spuriously on a draft

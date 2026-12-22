@@ -5923,11 +5923,16 @@ def test_voice_check_in_voice_file_exits_zero(
     assert "voice_distance" in plain.lower()
 
 
-def test_voice_check_slop_file_exits_nonzero(
+def test_voice_check_slop_file_is_reported_not_failed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An AI-slop file diverges past threshold and exits non-zero."""
+    """An AI-slop file past the threshold is reported as diverging, exit 0.
+
+    The AI-style tells are report-only measurements (#2162): the command
+    says the file diverges and never fails on it, so no hook or CI step can
+    use the tells as a gate.
+    """
     vault = tmp_path / "vault"
     _scaffold_voice_vault(vault)
     _build_and_persist_fingerprint(vault)
@@ -5946,7 +5951,10 @@ def test_voice_check_slop_file_exits_nonzero(
         ["voice-check", str(target), "--vault", str(vault), "--max-distance", "0.1"],
     )
 
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == 0, result.output
+    plain = _strip_ansi(result.output)
+    assert "diverges from voice" in plain
+    assert "reported only" in plain
 
 
 def test_voice_check_missing_fingerprint_is_graceful(
@@ -6074,9 +6082,10 @@ def test_voice_check_json_survives_square_brackets_in_findings(
         ["voice-check", str(target), "--vault", str(vault), "--json"],
     )
 
-    # Diverging file exits 1, but the JSON body must still parse cleanly.
-    assert result.exit_code == 1, result.output
+    # A diverging file is reported, never failed (#2162); the JSON parses.
+    assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
+    assert payload["in_voice"] is False
     assert payload["findings"][0]["message"] == bracketed
 
 
@@ -6160,10 +6169,11 @@ def test_voice_check_default_threshold_honors_vault_override(
     """Without ``--max-distance``, the vault's ``voice_distance_upper`` wins.
 
     A vault config pins ``voice_distance_upper`` to 0.10 — far below the 0.35
-    default. A file whose distance sits between the two (~0.18) passes under
-    the default but must DIVERGE under the vault override. This pins that the
-    effective threshold is resolved from the loaded vault config at call time,
-    not frozen from the default config at module import.
+    default. A file whose distance sits between the two (~0.18) is in voice
+    under the default but must be REPORTED as diverging under the vault
+    override. This pins that the effective threshold is resolved from the
+    loaded vault config at call time, not frozen from the default config at
+    module import. Diverging is reported, never failed (#2162).
     """
     vault = tmp_path / "vault"
     _scaffold_voice_vault(vault)
@@ -6180,8 +6190,9 @@ def test_voice_check_default_threshold_honors_vault_override(
         ["voice-check", str(target), "--vault", str(vault)],
     )
 
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == 0, result.output
     plain = _strip_ansi(result.output)
+    assert "diverges from voice" in plain
     # The summary reports the override (0.1000), not the 0.35 default.
     assert "0.1000" in plain
     assert "0.3500" not in plain
@@ -6194,7 +6205,8 @@ def test_voice_check_explicit_max_distance_overrides_vault_config(
     """An explicit ``--max-distance`` beats the vault's configured ceiling.
 
     The vault pins ``voice_distance_upper`` to 0.10, but passing
-    ``--max-distance 0.5`` must take precedence so the ~0.18 file passes.
+    ``--max-distance 0.5`` must take precedence so the ~0.18 file reads in
+    voice.
     """
     vault = tmp_path / "vault"
     _scaffold_voice_vault(vault)
@@ -6213,6 +6225,8 @@ def test_voice_check_explicit_max_distance_overrides_vault_config(
     assert result.exit_code == 0, result.output
     plain = _strip_ansi(result.output)
     assert "0.5000" in plain
+    assert "in voice" in plain
+    assert "diverges from voice" not in plain
 
 
 def test_voice_check_builds_fingerprint_when_not_persisted(

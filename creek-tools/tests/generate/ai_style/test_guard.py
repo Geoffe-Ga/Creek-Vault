@@ -1,31 +1,28 @@
-"""Tests for the voice-fidelity guard + revision loop (FEAT-040.9).
+"""Tests for the voice-fidelity guard (FEAT-040.9, report-only since #2162).
 
-The guard sanitizes a composed draft, measures its distance from the user's
-voice fingerprint, and — when over the configured ceiling — runs a bounded
-rewrite *toward* that voice. These tests pin the contract the acceptance
-criteria name: a tropey body is rewritten lower, ``no_llm`` measures without
-a rewrite, a distance-raising rewrite is discarded, a grounding-dropping
-rewrite is rejected, the pass count is capped, and the report stamps clean
-frontmatter.
+The guard sanitizes a composed draft and measures its distance from the
+user's voice fingerprint. The AI-style tells are report-only measurements
+(owner decision on #2162): the guard reports the distance and the residual
+findings, and the measurement never rewrites, rejects or blocks the draft.
+These tests pin that contract: whatever the distance, the body that comes out
+is the sanitized body that went in, and the report says so in words.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import inspect
 
 from creek.config import AIStyleConfig
+from creek.generate.ai_style import guard
 from creek.generate.ai_style.guard import (
+    VOICE_GUARD_MEASURED,
     VoiceFidelityReport,
     build_voice_fidelity_frontmatter,
-    build_voice_rewrite_prompt,
     run_voice_fidelity_guard,
     status_in_words,
 )
 from creek.generate.ai_style.model import FeatureStat, VoiceFingerprint
-from creek.generate.ai_style.scanner import scan
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from creek.generate.ai_style.sanitize_typography import sanitize
 
 # A body dense with registry tells: transition openers, AI vocabulary,
 # didactic disclaimers, significance puffery.
@@ -42,7 +39,7 @@ def _fingerprint(*, fragments: int = 20) -> VoiceFingerprint:
     """A non-thin fingerprint whose measured rates are all ~zero.
 
     With no AI-ish features in the user's own writing, any tell the draft
-    over-uses diverges from the user — exactly the case the guard exists for.
+    over-uses diverges from the user, so the measurement has something to say.
     """
     return VoiceFingerprint(
         features={"em_dash_density": FeatureStat(rate=0.0, support=fragments)},
@@ -50,130 +47,38 @@ def _fingerprint(*, fragments: int = 20) -> VoiceFingerprint:
     )
 
 
-def _eager_config(**overrides: object) -> AIStyleConfig:
-    """A config that wants to rewrite almost any divergence."""
-    base: dict[str, object] = {"voice_distance_upper": 0.001, "max_revision_passes": 1}
-    base.update(overrides)
-    return AIStyleConfig(**base)
-
-
-def _counting_llm(*returns: str) -> tuple[Callable[[str], str], dict[str, int]]:
-    """Return an LLM stub yielding *returns* in order, plus a call counter."""
-    seq = iter(returns)
-    calls = {"n": 0}
-
-    def _call(_prompt: str) -> str:
-        calls["n"] += 1
-        return next(seq)
-
-    return _call, calls
-
-
-def test_no_llm_measures_without_rewrite() -> None:
-    """``no_llm`` sanitizes and measures but never calls the rewrite LLM."""
-    llm, calls = _counting_llm(_PLAIN)
-    report = run_voice_fidelity_guard(
-        _TROPEY,
-        fingerprint=_fingerprint(),
-        config=_eager_config(),
-        llm=llm,
-        no_llm=True,
-    )
-    assert calls["n"] == 0
-    assert report.passes == 0
-    assert report.voice_distance > 0.0
-
-
-def test_rewrite_lowers_distance() -> None:
-    """A tropey body is rewritten once toward voice and re-measured lower."""
+def test_an_off_voice_draft_is_measured_and_kept() -> None:
+    """A draft far over the ceiling is reported, never rewritten."""
     fingerprint = _fingerprint()
-    config = _eager_config()
-    baseline = run_voice_fidelity_guard(
-        _TROPEY, fingerprint=fingerprint, config=config, no_llm=True
-    )
-    llm, calls = _counting_llm(_PLAIN)
-    report = run_voice_fidelity_guard(
-        _TROPEY, fingerprint=fingerprint, config=config, llm=llm
-    )
-    assert calls["n"] == 1
-    assert report.passes == 1
-    assert report.voice_distance < baseline.voice_distance
-    assert "tapestry" not in report.body
-
-
-def test_distance_raising_rewrite_discarded() -> None:
-    """A rewrite that raises distance is discarded; the original is kept."""
-    fingerprint = _fingerprint()
-    config = _eager_config()
-    baseline = run_voice_fidelity_guard(
-        _TROPEY, fingerprint=fingerprint, config=config, no_llm=True
-    )
-    # Fires many more features than the baseline, so it scans strictly higher.
-    worse = (
-        _TROPEY + " It is not only vibrant but also profound. As of my last "
-        "knowledge update, it serves as a testament. In summary, the red, white, "
-        "and blue significance is important to note. Not only does it delve, but "
-        "it also boasts a tapestry."
-    )
-    llm, _ = _counting_llm(worse)
-    report = run_voice_fidelity_guard(
-        _TROPEY, fingerprint=fingerprint, config=config, llm=llm
-    )
-    # The lower-distance (original sanitized) version wins.
-    assert report.voice_distance == baseline.voice_distance
-    assert "As of my last" not in report.body
-
-
-def test_grounding_dropping_rewrite_rejected() -> None:
-    """A lower-distance rewrite that fails the grounding check is rejected."""
-    fingerprint = _fingerprint()
-    config = _eager_config()
-    baseline = run_voice_fidelity_guard(
-        _TROPEY, fingerprint=fingerprint, config=config, no_llm=True
-    )
-    llm, _ = _counting_llm(_PLAIN)
-    report = run_voice_fidelity_guard(
-        _TROPEY,
-        fingerprint=fingerprint,
-        config=config,
-        llm=llm,
-        grounding_check=lambda _body: False,
-    )
-    # Even though _PLAIN scores lower, dropping grounding vetoes it.
-    assert report.voice_distance == baseline.voice_distance
+    config = AIStyleConfig(voice_distance_upper=0.001)
+    report = run_voice_fidelity_guard(_TROPEY, fingerprint=fingerprint, config=config)
+    assert report.voice_distance > config.voice_distance_upper
+    assert report.findings
+    assert report.status == VOICE_GUARD_MEASURED
+    assert report.body == sanitize(_TROPEY, fingerprint=fingerprint, config=config)
     assert "tapestry" in report.body
 
 
-def test_grounding_passing_rewrite_accepted() -> None:
-    """A lower-distance rewrite that passes the grounding check is accepted."""
+def test_an_in_voice_draft_is_measured_the_same_way() -> None:
+    """Distance does not change what the guard does, only what it reports."""
     report = run_voice_fidelity_guard(
-        _TROPEY,
-        fingerprint=_fingerprint(),
-        config=_eager_config(),
-        llm=lambda _p: _PLAIN,
-        grounding_check=lambda _body: True,
+        _PLAIN, fingerprint=_fingerprint(), config=AIStyleConfig()
     )
-    assert report.passes == 1
-    assert "tapestry" not in report.body
+    assert report.voice_distance == 0.0
+    assert report.findings == ()
+    assert report.status == VOICE_GUARD_MEASURED
+    assert report.body == _PLAIN
 
 
-def test_revision_passes_capped() -> None:
-    """The loop never exceeds ``max_revision_passes`` even if still divergent."""
-    # Each rewrite improves but never reaches zero distance, and the ceiling
-    # is 0 so the loop always "wants" another pass — the cap must stop it.
-    llm, calls = _counting_llm(
-        "Additionally a. Additionally b.",
-        "Additionally a.",
-        _PLAIN,
-    )
-    report = run_voice_fidelity_guard(
-        _TROPEY,
-        fingerprint=_fingerprint(),
-        config=AIStyleConfig(voice_distance_upper=0.0, max_revision_passes=2),
-        llm=llm,
-    )
-    assert calls["n"] == 2
-    assert report.passes == 2
+def test_the_guard_takes_no_rewriter() -> None:
+    """No rewrite LLM, grounding veto or measure-only switch can be passed.
+
+    The measurement has nothing to drive, so the signature offers nothing a
+    caller could wire a tell-triggered rewrite through.
+    """
+    params = set(inspect.signature(run_voice_fidelity_guard).parameters)
+    assert params == {"body", "fingerprint", "config", "context"}
+    assert not hasattr(guard, "build_voice_rewrite_prompt")
 
 
 def test_disabled_config_returns_body_unchanged() -> None:
@@ -182,25 +87,11 @@ def test_disabled_config_returns_body_unchanged() -> None:
         _TROPEY,
         fingerprint=_fingerprint(),
         config=AIStyleConfig(enabled=False),
-        llm=lambda _p: _PLAIN,
     )
     assert report.body == _TROPEY
     assert report.voice_distance == 0.0
     assert report.findings == ()
-    assert report.passes == 0
-
-
-def test_under_ceiling_skips_rewrite() -> None:
-    """A draft already within the ceiling is not rewritten."""
-    llm, calls = _counting_llm(_PLAIN)
-    report = run_voice_fidelity_guard(
-        _PLAIN,
-        fingerprint=_fingerprint(),
-        config=AIStyleConfig(voice_distance_upper=0.35, max_revision_passes=2),
-        llm=llm,
-    )
-    assert calls["n"] == 0
-    assert report.passes == 0
+    assert report.status == "skipped:disabled"
 
 
 def test_summary_line_wording() -> None:
@@ -210,12 +101,11 @@ def test_summary_line_wording() -> None:
         voice_distance=0.22,
         findings=(),
         thin_fingerprint=False,
-        passes=1,
-        status="rewritten",
+        status=VOICE_GUARD_MEASURED,
     )
     assert report.summary_line() == (
-        "voice check: rewritten toward your voice — the draft sits 0.22 from "
-        "your usual voice, with nothing left worth a look "
+        "voice check: measured and reported, never used to change the draft — "
+        "the draft sits 0.22 from your usual voice, with nothing worth a look "
         "(details in the frontmatter)"
     )
 
@@ -223,11 +113,7 @@ def test_summary_line_wording() -> None:
 def test_summary_line_never_prints_a_raw_status_code() -> None:
     """Every documented status renders as words; no owner reads an enum."""
     for status in (
-        "rewritten",
-        "measured_only:no_llm",
-        "measured_only:no_rewriter",
-        "measured_only:below_target",
-        "measured_only:above_target",
+        VOICE_GUARD_MEASURED,
         "skipped:disabled",
         "skipped:no_fingerprint",
         "skipped:thin_fingerprint",
@@ -237,7 +123,6 @@ def test_summary_line_never_prints_a_raw_status_code() -> None:
             voice_distance=0.1,
             findings=(),
             thin_fingerprint=False,
-            passes=0,
             status=status,
         ).summary_line()
         # The raw code (``kind:reason``) never reaches the owner; only its
@@ -249,17 +134,21 @@ def test_summary_line_never_prints_a_raw_status_code() -> None:
 
 
 def test_status_in_words_passes_unknown_codes_through() -> None:
-    """An unmapped status is shown as-is rather than hidden behind a blank."""
+    """An unmapped status is shown as-is rather than hidden behind a blank.
+
+    Drafts saved before #2162 carry the retired rewrite-loop codes
+    (``rewritten``, ``measured_only:*``); they are read back verbatim.
+    """
     assert status_in_words("mystery:code") == "mystery:code"
+    assert status_in_words("rewritten") == "rewritten"
 
 
 def test_summary_line_counts_places_worth_a_look() -> None:
-    """One residual finding reads as a single place; several pluralise."""
+    """One finding reads as a single place; several pluralise."""
     report = run_voice_fidelity_guard(
         _TROPEY,
         fingerprint=_fingerprint(),
-        config=_eager_config(),
-        no_llm=True,
+        config=AIStyleConfig(voice_distance_upper=0.001),
     )
     count = len(report.findings)
     assert count >= 1
@@ -267,17 +156,16 @@ def test_summary_line_counts_places_worth_a_look() -> None:
     assert f"with {count} {noun} worth a look" in report.summary_line()
 
 
-def test_frontmatter_stamps_distance_and_findings() -> None:
-    """The report serialises voice_distance and per-finding entries."""
+def test_frontmatter_stamps_distance_findings_and_status() -> None:
+    """The report serialises voice_distance, per-finding entries and status."""
     report = run_voice_fidelity_guard(
         _TROPEY,
         fingerprint=_fingerprint(),
-        config=_eager_config(),
-        no_llm=True,
+        config=AIStyleConfig(voice_distance_upper=0.001),
     )
     payload = report.to_frontmatter()
-    assert "voice_distance" in payload
     assert isinstance(payload["voice_distance"], float)
+    assert payload["voice_guard_status"] == VOICE_GUARD_MEASURED
     findings = payload.get("voice_findings")
     assert isinstance(findings, list)
     assert findings  # the tropey body produced at least one finding
@@ -288,34 +176,3 @@ def test_frontmatter_stamps_distance_and_findings() -> None:
 def test_build_frontmatter_skips_empty() -> None:
     """A clean run with no distance/findings stamps nothing misleading."""
     assert build_voice_fidelity_frontmatter(voice_distance=None, findings=()) == {}
-
-
-def test_rewrite_prompt_orders_targets_divergences_ask_draft() -> None:
-    """The rewrite prompt carries targets, divergences, ask, and draft in order."""
-    report = scan(_TROPEY, fingerprint=_fingerprint(), config=AIStyleConfig())
-    assert report.findings  # the tropey body must surface divergences to repair
-    preamble = "## Voice targets\nuses em-dashes freely"
-    prompt = build_voice_rewrite_prompt(_TROPEY, report, style_preamble=preamble)
-    assert preamble in prompt
-    assert "## Voice divergences to repair" in prompt
-    assert "## Ask" in prompt
-    assert f"## Draft\n{_TROPEY}" in prompt
-    # The rewrite must move toward voice without fabricating or dropping content.
-    assert "Do not invent facts" in prompt
-    assert (
-        prompt.index(preamble)
-        < prompt.index("## Voice divergences to repair")
-        < prompt.index("## Ask")
-        < prompt.index("## Draft")
-    )
-
-
-def test_rewrite_prompt_omits_empty_blocks() -> None:
-    """With no preamble and no findings, only the ask + draft remain."""
-    report = scan(_PLAIN, fingerprint=_fingerprint(), config=AIStyleConfig())
-    assert not report.findings
-    prompt = build_voice_rewrite_prompt(_PLAIN, report)
-    assert "## Voice targets" not in prompt
-    assert "## Voice divergences to repair" not in prompt
-    assert prompt.startswith("## Ask")
-    assert f"## Draft\n{_PLAIN}" in prompt

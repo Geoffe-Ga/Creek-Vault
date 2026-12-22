@@ -1763,6 +1763,12 @@ def _validate_weight(value: float, *, label: str) -> None:
 class AIStyleConfig(BaseModel):
     """Configuration for the FEAT-040 AI-style / voice-fidelity subsystem.
 
+    The tells are report-only measurements (owner decision on #2162): they
+    are reported and never pass, fail, block or rewrite a draft. The rewrite
+    loop they used to drive is gone, and with it ``voice_distance_target`` and
+    ``max_revision_passes``; an old file that still sets either loads
+    unchanged and the key is ignored.
+
     The subsystem measures how far generated text diverges from the
     user's own writing (their *voice fingerprint*) rather than from a
     generic baseline. A "tell" fires for a feature only when the draft's
@@ -1779,10 +1785,12 @@ class AIStyleConfig(BaseModel):
     """Master switch. When ``False`` the scanner returns an empty report."""
 
     voice_distance_upper: float = Field(default=0.35, ge=0.0, le=1.0)
-    """Distance above which a draft is considered to diverge from the
-    user's voice enough to warrant a rewrite pass / lint finding. Capped at
-    1.0 because ``voice_distance`` never exceeds 1.0; a threshold *at* the
-    attainable maximum would silently disable the check.
+    """Distance above which a draft is *reported* as diverging from the
+    user's voice: ``in_voice: false`` on its rating, a ``creek lint`` finding,
+    an off-voice line from ``creek voice-check``. Reported only — it never
+    rewrites, rejects or blocks a draft (#2162). Capped at 1.0 because
+    ``voice_distance`` never exceeds 1.0; a threshold *at* the attainable
+    maximum would silently disable the report.
 
     **What 0.35 means, measured (#1936).** The number is unchanged, but the
     aggregation beneath it is no longer a mean over every tell, so the
@@ -1809,15 +1817,6 @@ class AIStyleConfig(BaseModel):
     syntax only). When ``True``, a wired resolver may probe outbound links
     (cached, rate-limited, timeout-bounded); documented false-positive hosts
     (paywalls, libraries, the low-PMID artefact) are never reported."""
-
-    voice_distance_target: float = Field(default=0.25, ge=0.0, le=1.0)
-    """Target distance the de-slop rewrite loop drives toward — distinct from
-    the accepted-divergence ceiling :attr:`voice_distance_upper`. The loop
-    keeps rewriting while distance exceeds this target (up to
-    :attr:`max_revision_passes`), so a mannered draft below the permissive
-    ceiling is still stripped rather than merely measured. Clamped to
-    ``voice_distance_upper`` when configured above it (the target never exceeds
-    the ceiling), so lowering the ceiling reproduces the pre-target behaviour."""
 
     default_margin: float = Field(default=0.5, ge=0.0)
     """Default divergence margin, in absolute rate units, a feature must
@@ -1851,10 +1850,10 @@ class AIStyleConfig(BaseModel):
     :attr:`voice_distance_upper` of ``0.35``, so while the fingerprint is
     thin **no draft can be flagged by the scalar at all** — the ceiling is
     unreachable by construction. The per-tell *findings* still fire and are
-    still reported (they are not softened), and the draft guard skips its
-    rewrite hop on a thin fingerprint anyway. So a new vault gets findings to
-    read and no verdicts, which is the intended caution; raising the ceiling
-    is not how to change that, lowering the thinness bar is."""
+    still reported (they are not softened), and the draft guard skips a thin
+    fingerprint anyway. So a new vault gets findings to read and no off-voice
+    reports, which is the intended caution; raising the ceiling is not how to
+    change that, lowering the thinness bar is."""
 
     calibration_fp_floor: float = Field(default=0.05, ge=0.0, le=1.0)
     """Maximum acceptable false-positive rate on the user's own writing
@@ -1990,15 +1989,6 @@ class AIStyleConfig(BaseModel):
     avoid-list never induces the stilted "evasion" voice we are escaping.
     ``0`` disables the cap."""
 
-    max_revision_passes: int = Field(default=1, ge=0)
-    """Maximum FEAT-040.9 voice-fidelity rewrite passes after composition.
-    Each pass measures voice distance, rewrites toward the user's measured
-    voice, then re-measures; the loop stops early once distance falls under
-    :attr:`voice_distance_upper` or a pass fails to improve. ``0`` disables
-    the rewrite loop (sanitize + measure only). Kept small (default ``1``)
-    because rewriting is bounded and regression-guarded, not iterative
-    polishing."""
-
     def weight_for(self, *, category: str, feature_key: str) -> float:
         """Resolve the divergence weight for a feature.
 
@@ -2021,18 +2011,6 @@ class AIStyleConfig(BaseModel):
             if key == category:
                 return weight
         return 1.0
-
-    @model_validator(mode="after")
-    def _clamp_target_to_ceiling(self) -> "AIStyleConfig":
-        """Keep ``voice_distance_target`` at or below ``voice_distance_upper``.
-
-        Clamping (rather than rejecting) means a config that lowers the ceiling
-        below the default target reproduces the pre-target behaviour — the loop
-        simply drives to the ceiling — instead of raising a validation error.
-        """
-        if self.voice_distance_target > self.voice_distance_upper:
-            self.voice_distance_target = self.voice_distance_upper
-        return self
 
 
 class LintConfig(BaseModel):

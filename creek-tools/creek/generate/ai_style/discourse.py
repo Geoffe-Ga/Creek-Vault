@@ -5,7 +5,8 @@ rigid "Challenges / Future Prospects" formula, list-title-as-entity leads,
 knowledge-cutoff disclaimers, didactic disclaimers, section summaries, and
 collaborative-comm boilerplate. They point at structural habits rather than
 single words, so like the rhetorical tells they are **surface-only**: the
-scanner flags them for review/rewrite, never auto-strips.
+scanner reports them for review, never strips or rewrites. Every tell is a
+report-only measurement (#2162): it never passes, fails or blocks a draft.
 
 Most tells are **vault-relative** — a writer who genuinely loves a triad or
 opens with "Overall," has a high baseline and is not flagged for it. Two are

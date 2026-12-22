@@ -7,6 +7,9 @@ compliance are HARD gates for research. Every check is deterministic except
 paradox preservation (#2250) and unglossed jargon (#2162), which a model
 judges through one judge per review; when one cannot be judged the result
 records it in ``unjudged`` and the verdict is the other checks'.
+Voice is not judged here: the AI-style tells are report-only measurements
+(#2162), so the desk's surfaces report the end-state voice rating beside the
+verdict and the tells never send a draft back.
 The conductor (#473) owns the retry loop and the exhaustion → ESCALATE
 policy; this node decides only one round.
 """
@@ -23,7 +26,6 @@ from creek.author.checks import (
     check_paradox_preservation,
     check_privacy_compliance,
     check_unglossed_jargon,
-    check_voice_fidelity,
 )
 from creek.author.models import (
     EvidenceBundle,
@@ -39,8 +41,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.classify.llm.base import LLMProvider
-    from creek.config import AIStyleConfig
-    from creek.generate.ai_style.model import VoiceFingerprint
     from creek.generate.grounding import EmbeddingFn
     from creek.models import MediumContract
 
@@ -96,8 +96,6 @@ class ReflectionNode:
         *,
         contract: MediumContract | None = None,
         vault: Path | None = None,
-        fingerprint: VoiceFingerprint | None = None,
-        ai_style_config: AIStyleConfig | None = None,
         embedding_fn: EmbeddingFn | None = None,
         grounding_lower: float = _DEFAULT_BIOGRAPHICAL_GROUNDING_LOWER,
         voice_core: str | None = None,
@@ -124,10 +122,6 @@ class ReflectionNode:
             vault: The vault root used to resolve cited fragments' privacy
                 tiers and the model checks' routing. ``None`` skips the
                 privacy check and leaves both model checks unjudged.
-            fingerprint: The owner's voice fingerprint. ``None`` skips voice
-                fidelity (the voice cannot be measured without it).
-            ai_style_config: The AI-style configuration. ``None`` skips voice
-                fidelity.
             embedding_fn: Embedding callable for the biographical-grounding
                 check (issue #515). ``None`` skips it — the check is dormant
                 unless a caller wires an embedder in.
@@ -155,7 +149,6 @@ class ReflectionNode:
         )
         findings.extend(preservation.findings)
         findings.extend(check_attribution_correctness(body, evidence))
-        findings.extend(check_voice_fidelity(body, fingerprint, ai_style_config))
         findings.extend(
             check_biographical_grounding(
                 body,
