@@ -31,7 +31,12 @@ from creek.models import (
 )
 from creek.purge.engine import PurgeEngine, PurgeResult
 from creek.scaffold import scaffold_vault
-from creek.vault.writer import INDEX_FILENAME, INDEX_LOCK_FILENAME, VaultWriter
+from creek.vault.writer import (
+    INDEX_FILENAME,
+    INDEX_LOCK_FILENAME,
+    LEGACY_PROVENANCE_FILENAME,
+    VaultWriter,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -353,3 +358,128 @@ def test_a_vault_with_no_provenance_log_can_be_purged(vault: Path) -> None:
     PurgeEngine(vault).purge_fragment(_PURGED)
 
     assert _naming(vault, _TITLE_WORD) == []
+
+
+def _legacy(vault: Path) -> Path:
+    """Return the path of the array the provenance log used to be."""
+    return _provenance(vault).with_name(LEGACY_PROVENANCE_FILENAME)
+
+
+@pytest.fixture
+def legacy_rows(vault: Path) -> list[dict[str, object]]:
+    """Put the vault's log back in the old format and return the rows it held."""
+    log = _provenance(vault)
+    rows: list[dict[str, object]] = [
+        {key: value for key, value in row.items() if key != "prev_hash"}
+        for row in AuditLog(log).read()
+    ]
+    _legacy(vault).write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    log.unlink()
+    return rows
+
+
+def test_an_unmigrated_log_loses_only_the_erased_rows(
+    vault: Path, legacy_rows: list[dict[str, object]]
+) -> None:
+    """A purge can run before any writer has migrated the old array (#2351)."""
+    assert len(legacy_rows) == 4
+
+    result = PurgeEngine(vault).purge_fragment(_PURGED)
+
+    assert _naming(vault, _TITLE_WORD) == []
+    assert result.ledger_rows_removed == 4
+    kept = [row for row in legacy_rows if _TITLE_WORD not in str(row["path"])]
+    assert len(kept) == 2
+    assert json.loads(_legacy(vault).read_text(encoding="utf-8")) == kept
+
+
+def test_a_half_migrated_vault_loses_the_rows_from_both_logs(
+    vault: Path, legacy_rows: list[dict[str, object]]
+) -> None:
+    """The writer never touches the old array once the new log has rows."""
+    log = AuditLog(_provenance(vault))
+    for row in legacy_rows:
+        log.append(row)
+
+    PurgeEngine(vault).purge_fragment(_PURGED)
+
+    assert _naming(vault, _TITLE_WORD) == []
+    assert _KEPT in _legacy(vault).read_text(encoding="utf-8")
+    assert _KEPT in _provenance(vault).read_text(encoding="utf-8")
+
+
+def test_what_a_purge_leaves_of_the_old_log_still_migrates(
+    vault: Path, legacy_rows: list[dict[str, object]]
+) -> None:
+    """The next writer replays the kept rows and retires the old file."""
+    PurgeEngine(vault).purge_fragment(_PURGED)
+
+    VaultWriter(vault_path=vault)
+
+    assert not _legacy(vault).exists()
+    log = AuditLog(_provenance(vault))
+    log.verify()
+    migrated = [row["path"] for row in log.read() if row["id"] != "_migration_"]
+    assert migrated == [
+        row["path"] for row in legacy_rows if _TITLE_WORD not in str(row["path"])
+    ]
+
+
+@pytest.mark.usefixtures("legacy_rows")
+def test_a_dry_run_counts_the_old_logs_rows_and_leaves_it(vault: Path) -> None:
+    """The preview counts what the apply run removes, and no byte moves."""
+    before = _legacy(vault).read_bytes()
+
+    preview = PurgeEngine(vault, dry_run=True).purge_fragment(_PURGED)
+
+    assert _legacy(vault).read_bytes() == before
+    applied = PurgeEngine(vault).purge_fragment(_PURGED)
+    assert preview.ledger_rows_removed == applied.ledger_rows_removed == 4
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        f'[{{"id": "{_PURGED}", "path": "/v/01-Fragments/Notes/{_PURGED_FILE}',
+        f'{{"id": "{_PURGED}", "path": "/v/01-Fragments/Notes/{_PURGED_FILE}"}}',
+    ],
+    ids=["cut_short", "not_an_array"],
+)
+def test_an_unreadable_old_log_naming_the_page_is_emptied(
+    vault: Path, damaged: str
+) -> None:
+    """No row can be told from another, and the writer would discard it anyway."""
+    _legacy(vault).write_text(damaged, encoding="utf-8")
+
+    PurgeEngine(vault).purge_fragment(_PURGED)
+
+    assert _naming(vault, _TITLE_WORD) == []
+    assert json.loads(_legacy(vault).read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("content", ['[{"id": "frag-other", "pa', "", "[]", "[7]"])
+def test_an_old_log_that_names_nothing_erased_is_untouched(
+    vault: Path, content: str
+) -> None:
+    """A purge is not a repair: what it has no reason to change stays as it is."""
+    _legacy(vault).write_text(content, encoding="utf-8")
+
+    PurgeEngine(vault).purge_fragment(_PURGED)
+
+    assert _legacy(vault).read_text(encoding="utf-8") == content
+
+
+def test_an_old_log_linked_out_of_the_vault_is_left_alone(
+    vault: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The old array gets the same containment check as the new log."""
+    outside = tmp_path / "outside.json"
+    rows = json.dumps([{"id": _PURGED, "path": "x.md"}])
+    outside.write_text(rows, encoding="utf-8")
+    _legacy(vault).symlink_to(outside)
+
+    PurgeEngine(vault).purge_fragment(_PURGED)
+
+    assert outside.read_text(encoding="utf-8") == rows
+    assert "linked out of the vault" in caplog.text
+    assert str(outside) not in caplog.text
