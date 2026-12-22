@@ -13,8 +13,8 @@ run by default (owner decision R2-1, made for a 15-vault pilot).  At about
    every scheduled provider pass, so no new process, timer or credential is
    introduced and a pass never overlaps the reconcile.
 2. **A running Machine is not interrupted.**  It is ``skipped-running`` and
-   keeps its old image; a later pass converges it once its proxy autostop
-   has scaled it to zero.
+   keeps its old image; a later pass converges it once the vault's own idle
+   exit (#2204) has stopped it (its proxy autostop is off, #2310).
 3. **Failures never halt the batch.**  Each failed Machine is reported in the
    pass's log lines and in the journal's ``release.last_pass.failed`` list.
 4. **Canary first.**  The first pass converges :data:`CANARY_SIZE` vault.

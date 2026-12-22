@@ -129,7 +129,7 @@ def _images(api: FakeFlyAPI, allocations: _Allocations) -> list[str]:
 
 
 def _stop_all(api: FakeFlyAPI, allocations: _Allocations) -> None:
-    """Let every vault's proxy autostop scale it back to zero."""
+    """Let every vault exit by itself when idle (#2204), back to zero."""
     for index in range(len(allocations.allocations)):
         _machine(api, allocations, index)["state"] = "stopped"
 

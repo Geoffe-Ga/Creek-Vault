@@ -620,7 +620,7 @@ volume_gb_month_rate = "0.15"
 stopped_rootfs_gb_month_rate = "0.15"
 running_hour_rate = "0.0000008"
 [policy]
-max_continuous_running_seconds = 3600
+max_continuous_running_seconds = 86400
 stuck_deletion_seconds = 900
 [review]
 activated_vaults = 25
@@ -751,7 +751,7 @@ def _bare_policy() -> FleetPolicy:
         pool_input_mtoken_rate=None,
         pool_output_mtoken_rate=None,
         pool_rate_observed_on=None,
-        max_continuous_running=timedelta(hours=1),
+        max_continuous_running=timedelta(hours=24),
         stuck_deletion_after=timedelta(minutes=15),
         review_activated_vaults=25,
         review_provisioned_volumes=25,
@@ -789,7 +789,7 @@ def test_fleet_policy_rejects_a_non_positive_pool_rate() -> None:
             pool_input_mtoken_rate=Decimal("0"),
             pool_output_mtoken_rate=None,
             pool_rate_observed_on=None,
-            max_continuous_running=timedelta(hours=1),
+            max_continuous_running=timedelta(hours=24),
             stuck_deletion_after=timedelta(minutes=15),
             review_activated_vaults=25,
             review_provisioned_volumes=25,

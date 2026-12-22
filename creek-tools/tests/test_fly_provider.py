@@ -67,6 +67,17 @@ def _only_machine(api: FakeFlyAPI) -> dict[str, Any]:
     return machines[0]
 
 
+def _routable(allocation_id: str) -> RoutableAllocation:
+    """Return the store-owned routing record of :func:`fly_job`'s allocation."""
+    return RoutableAllocation(
+        "job-fly-001",
+        "activation-fly-001",
+        "adepthood",
+        "adepthood-user-001",
+        allocation_id,
+    )
+
+
 def _only_volume(api: FakeFlyAPI) -> dict[str, Any]:
     volumes = api.volumes[_only_app(api)]
     assert len(volumes) == 1
@@ -116,7 +127,7 @@ def test_reference_policy_creates_one_private_scale_to_zero_allocation() -> None
             "internal_port": 8823,
             "ports": [],
             "autostart": True,
-            "autostop": "stop",
+            "autostop": "off",
             "min_machines_running": 0,
         }
     ]
@@ -158,10 +169,61 @@ def test_provision_accepts_exact_live_provider_normalization() -> None:
         "internal_port": 8823,
         "ports": [{"port": 443, "handlers": ["tls", "http"]}],
         "autostart": True,
-        "autostop": True,
+        "autostop": False,
         "min_machines_running": 0,
         "force_instance_key": None,
     }
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        {},
+        {"autostop": False},
+        {"force_instance_key": None},
+        {"autostop": False, "force_instance_key": None},
+    ],
+    ids=["requested", "boolean-off", "instance-key", "boolean-off-instance-key"],
+)
+def test_routing_admits_the_requested_service_and_each_echoed_form(
+    echo: dict[str, object],
+) -> None:
+    """``"off"`` reads back as ``False``; each echo of it is the request (#2310)."""
+    api = FakeFlyAPI()
+    driver = fly_driver(api, fly_replay_enabled=True)
+    allocation = driver.provision(fly_job())
+    _only_machine(api)["config"]["services"][0].update(echo)
+
+    target = driver.prepare_replay(_routable(allocation.allocation_id))
+
+    assert target.machine_id == "machine-1"
+    assert api.updates == []
+
+
+@pytest.mark.parametrize("instance_key", [{}, {"force_instance_key": None}])
+@pytest.mark.parametrize("autostop", ["stop", True, "suspend"])
+def test_routing_holds_a_machine_the_proxy_may_still_stop(
+    autostop: object,
+    instance_key: dict[str, object],
+) -> None:
+    """A proxy that may stop a running job is policy drift, never routable (#2310).
+
+    The pre-#2310 value (``"stop"``, echoed ``True``) and ``"suspend"`` each
+    wait retryably for convergence, and routing leaves the Machine untouched.
+    """
+    api = FakeFlyAPI()
+    driver = fly_driver(api, fly_replay_enabled=True)
+    allocation = driver.provision(fly_job())
+    _only_machine(api)["config"]["services"][0].update(
+        autostop=autostop, **instance_key
+    )
+
+    with pytest.raises(ProviderError) as raised:
+        driver.prepare_replay(_routable(allocation.allocation_id))
+
+    assert raised.value.reason is FailureReason.PROVIDER_UNAVAILABLE
+    assert raised.value.retryable is True
+    assert api.updates == []
 
 
 @pytest.mark.parametrize(
@@ -203,8 +265,12 @@ def test_provision_rejects_identity_drift_inside_provider_normalization(
     ("_label", "mutate"),
     [
         (
-            "autostop",
-            lambda machine: machine["config"]["services"][0].update(autostop=False),
+            "autostop-stop",
+            lambda machine: machine["config"]["services"][0].update(autostop="stop"),
+        ),
+        (
+            "autostop-echoed-stop",
+            lambda machine: machine["config"]["services"][0].update(autostop=True),
         ),
         (
             "instance-key",
@@ -821,7 +887,8 @@ def test_fly_runbook_pins_scope_reconciliation_and_background_ownership() -> Non
         "partial create",
         "partial delete",
         "no dedicated ipv4",
-        "drain, commit, close, and stop",
+        "the control plane never stops a vault when a job ends",
+        "proxy `autostop` off",
         "ordinary fly machine does not advertise intimate",
     ):
         assert phrase in text
@@ -1041,55 +1108,6 @@ def test_stopped_machine_restarts_with_the_same_encrypted_volume() -> None:
         "path": "/vault",
         "encrypted": True,
     }
-
-
-def test_background_work_owns_commit_close_and_shutdown_order() -> None:
-    """Returning from initiation cannot stop work; the durable worker does."""
-    api = FakeFlyAPI()
-    driver = fly_driver(api)
-    job = fly_job()
-    driver.provision(job)
-
-    driver.start(job.activation_id)
-    assert _only_machine(api)["state"] == "started"
-    events: list[str] = []
-
-    def record(event: str) -> Callable[[], None]:
-        return lambda: events.append(event)
-
-    driver.run_background_job(
-        job.activation_id,
-        drain=record("drain"),
-        commit=record("commit"),
-        close_vault=record("close"),
-    )
-
-    assert events == ["drain", "commit", "close"]
-    assert _only_machine(api)["state"] == "stopped"
-
-
-def test_background_failure_still_closes_and_stops_the_vault() -> None:
-    """Failed durable work cannot strand an unlocked, billable Machine."""
-    api = FakeFlyAPI()
-    driver = fly_driver(api)
-    job = fly_job()
-    driver.provision(job)
-    events: list[str] = []
-
-    def fail_drain() -> None:
-        events.append("drain")
-        raise RuntimeError("synthetic durable-work failure")
-
-    with pytest.raises(RuntimeError, match="durable-work failure"):
-        driver.run_background_job(
-            job.activation_id,
-            drain=fail_drain,
-            commit=lambda: events.append("commit"),
-            close_vault=lambda: events.append("close"),
-        )
-
-    assert events == ["drain", "close"]
-    assert _only_machine(api)["state"] == "stopped"
 
 
 def test_delete_rejects_a_cross_activation_allocation_before_revocation() -> None:

@@ -25,15 +25,28 @@ to locate the originating commit for any reference below.
 - **A note linked from outside the vault reaches no draft, seed or state
   report (#1789, #1794).** The loaders behind `creek mine`, `creek draft`,
   `creek state`, the voice skill tree, the compiled-page index and the
-  wavelength reports each
-  walked their folder themselves and read a symlink that left it. They now
-  share one contained walk. A linked published essay still suppresses the seed
+  wavelength reports each walked their folder themselves and read a symlink
+  that left it. They now share one contained walk. A linked published essay still suppresses the seed
   it echoes, held at `intimate`. While a linked fragment sits under
   `01-Fragments/`, `creek state` and the skill tree below `intimate` withhold
-  every eddy and thread title, because the refused note may have been what held one back.
+  every eddy and thread title, because the refused note may have been what
+  held one back.
 - **The Unnamed digest compares only runs taken at the same tier ceiling
   (#2264).** `unnamed-history.json` records each run's `tier_ceiling` and keeps
   one row per week and ceiling. A row without one reads as `all`.
+- **Vault Machines run with proxy autostop off (#2310).** A managed vault
+  Machine is created and converged with `autostart: true` and
+  `autostop: "off"`, so the Fly proxy no longer stops a Machine whose job has
+  no traffic; the vault's own idle exit (#2204) stops it. Routing accepts the
+  requested service and Fly's echoed forms of it only (`"off"` or `false`,
+  with or without `force_instance_key: null`). A Machine still on
+  `autostop: "stop"` answers the retryable `awaits release convergence`
+  refusal until the converge rewrites it, as for any release. The operator
+  policy's `max_continuous_running_seconds` is now refused below 36000
+  (`CONTINUOUS_RUNNING_FLOOR`, the longest healthy pass at the capacity
+  envelope: 1,800 CPU-seconds at the 5% duty cycle), and the documented value
+  is 86400. A policy file that set 14400, the earlier example, no longer
+  loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
 - **The AI-style tells are report-only measurements (#2162).** Owner decision,
   2026-12-22: the tells in `creek/generate/ai_style/` (lexical, rhetorical,
