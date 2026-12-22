@@ -9,6 +9,11 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A scoped purge cleans a provenance log that was never migrated (#2351).**
+  An older vault holds the log as one array, `provenance.json`, which only the
+  next write migrates. A purge that ran first, or a vault with both files, kept
+  the purged page's title there. Purge now removes those rows from the array as
+  it does from `provenance.jsonl`, and counts them in `ledger_rows_removed`.
 - **A scoped purge erases the vault writer's own records of a page (#2131).**
   Each folder's `.id-index.jsonl` and `Processing-Log/provenance.jsonl` spell
   a page's title-derived filename, and a `04-Praxis/` title is its source

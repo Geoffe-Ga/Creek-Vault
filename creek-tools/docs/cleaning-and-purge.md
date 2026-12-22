@@ -109,6 +109,8 @@ creek clean report --vault ~/Obsidian/Creek-Vault
 
    `provenance.jsonl` is hash-chained, so the surviving rows are re-chained after a removal. That is right for this file and no other: it is an operational record, and the erasure itself is accounted for in `audit/purge.jsonl`, which no purge rewrites. A link that was already broken before the purge stays broken, so an earlier edit is still detected. An index line too damaged to parse is matched as text; if it names the purged page, the whole index file is removed and rebuilt from the folder's own notes on the next write, because the damaged line may also hold a neighbour's record.
 
+   Older vaults hold the provenance log as one JSON array, `provenance.json`, until the next write migrates it. A purge cleans that file too ([#2351](https://github.com/Geoffe-Ga/Creek-Vault/issues/2351)), and the rows it keeps still migrate. If the array will not parse and its text names the purged page, it is emptied: the migration would discard it unread.
+
 ### Concurrent writers
 
 Every purge — each `creek purge` command and each `creek.purge.*` MCP tool — runs its engine call inside the vault content-mutation lock (`00-Creek-Meta/locks/content-mutations.lock`), the lock `creek ingest`, `creek classify`, `creek link`, `creek compile` and the remote journal and upload paths take ([#2086](https://github.com/Geoffe-Ga/Creek-Vault/issues/2086)). Without it a purge could delete a fragment between a classify pass's load and its write, and the pass would then write the fragment straight back.

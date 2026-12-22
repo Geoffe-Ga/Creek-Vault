@@ -6,6 +6,10 @@ files that are not markdown, so the reference scrub never sees them:
 * ``<folder>/.id-index.jsonl`` maps ``id`` to ``filename``; and
 * ``00-Creek-Meta/Processing-Log/provenance.jsonl`` logs ``id`` and ``path``.
 
+Older vaults hold that log as one JSON array, ``provenance.json``. Only the
+writer's constructor migrates it, which a purge never calls, and never once the
+new log has rows. So a purge cleans both (#2351).
+
 A filename comes from the page's title, and a ``04-Praxis`` page's title is its
 source fragment's first sentence. Deleting the page alone therefore left the
 erased words on disk in both. The rows are physically removed, for the reason
@@ -23,6 +27,10 @@ all that remains of a neighbour's record, and the writer only looks for a lost
 record while it can see that the index is damaged. So an index that loses a
 torn line is removed whole: a missing index is the one state the writer
 rebuilds from the folder's own notes.
+
+**An old array that will not parse is emptied** when its text names an erased
+page. No row in it can be told from another, and the writer's migration would
+discard the file unread.
 """
 
 from __future__ import annotations
@@ -48,6 +56,7 @@ from creek.vault.links import read_header_meta
 from creek.vault.writer import (
     INDEX_FILENAME,
     INDEX_LOCK_FILENAME,
+    LEGACY_PROVENANCE_FILENAME,
     PROVENANCE_FILENAME,
 )
 
@@ -56,12 +65,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_PROVENANCE_RELPARTS: Final[tuple[str, str, str]] = (
-    "00-Creek-Meta",
-    "Processing-Log",
-    PROVENANCE_FILENAME,
-)
-"""Where the writer logs each page it creates, relative to the vault."""
+_PROCESSING_LOG_RELPARTS: Final[tuple[str, str]] = ("00-Creek-Meta", "Processing-Log")
+"""The folder the writer logs each page it creates in, relative to the vault."""
 
 _PREV_HASH_KEY: Final[str] = "prev_hash"
 """The field :class:`creek.audit.AuditLog` chains its lines with."""
@@ -134,7 +139,11 @@ def forget_page_records(
         _forget_index_rows(vault_path, index_path, erased, dry_run=dry_run)
         for index_path in _index_files(vault_path)
     )
-    return removed + _forget_provenance_rows(vault_path, erased, dry_run=dry_run)
+    return (
+        removed
+        + _forget_provenance_rows(vault_path, erased, dry_run=dry_run)
+        + _forget_legacy_provenance_rows(vault_path, erased, dry_run=dry_run)
+    )
 
 
 def _index_files(vault_path: Path) -> list[Path]:
@@ -209,6 +218,7 @@ def _drop_index_lines(
         doomed: Positions in *lines* to leave out. A torn line among them, or
             nothing left to keep, removes the file (see the module docstring).
     """
+    # Blank lines hold no record, so they are not carried over either.
     kept = [line for at, line in enumerate(lines) if line.strip() and at not in doomed]
     if not kept or any(_parse(lines[at]) is None for at in doomed):
         index_path.unlink()
@@ -247,6 +257,25 @@ def _doomed_index_rows(
     return doomed
 
 
+def _provenance_file(vault_path: Path, name: str) -> Path | None:
+    """Return the provenance log called *name*, if a purge may rewrite it.
+
+    Args:
+        vault_path: The vault root.
+        name: The log's filename in the processing-log folder.
+
+    Returns:
+        Its path, or ``None`` when it is absent or is a link leaving the vault.
+    """
+    path = vault_path.joinpath(*_PROCESSING_LOG_RELPARTS, name)
+    if not path.exists():
+        return None
+    if escaping_child(path, vault_path.resolve(strict=False)):
+        logger.warning("Skipping a provenance log linked out of the vault: %s", path)
+        return None
+    return path
+
+
 def _forget_provenance_rows(
     vault_path: Path, erased: ErasedPages, *, dry_run: bool
 ) -> int:
@@ -267,11 +296,8 @@ def _forget_provenance_rows(
     Returns:
         The number of rows removed, or that would be.
     """
-    path = vault_path.joinpath(*_PROVENANCE_RELPARTS)
-    if not path.exists():
-        return 0
-    if escaping_child(path, vault_path.resolve(strict=False)):
-        logger.warning("Skipping a provenance log linked out of the vault: %s", path)
+    path = _provenance_file(vault_path, PROVENANCE_FILENAME)
+    if path is None:
         return 0
     with _locked_log(path) as handle:
         lines = [line for line in handle.read().split(b"\n") if line.strip()]
@@ -280,6 +306,44 @@ def _forget_provenance_rows(
         if removed and not dry_run:
             survivors = _rechained(lines, kept)
             atomic_rewrite_bytes(path, b"".join(row + b"\n" for row in survivors))
+    return removed
+
+
+def _forget_legacy_provenance_rows(
+    vault_path: Path, erased: ErasedPages, *, dry_run: bool
+) -> int:
+    """Remove the doomed rows from an unmigrated ``provenance.json`` (#2351).
+
+    The rows left are written back as an array, so the writer's one-shot
+    migration still replays them. The array is not hash-chained, and nothing
+    appends to it, so there is no lock to take.
+
+    Args:
+        vault_path: The vault root.
+        erased: The erased pages.
+        dry_run: Count only.
+
+    Returns:
+        The number of rows removed, or that would be. An array that will not
+        parse counts as one row.
+    """
+    path = _provenance_file(vault_path, LEGACY_PROVENANCE_FILENAME)
+    if path is None:
+        return 0
+    data = path.read_bytes()
+    rows = _parse_array(data)
+    if rows is None:
+        kept: list[object] = []
+        removed = int(_mentions(data, {*erased.ids, *erased.relpaths}))
+    else:
+        kept = [
+            row
+            for row in rows
+            if not _names_erased_page(json.dumps(row).encode("utf-8"), erased)
+        ]
+        removed = len(rows) - len(kept)
+    if removed and not dry_run:
+        atomic_rewrite_bytes(path, json.dumps(kept, indent=2).encode("utf-8"))
     return removed
 
 
@@ -362,6 +426,15 @@ def _rechained(lines: list[bytes], kept: list[bool]) -> list[bytes]:
 def _hash_bytes(line: bytes) -> str:
     """Return the chain hash of a raw line, as the audit log computes it."""
     return _hash_line(line.decode("utf-8", errors="replace"))
+
+
+def _parse_array(data: bytes) -> list[object] | None:
+    """Return *data* as a JSON array, or ``None`` when it is not one."""
+    try:
+        rows = json.loads(data)
+    except ValueError:
+        return None
+    return rows if isinstance(rows, list) else None
 
 
 def _parse(line: bytes) -> dict[str, object] | None:
