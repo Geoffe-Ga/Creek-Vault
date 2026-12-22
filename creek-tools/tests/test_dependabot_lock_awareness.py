@@ -157,8 +157,7 @@ def test_creek_tools_entry_keeps_the_minor_patch_group(
     """The entry must keep grouping minor and patch bumps into one PR.
 
     Without the group, a weekly run opens one pull request per package
-    and saturates ``open-pull-requests-limit``, which starves the major
-    bumps that actually need a human decision. An ecosystem swap must not
+    and saturates ``open-pull-requests-limit``. An ecosystem swap must not
     drop it silently.
     """
     groups = creek_tools_entry.get("groups", {})
@@ -230,5 +229,22 @@ def test_the_digest_pinned_base_images_are_watched() -> None:
     assert _BRIDGE_LABEL in entry["labels"]
     held = {rule["dependency-name"]: rule["update-types"] for rule in entry["ignore"]}
     assert held == {
-        "python": ["version-update:semver-major", "version-update:semver-minor"]
+        "*": ["version-update:semver-major"],
+        "python": ["version-update:semver-minor"],
     }
+
+
+def test_every_entry_groups_small_updates_and_skips_majors() -> None:
+    """No entry proposes majors, or one pull request per small update.
+
+    The rule names an update *type*. A version range would silence security
+    updates too, and those must keep arriving.
+    """
+    for entry in _updates():
+        name = f"{entry['package-ecosystem']} {entry['directory']}"
+        batched = [group.get("update-types") for group in entry["groups"].values()]
+        assert ["minor", "patch"] in batched, f"{name} does not batch small updates"
+        assert {
+            "dependency-name": "*",
+            "update-types": ["version-update:semver-major"],
+        } in entry["ignore"], f"{name} still proposes major versions"

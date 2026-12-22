@@ -33,6 +33,13 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Owner's call (2026-12-22): a new major version is a migration we choose,
+      # not a weekly PR. `update-types` mutes version updates only, so a
+      # security update still opens its PR.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   # CrawDad has its own uv.lock, which the entry above never opens.
   - package-ecosystem: "uv"
@@ -54,6 +61,10 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   # The two root Dockerfiles pin their base image by digest, so a rebuild
   # never picks up a patched Python or Debian: only a PR can. Python stays on
@@ -72,10 +83,17 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
+    groups:
+      docker-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
     ignore:
-      - dependency-name: "python"
+      - dependency-name: "*"
         update-types:
           - "version-update:semver-major"
+      - dependency-name: "python"
+        update-types:
           - "version-update:semver-minor"
 
   - package-ecosystem: "github-actions"
@@ -97,3 +115,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
