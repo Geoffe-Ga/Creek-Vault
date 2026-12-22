@@ -275,6 +275,11 @@ class ReleaseConverger:
         self._batch_size = batch_size
         self._clock = clock or _utc_now
 
+    @property
+    def journal_path(self) -> Path:
+        """Return this release's journal file."""
+        return self._journal_path
+
     def __call__(self) -> None:
         """Run one pass for the scheduler, logging instead of raising.
 

@@ -20,13 +20,21 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from threading import Event
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import pytest
 
-from creek_mcp.provisioning import release_converge, vault_converge
+from creek_mcp.provisioning import (
+    fleet_cli,
+    pilot_cli,
+    release_converge,
+    vault_converge,
+)
+from creek_mcp.provisioning.alert_relay import AdmissionGate, AlertRelay
 from creek_mcp.provisioning.driver import ProviderError
 from creek_mcp.provisioning.models import FailureReason, RoutableAllocation
+from creek_mcp.provisioning.provider_auth import ProviderAuthState
 from creek_mcp.provisioning.release_converge import (
     CANARY_CONFIRMATIONS,
     CANARY_SIZE,
@@ -34,6 +42,7 @@ from creek_mcp.provisioning.release_converge import (
     ReleaseConverger,
     ReleasePhase,
 )
+from creek_mcp.provisioning.store import ProvisioningStore
 from creek_mcp.provisioning.vault_converge import ConvergeJournal, ConvergeOutcome
 from tests.fly_support import (
     IMAGE,
@@ -44,6 +53,7 @@ from tests.fly_support import (
 )
 
 if TYPE_CHECKING:
+    import argparse
     from pathlib import Path
 
     from creek_mcp.provisioning.fly import FlyProviderDriver
@@ -722,3 +732,145 @@ def test_a_batch_size_must_be_positive(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="batch size"):
         ReleaseConverger(allocations, driver, tmp_path / "j.json", batch_size=0)
+
+
+# --------------------------------------------------------------------------- #
+# The pilot runs it on its own: one pass after each completed fleet report
+# --------------------------------------------------------------------------- #
+
+
+def _pilot_args(tmp_path: Path, *extra: str) -> argparse.Namespace:
+    """Parse pilot arguments over a private state directory."""
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    return pilot_cli.build_parser().parse_args(
+        [
+            "--database",
+            str(state / "jobs.sqlite3"),
+            "--secret-state-directory",
+            str(state / "runtime-secrets"),
+            "--fleet-interval-seconds",
+            "0.001",
+            *extra,
+        ]
+    )
+
+
+def test_the_scheduler_runs_a_release_pass_after_a_completed_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decision 1: no operator command; the scheduler drives the release."""
+    args = _pilot_args(tmp_path)
+    stop = Event()
+    order: list[str] = []
+
+    def fake_main(arguments: list[str], **_kwargs: object) -> int:
+        order.append(arguments[0])
+        return 0
+
+    def release() -> None:
+        order.append("release")
+        if order.count("release") == 2:
+            stop.set()
+
+    monkeypatch.setattr(pilot_cli.fleet_cli, "main", fake_main)
+
+    pilot_cli._run_scheduler(args, stop, release=release)
+
+    assert order == ["report", "release", "report", "release"]
+
+
+def test_the_scheduler_skips_the_release_pass_when_the_provider_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A degraded report touches no vault: the release waits for a clean one."""
+    args = _pilot_args(tmp_path)
+    stop = Event()
+    released: list[str] = []
+
+    def refused(_arguments: list[str], **_kwargs: object) -> int:
+        stop.set()
+        return fleet_cli.EXIT_PROVIDER_AUTH_FAILED
+
+    monkeypatch.setattr(pilot_cli.fleet_cli, "main", refused)
+    relay = AlertRelay(
+        ProvisioningStore(args.database),
+        AdmissionGate(),
+        lambda _kinds: None,
+        backoff_seconds=args.fleet_interval_seconds,
+    )
+
+    pilot_cli._run_scheduler(
+        args,
+        stop,
+        None,
+        relay,
+        ProviderAuthState(),
+        release=lambda: released.append("release"),
+    )
+
+    assert released == []
+
+
+def test_the_pilot_composes_a_converger_for_this_release(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal is named for the policy and the control image, on /data."""
+    control_image = "registry.example/control@sha256:" + "1" * 64
+    monkeypatch.setenv("FLY_IMAGE_REF", control_image)
+    args = _pilot_args(tmp_path)
+    driver = fly_driver(FakeFlyAPI(), fly_replay_enabled=True)
+    records = FakeSecretManager(set())
+    monkeypatch.setattr(
+        pilot_cli, "ReadOnlyFlySecretManager", lambda *_a, **_kw: records
+    )
+
+    converger = pilot_cli._release_converger(args, driver)
+
+    key = release_converge.release_key(driver.policy_fingerprint(), control_image)
+    assert converger.journal_path == release_converge.release_journal_path(
+        args.database.parent / "vault-converge", key
+    )
+
+
+def test_the_pilot_release_step_composes_once_and_runs_each_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scheduler's step opens the records on its first pass only."""
+    args = _pilot_args(tmp_path)
+    api, driver, _allocations = _fleet(1)
+    opened: list[object] = []
+
+    def records(*_a: object, **_kw: object) -> FakeSecretManager:
+        opened.append(object())
+        return FakeSecretManager(set())
+
+    monkeypatch.setattr(pilot_cli, "ReadOnlyFlySecretManager", records)
+    step = pilot_cli._deferred_release(args, cast("Any", _Worker(driver)))
+    assert step is not None
+
+    step()
+    step()
+
+    assert len(opened) == 1
+    (journal_path,) = (args.database.parent / "vault-converge").glob("release-*.json")
+    assert ConvergeJournal(journal_path).last_pass is not None
+    assert api.requests
+
+
+class _Worker:
+    """The one attribute of the worker bundle the release step reads."""
+
+    def __init__(self, driver: FlyProviderDriver) -> None:
+        self.driver = driver
+
+
+def test_the_pilot_release_converger_can_be_switched_off(tmp_path: Path) -> None:
+    """An operator can stop automatic convergence during an incident."""
+    args = _pilot_args(tmp_path, "--disable-release-converge")
+
+    assert pilot_cli._deferred_release(args, cast("Any", object())) is None

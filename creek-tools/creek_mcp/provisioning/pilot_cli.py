@@ -21,7 +21,12 @@ import uvicorn
 
 from creek_mcp.httpapi.app import ROUTING_MISS_STATUS
 from creek_mcp.provisioning import cli as control_cli
-from creek_mcp.provisioning import fleet_cli, routing_cli, worker_cli
+from creek_mcp.provisioning import (
+    fleet_cli,
+    release_converge,
+    routing_cli,
+    worker_cli,
+)
 from creek_mcp.provisioning.alert_relay import AdmissionGate, AlertRelay
 from creek_mcp.provisioning.fleet_pass_timing import FleetPassTiming
 from creek_mcp.provisioning.fly_machine_size import add_fly_machine_size_arguments
@@ -52,6 +57,7 @@ from creek_mcp.provisioning.vault_alert_pull import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from creek_mcp.provisioning.fly import FlyProviderDriver
     from creek_mcp.provisioning.store import ActivationAdmissionPolicy
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,6 +74,8 @@ _FLEET_CLEAN: Final[int] = 0
 _FLEET_ALERTS: Final[int] = 3
 _FLEET_PROVIDER_AUTH_FAILED: Final[int] = fleet_cli.EXIT_PROVIDER_AUTH_FAILED
 _FLEET_PROVIDER_UNAVAILABLE: Final[int] = fleet_cli.EXIT_PROVIDER_UNAVAILABLE
+# #2208: each release's converge journal lives beside the database on /data.
+_RELEASE_JOURNAL_DIRECTORY: Final[str] = "vault-converge"
 
 
 class _PassOutcome(Enum):
@@ -286,6 +294,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=_RELEASE_MAX_LIVE_ALLOCATIONS,
     )
     parser.add_argument("--disable-new-activations", action="store_true")
+    # #2208: the scheduler converges stopped vault Machines after a release.
+    # The control image names the release (Fly sets FLY_IMAGE_REF); the
+    # switch stops automatic convergence during an incident.
+    parser.add_argument(
+        "--fly-control-image",
+        default=os.environ.get("FLY_IMAGE_REF") or None,
+    )
+    parser.add_argument("--disable-release-converge", action="store_true")
     parser.add_argument(
         "--oauth-authorization-server",
         default=os.environ.get("CREEK_PILOT_OAUTH_AUTHORIZATION_SERVER"),
@@ -458,6 +474,7 @@ def compose(args: argparse.Namespace, parser: argparse.ArgumentParser) -> PilotB
                         vaults=vault_alerts,
                         availability=provider_availability,
                         timing=fleet_pass_timing,
+                        release=_deferred_release(args, worker),
                     ),
                     ready=_all_admit(fleet_fresh, provider_auth),
                 ),
@@ -505,6 +522,72 @@ def _vault_alert_collector(
         store,
         endpoint,
         FlyVaultAlertTargets(store, records, args.fly_app_prefix),
+    )
+
+
+class _DeferredRelease:
+    """Compose the release converger on its first pass, not at composition.
+
+    The pilot's worker and router validate the runtime-secret records at
+    start; the converger opens its own read-only reader only once the
+    scheduler runs its first pass (#2208).
+    """
+
+    def __init__(
+        self, args: argparse.Namespace, worker: worker_cli.WorkerBundle
+    ) -> None:
+        """Bind the parsed arguments and the worker whose driver it reuses."""
+        self._args = args
+        self._worker = worker
+        self._converger: release_converge.ReleaseConverger | None = None
+
+    def __call__(self) -> None:
+        """Run one release-converge pass, composing the converger first."""
+        if self._converger is None:
+            self._converger = _release_converger(self._args, self._worker.driver)
+        self._converger()
+
+
+def _deferred_release(
+    args: argparse.Namespace, worker: worker_cli.WorkerBundle
+) -> _DeferredRelease | None:
+    """Return the scheduler's release step, or ``None`` when switched off."""
+    if args.disable_release_converge:
+        return None
+    return _DeferredRelease(args, worker)
+
+
+def _release_converger(
+    args: argparse.Namespace,
+    driver: FlyProviderDriver,
+) -> release_converge.ReleaseConverger:
+    """Compose the scheduler's release converger (#2208).
+
+    It runs over the worker's driver bound to the read-only records the
+    operator's ``--converge-vault-machines`` uses, so a pass can never issue,
+    rotate or revoke a credential.
+
+    Args:
+        args: Parsed pilot arguments.
+        driver: The worker's Fly driver.
+
+    Returns:
+        The converger of the release this process is running.
+    """
+    records = ReadOnlyFlySecretManager(
+        args.secret_state_directory,
+        master_key_file=args.secret_master_key_file,
+    )
+    reader = driver.with_secret_manager(records)
+    key = release_converge.release_key(
+        reader.policy_fingerprint(), args.fly_control_image
+    )
+    return release_converge.ReleaseConverger(
+        ProvisioningStore(args.database),
+        reader,
+        release_converge.release_journal_path(
+            args.database.parent / _RELEASE_JOURNAL_DIRECTORY, key
+        ),
     )
 
 
@@ -560,6 +643,7 @@ def _run_scheduler(
     vaults: VaultAlertCollector | None = None,
     availability: ProviderAvailability | None = None,
     timing: FleetPassTiming | None = None,
+    release: Callable[[], None] | None = None,
 ) -> None:
     """Serialize reports and optional repairs on explicit bounded cadences.
 
@@ -573,6 +657,9 @@ def _run_scheduler(
     *vaults* (#2049).
     With *timing*, every pass is measured against its fleet-scaled window; an
     overrun is alerted and counted, never raised (#2207).
+    With *release*, a completed report is followed by one release-converge
+    pass (#2208), after freshness is marked so its bounded mutations never
+    age the report health reads; a degraded or unavailable report skips it.
     """
     next_reconcile = (
         monotonic() + args.reconcile_interval_seconds
@@ -605,6 +692,8 @@ def _run_scheduler(
             )
             if freshness is not None:
                 freshness.mark()
+            if release is not None:
+                release()
         stop.wait(args.fleet_interval_seconds)
 
 
