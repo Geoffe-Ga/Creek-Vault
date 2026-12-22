@@ -1524,6 +1524,7 @@ def test_router_sees_the_real_tier_on_first_classification(
         def __init__(self, config: LLMConfig) -> None:
             """Capture the resolved config — its ``provider`` is the assertion."""
             self.config = config
+            self.asked = False
 
         @property
         def available(self) -> bool:
@@ -1539,6 +1540,7 @@ def test_router_sees_the_real_tier_on_first_classification(
             _ = content
             assert fragment.id not in calls, f"classified {fragment.id} twice"
             calls[fragment.id] = self.config.provider
+            self.asked = True
             return LLMClassificationResult(fragment=fragment, reasoning="")
 
     monkeypatch.setattr(
@@ -2586,6 +2588,7 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
         def __init__(self, config: LLMConfig) -> None:
             """Capture the resolved config — its ``provider`` is the assertion."""
             self.config = config
+            self.asked = False
 
         @property
         def available(self) -> bool:
@@ -2601,6 +2604,7 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
             _ = content
             assert fragment.id not in calls, f"classified {fragment.id} twice"
             calls[fragment.id] = self.config.provider
+            self.asked = True
             return LLMClassificationResult(fragment=fragment, reasoning="")
 
     monkeypatch.setattr(

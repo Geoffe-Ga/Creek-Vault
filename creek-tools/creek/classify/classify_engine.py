@@ -488,6 +488,10 @@ class ClassifySummary:
             including fragments this run preserved. A second run over an
             unchanged vault reports ``0``; a page that could not be written
             is reported on :attr:`errors` instead.
+        split_route: Whether this run sent any fragment to the separate local
+            INTIMATE route instead of the configured ``classification`` stage
+            (#1921). What was dialled, not what was configured: ``False`` when
+            the vault has such a route and no fragment needed it.
     """
 
     total: int
@@ -504,6 +508,7 @@ class ClassifySummary:
     llm_call_failed: int = 0
     healed_unearned_llm: int = 0
     praxis_written: int = 0
+    split_route: bool = False
 
 
 @dataclass
@@ -608,6 +613,18 @@ class TierClassifiers:
         if self.intimate is None or self.intimate is self.non_intimate:
             return (self.non_intimate,)
         return (self.non_intimate, self.intimate)
+
+    def split(self) -> bool:
+        """Whether this run asked the separate INTIMATE classifier anything (#1921).
+
+        Always ``False`` when both tiers share one classifier. Read after the
+        run's workers have finished.
+        """
+        return any(
+            classifier.asked
+            for classifier in self.distinct()
+            if classifier is not self.non_intimate
+        )
 
     def _deferred_routing_error(self) -> IntimateRoutingError:
         """Return the captured deferred routing error (invariant: set here)."""
@@ -978,6 +995,7 @@ def _run_classify_with_content_lock_held(
         llm_call_failed=counts.llm_call_failed,
         healed_unearned_llm=counts.healed_unearned_llm,
         praxis_written=praxis.written,
+        split_route=tier_classifiers.split(),
     )
 
 
@@ -2562,7 +2580,7 @@ def _classify_one(
         msg = "a model classifier is required"
         raise RuntimeError(msg)
     if weighted_classification:
-        return _classify_one_weighted(fragment, body, llm.config)
+        return _classify_one_weighted(fragment, body, llm)
     llm_result = llm.classify_with_reasoning(fragment, content=body)
     if not llm_result.succeeded:
         # The call failed (provider unavailable / retries exhausted) and
@@ -2575,7 +2593,7 @@ def _classify_one(
 def _classify_one_weighted(
     fragment: Fragment,
     body: str,
-    llm_config: LLMConfig,
+    llm: LLMClassifier,
 ) -> tuple[Fragment, ClassifyOutcome, str]:
     """Dispatch the LLM call through the weighted classifier.
 
@@ -2609,8 +2627,10 @@ def _classify_one_weighted(
             the weighted profile merges over.
         body: Markdown body, supplied because :class:`Fragment` does
             not carry its content text on the model itself.
-        llm_config: Provider configuration; honours the same Ollama /
-            Anthropic selection the legacy LLM path uses.
+        llm: The fragment's tier's classifier. Its configuration selects the
+            provider; :func:`~creek.classify.weighted.classify_weighted` builds
+            its own classifier from it, so the ask is recorded back on this one
+            (#1921).
 
     Returns:
         ``(fragment, outcome, reasoning)``. On success,
@@ -2622,7 +2642,9 @@ def _classify_one_weighted(
         counted as a provider failure and not written.
     """
     ingested = IngestedFragment(fragment=fragment, body=body)
-    result = classify_weighted(ingested, llm_config)
+    result = classify_weighted(ingested, llm.config)
+    if result.asked:
+        llm.asked = True
     if not result.succeeded:
         # The weighted call produced nothing (whitespace-only body, provider
         # unavailable, transport error, malformed YAML) and there is no profile

@@ -1004,7 +1004,7 @@ class TestOneCapOneSurface:
         assert RETRY_AFTER_HEADER not in letter.headers
 
 
-def _classified_by(source: str | None) -> dict[str, Any]:
+def _classified_by(source: str | None, *, split: bool | None = True) -> dict[str, Any]:
     """Return a complete counts-only classification result labelled *source*.
 
     The pass itself is stubbed, deliberately. What ADR-0016 T15 asks of this
@@ -1017,11 +1017,13 @@ def _classified_by(source: str | None) -> dict[str, Any]:
 
     Args:
         source: The provenance value the pass reports, or ``None``.
+        split: Whether the pass used a second route, or ``None`` for a job
+            record written before the tool reported it.
 
     Returns:
         The tool's success dict.
     """
-    return {
+    return ({} if split is None else {"split_route": split}) | {
         "status": "ok",
         "tool": "creek.classify",
         "tier_ceiling": "open",
@@ -1094,6 +1096,36 @@ class TestClassificationProvenance:
         result = terminal["result"]
         assert isinstance(result, dict)
         assert "inference_source" not in result
+
+    @pytest.mark.parametrize("split", [True, False, None])
+    @pytest.mark.parametrize("minor", ["0.60", "0.61"])
+    def test_split_route_reaches_a_0_61_caller_and_no_older_one(
+        self,
+        stubbed: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        minor: str,
+        *,
+        split: bool | None,
+    ) -> None:
+        """#1921: ``false`` is served, a record without the key omits it."""
+        monkeypatch.setattr(
+            pipeline_module,
+            "classify_tool",
+            lambda **_kwargs: _classified_by(INFERENCE_SOURCE_POOL_CREEK, split=split),
+        )
+        with _client(stubbed) as http:
+            accepted = http.post(
+                CLASSIFICATIONS_PATH,
+                json={"method": "llm"},
+                headers=headers(minor=minor),
+            )
+            terminal = _await_terminal(http, accepted.json()["job_id"], minor=minor)
+
+        result = terminal["result"]
+        assert isinstance(result, dict)
+        assert result["inference_source"] == INFERENCE_SOURCE_POOL_CREEK
+        served = {"split_route": split} if minor == "0.61" and split is not None else {}
+        assert {k: v for k, v in result.items() if k == "split_route"} == served
 
 
 # --------------------------------------------------------------------------- #

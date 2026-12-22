@@ -584,13 +584,15 @@ _CLASSIFICATION_SUCCESS: Final[dict[str, Any]] = {
     "tags_extracted": _PIPELINE_TAGGED,
     "complete": True,
     "inference_source": INFERENCE_SOURCE_POOL_CREEK,
+    "split_route": True,
 }
 """A worked classification pass over a network-seeded vault.
 
 An ``llm`` pass, the only method since contract 0.42 (#2156), so it is what a
 client reads inside ``JobStatusResponse.result`` once its job succeeds; the
-route itself answers ``202``. ``inference_source`` names the route the model
-answered on (contract 0.19).
+route itself answers ``202``. ``inference_source`` names the route the
+non-intimate fragments used (contract 0.19), and ``split_route`` says the
+intimate ones went to the vault's own model (contract 0.61).
 
 ``privacy_tiers_assigned`` is **zero on purpose**, and it is the cell a
 consumer is most likely to misread as a failure. ``POST /v1/uploads`` requires

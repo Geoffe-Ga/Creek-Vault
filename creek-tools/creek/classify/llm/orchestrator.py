@@ -83,6 +83,10 @@ class LLMClassifier:
 
     Attributes:
         config: The LLM configuration specifying provider, model, etc.
+        asked: Whether a prompt was handed to this classifier's provider,
+            answered or not. Only ever set, never cleared, so concurrent
+            workers may set it freely. A classify pass reads it to report
+            whether it used a second route (#1921).
     """
 
     MAX_RETRIES: int = 3
@@ -122,6 +126,7 @@ class LLMClassifier:
                 unchanged.
         """
         self.config = config
+        self.asked = False
         self._available: bool | None = available
         self._provider_instance: LLMProvider | None = provider
         if provider_is_cloud(config.provider):
@@ -192,7 +197,9 @@ class LLMClassifier:
         Returns:
             Raw response text from the provider.
         """
-        return self._provider().complete(prompt).text
+        provider = self._provider()
+        self.asked = True
+        return provider.complete(prompt).text
 
     def invoke_prompt(self, prompt: str) -> str:
         """Public dispatch helper for callers outside classification.

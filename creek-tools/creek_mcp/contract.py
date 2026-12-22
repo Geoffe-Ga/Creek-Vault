@@ -20,8 +20,18 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.60.0"
+CONTRACT_VERSION: Final[str] = "0.61.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.61.0 (#1921), additive: ``ClassificationResponse``, read inside
+``JobStatusResponse.result``, gains ``split_route``: ``true`` when the pass sent
+a fragment to a route other than the one ``inference_source`` names. A stage
+that may not see INTIMATE content (the pool, a cloud key, a writer's key) has
+its INTIMATE fragments sent to the vault's own model, so one pass could use two
+routes and name one. ``false`` means it did not. The key is withheld from a
+caller below ``0.61`` and absent on a job recorded before it. The MCP tool
+``creek.classify`` reports it too. No route, status or error code moves, and
+``0.60`` stays served.
 
 0.60.0 (#1511, #1923), additive: two MCP results say what they used to leave
 out. ``creek.report`` with ``report_type="decisions"`` gains ``withheld``, how

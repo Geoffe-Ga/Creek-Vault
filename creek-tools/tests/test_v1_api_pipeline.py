@@ -881,6 +881,7 @@ def test_an_intimate_fragment_in_an_http_llm_job_never_reaches_cloud(
             # dial may carry — so this double records the provider without
             # also pinning the engine's call signature.
             self.config = config
+            self.asked = False
             self._provider = str(config.provider)
 
         @property
@@ -892,6 +893,7 @@ def test_an_intimate_fragment_in_an_http_llm_job_never_reaches_cloud(
         ) -> LLMClassificationResult:
             _ = content
             providers.append(self._provider)
+            self.asked = True
             return LLMClassificationResult(fragment=fragment, reasoning="")
 
     monkeypatch.setattr(

@@ -1046,10 +1046,14 @@ class WeightedClassificationResult:
             and ``classification`` is the empty default. Lets the engine
             avoid stamping ``classification_method: llm`` on a failed
             call (#1330).
+        asked: ``True`` when the prompt was handed to a provider, whether or
+            not it answered; ``False`` when the call short-circuited first
+            (#1921).
     """
 
     classification: WeightedFragmentClassification
     succeeded: bool = True
+    asked: bool = False
 
 
 def classify_weighted(
@@ -1133,5 +1137,6 @@ def classify_weighted(
         return WeightedClassificationResult(
             classification=WeightedFragmentClassification(),
             succeeded=False,
+            asked=classifier.asked,
         )
-    return WeightedClassificationResult(classification=parsed)
+    return WeightedClassificationResult(classification=parsed, asked=classifier.asked)
