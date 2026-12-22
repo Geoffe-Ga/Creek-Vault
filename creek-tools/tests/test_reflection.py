@@ -27,7 +27,6 @@ import yaml
 from creek.author.checks import (
     _TIER_RANK,
     check_privacy_compliance,
-    check_voice_fidelity,
 )
 from creek.author.conductor import Conductor
 from creek.author.contracts import load_medium_contract
@@ -38,13 +37,6 @@ from creek.author.models import (
 )
 from creek.author.reflection import ReflectionNode
 from creek.author.voice import VoiceAgent
-from creek.config import AIStyleConfig
-from creek.generate.ai_style.model import (
-    Finding,
-    ScanReport,
-    Span,
-    VoiceFingerprint,
-)
 from creek.models import MediumContract, PrivacyTier
 
 if TYPE_CHECKING:
@@ -360,78 +352,6 @@ def test_attributed_claim_passes() -> None:
     body = "As Naval Ravikant argues, specific knowledge cannot be taught."
 
     assert ReflectionNode().review(body, evidence).decision == "PASS"
-
-
-def test_voice_fidelity_maps_scan_findings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``check_voice_fidelity`` maps a ScanReport's findings to voice_fidelity."""
-    report = ScanReport(
-        findings=[
-            Finding(
-                tell_id="t",
-                category="lexical_tics",
-                feature_key="k",
-                span=Span(0, 0),
-                line=1,
-                excerpt="",
-                draft_rate=2.0,
-                user_rate=0.0,
-                direction="over",
-                message="over-uses em dashes",
-            )
-        ],
-        voice_distance=0.9,
-    )
-
-    def _fake_scan(
-        _text: str,
-        *,
-        fingerprint: VoiceFingerprint,
-        config: AIStyleConfig,
-        context: str = "article",
-    ) -> ScanReport:
-        del fingerprint, config, context
-        return report
-
-    monkeypatch.setattr("creek.author.checks.scan", _fake_scan)
-
-    findings = check_voice_fidelity(
-        "some body", VoiceFingerprint(fragment_count=5), AIStyleConfig()
-    )
-
-    assert findings  # non-empty
-    assert all(f.dimension == "voice_fidelity" for f in findings)
-    # The over-ceiling distance (0.9 > 0.35) adds a HIGH finding.
-    assert any(f.severity == "HIGH" for f in findings)
-
-
-def test_voice_fidelity_within_ceiling_adds_no_high(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A scan under the distance ceiling yields no HIGH voice finding."""
-    report = ScanReport(findings=[], voice_distance=0.1)
-
-    def _fake_scan(
-        _text: str,
-        *,
-        fingerprint: VoiceFingerprint,
-        config: AIStyleConfig,
-        context: str = "article",
-    ) -> ScanReport:
-        del fingerprint, config, context
-        return report
-
-    monkeypatch.setattr("creek.author.checks.scan", _fake_scan)
-
-    findings = check_voice_fidelity(
-        "body", VoiceFingerprint(fragment_count=5), AIStyleConfig()
-    )
-
-    assert findings == []
-
-
-def test_voice_fidelity_skips_without_fingerprint() -> None:
-    """No fingerprint/config → voice cannot be measured → no findings."""
-    assert check_voice_fidelity("body", None, None) == []
 
 
 def test_privacy_skips_uncited_vault_fragment(tmp_path: Path) -> None:

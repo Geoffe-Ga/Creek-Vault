@@ -4,8 +4,9 @@ Ties the four fixes together on one vault: ingest an AI chat and an OPEN
 citation-heavy essay, generate the voice profile, draft an essay seeded with
 tells, and assert (a) AI turns are excluded from the voice corpus, (b) the
 OPEN citation habit shows up in the voice skill, (c) the planted tells are
-stripped from the draft, and (d) ``creek voice-authenticity`` reports a low
-AI-corpus leak, weighting ON, and a ``rewritten`` de-slop status.
+measured and reported on the draft, never rewritten (the tells are
+report-only since #2162), and (d) ``creek voice-authenticity`` reports a low
+AI-corpus leak, weighting ON, and the guard's ``measured`` status.
 """
 
 from __future__ import annotations
@@ -199,8 +200,9 @@ def test_voice_authenticity_epic_end_to_end(
     rendered = "\n".join(p.read_text(encoding="utf-8") for p in written).lower()
     assert "cite" in rendered or "reference" in rendered or "quote" in rendered
 
-    # (c) A draft seeded with tells comes out of the real path with them stripped,
-    # and (d) the de-slop status is recorded as rewritten.
+    # (c) A draft seeded with tells comes out of the real path as composed, its
+    # distance reported rather than acted on (#2162), and (d) the guard's
+    # status is recorded as measured.
     fingerprint = VoiceFingerprint(
         features={"em_dash_density": FeatureStat(rate=0.0, support=20)},
         fragment_count=20,
@@ -223,10 +225,12 @@ def test_voice_authenticity_epic_end_to_end(
         generated_date=datetime(2026, 6, 6, 12, 0, tzinfo=UTC),
     )
     draft_path = generator.save_draft(draft, vault)
-    draft_text = draft_path.read_text(encoding="utf-8")
-    assert "rich tapestry" not in draft_text
-    assert "delve" not in draft_text
+    saved = frontmatter.loads(draft_path.read_text(encoding="utf-8"))
+    assert "rich tapestry" in saved.content
+    assert "valley" not in saved.content  # the model was never asked to rewrite
+    assert saved["voice_distance"] > 0.001
+    assert saved["voice_findings"]
 
     deslop = build_voice_authenticity_report(vault, draft_path=draft_path).deslop
     assert deslop is not None
-    assert deslop.status == "rewritten"
+    assert deslop.status == "measured"

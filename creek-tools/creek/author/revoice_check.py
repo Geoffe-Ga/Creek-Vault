@@ -16,15 +16,15 @@ touch on a passage that was already the owner's.
 Two checks, each deterministic, with no model call and only numbers and
 closed codes in the verdict:
 
-* **Voice.** The rewrite's rating should be in voice (``voice_distance`` at or
-  under ``voice_distance_upper``). An off-voice rewrite earns the one bounded
-  retry and an ``off_voice`` diagnostic, but it is **returned, not refused**:
-  the rating is reported and logged for monitoring
-  (:func:`creek.generate.ai_style.rating.record_voice_rating`).
+* **Voice.** The rewrite's rating is reported (``voice_distance`` against
+  ``voice_distance_upper``), with an ``off_voice`` diagnostic when it is over.
+  The AI-style tells are report-only measurements (#2162): an off-voice
+  rewrite is **returned, never refused or retried**, and the rating is logged
+  for monitoring (:func:`creek.generate.ai_style.rating.record_voice_rating`).
 * **Fidelity.** Every heading and every citation, footnote reference and link
   target in the source must survive (:mod:`creek.author.revoice_style`).
-  Removing apparatus is a correctness defect, not a voice, so a rewrite that
-  still loses it after the retry is refused.
+  Removing apparatus is a correctness defect, not a voice, so it earns the one
+  bounded retry, and a rewrite that still loses it after the retry is refused.
 """
 
 from __future__ import annotations
@@ -85,16 +85,6 @@ class RevoiceCheck:
             return RevoiceReason.FIDELITY_VIOLATION
         return None
 
-    @property
-    def clean(self) -> bool:
-        """Whether no check found anything, so a retry cannot improve it."""
-        return not self.diagnostics
-
-    @property
-    def distance(self) -> float:
-        """The rated distance, or ``0.0`` when unrated, for ranking attempts."""
-        return 0.0 if self.rating is None else self.rating.voice_distance
-
     def as_dict(self) -> dict[str, Any]:
         """Project the verdict onto JSON-ready numbers and closed codes only.
 
@@ -149,8 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         argv: Arguments after the program name; ``None`` reads ``sys.argv``.
 
     Returns:
-        ``0`` when the rewrite is clean, ``1`` when any check found something
-        (off-voice or lost apparatus).
+        ``1`` when the rewrite lost apparatus (the one refusal), otherwise
+        ``0``. Off-voice is in the printed verdict and never fails (#2162).
     """
     from creek.generate.ai_style.rating import load_voice_scorer
 
@@ -172,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         "voice_check": check.as_dict(),
     }
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
-    return 0 if check.clean else 1
+    return 0 if reason is None else 1
 
 
 if __name__ == "__main__":

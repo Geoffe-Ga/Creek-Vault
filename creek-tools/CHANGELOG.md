@@ -9,6 +9,27 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The AI-style tells are report-only measurements (#2162).** Owner decision,
+  2026-12-22: the tells in `creek/generate/ai_style/` (lexical, rhetorical,
+  discourse, and the `voice_distance` built from them) are kept, and they
+  never pass, fail, block, reject or rewrite a draft. Four places still acted
+  on them and now only report. `creek draft` and `creek.draft` no longer
+  rewrite an off-voice draft: the guard sanitizes, measures and stamps
+  `voice_guard_status: measured`, and `ai_style.voice_distance_target` and
+  `ai_style.max_revision_passes` are retired (an old config that sets them
+  loads and ignores them). The Writing Desk's reflection node no longer raises
+  `voice_fidelity` findings, so voice never turns `PASS` into `REVISE` or
+  escalates a draft; `creek author` now prints the end-state voice rating on a
+  `voice:` line and logs it, as `creek.author` already answered with
+  `voice_rating`. `creek.revoice` no longer retries an off-voice attempt or
+  picks between two by rating: only lost headings or citations earn the one
+  retry, and the retry no longer carries the tells to the model. `creek
+  voice-check` and `python -m creek.author.revoice_check` no longer exit `1`
+  for off-voice. `creek lint` already only reported and is unchanged. No `/v1`
+  route, wire field or error code moves. Mining by embeddings, the model
+  jargon check and the retired quality scorer shipped earlier for #2162
+  (#2330).
+
 - **The control plane converges a release on its own (#2208).** A new vault
   image or runtime config no longer leaves every vault answering `503` until
   an operator converges each Machine over `fly ssh console`. The pilot's

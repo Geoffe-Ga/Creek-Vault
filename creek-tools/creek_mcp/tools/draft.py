@@ -457,8 +457,8 @@ def draft_tool(
         # The owner's fingerprint and AI-style config, as ``creek draft``
         # passes them: without them the voice-fidelity guard and the
         # end-state voice rating never ran on an MCP draft, which was stamped
-        # ``skipped:disabled`` whatever the vault's config said. The guard's
-        # one bounded rewrite goes through the same routed ``llm``.
+        # ``skipped:disabled`` whatever the vault's config said. The guard
+        # measures and reports; it never rewrites the draft (#2162).
         fingerprint=load_fingerprint(vault_path, config.ai_style),
         ai_style_config=config.ai_style,
         on_stage=on_stage,

@@ -38,7 +38,7 @@ import operator
 import re
 import sys
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
@@ -53,7 +53,6 @@ from creek.classify.privacy_filter import (
     resolved_source_tiers,
 )
 from creek.generate.ai_style.guard import (
-    VOICE_GUARD_REWRITE_FAILED,
     VOICE_GUARD_STATUS_KEY,
     run_voice_fidelity_guard,
     status_in_words,
@@ -128,7 +127,6 @@ if TYPE_CHECKING:
 
     from creek.classify.prompt import PromptOntology
     from creek.config import AIStyleConfig
-    from creek.generate.ai_style.guard import GroundingCheck
     from creek.generate.ai_style.model import VoiceFingerprint
     from creek.generate.mining import IdeaSeed
 
@@ -1121,15 +1119,16 @@ class DraftGenerator:
                 :meth:`creek.generate.grounding.GroundingThresholds.from_config`.
             fingerprint: The user's voice fingerprint (FEAT-040.2). When
                 supplied alongside *ai_style_config* the FEAT-040.9
-                voice-fidelity guard runs at save time: sanitize, measure
-                distance, and bounded-rewrite toward the user's voice. When
-                ``None`` the guard is skipped.
+                voice-fidelity guard runs at save time: sanitize, then measure
+                and report the distance. The measurement never rewrites or
+                blocks the draft (#2162). When ``None`` the guard is skipped.
             ai_style_config: The AI-style configuration. Required for the
                 voice-fidelity guard; when ``None`` (or ``enabled`` is
                 ``False``) the guard is skipped.
-            voice_guard_no_llm: When ``True`` the voice-fidelity guard
-                sanitizes and measures only — no rewrite hop (honours the
-                ``creek draft --no-llm`` flag).
+            voice_guard_no_llm: When ``True`` no model hop runs after
+                composition, so the cohesion pass is skipped (honours the
+                ``creek draft --no-llm`` flag). The voice-fidelity guard makes
+                no model call either way (#2162).
             cohesion: Opt-in switch for the no-fabrication cohesion pass.
                 Default ``False`` so the single-topic draft
                 path is byte-for-byte unchanged. When ``True`` — and the LLM
@@ -2629,67 +2628,6 @@ class DraftGenerator:
             empty_message="LLM returned an empty section body",
         )
 
-    def _voice_rewrite_llm(self) -> Callable[[str], str]:
-        """Adapt the draft LLM to the guard's ``(prompt) -> body`` signature."""
-
-        def _rewrite(prompt: str) -> str:
-            body, _ = self._invoke_draft_llm(
-                prompt,
-                empty_message="LLM returned an empty voice rewrite",
-            )
-            return body
-
-        return _rewrite
-
-    def _voice_grounding_check(
-        self,
-        vault_path: Path,
-        source_fragments: tuple[str, ...],
-    ) -> GroundingCheck | None:
-        """Build the grounding veto, or ``None`` when grounding is not wired.
-
-        The check re-scores a candidate rewrite against the same source
-        fragments the grounding guard uses and rejects any rewrite that drops
-        the draft below its grounding floor — so voice fidelity is never
-        bought at the cost of grounding.
-        """
-        if not source_fragments:
-            # Nothing to ground against (e.g. the outline-draft path): skip the
-            # vault scan rather than build a trivially-passing no-op veto.
-            return None
-        if self._embedding_fn is None or self._grounding_thresholds is None:
-            return None
-        fragments = _load_fragments_by_id(
-            vault_path / _FRAGMENTS_SUBDIR,
-            privacy_override=self.privacy_override,
-        )
-        source_texts = tuple(
-            fragments[fid][1] for fid in source_fragments if fid in fragments
-        )
-        embedding_fn = self._embedding_fn
-        thresholds = self._grounding_thresholds
-
-        def _still_grounded(body: str) -> bool:
-            # No ``EmbeddingModelUnavailableError`` handling here, unlike the
-            # two guard entry points that embed before this one. The veto is
-            # built only from ``_apply_voice_fidelity``, which ``save_draft``
-            # calls after ``generate_draft`` / ``generate_seeded_draft`` have
-            # already run ``_build_guard_report``; the other caller,
-            # ``save_outline_draft``, passes no source fragments and exits
-            # above. So an unloadable model has always already tripped
-            # ``_disable_grounding``, and the ``_embedding_fn is None`` check
-            # above returns before this closure is ever built. Catching it
-            # here again would be a branch nothing can reach.
-            report = score_draft(
-                body,
-                source_texts=source_texts,
-                embedding_fn=embedding_fn,
-                thresholds=thresholds,
-            )
-            return not report.is_flagged_grounding
-
-        return _still_grounded
-
     @staticmethod
     def _skipped_voice_guard(
         body: str,
@@ -2707,21 +2645,16 @@ class DraftGenerator:
         print(f"voice check: {status_in_words(reason)}", file=sys.stderr)
         return body, {VOICE_GUARD_STATUS_KEY: reason}
 
-    def _apply_voice_fidelity(
-        self,
-        body: str,
-        *,
-        vault_path: Path,
-        source_fragments: tuple[str, ...],
-    ) -> tuple[str, dict[str, object]]:
+    def _apply_voice_fidelity(self, body: str) -> tuple[str, dict[str, object]]:
         """Run the voice-fidelity guard, returning ``(body, frontmatter)``.
 
         Never a *silent* no-op: when the subsystem is disabled or the
         fingerprint is absent / thin, the body is returned unchanged but a
         loud ``voice_guard_status`` reason is stamped on the frontmatter and
-        echoed to stderr. Otherwise it sanitizes, measures, and bounded-
-        rewrites *body* toward the user's voice and returns the guarded body
-        plus its frontmatter fields (which always carry a status).
+        echoed to stderr. Otherwise it sanitizes and measures *body* and
+        returns the sanitized body plus its frontmatter fields (which always
+        carry a status). The measurement is reported, never used to rewrite
+        or block the draft (#2162).
         """
         config = self._ai_style_config
         fingerprint = self._fingerprint
@@ -2731,42 +2664,7 @@ class DraftGenerator:
             return self._skipped_voice_guard(body, "skipped:no_fingerprint")
         if fingerprint.is_thin(config.min_fingerprint_fragments):
             return self._skipped_voice_guard(body, "skipped:thin_fingerprint")
-        try:
-            report = run_voice_fidelity_guard(
-                body,
-                fingerprint=fingerprint,
-                config=config,
-                llm=self._voice_rewrite_llm(),
-                no_llm=self._voice_guard_no_llm,
-                style_preamble=self.style_preamble,
-                grounding_check=self._voice_grounding_check(
-                    vault_path, source_fragments
-                ),
-            )
-        except Exception as exc:
-            # An optional polish pass must never lose a composed draft. The
-            # rewrite hop calls an injected LLM, so its failure modes belong
-            # to the provider, not to us: a timeout, a 429, a transport reset
-            # or `_invoke_draft_llm`'s RuntimeError on an empty rewrite all
-            # arrive here, and before #1936 any of them aborted `save_draft`
-            # and discarded the body the user had already paid to compose.
-            # Narrowing the catch would trade the user's data for tidiness.
-            # The retry is deterministic (`no_llm=True`): it still sanitizes
-            # and still measures, so the draft keeps everything except the
-            # rewrite, and the status says which one it lost. Only the
-            # exception's *type* is printed: a provider error message can
-            # quote the prompt, and the prompt is the user's draft.
-            report = replace(
-                run_voice_fidelity_guard(
-                    body,
-                    fingerprint=fingerprint,
-                    config=config,
-                    no_llm=True,
-                    style_preamble=self.style_preamble,
-                ),
-                status=VOICE_GUARD_REWRITE_FAILED,
-            )
-            print(f"voice rewrite failed ({type(exc).__name__})", file=sys.stderr)
+        report = run_voice_fidelity_guard(body, fingerprint=fingerprint, config=config)
         print(report.summary_line(), file=sys.stderr)
         return report.body, report.to_frontmatter()
 
@@ -2839,11 +2737,7 @@ class DraftGenerator:
             The absolute path of the written markdown file.
         """
         target = reserve_draft_path(vault_path, draft.title, draft.generated_date)
-        body, voice_fields = self._apply_voice_fidelity(
-            draft.body,
-            vault_path=vault_path,
-            source_fragments=(),
-        )
+        body, voice_fields = self._apply_voice_fidelity(draft.body)
         post = frontmatter.Post(
             content=_draft_file_body(body, truncated=draft.truncated),
             type="draft",
@@ -2895,11 +2789,7 @@ class DraftGenerator:
             The absolute path of the written markdown file.
         """
         target = reserve_draft_path(vault_path, draft.title, draft.generated_date)
-        body, voice_fields = self._apply_voice_fidelity(
-            draft.body,
-            vault_path=vault_path,
-            source_fragments=draft.source_fragments,
-        )
+        body, voice_fields = self._apply_voice_fidelity(draft.body)
         self._on_stage(CompositionStage.VOICE_GUARDED)
         post = frontmatter.Post(
             content=_draft_file_body(body, truncated=draft.truncated),

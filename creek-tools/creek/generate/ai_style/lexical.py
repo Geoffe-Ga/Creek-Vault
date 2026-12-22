@@ -5,7 +5,8 @@ fingerprint uses (:mod:`creek.generate.ai_style.features`), so the scanner
 compares a draft's rate to the user's stored rate for the same key. A word
 or construction is only flagged when the draft over-uses it *relative to
 the user* — a user who genuinely writes "tapestry" or "serves as" is never
-flagged for it. Detection only; no rewriting.
+flagged for it. Detection only: a report-only measurement that never
+rewrites, passes, fails or blocks a draft (#2162).
 
 Importing this module registers its tells in the global registry.
 """

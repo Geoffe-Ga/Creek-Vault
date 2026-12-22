@@ -31,10 +31,11 @@ FindingSeverity = Literal["LOW", "MID", "HIGH"]
 
 #: The research-rubric dimensions a reflection finding can fire on (#473).
 #: Typed so strict mypy catches a mistyped dimension at the construction site.
-#: ``biographical_grounding`` (#515) is the seventh: a HARD gate flagging a
-#: first-person biographical claim that no source supports.
+#: ``biographical_grounding`` (#515) is a HARD gate flagging a
+#: first-person biographical claim that no source supports. ``voice_fidelity``
+#: is not one: the AI-style tells are report-only (#2162), so no check raises
+#: a voice finding and the tells never move the verdict.
 FindingDimension = Literal[
-    "voice_fidelity",
     "ontological_accuracy",
     "citation_completeness",
     "privacy_compliance",

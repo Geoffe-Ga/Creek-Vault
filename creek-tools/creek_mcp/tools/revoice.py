@@ -13,20 +13,20 @@ Creek, not the caller, decides whether the voice was applied:
    as ``no_owner_voice`` before any model spend.
 2. **End-state rating.** Every rewrite is rated against the vault's voice
    fingerprint and checked for fidelity (headings, citations) by
-   :mod:`creek.author.revoice_check`. How many words changed is not measured:
-   the finished text either reads as the owner or it does not.
-3. **One bounded retry.** A first attempt that is off-voice or lost apparatus
-   gets exactly one more, with owner excerpts, fixed feedback naming the
-   failed checks and the fingerprint's voice divergences. There are never
-   more than two model calls. A detached job runs this whole function once,
-   so job semantics are unchanged.
+   :mod:`creek.author.revoice_check`. How many words changed is not measured.
+3. **One bounded retry, for fidelity only.** A first attempt that lost
+   headings or citations gets exactly one more, with owner excerpts and fixed
+   feedback naming the failed fidelity checks. There are never more than two
+   model calls. A detached job runs this whole function once, so job
+   semantics are unchanged.
 
-**Off-voice is reported and logged, never refused.** The better-rated
-attempt is returned with its ``voice_check.voice_rating``, and every rating
-goes to the vault's voice-ratings ledger
-(:func:`creek.generate.ai_style.rating.record_voice_rating`) for monitoring.
-Only a rewrite that still loses headings or citations after the retry is
-refused, as ``fidelity_violation``, without its text.
+**Off-voice is reported and logged, never refused or retried.** The AI-style
+tells are report-only measurements (#2162): they neither trigger the retry
+nor pick between attempts, and the returned attempt carries its
+``voice_check.voice_rating``. Every rating goes to the vault's voice-ratings
+ledger (:func:`creek.generate.ai_style.rating.record_voice_rating`) for
+monitoring. Only a rewrite that still loses headings or citations after the
+retry is refused, as ``fidelity_violation``, without its text.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from creek.author.revoice_check import (
-    Diagnostic,
     RevoiceCheck,
     RevoiceReason,
     check_revoice,
@@ -51,7 +50,6 @@ from creek.classify.llm.router import IntimateRoutingError
 from creek.generate.ai_style.rating import (
     VoiceScorer,
     load_voice_scorer,
-    rating_from,
     record_voice_rating,
 )
 from creek.models import Phase, PrivacyTier, VoiceRegister
@@ -69,7 +67,6 @@ if TYPE_CHECKING:
 
     from creek.author.client import AuthorLLMClient
     from creek.classify.llm.completion import Completion
-    from creek.generate.ai_style.model import ScanReport
     from creek_mcp.provenance import InferenceProvenance
 
 TOOL_NAME: Final = "creek.revoice"
@@ -200,27 +197,22 @@ def _complete(
     return prompt, completion
 
 
-def _rate(
-    request: _Request, text: str, scorer: VoiceScorer | None
-) -> tuple[RevoiceCheck, ScanReport | None]:
-    """Rate and fidelity-check one rewrite, keeping the scan for retry feedback."""
-    report = None if scorer is None else scorer.report(text)
-    rating = (
-        None if report is None or scorer is None else rating_from(report, scorer.config)
-    )
-    return check_revoice(request.text, text, rating=rating), report
+def _rate(request: _Request, text: str, scorer: VoiceScorer | None) -> RevoiceCheck:
+    """Rate and fidelity-check one rewrite."""
+    rating = None if scorer is None else scorer.rate(text)
+    return check_revoice(request.text, text, rating=rating)
 
 
-def _feedback(check: RevoiceCheck, report: ScanReport | None) -> tuple[str, ...]:
-    """Return fixed retry feedback plus the fingerprint's voice divergences.
+def _feedback(check: RevoiceCheck) -> tuple[str, ...]:
+    """Return the fixed retry feedback for the fidelity checks that failed.
 
-    The divergence lines come from Creek's own tell catalog and go only to
-    the model, never to the caller.
+    Off-voice is never feedback: the tells are reported, not acted on (#2162).
     """
-    lines = [RETRY_FEEDBACK[finding] for finding in check.diagnostics]
-    if report is not None and Diagnostic.OFF_VOICE in check.diagnostics:
-        lines += [f"({f.direction}-use) {f.message}" for f in report.findings]
-    return tuple(lines)
+    return tuple(
+        RETRY_FEEDBACK[finding]
+        for finding in check.diagnostics
+        if finding in RETRY_FEEDBACK
+    )
 
 
 def _attempts(
@@ -230,7 +222,7 @@ def _attempts(
     scorer: VoiceScorer | None,
     usage: dict[str, int],
 ) -> list[_Attempt] | None:
-    """Run the first attempt and, only if a check found something, one retry.
+    """Run the first attempt and, only if it lost apparatus, one retry.
 
     Returns:
         The attempts made, in order, or ``None`` when a model call returned
@@ -245,28 +237,16 @@ def _attempts(
             return None
         prompt, completion = called
         _add_usage(usage, completion.usage)
-        check, report = _rate(request, completion.text, scorer)
+        check = _rate(request, completion.text, scorer)
         made.append(_Attempt(prompt, completion, check))
-        if check.clean:
+        if check.reason is None:
             break
         grounding = RevoiceGrounding(
             profile=profile,
             excerpts=owner.excerpts,
-            feedback=_feedback(check, report),
+            feedback=_feedback(check),
         )
     return made
-
-
-def _decisive(attempts: list[_Attempt]) -> _Attempt:
-    """Pick the attempt to answer with.
-
-    The best-rated attempt that kept its apparatus, the earlier one on a tie.
-    When every attempt lost apparatus, the last one, which is refused.
-    """
-    returnable = [attempt for attempt in attempts if attempt.check.reason is None]
-    if not returnable:
-        return attempts[-1]
-    return min(returnable, key=lambda attempt: attempt.check.distance)
 
 
 def _verdict(
@@ -275,8 +255,12 @@ def _verdict(
     attempts: list[_Attempt],
     usage: dict[str, int],
 ) -> dict[str, Any]:
-    """Render the decisive attempt as an ``ok`` rewrite or a fidelity refusal."""
-    chosen = _decisive(attempts)
+    """Render the last attempt as an ``ok`` rewrite or a fidelity refusal.
+
+    The loop stops at the first attempt that kept its apparatus, so the last
+    attempt is the one to answer with; no voice rating chooses it (#2162).
+    """
+    chosen = attempts[-1]
     voice_check = chosen.check.as_dict() | _grounding_summary(
         owner, chosen.prompt, len(attempts)
     )

@@ -443,16 +443,18 @@ Two deterministic checks run on the finished text:
 
 | Check | On failure | Diagnostic |
 |---|---|---|
-| The rewrite's **voice rating** against the vault's fingerprint (`creek report --type fingerprint`): `voice_distance` at or under `ai_style.voice_distance_upper` | retried once, then **returned** with the rating | `off_voice` |
+| The rewrite's **voice rating** against the vault's fingerprint (`creek report --type fingerprint`): `voice_distance` at or under `ai_style.voice_distance_upper` | **returned** with the rating; never retried or refused (#2162) | `off_voice` |
 | Every heading and every citation, footnote reference and link target survives | retried once, then refused as `fidelity_violation` | `headings_changed`, `citations_dropped` |
 
-A first attempt with any diagnostic gets **exactly one** retry. The retry adds
-up to three owner excerpts (admitted samples only), fixed instructions naming
-the failed checks, and the fingerprint's own voice divergences (for example
-over-used transitions), so there are never more than two model calls. The
-better-rated attempt that kept its apparatus is returned.
+A first attempt that lost headings or citations gets **exactly one** retry.
+The retry adds up to three owner excerpts (admitted samples only) and fixed
+instructions naming the failed fidelity checks, so there are never more than
+two model calls; the first attempt that kept its apparatus is returned. Since
+#2162 the AI-style tells are report-only measurements: an off-voice rating
+neither earns the retry nor picks between attempts, and the fingerprint's
+voice divergences are no longer sent to the model.
 
-**Off-voice is reported and logged, never refused.** Refusing would discard a
+**Off-voice is reported and logged, never refused or retried.** Refusing would discard a
 rewrite the owner asked for, often when the point was resonance with the
 source. Every rating is appended to the vault's
 `00-Creek-Meta/voice-ratings.jsonl`, one content-free JSON line per finished
@@ -487,7 +489,8 @@ document at headings and revoice each part; each part is rated on its own.
 
 To judge a local pair the same way, run
 `python -m creek.author.revoice_check SOURCE OUTPUT --vault VAULT`. It prints
-the verdict and exits `0` (clean) or `1` (off-voice or lost apparatus).
+the verdict and exits `1` only when the rewrite lost apparatus; off-voice is
+in the printed verdict and exits `0` (#2162).
 
 ### The end-state voice rating on every writing tool (contracts 0.38, 0.39)
 
@@ -513,10 +516,12 @@ to `00-Creek-Meta/voice-ratings.jsonl` (one JSON line: `timestamp`, `tool`,
 `rated`, `attempts`, the rating fields, and a vault-relative `artifact` path
 when something was saved), with a `WARNING` from
 `creek.generate.ai_style.rating` when the text is off-voice. Monitor and alert
-on the ledger. The tools that already had a bounded voice pass keep it:
-revoice's one retry, the draft guard's one rewrite (now also over MCP; before
-0.39 `creek.draft` never received the fingerprint and always read
-`skipped:disabled`), and the desk's reflection rounds.
+on the ledger. Since #2162 the AI-style tells behind the rating are
+report-only measurements, so no tool acts on it: revoice retries only for lost
+apparatus, the draft guard measures and never rewrites (`voice_guard_status:
+measured`; before 0.39 `creek.draft` never received the fingerprint and always
+read `skipped:disabled`), and the desk's reflection rounds no longer include a
+voice check.
 
 ### Author from vault evidence
 

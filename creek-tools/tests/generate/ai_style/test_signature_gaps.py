@@ -32,7 +32,6 @@ from creek.generate.ai_style.fingerprint import (
     build_fingerprint,
     load_fingerprint,
 )
-from creek.generate.ai_style.guard import build_voice_rewrite_prompt
 from creek.generate.ai_style.model import FeatureStat, VoiceFingerprint
 from creek.generate.ai_style.tells import word_count
 
@@ -121,19 +120,6 @@ class TestUnderUseIsAGapNotADistance:
         assert report.voice_distance > 0.0
         assert any(f.feature_key == "ai_vocab_density" for f in report.findings)
         assert all(f.direction == "over" for f in report.findings)
-
-    def test_rewrite_prompt_still_asks_to_restore_the_gap(self) -> None:
-        """The rewriter still hears about the stripped rhythm, as a restore."""
-        report = scan(
-            _SLOP,
-            fingerprint=_fingerprint(**{_KEY: 68.0, "ai_vocab_density": 0.0}),
-            config=AIStyleConfig(),
-        )
-        gap = report.signature_gaps[0]
-
-        prompt = build_voice_rewrite_prompt(_SLOP, report)
-
-        assert f"(under-use) {gap.message}" in prompt
 
 
 class TestHeadingsAreNotOneLineFragments:
