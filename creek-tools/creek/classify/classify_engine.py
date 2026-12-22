@@ -2627,10 +2627,7 @@ def _classify_one_weighted(
             the weighted profile merges over.
         body: Markdown body, supplied because :class:`Fragment` does
             not carry its content text on the model itself.
-        llm: The fragment's tier's classifier. Its configuration selects the
-            provider; :func:`~creek.classify.weighted.classify_weighted` builds
-            its own classifier from it, so the ask is recorded back on this one
-            (#1921).
+        llm: The fragment's tier's classifier, asked as it stands (#2362).
 
     Returns:
         ``(fragment, outcome, reasoning)``. On success,
@@ -2640,11 +2637,12 @@ def _classify_one_weighted(
         for FEAT-017 observability. On failure,
         ``(fragment, LLM_FAILED, "")``: the input fragment unchanged,
         counted as a provider failure and not written.
+
+    Raises:
+        RequestKeyRejectedError: When the vendor refuses the writer's key.
     """
     ingested = IngestedFragment(fragment=fragment, body=body)
-    result = classify_weighted(ingested, llm.config)
-    if result.asked:
-        llm.asked = True
+    result = classify_weighted(ingested, llm)
     if not result.succeeded:
         # The weighted call produced nothing (whitespace-only body, provider
         # unavailable, transport error, malformed YAML) and there is no profile

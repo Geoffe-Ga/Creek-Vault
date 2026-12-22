@@ -27,6 +27,14 @@ to locate the originating commit for any reference below.
   note before writing it. They now stage and rename, keeping its mode and
   owner. The staged writer also writes through a symlink, as `write_text`
   did, where it used to replace the alias with a copy.
+- **A weighted classify pass uses the model each fragment's tier was given
+  (#2362).** With `weighted_classification` on, the pass built its own model
+  client from the tier's settings. A local model ruled out for INTIMATE text
+  was sent it anyway, and a writer's request-scoped key was not used. The pass
+  now asks the tier's own classifier: a fragment no allowed model can judge is
+  left unclassified and counted in `llm_call_failed`, and a refused key ends
+  the pass, as they already did without the setting. An Ollama that stops
+  answering mid-pass fails its fragment, not the whole pass.
 - **A note linked from outside the vault reaches no draft, seed or state
   report (#1789, #1794).** The loaders behind `creek mine`, `creek draft`,
   `creek state`, the voice skill tree, the compiled-page index and the

@@ -26,14 +26,16 @@ Three concerns get exercised here:
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from creek.classify import prompt as prompt_module
 from creek.classify import weighted as weighted_module
+from creek.classify.llm import LLMClassificationResult, LLMClassifier
 from creek.classify.llm.parsing import _MAX_TEXTURE_CHARS, _MAX_TEXTURES
 from creek.classify.llm.prompts import EMOTIONAL_TEXTURE_VOCABULARY
 from creek.classify.privacy import PrivacyClassifier
@@ -78,8 +80,6 @@ from creek.models import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-
-    from creek.classify.llm.orchestrator import LLMClassifier
 
 # ---- Fixtures --------------------------------------------------------------
 
@@ -1022,7 +1022,9 @@ class TestClassifyWeighted:
 
     def test_empty_body_short_circuits(self, llm_config: LLMConfig) -> None:
         """A whitespace-only body returns an empty WFC without invoking the LLM."""
-        result = classify_weighted(_make_ingested("   \n   "), llm_config)
+        result = classify_weighted(
+            _make_ingested("   \n   "), LLMClassifier(llm_config)
+        )
         assert result.classification == WeightedFragmentClassification()
         # No LLM ran, so the caller must not be told one did (#1330).
         assert result.succeeded is False
@@ -1036,7 +1038,7 @@ class TestClassifyWeighted:
         fake_invoke[0] = _weighted_yaml_payload()
         result = classify_weighted(
             _make_ingested("Paranoia is a Red Frequency phenomenon..."),
-            llm_config,
+            LLMClassifier(llm_config),
         )
         assert result.succeeded is True
         classification = result.classification
@@ -1088,7 +1090,7 @@ class TestClassifyWeighted:
     ) -> None:
         """Five representative bodies classify with their canned LLM responses."""
         fake_invoke[0] = _weighted_yaml_payload(frequencies=freqs_yaml)
-        result = classify_weighted(_make_ingested(body), llm_config)
+        result = classify_weighted(_make_ingested(body), LLMClassifier(llm_config))
         assert result.succeeded is True
         assert result.classification.frequencies[0].value == expected_top_freq
 
@@ -1101,9 +1103,23 @@ class TestClassifyWeighted:
             "creek.classify.llm.LLMClassifier._check_availability",
             return_value=False,
         ):
-            result = classify_weighted(_make_ingested("body"), llm_config)
+            result = classify_weighted(
+                _make_ingested("body"), LLMClassifier(llm_config)
+            )
         assert result.classification == WeightedFragmentClassification()
         # An unreachable provider is a failure, not an empty verdict (#1330).
+        assert result.succeeded is False
+
+    def test_a_ruled_out_classifier_is_never_dialled(
+        self,
+        llm_config: LLMConfig,
+        fake_invoke: list[str],
+    ) -> None:
+        """The caller's verdict stands, even where a probe would say yes (#2362)."""
+        fake_invoke[0] = _weighted_yaml_payload()
+        ruled_out = LLMClassifier(llm_config, available=False)
+        result = classify_weighted(_make_ingested("body"), ruled_out)
+        assert result.classification == WeightedFragmentClassification()
         assert result.succeeded is False
 
     def test_malformed_yaml_returns_empty(
@@ -1113,7 +1129,7 @@ class TestClassifyWeighted:
     ) -> None:
         """A parse failure collapses to an empty WFC without re-raising."""
         fake_invoke[0] = "```yaml\nnot: a: valid: yaml: ::\n```"
-        result = classify_weighted(_make_ingested("body"), llm_config)
+        result = classify_weighted(_make_ingested("body"), LLMClassifier(llm_config))
         assert result.classification == WeightedFragmentClassification()
         # A parse failure is a failure, not an empty verdict (#1330).
         assert result.succeeded is False
@@ -1127,21 +1143,32 @@ class TestClassifyWeighted:
         fake_invoke[0] = (
             "reasoning\n\n```yaml\nfrequencies: []\nbogus_top_level_key: 1\n```"
         )
-        result = classify_weighted(_make_ingested("body"), llm_config)
+        result = classify_weighted(_make_ingested("body"), LLMClassifier(llm_config))
         assert result.classification == WeightedFragmentClassification()
         # A schema violation is a failure, not an empty verdict (#1330).
         assert result.succeeded is False
 
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            OSError("network down"),
+            httpx.ConnectError("network down"),
+            RuntimeError("the provider refused the call"),
+        ],
+        ids=lambda failure: type(failure).__name__,
+    )
     def test_transport_failure_returns_empty(
-        self,
-        llm_config: LLMConfig,
+        self, llm_config: LLMConfig, failure: Exception
     ) -> None:
-        """An ``OSError`` from the transport collapses to an empty WFC."""
+        """Whatever a provider raises collapses to an empty WFC.
+
+        ``httpx`` errors are what Ollama raises, and are neither ``OSError``
+        nor ``RuntimeError``: uncaught, one ended the whole pass (#2362).
+        """
 
         def _raise(self: object, prompt: str) -> str:
             del self, prompt
-            msg = "network down"
-            raise OSError(msg)
+            raise failure
 
         with (
             patch(
@@ -1153,7 +1180,9 @@ class TestClassifyWeighted:
                 new=_raise,
             ),
         ):
-            result = classify_weighted(_make_ingested("body"), llm_config)
+            result = classify_weighted(
+                _make_ingested("body"), LLMClassifier(llm_config)
+            )
         assert result.classification == WeightedFragmentClassification()
         # A transport error is a failure, not an empty verdict (#1330).
         assert result.succeeded is False
@@ -1190,33 +1219,10 @@ class TestClassifyEngineWiring:
             source=FragmentSource(platform=SourcePlatform.CLAUDE),
         )
 
-        # Build a stub LLMClassifier-like object that exposes only the
-        # bits ``_classify_one`` needs: the ``config`` attribute (used
-        # by ``_classify_one_weighted``) and a placeholder
-        # ``classify_with_reasoning`` that should not be called when
-        # the flag is on.
-        class _StubLLM:
-            """Minimal LLMClassifier stub for the weighted path."""
-
-            def __init__(self, config: LLMConfig) -> None:
-                """Capture the LLM config the wiring will hand to weighted.classify."""
-                self.config = config
-
-            def classify_with_reasoning(
-                self,
-                fragment: Fragment,
-                content: str = "",
-            ) -> object:
-                """Raise if invoked: the weighted path must not fall back here."""
-                del fragment, content
-                msg = "legacy classify_with_reasoning should not be invoked"
-                raise AssertionError(msg)
-
-        stub_llm = _StubLLM(llm_config)
         updated, outcome, reasoning = _classify_one(
             fragment=fragment,
             body="A short body that mentions a Red Frequency phenomenon.",
-            llm=stub_llm,  # type: ignore[arg-type]
+            llm=_WeightedOnlyLLM(llm_config),
             weighted_classification=True,
         )
 
@@ -1267,24 +1273,19 @@ voice:
 """
 
 
-class _WeightedOnlyLLM:
-    """LLMClassifier stand-in exposing only what the weighted path needs.
+class _WeightedOnlyLLM(LLMClassifier):
+    """The real classifier, with the single-pick entry point closed.
 
-    ``_classify_one_weighted`` reads ``.config`` and nothing else. The
-    ``classify_with_reasoning`` override raises so a test that accidentally
-    routes down the single-pick path fails loudly instead of silently
-    asserting the wrong code path.
+    ``classify_with_reasoning`` raises, so a test that accidentally routes
+    down the single-pick path fails loudly instead of silently asserting the
+    wrong code path.
     """
-
-    def __init__(self, config: LLMConfig) -> None:
-        """Capture the config the weighted classifier will be handed."""
-        self.config = config
 
     def classify_with_reasoning(
         self,
         fragment: Fragment,
         content: str = "",
-    ) -> object:
+    ) -> LLMClassificationResult:
         """Raise: the weighted path must never fall back to single-pick."""
         del fragment, content
         msg = "legacy classify_with_reasoning should not be invoked"
@@ -1334,7 +1335,7 @@ def _run_weighted(
     updated, _outcome, _reasoning = _classify_one(
         fragment=fragment,
         body=body,
-        llm=cast("LLMClassifier", _WeightedOnlyLLM(config)),
+        llm=_WeightedOnlyLLM(config),
         weighted_classification=True,
     )
     return updated
@@ -1408,8 +1409,6 @@ class TestWeightedPrivacyParity:
         profile that carried it would be flattened by ``to_legacy``'s
         hard-coded ``confidence=None``.
         """
-        from creek.classify.llm.orchestrator import LLMClassifier
-
         fragment = _essay_fragment()
 
         # The test proves its own baseline: an essay fragment with no voice
@@ -1719,7 +1718,7 @@ class TestSucceededButEmptyProfile:
         updated, outcome, _reasoning = _classify_one(
             fragment=fragment,
             body=_RULE_INERT_BODY,
-            llm=cast("LLMClassifier", _WeightedOnlyLLM(llm_config)),
+            llm=_WeightedOnlyLLM(llm_config),
             weighted_classification=True,
         )
 
@@ -2095,7 +2094,7 @@ class TestWeightedTextureEndToEnd:
         fake_invoke[0] = _weighted_yaml_payload(texture="  emotional: [wonder]")
         ingested = _make_ingested(body="Some body worth classifying.")
 
-        result = classify_weighted(ingested, llm_config)
+        result = classify_weighted(ingested, LLMClassifier(llm_config))
 
         assert result.succeeded is True
         merged = result.classification.merge_onto(

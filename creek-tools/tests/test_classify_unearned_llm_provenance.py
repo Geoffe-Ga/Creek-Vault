@@ -37,6 +37,7 @@ from creek.classify.constants import (
     CLASSIFICATION_METHOD_KEY,
     CLASSIFICATION_PROVIDER_KEY,
 )
+from creek.classify.llm import LLMClassificationResult, LLMClassifier
 from creek.classify.provenance_pass import has_unearned_llm_stamp
 from creek.classify.weighted import WeightedFragmentClassification
 from creek.config import (
@@ -52,16 +53,14 @@ from tests.helpers import write_fragment_file
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from creek.classify.llm.orchestrator import LLMClassificationResult
-
 _ENGINE_CLASSIFIER: Final[str] = "creek.classify.classify_engine.LLMClassifier"
 """The engine's own classifier reference — swapped for a stub wholesale."""
 
 _AVAILABILITY: Final[str] = "creek.classify.llm.LLMClassifier._check_availability"
-"""Availability hook on the real class ``classify_weighted`` builds itself."""
+"""Availability hook on the class the engine classifies with."""
 
 _INVOKE: Final[str] = "creek.classify.llm.LLMClassifier.invoke_prompt"
-"""Transport hook on the real class ``classify_weighted`` builds itself."""
+"""Transport hook on the class the engine classifies with."""
 
 F3_BODY: Final[str] = "I feel rage and anger and power and dominance and conflict."
 """A body the rule classifier scores as ``F3``."""
@@ -84,31 +83,14 @@ overall_confidence: 0.7
 # ---- Provider stubs -------------------------------------------------------
 
 
-class _EngineStub:
-    """Stands in for the *engine's* ``LLMClassifier``.
+class _EngineStub(LLMClassifier):
+    """The engine's classifier, with the single-pick entry point closed.
 
-    ``classify_weighted`` builds its own classifier through a function-local
-    import, so the engine's up-front availability check has to be satisfied
-    separately from the call under test. The single-pick entry point raises so
-    a fall-through off the weighted path fails loudly.
+    The weighted path asks the engine's own classifier (#2362), so the
+    availability and transport hooks patched on the base class reach it.
+    ``classify_with_reasoning`` raises, so a silent fall-through off the
+    weighted path fails loudly instead of quietly passing these tests.
     """
-
-    def __init__(self, config: LLMConfig) -> None:
-        """Retain the routed config the weighted path re-uses.
-
-        Args:
-            config: The per-stage config the ModelRouter resolved.
-        """
-        self.config = config
-
-    @property
-    def available(self) -> bool:
-        """Report the engine-side provider as reachable.
-
-        Returns:
-            Always ``True``.
-        """
-        return True
 
     def classify_with_reasoning(
         self,

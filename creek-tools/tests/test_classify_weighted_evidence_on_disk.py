@@ -53,10 +53,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _AVAILABILITY: Final[str] = "creek.classify.llm.LLMClassifier._check_availability"
-"""Availability hook on the class ``classify_weighted`` builds itself."""
+"""Availability hook on the class the engine classifies with."""
 
 _INVOKE: Final[str] = "creek.classify.llm.LLMClassifier.invoke_prompt"
-"""Transport hook on the class ``classify_weighted`` builds itself."""
+"""Transport hook on the class the engine classifies with."""
 
 _FRAGMENT_ID: Final[str] = "frag-1309-on-disk"
 
