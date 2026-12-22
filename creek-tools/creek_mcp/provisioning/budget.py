@@ -5,10 +5,15 @@ carries no rate, budget, duration, or review threshold of its own.  Every
 figure arrives from the operator's TOML policy file, parsed with
 ``parse_float=Decimal`` so money never passes through binary floating point,
 and the estimate lists every unpriced or unknown input instead of zeroing it.
+
+The one figure it derives is a floor, not a value: :data:`CONTINUOUS_RUNNING_FLOOR`
+(#2310), the longest healthy pass at the capacity envelope, below which the
+reconcile backstop would cut a healthy job.
 """
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -16,7 +21,9 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum, unique
 from typing import TYPE_CHECKING, Final
 
+from creek._pacing import MANAGED_VAULT_CPU_DUTY_CYCLE
 from creek_mcp.bench.cost import MAX_PRICE_AGE_DAYS
+from creek_mcp.bench.pipeline.report import DEFAULT_ENVELOPE
 from creek_mcp.provisioning.models import (
     Disposition,
     DivergenceKind,
@@ -80,6 +87,25 @@ _USAGE_KEYS: Final[tuple[str, ...]] = (
     "pool_input_tokens",
     "pool_output_tokens",
 )
+CONTINUOUS_RUNNING_FLOOR: Final[timedelta] = timedelta(
+    seconds=math.ceil(
+        DEFAULT_ENVELOPE.max_first_pass_cpu_seconds / MANAGED_VAULT_CPU_DUTY_CYCLE
+    )
+)
+"""The least ``max_continuous_running_seconds`` a policy may set (#2310).
+
+The reconcile backstop stops a live Machine that has run this long, which
+cuts any job in flight. It guards against a vault that never exits; it is not
+a pacing tool. A first pass inside the capacity envelope (ADR-0019 decision 1)
+uses at most ``max_first_pass_cpu_seconds`` of CPU, and the vault's pacer
+stretches that to ``cpu / duty`` of wall time: ten hours at envelope v1.  A
+backstop below that would stop a healthy pass, so a policy file cannot set one.
+"""
+_BELOW_FLOOR: Final[str] = (
+    "max_continuous_running_seconds must be at least "
+    f"{int(CONTINUOUS_RUNNING_FLOOR.total_seconds())}, "
+    "the longest healthy pass at the capacity envelope"
+)
 FLEET_SUBJECT: Final[str] = "fleet"
 """The subject an alert carries when it is about the fleet, not a resource."""
 
@@ -105,7 +131,7 @@ class FleetPolicy:
     review_months_over_budget: int
 
     def __post_init__(self) -> None:
-        """Reject blank currency and non-positive money, durations, or counts."""
+        """Reject blank currency, non-positive values, or a backstop below its floor."""
         if not self.currency.strip():
             raise ValueError("currency must not be blank")
         for name in _MONEY_FIELDS:
@@ -116,6 +142,8 @@ class FleetPolicy:
             duration: timedelta = getattr(self, name)
             if duration <= timedelta(0):
                 raise ValueError(f"{key} must be positive")
+        if self.max_continuous_running < CONTINUOUS_RUNNING_FLOOR:
+            raise ValueError(_BELOW_FLOOR)
         for name in _COUNT_FIELDS:
             if int(getattr(self, name)) <= 0:
                 raise ValueError(f"{name} must be positive")

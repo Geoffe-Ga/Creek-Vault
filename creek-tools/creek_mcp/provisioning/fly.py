@@ -46,7 +46,7 @@ from creek_mcp.provisioning.replay_contract import is_replay_state
 from creek_mcp.provisioning.routing import FlyReplayTarget, PrivateVaultTarget
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
     from datetime import datetime
     from pathlib import Path
 
@@ -837,7 +837,8 @@ class FlyProviderDriver:
         """Start one converged Machine and prove it exact and ``started``.
 
         The same verification and bounded readiness wait a route performs.
-        The Machine is left running; its proxy autostop scales it to zero.
+        The Machine is left running; the vault's own idle exit (#2204)
+        stops it, since its proxy autostop is off (#2310).
 
         Args:
             allocation: The store-owned allocation.
@@ -1088,25 +1089,6 @@ class FlyProviderDriver:
         if str(machine.get("state")) in {"stopped", "stopping", "suspended"}:
             return
         self._change_machine_state(reference, machine, "stop")
-
-    def run_background_job(
-        self,
-        activation_id: str,
-        *,
-        drain: Callable[[], None],
-        commit: Callable[[], None],
-        close_vault: Callable[[], None],
-    ) -> None:
-        """Drain and commit durable work before closing and stopping the vault."""
-        self.start(activation_id)
-        try:
-            drain()
-            commit()
-        finally:
-            try:
-                close_vault()
-            finally:
-                self.stop(activation_id)
 
     def delete(
         self,
@@ -1586,7 +1568,12 @@ class FlyProviderDriver:
         }
 
     def _runtime_service(self) -> dict[str, object]:
-        """Return the exact service for ordinary private TLS or Fly replay."""
+        """Return the exact service for ordinary private TLS or Fly replay.
+
+        The proxy's autostop is off (#2310): it would stop a Machine whose
+        background job has no request in flight. The vault exits by itself
+        when idle (#2204), and autostart wakes it on the next request.
+        """
         return {
             "protocol": "tcp",
             "internal_port": self._policy.vault_port,
@@ -1596,7 +1583,7 @@ class FlyProviderDriver:
                 else []
             ),
             "autostart": True,
-            "autostop": "stop",
+            "autostop": "off",
             "min_machines_running": 0,
         }
 
@@ -1816,10 +1803,21 @@ class FlyProviderDriver:
         return value in ([requested], [normalized])
 
     def _machine_service_is_exact(self, value: object) -> bool:
-        """Accept Fly's boolean normalization without weakening scale-to-zero."""
+        """Accept the requested service and only Fly's echoed forms of it.
+
+        The Machines API reads ``"off"`` back as ``False`` and may add
+        ``force_instance_key: None`` (#2310). Any autostop that lets the
+        proxy stop the Machine (``"stop"``, ``True``, ``"suspend"``) is
+        policy drift, which converge rewrites.
+        """
         requested = self._runtime_service()
-        normalized = requested | {"autostop": True, "force_instance_key": None}
-        return value in ([requested], [normalized])
+        echoes = (
+            requested,
+            requested | {"autostop": False},
+            requested | {"force_instance_key": None},
+            requested | {"autostop": False, "force_instance_key": None},
+        )
+        return any(value == [echo] for echo in echoes)
 
     def _require_machine(self, reference: _AllocationRef) -> Mapping[str, Any]:
         if not self._app_exists(reference):
