@@ -333,8 +333,10 @@ Then act on `$STATUS`:
   in both directions on the next readable poll — a genuinely red tree reads
   `ci-failed`, a green one reads `ready`/`behind`/etc. See Step 5's
   `timeout ci-unreadable` policy below for the bounded case.
-- **`review-failed`** — every failing check is `claude-review` itself, so CI is
-  fine and **the code needs no change** (issue #1200). The reviewer
+- **`review-failed`** — every failing check is `claude-review` itself and no
+  fresh `CHANGES_REQUESTED` explains the red (that lane reads
+  `changes-requested`, below: the job fails on purpose on that verdict, #2117),
+  so CI is fine and **the code needs no change** (issue #1200). The reviewer
   malfunctioned: a rate limit, a timeout, a `cancel-in-progress` cancellation,
   or one of `code-review.yml`'s deliberate `::error::` + `exit 1` paths — one of
   which literally prints "This is NOT a defect in this PR's code".
@@ -349,12 +351,14 @@ Then act on `$STATUS`:
   push, which matters — a push invalidates the verdict the lane is waiting on. If the same run fails repeatedly for a
   non-transient reason, treat it as a reviewer/infra defect and file an issue
   rather than editing this PR.
-- **`changes-requested`** — CI is green and a **fresh** verdict (posted after
-  the PR's HEAD commit) exists and is `CHANGES_REQUESTED`. This is **Gate 4
-  failed**, an actionable state, not a wait: advance it via Step 2's
-  `address-feedback` path **now**. (A fresh `COMMENTS` verdict is never this
-  token — see `ready-comments`.) (Precedence: the
-  verdict is only consulted once CI is green, so `pending`/`ci-failed` classify
+- **`changes-requested`** — CI is green, or red in `claude-review` alone, and a
+  **fresh** verdict (posted after the PR's HEAD commit) exists and is
+  `CHANGES_REQUESTED`. The review job exits non-zero after posting that verdict,
+  so a red `claude-review` here is the refusal itself: do **not** re-run it
+  (#2117). This is **Gate 4 failed**, an actionable state, not a wait: advance
+  it via Step 2's `address-feedback` path **now**. (A fresh `COMMENTS` verdict
+  is never this token — see `ready-comments`.) (Precedence: the verdict is only
+  consulted once every other check is green, so `pending`/`ci-failed` classify
   exactly as before even when a verdict has already landed; a stale non-LGTM
   still reads `awaiting-review` because the re-review is owed on the new HEAD;
   and an unreadable verdict lookup fails closed — a tooling error or
