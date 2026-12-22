@@ -22,8 +22,6 @@ The success-path tests pin what the rewrite must keep from
 
 from __future__ import annotations
 
-import os
-import pathlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -47,6 +45,7 @@ from creek.models import (
 )
 from creek.vault.mutations import hold_content_mutation_in_batches
 from creek.vault.reader import try_load_fragment
+from tests.kill_points import KILLS, SimulatedKill
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -54,10 +53,6 @@ if TYPE_CHECKING:
 
 _BODY = "The owner's own words, which no pass may lose.\n" * 8
 _FRAGMENT_ID = "n0042"
-
-
-class _SimulatedKill(BaseException):
-    """Stands in for a SIGKILL: nothing on the way out may handle it."""
 
 
 def _fragment() -> Fragment:
@@ -132,73 +127,7 @@ _REWRITERS: dict[str, Callable[[Path], None]] = {
 }
 
 
-def _kill_mid_write(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make every file write die after half its bytes are on disk.
-
-    Covers both writers a rewrite might use: ``Path.write_text`` (which
-    truncates the real path first) and a raw ``os.write`` on a stage
-    descriptor.
-    """
-    real_write = os.write
-
-    def _write_text(self: Path, data: str, *_args: object, **_kwargs: object) -> int:
-        """Truncate *self*, write half of *data*, then die.
-
-        Raises:
-            _SimulatedKill: Always, after the partial write.
-        """
-        with self.open("w", encoding="utf-8") as handle:
-            handle.write(data[: len(data) // 2])
-        raise _SimulatedKill
-
-    def _os_write(fd: int, data: bytes) -> int:
-        """Write half of *data* to *fd*, then die.
-
-        Raises:
-            _SimulatedKill: Always, after the partial write.
-        """
-        real_write(fd, bytes(data)[: len(data) // 2])
-        raise _SimulatedKill
-
-    monkeypatch.setattr(pathlib.Path, "write_text", _write_text)
-    monkeypatch.setattr(os, "write", _os_write)
-
-
-def _kill_before_commit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let the bytes be written in full, then die before they are committed.
-
-    For ``Path.write_text`` the commit and the write are the same act, so
-    the kill lands after it truncated the target and before its bytes.
-    """
-
-    def _write_text(self: Path, *_args: object, **_kwargs: object) -> int:
-        """Truncate *self*, then die.
-
-        Raises:
-            _SimulatedKill: Always, after the truncation.
-        """
-        self.open("w", encoding="utf-8").close()
-        raise _SimulatedKill
-
-    def _replace(*_args: object, **_kwargs: object) -> None:
-        """Die where the rename would have committed the new bytes.
-
-        Raises:
-            _SimulatedKill: Always.
-        """
-        raise _SimulatedKill
-
-    monkeypatch.setattr(pathlib.Path, "write_text", _write_text)
-    monkeypatch.setattr(os, "replace", _replace)
-
-
-_KILLS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
-    "mid_write": _kill_mid_write,
-    "before_commit": _kill_before_commit,
-}
-
-
-@pytest.mark.parametrize("kill", sorted(_KILLS))
+@pytest.mark.parametrize("kill", sorted(KILLS))
 @pytest.mark.parametrize("rewriter", sorted(_REWRITERS))
 def test_a_killed_rewrite_leaves_the_fragment_intact(
     tmp_path: Path,
@@ -212,8 +141,8 @@ def test_a_killed_rewrite_leaves_the_fragment_intact(
     raw = _raw(md_file)
 
     with monkeypatch.context() as patch:
-        _KILLS[kill](patch)
-        with pytest.raises(_SimulatedKill):
+        KILLS[kill](patch)
+        with pytest.raises(SimulatedKill):
             _REWRITERS[rewriter](md_file)
 
     assert md_file.read_bytes() == original

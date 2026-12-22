@@ -13,11 +13,10 @@ escape hatch short-circuits the index load entirely.
 
 Trust assumption: the scanned directories ``02-Threads/``,
 ``03-Eddies/``, and ``06-Frequencies/`` are treated as trusted output
-written by ``creek compile`` (FEAT-003). ``_load_pages`` uses
-``rglob("*.md")``, which follows symlinks; the ``type: compiled_page``
-sentinel plus Pydantic validation make planted non-pages a no-op in
-practice, but the routing layer should not be pointed at untrusted
-content.
+written by ``creek compile`` (FEAT-003). A symlink that leaves its
+directory is refused (#1794), and the ``type: compiled_page`` sentinel
+plus Pydantic validation make planted non-pages a no-op in practice,
+but the routing layer should not be pointed at untrusted content.
 """
 
 from __future__ import annotations
@@ -32,6 +31,7 @@ from typing import TYPE_CHECKING, Final
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import contained_markdown
 from creek.models import CompiledPage
 from creek.vault.links import declared_names, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
@@ -389,12 +389,13 @@ def _load_names(root: Path, target_kind: str) -> _NameIndex:
     Both compiled and linker-written pages are indexed here — knowing that
     ``[[Messages]]`` names a real eddy is what lets a gap be reported as
     ``uncompiled`` rather than falsely as ``missing``.
+
+    A link that leaves *root* is refused, here and in :func:`_load_pages`
+    (#1794).
     """
-    if not root.exists():
-        return _NameIndex()
     pages = [
         (page_id, declared_names(meta))
-        for md_file in sorted(root.rglob("*.md"))
+        for md_file in contained_markdown(root)
         for meta in (read_header_meta(md_file),)
         for page_id in (_page_identity(meta, target_kind),)
         if page_id is not None
@@ -416,11 +417,14 @@ def _load_names(root: Path, target_kind: str) -> _NameIndex:
 
 
 def _load_pages(root: Path, target_kind: str) -> dict[str, CompiledPage]:
-    """Load every compiled page of *target_kind* under *root*."""
-    if not root.exists():
-        return {}
+    """Load every compiled page of *target_kind* under *root*.
+
+    A link that leaves *root* is refused (#1794). A compiled page's body is
+    rendered into prompts at the tier of the fragments its ``provenance``
+    names, and a planted page names its own.
+    """
     out: dict[str, CompiledPage] = {}
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         try:
             post = frontmatter.load(str(md_file))
         except FRONTMATTER_LOAD_ERRORS:

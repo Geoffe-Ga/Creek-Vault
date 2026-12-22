@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 import frontmatter
 import pytest
 
+from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.config import EmbeddingsConfig
 from creek.generate.unnamed import (
     UnnamedDigestGenerator,
@@ -607,6 +608,86 @@ class TestGenerateWeeklyDigest:
         assert "Previous week" in content
         # Previous week: 1 fragment, this week: 2 fragments, delta: +1
         assert "Change: +1" in content
+
+    def test_growth_is_never_measured_across_ceilings(
+        self, linker: EmbeddingLinker, vault: Path
+    ) -> None:
+        """An ``all`` week then an ``open`` week reports no change (#2264).
+
+        The notes carry no tier, so an ``open`` run reads none of them. The
+        drop from one to zero is the ceiling, not the folder.
+        """
+        week_one = _week_start()
+        when = datetime.combine(week_one, datetime.min.time(), tzinfo=UTC)
+        _write_unnamed_fragment(vault, "alpha", created=when)
+        UnnamedDigestGenerator(linker).generate_weekly_digest(vault, week_one)
+
+        narrow = UnnamedDigestGenerator(linker, override=PrivacyTierOverride.OPEN)
+        digest = narrow.generate_weekly_digest(vault, week_one + timedelta(days=7))
+
+        content = digest.read_text(encoding="utf-8")
+        assert "Change:" not in content
+        assert "no earlier digest to compare with" in content
+
+    def test_two_runs_at_one_narrow_ceiling_compare_normally(
+        self, linker: EmbeddingLinker, vault: Path
+    ) -> None:
+        """Consecutive ``open`` weeks report growth, past an ``all`` row between."""
+        week_one = _week_start()
+        week_two = week_one + timedelta(days=7)
+        narrow = UnnamedDigestGenerator(linker, override=PrivacyTierOverride.OPEN)
+        narrow.generate_weekly_digest(vault, week_one)
+        UnnamedDigestGenerator(linker).generate_weekly_digest(
+            vault, week_one + timedelta(days=1)
+        )
+
+        digest = narrow.generate_weekly_digest(vault, week_two)
+
+        content = digest.read_text(encoding="utf-8")
+        assert f"Previous week ({week_one.isoformat()})" in content
+        assert "Change: +0" in content
+
+    def test_a_narrow_run_does_not_overwrite_the_same_weeks_full_run(
+        self, linker: EmbeddingLinker, vault: Path
+    ) -> None:
+        """One week keeps one row per ceiling (#2264)."""
+        week = _week_start()
+        when = datetime.combine(week, datetime.min.time(), tzinfo=UTC)
+        _write_unnamed_fragment(vault, "alpha", created=when)
+        UnnamedDigestGenerator(linker).generate_weekly_digest(vault, week)
+        narrow = UnnamedDigestGenerator(linker, override=PrivacyTierOverride.OPEN)
+        narrow.generate_weekly_digest(vault, week)
+
+        history = json.loads(
+            (
+                vault / "00-Creek-Meta" / "Processing-Log" / "unnamed-history.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        assert [(row["tier_ceiling"], row["fragment_count"]) for row in history] == [
+            ("all", 1),
+            ("open", 0),
+        ]
+
+    def test_a_history_row_without_a_ceiling_reads_as_all(
+        self, generator: UnnamedDigestGenerator, vault: Path
+    ) -> None:
+        """Rows written before #2264 came from a run at ``all``."""
+        week = _week_start()
+        history_path = (
+            vault / "00-Creek-Meta" / "Processing-Log" / "unnamed-history.json"
+        )
+        legacy = {
+            "week_start": (week - timedelta(days=7)).isoformat(),
+            "fragment_count": 4,
+            "total_unnamed": 4,
+            "cluster_count": 0,
+        }
+        history_path.write_text(json.dumps([legacy]), encoding="utf-8")
+
+        digest = generator.generate_weekly_digest(vault, week)
+
+        assert "Change: -4" in digest.read_text(encoding="utf-8")
 
     def test_corrupt_history_does_not_abort_generation(
         self,

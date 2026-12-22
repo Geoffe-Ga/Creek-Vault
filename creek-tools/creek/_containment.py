@@ -261,6 +261,94 @@ def escaping_child(child: Path, resolved_root: Path) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class ContainedMarkdown:
+    """The ``*.md`` files under one folder, and how many were refused.
+
+    Attributes:
+        files: Every contained note, sorted, named as walked.
+        refused: Notes skipped because they are links leaving the folder. A
+            caller reducing over the notes (a maximum tier, say) needs this:
+            a refused note is missing evidence, not evidence of nothing.
+    """
+
+    files: list[Path]
+    refused: int
+
+
+def survey_markdown(root: Path) -> ContainedMarkdown:
+    """Collect every ``*.md`` file under *root* that does not leave it (#1794).
+
+    The walk half of the guard. :func:`escaping_child` answers the question
+    for one leaf, and a loader that writes its own ``rglob`` has to remember
+    to ask it; most did not, so a link planted in a corpus folder put
+    out-of-vault text into draft prompts and ``State/latest.md``. A loader
+    built on this one cannot forget.
+
+    ``os.walk(followlinks=False)`` rather than ``rglob``, for the reason
+    :func:`creek.purge.engine._contained_md_files` records: whether ``rglob``
+    descends a linked directory differs between supported interpreters, and a
+    note reached *through* a link is not itself a link, so the leaf test
+    alone would admit it.
+
+    Containment is judged against *root*, not the vault. An alias that stays
+    under *root* is still collected: what is refused is leaving, never being
+    a link. A *root* that is itself a link is resolved and walked; a caller
+    handed a subfolder that may be a link checks it with
+    :func:`escaping_child` first.
+
+    Every refusal is logged at WARNING under the name it was walked by. The
+    resolved target is never logged: that is the exfiltration oracle #1087
+    closed.
+
+    Args:
+        root: The corpus folder to walk. An absent one holds nothing.
+
+    Returns:
+        The contained notes and the number refused.
+    """
+    resolved_root = root.resolve(strict=False)
+    files: list[Path] = []
+    refused = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        parent = Path(dirpath)
+        for name in dirnames:
+            if escaping_child(parent / name, resolved_root):
+                logger.warning(
+                    "Skipping a folder whose symlink leaves %s: %s",
+                    root,
+                    parent / name,
+                )
+        for name in filenames:
+            if not name.endswith(".md"):
+                continue
+            if escaping_child(parent / name, resolved_root):
+                refused += 1
+                logger.warning(
+                    "Skipping a note whose symlink leaves %s: %s",
+                    root,
+                    parent / name,
+                )
+                continue
+            files.append(parent / name)
+    return ContainedMarkdown(files=sorted(files), refused=refused)
+
+
+def contained_markdown(root: Path) -> list[Path]:
+    """Return the contained ``*.md`` files under *root*, in sorted order.
+
+    :func:`survey_markdown` for a loader that has no use for the
+    refusal count.
+
+    Args:
+        root: The corpus folder to walk. An absent one yields nothing.
+
+    Returns:
+        Paths named as walked and never resolved.
+    """
+    return survey_markdown(root).files
+
+
+@dataclass(frozen=True, slots=True)
 class TreeContainment:
     """What one containment walk of a tree was able to establish (#1498).
 

@@ -58,6 +58,11 @@ from typing import TYPE_CHECKING, TypeVar
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import (
+    contained_markdown,
+    escaping_child,
+    survey_markdown,
+)
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     max_source_tier,
@@ -288,7 +293,9 @@ class _FragmentLoad:
         tiers: Those fragments' tiers, positionally parallel to *admitted*.
         paths: ``str(path)`` of each admitted fragment file.
         eddy_tiers: ``{eddy title: [member tier, ...]}`` over the **whole**
-            corpus, admitted or not — see :func:`derived_link_tiers`.
+            corpus, admitted or not — see :func:`derived_link_tiers`. Empty,
+            so that every title fails closed, when a note was refused for
+            leaving the folder (#1794).
         thread_tiers: The same, keyed by thread title.
     """
 
@@ -340,7 +347,9 @@ def _load_typed_models(
 
     Files that fail YAML parsing or schema validation are skipped at
     DEBUG level rather than aborting the report — drift in a single
-    fragment must not block the whole audit view.
+    fragment must not block the whole audit view. A link that leaves *root*
+    is refused (#1794): these models carry no ``privacy_tier``, and an
+    eddy's or thread's title is rendered into the report as written.
 
     Args:
         root: Directory to walk recursively.
@@ -350,10 +359,8 @@ def _load_typed_models(
     Returns:
         Every validated model, in sorted on-disk order.
     """
-    if not root.exists():
-        return []
     collected: list[_ModelT] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         post = _safe_post(md_file)
         if post is None:
             continue
@@ -369,9 +376,9 @@ def _load_typed_models(
 
 
 def _read_fragment_files(
-    root: Path,
+    files: Iterable[Path],
 ) -> list[tuple[Path, Fragment, dict[str, object]]]:
-    """Load every ``type: fragment`` note under *root* with its raw frontmatter.
+    """Load every ``type: fragment`` note in *files* with its raw frontmatter.
 
     Separate from :func:`_load_typed_models` because #969 needs three things
     the shared loader throws away: the file's path (the drift section reports
@@ -382,19 +389,17 @@ def _read_fragment_files(
     fails open relative to what the file actually says.
 
     Args:
-        root: The ``01-Fragments`` directory.
+        files: The contained notes under ``01-Fragments``, sorted.
 
     Returns:
-        ``(path, fragment, raw frontmatter)`` per valid fragment, in sorted
-        on-disk order. Unreadable, non-fragment and schema-invalid files are
+        ``(path, fragment, raw frontmatter)`` per valid fragment, in the
+        order given. Unreadable, non-fragment and schema-invalid files are
         skipped, and so are invisible to every gate below — which fails them
         closed, since a fragment nobody can load is a fragment nobody can vouch
         for.
     """
-    if not root.exists():
-        return []
     loaded: list[tuple[Path, Fragment, dict[str, object]]] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in files:
         post = _safe_post(md_file)
         if post is None:
             continue
@@ -423,6 +428,15 @@ def _load_fragments_admitted(
     resolve to ``open`` at ``ceiling=open`` and render its title, which is
     leak (3) of the three #969 reproduced.
 
+    A fragment linked from outside *root* is never read (#1794), and that
+    removes evidence as well as content. Had it been the one ``intimate``
+    member of an eddy, dropping it would lower that eddy's maximum and render
+    a title the report used to withhold. So when any note was refused, no
+    title is vouched for: both maps come back empty, and
+    :func:`~creek.classify.privacy_filter.max_source_tier` reads every eddy
+    and thread as ``intimate``. The cost is that one such link withholds
+    every title below that ceiling; #1796 tracks a narrower repair.
+
     Args:
         root: The ``01-Fragments`` directory.
         override: The admission ceiling.
@@ -430,14 +444,16 @@ def _load_fragments_admitted(
     Returns:
         A :class:`_FragmentLoad`.
     """
-    loaded = _read_fragment_files(root)
+    survey = survey_markdown(root)
+    loaded = _read_fragment_files(survey.files)
+    evidence = [] if survey.refused else loaded
     eddy_tiers = derived_link_tiers(
         (raw_privacy_tier(raw), wikilink_targets(fragment.eddies))
-        for _path, fragment, raw in loaded
+        for _path, fragment, raw in evidence
     )
     thread_tiers = derived_link_tiers(
         (raw_privacy_tier(raw), wikilink_targets(fragment.threads))
-        for _path, fragment, raw in loaded
+        for _path, fragment, raw in evidence
     )
     admitted = [entry for entry in loaded if within_ceiling(entry[2], override)]
     return _FragmentLoad(
@@ -489,6 +505,26 @@ def _admit_praxis(
     return admitted, tiers
 
 
+def _refused_liminal_link(path: Path, liminal_root: Path) -> bool:
+    """Report, and log, whether *path* is a link leaving ``10-Liminal``.
+
+    Judged against ``10-Liminal`` rather than the subfolder because that is
+    the root the miner walks: an alias between two liminal subfolders has to
+    be admitted by both readers of this corpus or by neither (#1079).
+
+    Args:
+        path: A liminal note or subfolder, as named.
+        liminal_root: ``10-Liminal``, already resolved.
+
+    Returns:
+        ``True`` when *path* must not be read.
+    """
+    if not escaping_child(path, liminal_root):
+        return False
+    logger.warning("Skipping a 10-Liminal entry whose symlink leaves it: %s", path)
+    return True
+
+
 def _admitted_liminal_notes(
     folder: Path,
     override: PrivacyTierOverride,
@@ -520,6 +556,10 @@ def _admitted_liminal_notes(
     time — so ``p.name`` keeps the order deterministic when the primary key
     ties.
 
+    A link that leaves ``10-Liminal`` is refused, and so is the folder itself
+    when it is the link (#1794): the notes inside a linked folder are not
+    links, so a check on each of them would admit them all.
+
     Args:
         folder: ``<vault>/10-Liminal/<subfolder>``.
         override: The admission ceiling.
@@ -529,7 +569,14 @@ def _admitted_liminal_notes(
     """
     if not folder.exists():
         return []
-    files = [p for p in folder.glob("*.md") if p.is_file()]
+    liminal_root = folder.parent.resolve(strict=False)
+    if _refused_liminal_link(folder, liminal_root):
+        return []
+    files = [
+        p
+        for p in folder.glob("*.md")
+        if p.is_file() and not _refused_liminal_link(p, liminal_root)
+    ]
     files.sort(key=lambda p: (-p.stat().st_mtime, p.name))
     admitted: list[tuple[str, PrivacyTier]] = []
     for path in files:
@@ -566,11 +613,12 @@ def _load_liminal_watch(
 
 
 def _load_synchronicities(root: Path) -> list[_SynchronicityRow]:
-    """Read synchronicity notes from ``10-Liminal/Synchronicities``."""
-    if not root.exists():
-        return []
+    """Read synchronicity notes from ``10-Liminal/Synchronicities``.
+
+    A link that leaves the folder is refused (#1794).
+    """
     rows: list[_SynchronicityRow] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         meta = read_header_meta(md_file)
         if meta.get("type") != "synchronicity":
             continue

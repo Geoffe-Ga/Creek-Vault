@@ -29,7 +29,7 @@ The audit below maps each §10 criterion to its code path and test, so a future 
 
 CLI: `creek report --type unnamed --period weekly --vault <vault>`.
 
-History persists to `00-Creek-Meta/Processing-Log/unnamed-history.json` so each run reports growth deltas.
+History persists to `00-Creek-Meta/Processing-Log/unnamed-history.json` so each run reports growth deltas. Each entry records the `tier_ceiling` it was taken under, and growth is only compared between entries at the same ceiling; an entry without one reads as `all`.
 
 ---
 

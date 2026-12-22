@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, TypeVar
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import contained_markdown, escaping_child
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     filter_fragments_by_tier,
@@ -74,7 +75,7 @@ from creek.models import (
     VoiceRegister,
 )
 from creek.vault.links import read_header_meta
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -305,18 +306,14 @@ def _load_fragments(
     :func:`~creek.classify.privacy_filter.filter_fragments_by_tier`; the
     default policy excludes intimate fragments and replaces personal
     bodies with title-only summaries.
+
+    Loaded through :func:`~creek.vault.reader.iter_vault_fragments`, the
+    loader the tier survey walks (#1789). While this one walked on its own, a
+    link planted under ``01-Fragments`` was skipped by the survey that decides
+    where a prompt may go and read by the prompt itself.
     """
-    if not root.exists():
-        return []
-    collected: list[tuple[Fragment, str]] = []
-    for md_file in sorted(root.rglob("*.md")):
-        post = _safe_post(md_file)
-        if post is None:
-            continue
-        fragment = _validate_fragment(post, md_file)
-        if fragment is not None:
-            collected.append((fragment, post.content))
-    return list(filter_fragments_by_tier(collected, override=privacy_override))
+    pairs = [(fragment, body) for _, fragment, body, _ in iter_vault_fragments(root)]
+    return list(filter_fragments_by_tier(pairs, override=privacy_override))
 
 
 def _liminal_kind(md_file: Path, liminal_root: Path) -> str | None:
@@ -428,6 +425,11 @@ def _load_liminal_fragments(
     ``tests/test_liminal_tier_reader_agreement.py`` pins the two call sites
     against each other note by note, at every ceiling.
 
+    Both readers also refuse a link that leaves ``10-Liminal`` (#1794). A
+    fragment's ``id`` is unconstrained free text that reaches a draft prompt's
+    ``## Ask`` block and ``State/latest.md`` verbatim, so a planted note could
+    spell its own headings there.
+
     Args:
         liminal_root: ``<vault>/10-Liminal``.
         privacy_override: The admission ceiling. ``None`` means ``OPEN``,
@@ -437,12 +439,10 @@ def _load_liminal_fragments(
         The admitted ``(fragment, body, kind)`` tuples, each fragment
         carrying the tier its raw frontmatter declares.
     """
-    if not liminal_root.exists():
-        return []
     ceiling = privacy_override or PrivacyTierOverride.OPEN
     collected = [
         entry
-        for md_file in sorted(liminal_root.rglob("*.md"))
+        for md_file in contained_markdown(liminal_root)
         if (entry := _admitted_liminal_entry(md_file, liminal_root, ceiling))
         is not None
     ]
@@ -462,11 +462,13 @@ def _load_typed(
     type_tag: str,
     cls: type[_ModelT],
 ) -> list[_ModelT]:
-    """Load validated model instances with the given ``type`` tag."""
-    if not root.exists():
-        return []
+    """Load validated model instances with the given ``type`` tag.
+
+    A link that leaves *root* is refused (#1794): a thread or eddy carries no
+    ``privacy_tier``, so nothing behind this walk could withhold its text.
+    """
     collected: list[_ModelT] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         post = _safe_post(md_file)
         if post is None:
             continue
@@ -483,27 +485,42 @@ def _load_typed(
 
 
 def _load_essays(root: Path) -> list[tuple[str, PrivacyTier]]:
-    """Return each essay's title (falling back to filename) and raw tier."""
+    """Return each essay's title (falling back to filename) and raw tier.
+
+    Deliberately the one loader here that does not skip a link leaving *root*
+    (#1794). An essay title only ever *suppresses* a seed, by echoing a
+    thread's (:meth:`IdeaMiner._unpublished`), so dropping the record would
+    make the miner suggest more, not less. The title is never rendered. It is
+    embedded, so an escaping essay is held at ``intimate`` whatever its own
+    front matter claims: the comparison may still run, but the title goes
+    nowhere an ``intimate`` note may not.
+    """
     if not root.exists():
         return []
+    resolved_root = root.resolve(strict=False)
     essays: list[tuple[str, PrivacyTier]] = []
     for md_file in sorted(root.rglob("*.md")):
         post = _safe_post(md_file)
         if post is None:
             continue
         title = post.metadata.get("title")
-        essays.append(
-            (str(title) if title else md_file.stem, raw_privacy_tier(post.metadata))
+        tier = (
+            PrivacyTier.INTIMATE
+            if escaping_child(md_file, resolved_root)
+            else raw_privacy_tier(post.metadata)
         )
+        essays.append((str(title) if title else md_file.stem, tier))
     return essays
 
 
 def _load_synchronicities(root: Path) -> list[tuple[str, str, float]]:
-    """Return ``(fragment_a_id, fragment_b_id, similarity)`` tuples."""
-    if not root.exists():
-        return []
+    """Return ``(fragment_a_id, fragment_b_id, similarity)`` tuples.
+
+    A link that leaves *root* is refused (#1794), so a planted note cannot
+    forge an edge between two real fragments.
+    """
     pairs: list[tuple[str, str, float]] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in contained_markdown(root):
         meta = read_header_meta(md_file)
         frag_a = meta.get("fragment_a_id")
         frag_b = meta.get("fragment_b_id")

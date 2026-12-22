@@ -40,6 +40,7 @@ import pytest
 
 from creek._fsio import (
     atomic_replace_path,
+    atomic_rewrite_bytes,
     atomic_rewrite_text,
     atomic_write_text,
     create_exclusive,
@@ -450,6 +451,49 @@ def test_atomic_rewrite_text_preserves_original_when_the_write_fails(
 
     assert target.read_text(encoding="utf-8") == original
     assert _tmp_residue(tmp_path) == []
+
+
+def test_atomic_rewrite_text_writes_through_a_symlink(tmp_path: Path) -> None:
+    """An alias stays an alias and the note it names is what changes (#2276).
+
+    ``write_text`` followed the link. Renaming over it would leave the real
+    note stale and turn the alias into a second copy.
+    """
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real = real_dir / "note.md"
+    real.write_text("old\n", encoding="utf-8")
+    alias = tmp_path / "alias.md"
+    alias.symlink_to(real)
+
+    atomic_rewrite_text(alias, "new\n")
+
+    assert alias.is_symlink()
+    assert real.read_text(encoding="utf-8") == "new\n"
+    assert _tmp_residue(tmp_path) == _tmp_residue(real_dir) == []
+
+
+def test_atomic_rewrite_bytes_keeps_bytes_that_are_not_text(tmp_path: Path) -> None:
+    """The bytes land exactly: no decoding, no newline translation (#2276)."""
+    target = tmp_path / "note.md"
+    target.write_bytes(b"old")
+    data = b"\xff\xfe not utf-8\r\nno final newline"
+
+    atomic_rewrite_bytes(target, data)
+
+    assert target.read_bytes() == data
+
+
+def test_atomic_rewrite_text_rewrites_a_note_with_the_longest_name(
+    tmp_path: Path,
+) -> None:
+    """A title-derived name at the filesystem's limit still stages (#2276)."""
+    target = tmp_path / f"{'n' * 252}.md"
+    target.write_text("old\n", encoding="utf-8")
+
+    atomic_rewrite_text(target, "new\n")
+
+    assert target.read_text(encoding="utf-8") == "new\n"
 
 
 # ---------------------------------------------------------------------------

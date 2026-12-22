@@ -31,6 +31,7 @@ import frontmatter
 import pytest
 from typer.testing import CliRunner
 
+from creek._containment import contained_markdown
 from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.cli import app
 from creek.generate.mining import IdeaSeed, MiningStrategy
@@ -1911,12 +1912,14 @@ class TestReadFragmentFilesSkipsSchemaInvalid:
             created=datetime(2026, 5, 1, tzinfo=UTC),
         )
         root = empty_vault / "01-Fragments"
-        before = [f.id for _p, f, _raw in _read_fragment_files(root)]
+        before = [
+            f.id for _p, f, _raw in _read_fragment_files(contained_markdown(root))
+        ]
         assert before == ["frag-good"]
 
         pydantic_invalid_note(root / "Notes" / "broken.md")
 
-        after = [f.id for _p, f, _raw in _read_fragment_files(root)]
+        after = [f.id for _p, f, _raw in _read_fragment_files(contained_markdown(root))]
         assert after == ["frag-good"]
 
 

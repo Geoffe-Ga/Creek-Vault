@@ -45,6 +45,7 @@ import frontmatter
 from pydantic import BaseModel, Field
 
 from creek._containment import escaping_child
+from creek._fsio import atomic_rewrite_bytes, atomic_rewrite_text
 from creek.classify.praxis_writer import praxis_page_sources
 from creek.clean.hygiene import is_external_target
 from creek.ingest.journal_staging import (
@@ -61,6 +62,7 @@ from creek.ingest.staged_uploads import (
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.meta import META_RELDIR, prune_empty_meta_dirs, sweep_unkept_meta
+from creek.purge.page_records import ErasedPages, forget_page_records
 from creek.vault.index import (
     index_fragment_removed,
     index_fragment_scrubbed,
@@ -406,7 +408,7 @@ def _contained_md_files(root: Path, *, vault_path: Path) -> list[Path]:
     ``_in_any_staging_root``, ``_contained_voice_artifact``) was already
     fail-closed. The count update is why the walks kept mattering more
     than they looked: it is the one whose match ends in a
-    ``write_bytes``, which follows a link and writes the target, so the
+    rewrite, which follows a link and writes the target, so the
     "purge only ever ``unlink``s, and ``unlink`` drops the alias" reading
     of #1454 was never true of the whole module.
 
@@ -1127,9 +1129,13 @@ class PurgeResult(BaseModel):
             source unit accumulates an appended row per ingest, so a
             single erased fragment routinely takes several rows with it,
             and the count an operator needs is of *mappings destroyed*.
-            Set by the scoped purges only — a whole-vault purge destroys
-            the ledger files outright, where they are counted as files
-            on :attr:`meta_artifacts_removed` instead of being counted
+            Rows erased from the vault writer's own records count too
+            (#2131): ``.id-index.jsonl`` and
+            ``Processing-Log/provenance.jsonl``, which spell the purged
+            page's title-derived filename. Set by the scoped purges
+            only — a whole-vault purge destroys the ledger files
+            outright, where they are counted as files on
+            :attr:`meta_artifacts_removed` instead of being counted
             twice.
         meta_artifacts_removed: Number of **files** destroyed by the
             deny-by-default sweep of ``00-Creek-Meta/`` during a
@@ -1252,6 +1258,7 @@ class PurgeEngine:
         # the attribute always exists, including for the direct callers
         # of the private helpers.
         self._ledger = DryRunLedger()
+        self._erased = ErasedPages()
 
     # -- Fragment purge ---------------------------------------------------
 
@@ -1313,6 +1320,7 @@ class PurgeEngine:
             )
             self._purge_intimate_stub(post, result)
             self._purge_staged_source_entry(post, result)
+            self._erased.add(self.vault_path, frag_file)
             if self.dry_run:
                 self._ledger.mark_removed(frag_file)
             else:
@@ -1450,10 +1458,7 @@ class PurgeEngine:
                     if isinstance(frag_id, str):
                         result.affected_fragment_ids.append(frag_id)
                     if not self.dry_run:
-                        frag_file.write_text(
-                            frontmatter.dumps(post),
-                            encoding="utf-8",
-                        )
+                        atomic_rewrite_text(frag_file, frontmatter.dumps(post))
                         index_fragment_written(frag_file)
             result.fragments_affected = result.classifications_reset
 
@@ -1755,6 +1760,9 @@ class PurgeEngine:
         file in the vault, which is a behaviour change dressed up as a
         privacy fix.
 
+        The vault writer's own records go next (#2131): the id indexes and the
+        provenance log both spell the erased page's title-derived filename.
+
         Args:
             result: Result accumulator. ``ledger_rows_removed`` and
                 ``embeddings_removed`` are both set from it.
@@ -1762,6 +1770,11 @@ class PurgeEngine:
         result.ledger_rows_removed = forget_fragment_ids(
             self.vault_path,
             result.affected_fragment_ids,
+            dry_run=self.dry_run,
+        )
+        result.ledger_rows_removed += forget_page_records(
+            self.vault_path,
+            self._erased,
             dry_run=self.dry_run,
         )
         result.embeddings_removed = self._purge_cache_for(
@@ -1955,6 +1968,7 @@ class PurgeEngine:
         # behind. Only the dry arm writes to the ledger — an apply run
         # never reads it, so populating it there would resolve() and
         # retain a path per deletion for nobody.
+        self._erased.add(self.vault_path, frag_file)
         if self.dry_run:
             self._ledger.mark_removed(frag_file)
         else:
@@ -2397,6 +2411,7 @@ class PurgeEngine:
             if self._skip_as_removed(page):
                 continue
             result.praxis_pages_removed += 1
+            self._erased.add(self.vault_path, page)
             if self.dry_run:
                 self._ledger.mark_removed(page)
             else:
@@ -3244,10 +3259,11 @@ class PurgeEngine:
         operation, which at 35k fragments is a memory blow-up in
         exchange for something no apply run ever reads.
 
-        ``write_bytes`` rather than ``write_text`` (#948): the scrub is
-        a substitution, so every byte it was not asked about — an
-        invalid sequence, a CRLF line ending, a missing final newline —
-        has to come back exactly as it went in.
+        Bytes rather than text (#948): the scrub is a substitution, so
+        every byte it was not asked about — an invalid sequence, a CRLF
+        line ending, a missing final newline — has to come back exactly as
+        it went in. Staged and renamed (#2276), so a purge killed here
+        leaves each surviving note whole, old bytes or new.
 
         Args:
             md_file: Markdown file that was scrubbed.
@@ -3256,7 +3272,7 @@ class PurgeEngine:
         if self.dry_run:
             self._ledger.set_bytes(md_file, data)
             return
-        md_file.write_bytes(data)
+        atomic_rewrite_bytes(md_file, data)
         index_fragment_scrubbed(md_file)
 
     def _decrement_counts(
@@ -3268,7 +3284,7 @@ class PurgeEngine:
 
         The engine's **third** vault walk, and the one with the sharpest
         edge (#1454 follow-up): a match here ends in
-        :meth:`_rewrite_fragment_count`'s ``write_bytes``, which follows
+        :meth:`_rewrite_fragment_count`'s rewrite, which follows
         a symlink and writes the *target*. A planted
         ``02-Threads/alias.md -> /elsewhere/file.md`` whose ``id`` a
         purged fragment declares in ``threads``/``eddies`` therefore got
@@ -3343,7 +3359,7 @@ class PurgeEngine:
         if spliced is None:
             return self._reserialise_fragment_count(md_file, new_count)
         if not self.dry_run:
-            md_file.write_bytes(spliced)
+            atomic_rewrite_bytes(md_file, spliced)
         return True
 
     def _reserialise_fragment_count(self, md_file: Path, new_count: int) -> bool:
@@ -3381,7 +3397,7 @@ class PurgeEngine:
         )
         post["fragment_count"] = new_count
         if not self.dry_run:
-            md_file.write_text(frontmatter.dumps(post), encoding="utf-8")
+            atomic_rewrite_text(md_file, frontmatter.dumps(post))
         return True
 
     def _reset_classifications(self, post: frontmatter.Post) -> bool:
@@ -3488,6 +3504,7 @@ class PurgeEngine:
         # on disk, so a sequence of dry runs on one engine would drift
         # further from the truth with every call (#1340).
         self._ledger = DryRunLedger()
+        self._erased = ErasedPages()
         self._write_intent_audit(result, operation_id)
         try:
             body()
