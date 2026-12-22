@@ -73,7 +73,8 @@ readonly DEFAULT_TIMEOUT=1800
 # INVERSE of the two arguments above: those tokens are in this set because
 # nothing the orchestrator can do will change them, whereas `review-failed` means
 # a `claude-review` run broke (rate limit, timeout, `cancel-in-progress`, or one
-# of code-review.yml's deliberate `exit 1` paths) and the remedy — re-run that
+# of code-review.yml's deliberate `exit 1` paths; the one that follows a posted
+# `CHANGES_REQUESTED` reads `changes-requested`, #2117) and the remedy — re-run that
 # run — is an action, available now, that only the orchestrator can take. Adding
 # it here would sleep the lane for the FULL ~30-minute TIMEOUT on a state
 # genuinely nothing will ever change on its own, and then wake with

@@ -21,7 +21,7 @@ description: >-
   context (use stay-green).
 metadata:
   author: Geoff
-  version: 1.5.0
+  version: 1.6.0
 ---
 
 # Address Feedback
@@ -154,7 +154,7 @@ When the helper wakes the session:
 - Verdict `CHANGES_REQUESTED` → turn off auto-merge if it is on, then loop back to Step 2 with the new comment body.
 - Verdict `COMMENTS` → run Step 1A (file or moratorium-defer a prioritized follow-up for every actionable item), then Step 6. Never loop back to Step 2.
 - Any other value, or malformed → refuse and surface to the user (Step 1, item 6).
-- CI failure event for the current HEAD → if the failing job is the reviewer action, the helper retriggers it and stays subscribed; if it's other CI, hand off to `ci-debugging` and keep the subscription open. Either way, do not advance to merge.
+- CI failure event for the current HEAD → if the only failing job is `claude-review`, read the verdict before doing anything else. That job fails **on purpose** after posting `CHANGES_REQUESTED`, so that GitHub holds the merge (#2117): a fresh `CHANGES_REQUESTED` comment means the review worked, so loop back to Step 2 and don't re-run it. With no fresh verdict the reviewer broke, and the helper retriggers it and stays subscribed. If it's other CI, hand off to `ci-debugging` and keep the subscription open. Either way, do not advance to merge.
 
 ### Step 6: Merge Gate — All Must Hold
 
@@ -168,7 +168,7 @@ Merge only when **every** condition is true. If any fails, stop and explain whic
 - No unresolved line-level review threads (`mcp__github__pull_request_read` with `method: "get_review_comments"` — each thread has `isResolved`). For a `COMMENTS` verdict, threads are resolved by linking the follow-up issue or by the moratorium-deferral reply (Step 1A.2/1A.6), not by code change.
 - The PR has no merge conflict and is not `draft` (from the `get` response): `mergeable` is `true` and `mergeable_state` is not `dirty`. Being **behind** the base (`mergeable_state: behind`) is **not** a blocker — do not sync just to catch up. A conflicted PR must merge the base in and resolve before merging. `mergeable: null` means GitHub has not finished computing it: re-fetch, and never read null as clear.
 - No `do-not-auto-merge` hold, for **any** verdict: not on the PR, nor on the issue it closes (the same places `scripts/ralph/pr-ready.sh` reads for `optout`). That label is the one control a human keeps over an autonomous merge; nothing in this skill may route around it.
-- `scripts/ralph/pr-ready.sh <N>` agrees: it prints `ready` or `ready-comments`, or `pending` (checks still running — the wait auto-merge exists for). Any other token (`optout`, `ci-failed`, `review-failed`, `ci-unreadable`, `changes-requested`, `awaiting-review`, and the rest) means stop and surface the disagreement rather than overriding it.
+- `scripts/ralph/pr-ready.sh <N>` agrees: it prints `ready` or `ready-comments`, or `pending` (checks still running — the wait auto-merge exists for). Any other token (`optout`, `ci-failed`, `review-failed`, `ci-unreadable`, `changes-requested`, `awaiting-review`, and the rest) means stop and surface the disagreement rather than overriding it. A red `claude-review` alone reads `changes-requested` when a fresh `CHANGES_REQUESTED` explains it and `review-failed` when nothing does, and neither merges.
 
 ### Then Turn On Auto-Merge (the Default)
 
@@ -188,7 +188,7 @@ Both paths use the squash method: `squash` is required for the `COMMENTS` path s
 
 Then re-fetch the PR and confirm `auto_merge` is set (or the PR already merged). Report that auto-merge is on and what GitHub is still waiting for; never report "merged" until it has. If the call says auto-merge is disabled for the repository, tell the user, don't change the setting yourself, and fall back to waiting for every check to pass and squash-merging directly.
 
-**Auto-merge must not outlive the gates that earned it.** GitHub keeps auto-merge on through later pushes from accounts with write access, and it does not read labels. So turn it off (`mcp__github__disable_pr_auto_merge`, `gh api -X DELETE repos/<owner>/<repo>/pulls/<N>/ccr/auto_merge`, or `gh pr merge <N> --disable-auto`) **before** any further push to the PR (a Ralph sync included), when a `CHANGES_REQUESTED` verdict arrives, or when the `do-not-auto-merge` label appears. Turn it back on only after every gate passes again for the new HEAD.
+**Auto-merge must not outlive the gates that earned it.** GitHub keeps auto-merge on through later pushes from accounts with write access, and it does not read labels. The `claude-review` job is red on `CHANGES_REQUESTED`, which stops auto-merge by itself **only** where the repo marks `claude-review` as a required check; it never replaces the steps here. So turn it off (`mcp__github__disable_pr_auto_merge`, `gh api -X DELETE repos/<owner>/<repo>/pulls/<N>/ccr/auto_merge`, or `gh pr merge <N> --disable-auto`) **before** any further push to the PR (a Ralph sync included), when a `CHANGES_REQUESTED` verdict arrives, or when the `do-not-auto-merge` label appears. Turn it back on only after every gate passes again for the new HEAD.
 
 Do not delete the remote branch unless the user asks.
 
