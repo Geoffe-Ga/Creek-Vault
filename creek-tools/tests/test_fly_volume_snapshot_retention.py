@@ -286,9 +286,10 @@ def test_the_journal_records_the_converged_volume_content_free(
     assert ConvergeJournal(journal_path).volume_entry(allocation_id) is not None
 
 
-def test_a_volume_update_the_provider_did_not_take_fails_and_halts(
+def test_a_volume_update_the_provider_did_not_take_fails_and_carries_on(
     tmp_path: Path,
 ) -> None:
+    """Each failed volume is reported; the batch never halts at one (#2208)."""
     api, driver, allocations = _fleet(2)
     _make_stale(_volume(api, driver, 0))
     _make_stale(_volume(api, driver, 1))
@@ -297,15 +298,18 @@ def test_a_volume_update_the_provider_did_not_take_fails_and_halts(
 
     report = _converge(allocations, driver, ConvergeJournal(journal_path))
 
-    (entry,) = report.allocations
-    assert entry.outcome is ConvergeOutcome.FAILED
-    assert entry.reason == FailureReason.PROVIDER_REJECTED.value
-    assert entry.drift == (_RETENTION_DRIFT,)
-    assert len(_volume_puts(api)) == 1
+    assert [entry.outcome for entry in report.allocations] == [
+        ConvergeOutcome.FAILED
+    ] * 2
+    for entry in report.allocations:
+        assert entry.reason == FailureReason.PROVIDER_REJECTED.value
+        assert entry.drift == (_RETENTION_DRIFT,)
+    assert len(_volume_puts(api)) == 2
     assert report.exit_status == vault_converge.EXIT_REFUSED
     document = json.loads(journal_path.read_text(encoding="utf-8"))
-    allocation_id = allocations.allocations[0].provider_allocation_id
-    assert document["volumes"][allocation_id]["converged"] is False
+    for allocation in allocations.allocations:
+        volume = document["volumes"][allocation.provider_allocation_id]
+        assert volume["converged"] is False
 
 
 def test_a_rerun_settles_a_volume_an_interruption_left_pending(
