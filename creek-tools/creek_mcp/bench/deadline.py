@@ -379,7 +379,7 @@ class BudgetTable(BaseModel):
             for a 2,500-token prompt *and* concurrency 4; ``False`` means the
             second condition went unmet, so the rows report
             ``insufficient_data`` rather than a pass earned on a smaller
-            prompt.
+            prompt — or ``exceeds``, when a trial at that level failed.
         model_off_harness_host: Whether the measured model ran somewhere other
             than the host whose capacity this report describes — the exact
             complement of ``host.describes_model_host``, taken from it rather
@@ -530,33 +530,40 @@ def _vault_rows(
 
 
 def _pool_rows(pool: Sequence[Trial]) -> tuple[BudgetRow, ...]:
-    """Return R2's two pool rows, judged on the same group of trials.
+    """Return R2's two pool rows, judged on the same trials.
 
     Both rows describe one claim — how the pool behaves at R2's stated level
-    and prompt size — so both are judged on that group and no other. In
-    particular the TTFT row is **not** judged over every trial: feeding it the
-    context sweep let one deliberate out-of-memory there publish a row reading
-    "limit 2.0 s, measured 1.0 s, verdict exceeds", because the error-rate
-    clause fires on a group the row does not describe. Scoping the group
-    scopes that clause with it.
+    and prompt size — and each draws on two groups of trials (#1928):
+
+    - **What can fail a row** is every trial at R2's level. A trial that timed
+      out or ran out of memory has no usage record, so it can never be
+      confirmed as R2-sized; dropping it for that would hide exactly the
+      failures the error-rate clause exists to catch.
+    - **What a row measures** is the trials confirmed at R2's prompt size. A
+      figure from any other prompt answers a budget R2 does not state.
+
+    Neither group is every trial in the run: feeding the TTFT row the context
+    sweep let one deliberate out-of-memory there publish a row reading "limit
+    2.0 s, measured 1.0 s, verdict exceeds", because the error-rate clause
+    fired on trials the row does not describe.
     """
-    sized = [trial for trial in pool if _is_r2_prompt_size(trial)]
-    summary = _summary(sized)
+    at_level = _summary(pool)
+    sized = _summary([trial for trial in pool if _is_r2_prompt_size(trial)])
     return (
         _row(
             BudgetName.POOL_GENERATE_P95,
             BudgetSource.ADR_0016_R2,
             R2_POOL_GENERATE_P95_SECONDS,
-            summary,
-            summary.generation_p95_s if summary else None,
+            at_level,
+            sized.generation_p95_s if sized else None,
             in_force=True,
         ),
         _row(
             BudgetName.POOL_TTFT_P95,
             BudgetSource.ADR_0016_R2,
             R2_POOL_TTFT_P95_SECONDS,
-            summary,
-            summary.ttft_p95_s if summary else None,
+            at_level,
+            sized.ttft_p95_s if sized else None,
             in_force=True,
         ),
     )

@@ -663,6 +663,15 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.60.0` (#1511, #1923) moves no `/v1` route, field, status or error code.
+`GET /v1/capabilities` now serves `inference_pool: true` only when this vault's
+own `generation` route is the shared pool, so it agrees with the
+`inference_source` of the next answer that carries no writer key; it used to
+say `true` wherever a pool was pinned. A reflection's `related_*` fields no
+longer name a page selected only by a neighbour that was dropped to fit the
+prompt cap. The MCP tools `creek.report` and `creek.reflect` gain keys; see
+[mcp.md](mcp.md). `0.59` stays in the window.
+
 `0.59.0` (#2129) stages an upload that meets a busy vault. When the vault
 content-mutation lock is held (a classify or link pass, another writer),
 `POST /v1/uploads` no longer waits and refuses `503`: it answers `202` with

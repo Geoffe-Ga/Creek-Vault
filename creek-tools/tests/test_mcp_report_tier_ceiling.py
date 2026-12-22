@@ -3,7 +3,8 @@
 ``report_tool`` accepts a ``privacy_tier_ceiling``, audits it and echoes it, but
 at the time these tests were written it never converted it and never threaded
 it into any of the six generators it fans out to. The consequence is not a
-read-side leak — the tool returns only ``report_paths``, never content — it is
+read-side leak — the tool returns ``report_paths`` (plus a withheld count for
+``decisions``, #1511), never content — it is
 **above-ceiling content distilled into an unlabelled vault artifact** that every
 later reader treats as ordinary vault material.
 

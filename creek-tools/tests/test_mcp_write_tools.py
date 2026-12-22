@@ -30,6 +30,7 @@ from creek.classify.privacy_filter import (
 from creek.cli import _REPORT_DISPATCH
 from creek.compile.engine import PARADOX_LOG_RELPATH, SourceAdmissionRefusedError
 from creek.config import LLMConfig, LLMRoutingConfig
+from creek.generate.decisions import withheld_notice
 from creek.models import Fragment, PrivacyTier
 from creek.save import TARGET_SUBDIRS
 from creek.surface_modes import REPORT_TYPES
@@ -1294,7 +1295,7 @@ def test_report_decisions_generates_note(vault: Path) -> None:
 
     Since #1487 the ``report_paths`` assertion is elementwise, and that is the
     behavioural backstop for this tool's one line of glue.
-    ``creek_mcp/tools/report.py`` does ``list(generate_decisions(...))``, and
+    ``creek_mcp/tools/report.py`` did ``list(generate_decisions(...))``, and
     ``generate_decisions`` now returns a two-field report rather than a list of
     paths. Had that report been a tuple or a NamedTuple, the ``list(...)``
     would have kept working and started yielding ``[[Path, …], 0]`` — one list
@@ -1372,6 +1373,86 @@ def test_report_decisions_no_candidates_returns_empty_paths(vault: Path) -> None
     )
     assert result["status"] == "ok"
     assert result["report_paths"] == []
+    assert result["withheld"] == 0
+    assert "notice" not in result
+
+
+_WITHHELD_CANARY = "Jane-Doe-of-Springfield-Illinois"
+"""Sentinel in the withheld fragments' titles; the answer must never carry it."""
+
+
+def _seed_withheld_decisions(vault: Path) -> None:
+    """Write an ``intimate`` fragment and one with no ``privacy_tier`` key.
+
+    Both read as decisions and both fail closed to ``intimate``, so the
+    unconditional screen refuses each wherever the ceiling admits it.
+    """
+    frags = vault / "01-Fragments" / "Notes"
+    frags.mkdir(parents=True, exist_ok=True)
+    for frag_id, tier in (
+        ("frag-withheld1", "privacy_tier: intimate\n"),
+        ("frag-withheld2", ""),
+    ):
+        (frags / f"{frag_id}.md").write_text(
+            f"---\ntype: fragment\nid: {frag_id}\n"
+            f'title: "Should I leave {_WITHHELD_CANARY}"\n{tier}'
+            "source:\n  platform: journal\n  author: self\n---\nbody\n",
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.usefixtures("voice_model")
+@pytest.mark.parametrize("ceiling", [TierCeiling.INTIMATE, TierCeiling.ALL])
+def test_report_decisions_says_how_many_fragments_were_withheld(
+    vault: Path, ceiling: TierCeiling
+) -> None:
+    """Nothing found and something refused are different answers (#1511).
+
+    At the two ceilings that admit an intimate fragment past the ceiling check,
+    the unconditional screen refuses it, and the answer carries the count and
+    the wording the CLI and the log use: no id, no title, no path.
+    """
+    _seed_withheld_decisions(vault)
+
+    result = report_tool(
+        vault_path=vault, report_type="decisions", privacy_tier_ceiling=ceiling
+    )
+
+    assert result["status"] == "ok"
+    assert result["report_paths"] == []
+    assert result["withheld"] == 2
+    assert result["notice"] == withheld_notice(2)
+    rendered = json.dumps(result)
+    assert _WITHHELD_CANARY not in rendered
+    assert "frag-withheld" not in rendered
+
+
+@pytest.mark.usefixtures("voice_model")
+@pytest.mark.parametrize("ceiling", [TierCeiling.OPEN, TierCeiling.PERSONAL])
+def test_report_decisions_counts_nothing_the_ceiling_already_refused(
+    vault: Path, ceiling: TierCeiling
+) -> None:
+    """Below ``intimate`` the count is zero, so it says nothing about the vault."""
+    _seed_withheld_decisions(vault)
+
+    result = report_tool(
+        vault_path=vault, report_type="decisions", privacy_tier_ceiling=ceiling
+    )
+
+    assert result["status"] == "ok"
+    assert result["withheld"] == 0
+    assert "notice" not in result
+
+
+def test_only_the_decisions_report_carries_a_withheld_count(vault: Path) -> None:
+    """No other report has a screen above its ceiling, so none claims a count."""
+    result = report_tool(
+        vault_path=vault, report_type="tags", privacy_tier_ceiling=TierCeiling.ALL
+    )
+
+    assert result["status"] == "ok"
+    assert "withheld" not in result
+    assert "notice" not in result
 
 
 @pytest.mark.usefixtures("voice_model")

@@ -1,0 +1,176 @@
+{
+  "schema_version": 2,
+  "definitions": {
+    "Basis": "\"deterministic\" | \"judge\" | \"unsupported\"",
+    "BenchReport": {
+      "budget_seconds": "number",
+      "budgets": "BudgetTable",
+      "capacity": "CapacityBasis",
+      "host": "HostMetadata",
+      "kind": "\"benchmark\" (optional)",
+      "per_sweep": "map[SweepSummary]",
+      "quality_score": "QualityScore | null (optional)",
+      "run": "RunMetadata",
+      "schema_version": "2 (optional)",
+      "tokens_per_reflection": "TokensPerReflection",
+      "verdict": "Verdict"
+    },
+    "BudgetName": "\"machine_wake_within_client_deadline\" | \"pool_generate_p95\" | \"pool_ttft_p95\" | \"server_shed_deadline\" | \"vault_first_byte_window\" | \"vault_reflection_p95\"",
+    "BudgetRow": {
+      "in_force": "boolean",
+      "limit_seconds": "number",
+      "measured_seconds": "null | number",
+      "name": "BudgetName",
+      "source": "BudgetSource",
+      "verdict": "Verdict"
+    },
+    "BudgetSource": "\"adr_0016_r2\" | \"code\" | \"documented_constant\"",
+    "BudgetTable": {
+      "binding_budget": "BudgetName",
+      "model_off_harness_host": "boolean",
+      "phase_budgets_widened": "boolean",
+      "pool_concurrency_level": "integer",
+      "pool_level_measured": "boolean",
+      "pool_prompt_size_measured": "boolean",
+      "rows": "array[BudgetRow]",
+      "verdict": "Verdict"
+    },
+    "CapacityBasis": {
+      "admission_max_concurrency": "integer",
+      "admission_max_per_consumer": "integer",
+      "max_fitting_concurrency": "integer | null",
+      "per_consumer_cap_within_capacity": "boolean | null",
+      "process_cap_within_capacity": "boolean | null"
+    },
+    "Dimension": "\"grounding_accuracy\" | \"instruction_obedience\" | \"refusal_behaviour\" | \"voice_match\"",
+    "DimensionScore": {
+      "basis": "Basis",
+      "dimension": "Dimension",
+      "probes": "integer",
+      "score": "null | number"
+    },
+    "HostMetadata": {
+      "cpu_arch": "string",
+      "cpu_count": "integer | null",
+      "cpu_kind": "\"performance\" | \"shared\" | \"unknown\"",
+      "describes_model_host": "boolean",
+      "disk_free_bytes": "integer | null",
+      "disk_scope": "\"harness_temp\" | \"model_store\"",
+      "kernel_release": "string",
+      "ram_bytes": "integer | null",
+      "scope": "\"harness\" (optional)"
+    },
+    "JudgeKind": "\"hermetic\" | \"routed\"",
+    "LatencySummary": {
+      "count": "integer",
+      "error_rate": "number",
+      "generation_p95_s": "null | number",
+      "ok_count": "integer",
+      "outcome_counts": "map[integer]",
+      "p50_s": "null | number",
+      "p95_s": "null | number",
+      "ttft_p95_s": "null | number"
+    },
+    "Outcome": "\"context_overflow\" | \"disk_full\" | \"error\" | \"insufficient_quota\" | \"ok\" | \"oom\" | \"provider_unavailable\" | \"rate_limited\" | \"timeout\"",
+    "Phase": "\"cold\" | \"resume\" | \"warm\"",
+    "PhaseSummary": {
+      "latency": "LatencySummary",
+      "throughput": "ThroughputSummary",
+      "tokens": "TokenUsageSummary",
+      "verdict": "Verdict"
+    },
+    "QualityScore": {
+      "candidates": "integer",
+      "judge": "JudgeKind",
+      "kind": "\"voice_fidelity_eval\" (optional)",
+      "per_dimension": "map[DimensionScore]",
+      "rubric_version": "string (optional)",
+      "seed": "integer",
+      "verdict": "RubricVerdict"
+    },
+    "RubricVerdict": "\"fails\" | \"insufficient_evidence\" | \"passes\"",
+    "RunMetadata": {
+      "endpoint_scope": "\"fake\" | \"loopback\" | \"private\" | \"remote\" (optional)",
+      "git_sha": "null | string (optional)",
+      "grounding": "\"default\" | \"none\"",
+      "harness_version": "string",
+      "license_id": "string (optional)",
+      "measurement_set_digest": "null | string (optional)",
+      "mode": "\"fake\" | \"live\"",
+      "model_tag": "string",
+      "num_ctx": "integer",
+      "num_predict": "integer",
+      "parameter_count": "null | string (optional)",
+      "pool_identity": "null | string (optional)",
+      "pool_vendor": "null | string (optional)",
+      "provider": "\"fake\" | \"ollama\" | \"pool\"",
+      "quantization": "null | string (optional)",
+      "weights_digest": "null | string (optional)"
+    },
+    "Surface": "\"letter\" | \"reflection_grounded\" | \"reflection_ungrounded\"",
+    "SurfaceTokens": {
+      "max_output_tokens": "integer | null",
+      "outcome": "Outcome",
+      "output_cap_exceeded": "boolean",
+      "output_tokens": "integer | null",
+      "prompt_tokens": "integer | null",
+      "surface": "Surface"
+    },
+    "Sweep": "\"cold_warm\" | \"concurrency\" | \"context\" | \"idle\"",
+    "SweepSummary": {
+      "latency": "LatencySummary",
+      "per_phase": "map[PhaseSummary]",
+      "throughput": "ThroughputSummary",
+      "tokens": "TokenUsageSummary",
+      "trials": "array[Trial]",
+      "verdict": "Verdict"
+    },
+    "ThroughputSummary": {
+      "basis": "TokenBasis",
+      "count": "integer",
+      "excluded_count": "integer",
+      "tokens_per_second_p50": "null | number",
+      "tokens_per_second_p95": "null | number"
+    },
+    "TokenBasis": "\"byte_upper_bound\" | \"not_measured\" | \"provider_reported\" | \"unreported\"",
+    "TokenSummary": {
+      "count": "integer",
+      "max": "integer | null",
+      "mean": "null | number",
+      "p50": "integer | null",
+      "p95": "integer | null"
+    },
+    "TokenUsageSummary": {
+      "output": "TokenSummary",
+      "output_cap_exceeded_count": "integer",
+      "prompt": "TokenSummary",
+      "reported_count": "integer",
+      "unreported_count": "integer"
+    },
+    "TokensPerReflection": {
+      "assumed_output_tokens": "integer",
+      "assumed_prompt_tokens": "integer",
+      "basis": "TokenBasis",
+      "per_surface": "map[SurfaceTokens]",
+      "prompt_overhead_bound": "integer",
+      "prompt_overhead_tokens": "integer | null",
+      "prompt_overhead_within_bound": "boolean | null"
+    },
+    "Trial": {
+      "concurrency": "integer",
+      "generation_s": "null | number",
+      "input_words": "integer",
+      "latency_s": "number",
+      "max_output_tokens": "integer | null",
+      "model_resident_bytes": "integer | null",
+      "outcome": "Outcome",
+      "output_tokens": "integer | null",
+      "phase": "Phase",
+      "prompt_tokens": "integer | null",
+      "sweep": "Sweep",
+      "token_basis": "TokenBasis | null",
+      "ttft_s": "null | number"
+    },
+    "Verdict": "\"exceeds\" | \"fits\" | \"insufficient_data\""
+  }
+}

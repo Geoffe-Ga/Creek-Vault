@@ -313,7 +313,7 @@ def _live_metadata() -> RunMetadata:
         provider="ollama",
         endpoint_scope="loopback",
         grounding="none",
-        digest=_DIGEST,
+        weights_digest=_DIGEST,
         git_sha=_SHA,
     )
 
@@ -339,10 +339,37 @@ def test_live_mode_pins_before_writing_and_records_details(
     plan = replace(plan, backend=replace(plan.backend, pin=_pin))
     report = run_bench(plan, root)
     assert pinned_with == [_DIGEST]
-    assert report.run.digest == _DIGEST
+    assert report.run.weights_digest == _DIGEST
     assert report.run.quantization == "Q4_0"
     assert report.run.parameter_count == "7.2B"
     assert report.run.license_id == "Apache-2.0"
+
+
+def test_a_live_pool_run_verifies_its_measurement_set_digest(
+    tmp_path: Path, fake_model: FakeModel
+) -> None:
+    """The runner pins whichever digest the provider has, under its own name."""
+    pinned_with: list[str] = []
+
+    def _pin(expected: str) -> PinnedModel:
+        pinned_with.append(expected)
+        return PinnedModel(expected, None, None, "unknown")
+
+    metadata = run_metadata(
+        mode="live",
+        provider="pool",
+        endpoint_scope="remote",
+        measurement_set_digest=_DIGEST,
+        git_sha=_SHA,
+        pool_vendor="tinfoil",
+        pool_identity="tinfoil/gpt-oss-120b@v3",
+    )
+    plan = make_plan(fake_model, metadata=metadata, **_only_warm())
+    plan = replace(plan, backend=replace(plan.backend, pin=_pin))
+    report = run_bench(plan, tmp_path / "corpus")
+    assert pinned_with == [_DIGEST]
+    assert report.run.measurement_set_digest == _DIGEST
+    assert report.run.weights_digest is None
 
 
 def test_live_mode_without_pin_hook_refused(
@@ -508,7 +535,7 @@ def test_host_block_says_whether_it_describes_the_model_host(
         mode="live",
         provider="ollama",
         endpoint_scope=scope,
-        digest=_DIGEST,
+        weights_digest=_DIGEST,
         git_sha=_SHA,
     )
     plan = make_plan(fake_model, metadata=metadata, **_only_warm())
@@ -625,7 +652,8 @@ def test_host_facts_never_claim_to_describe_a_pool(
         mode="live",
         provider=provider,
         endpoint_scope=scope,
-        digest="sha256:" + "a" * 64,
+        weights_digest=None if provider == "pool" else _DIGEST,
+        measurement_set_digest=_DIGEST if provider == "pool" else None,
         git_sha="b" * 40,
         grounding="default",
         pool_vendor="tinfoil" if provider == "pool" else None,

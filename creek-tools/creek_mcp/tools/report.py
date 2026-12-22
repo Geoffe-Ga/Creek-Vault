@@ -34,16 +34,18 @@ hard rank cutoff. A missing ``privacy_tier`` key fails closed to
 with ``personal`` and would be *admitted* at ``ceiling=personal``.
 
 What #968 closed was **write-side, not read-side**, and that framing is why
-the gap survived two earlier sweeps. This tool returns only
+the gap survived two earlier sweeps. This tool returned only
 ``report_paths`` — never a tag, a title, or a body — so its response envelope
 was canary-free at ``ceiling=open`` for the whole life of the bug and no
-response-level test could ever have caught it. The evidence lives only in the
-bytes of the artifacts a call writes; the reproduction was an ``intimate``
-fragment's tag appearing verbatim in ``00-Creek-Meta/Tag-Garden.md`` *and* in
-the append-only ``00-Creek-Meta/Processing-Log/tag-history.json``. That is
-also why ``tag-history.json`` entries now record the ``tier_ceiling`` they
-were taken under: counts from two different ceilings survey two different
-corpora and are not comparable.
+response-level test could ever have caught it. (Since #1511 a ``decisions``
+answer adds a count and its fixed notice; see :func:`_withheld_fields`.) The
+evidence lives only in the bytes of the artifacts a call writes; the
+reproduction was an ``intimate`` fragment's tag appearing verbatim in
+``00-Creek-Meta/Tag-Garden.md`` *and* in the append-only
+``00-Creek-Meta/Processing-Log/tag-history.json``. That is also why
+``tag-history.json`` entries now record the ``tier_ceiling`` they were taken
+under: counts from two different ceilings survey two different corpora and are
+not comparable.
 
 One consequence must be printed on the tin: ``TagGardenGenerator`` scans five
 directories, and the four beyond ``01-Fragments`` (``02-Threads``,
@@ -72,7 +74,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from creek.config import CONFIG_LOAD_FAILURES, CreekConfig, load_vault_config
 from creek.generate.ai_style.fingerprint import build_fingerprint, save_fingerprint
-from creek.generate.decisions import generate_decisions
+from creek.generate.decisions import generate_decisions, withheld_notice
 from creek.generate.lexicon import generate_lexicon
 from creek.generate.liminal_judge import (
     LiminalJudge,
@@ -161,6 +163,22 @@ class _ReportRequest:
     vault_path: Path
     override: PrivacyTierOverride
     period: str | None
+
+
+@dataclass(frozen=True)
+class _DecisionsWritten:
+    """What the ``decisions`` report answers beyond its paths (#1511).
+
+    The one report with something to say besides the files it wrote, so the one
+    whose generator does not return a bare ``list[Path]``.
+
+    Attributes:
+        paths: One path per written Decision note, then one per archived one.
+        withheld: How many fragments the unconditional intimate screen refused.
+    """
+
+    paths: list[Path]
+    withheld: int
 
 
 def _vault_config(request: _ReportRequest) -> CreekConfig:
@@ -293,24 +311,21 @@ def _generate_lexicon(request: _ReportRequest) -> list[Path]:
     return written_paths
 
 
-def _generate_decisions(request: _ReportRequest) -> list[Path]:
+def _generate_decisions(request: _ReportRequest) -> _DecisionsWritten:
     """Draft Decision notes from decision-signalling fragments (#581).
 
     ``DecisionsReport.withheld`` — the count ``creek report --type decisions``
-    prints on stdout since #1487 — is deliberately dropped here rather than
-    surfaced in the MCP envelope. ``_admitted_decision_fragments`` evaluates
-    the tier ceiling *before* the intimate screen, so a fragment the ceiling
-    already refused is never counted: the field is structurally zero at every
-    ceiling below ``intimate``. It can be nonzero at ``ceiling=intimate`` as
-    well as ``ceiling=all`` — ``tier_within_override`` admits a tier when its
-    rank is ``<=`` the ceiling's, and ``intimate`` ranks equal to itself, so
-    an intimate (or fail-closed keyless) fragment clears the ceiling and then
-    meets the unconditional screen. Two of the four ceilings, not one.
-    Carrying it would mean
-    widening :data:`_MCP_REPORTS`' uniform
-    ``Callable[[_ReportRequest], list[Path]]`` across all eleven report types,
-    ten of which could never populate it, for one reachable cell — the wrong
-    trade to make inside a bug fix. The envelope gap is tracked in #1511.
+    prints on stdout since #1487 — travels with the paths, so an agent can tell
+    "no candidates" from "candidates were refused" (#1511).
+    ``_admitted_decision_fragments`` evaluates the tier ceiling *before* the
+    intimate screen, so a fragment the ceiling already refused is never
+    counted: the field is structurally zero at every ceiling below
+    ``intimate``. It can be nonzero at ``ceiling=intimate`` as well as
+    ``ceiling=all`` — ``tier_within_override`` admits a tier when its rank is
+    ``<=`` the ceiling's, and ``intimate`` ranks equal to itself, so an
+    intimate (or fail-closed keyless) fragment clears the ceiling and then
+    meets the unconditional screen. So the count never tells a caller about a
+    tier its own ceiling refuses.
 
     The notes the run archived (#2137) are announced beside the ones it
     wrote: each is a path this call changed, under the same ceiling, since
@@ -320,14 +335,16 @@ def _generate_decisions(request: _ReportRequest) -> list[Path]:
         request: The resolved report request.
 
     Returns:
-        One path per written Decision note, then one per archived one.
+        The written and archived paths, and the withheld count.
     """
     report = generate_decisions(
         request.vault_path,
         override=request.override,
         judge=_liminal_judge(request),
     )
-    return [*report.notes, *report.archived]
+    return _DecisionsWritten(
+        paths=[*report.notes, *report.archived], withheld=report.withheld
+    )
 
 
 def _generate_rhetorical_patterns(request: _ReportRequest) -> list[Path]:
@@ -480,7 +497,9 @@ def _generate_synchronicity(request: _ReportRequest) -> list[Path]:
     )
 
 
-_MCP_REPORTS: Final[dict[str, Callable[[_ReportRequest], list[Path]]]] = {
+_MCP_REPORTS: Final[
+    dict[str, Callable[[_ReportRequest], list[Path] | _DecisionsWritten]]
+] = {
     "tags": _generate_tags,
     "unnamed": _generate_unnamed,
     "voice": _generate_voice,
@@ -499,6 +518,42 @@ _MCP_REPORTS: Final[dict[str, Callable[[_ReportRequest], list[Path]]]] = {
 turns a CLI report type added without an MCP branch into a failing build rather
 than a type an agent is told does not exist.
 """
+
+
+def _withheld_fields(withheld: int) -> dict[str, Any]:
+    """Return what a ``decisions`` answer says about withheld fragments (#1511).
+
+    A count and the one fixed wording built from it
+    (:func:`~creek.generate.decisions.withheld_notice`, shared with the CLI and
+    the log) — never a fragment id, title or path.
+
+    Args:
+        withheld: How many fragments the intimate screen refused.
+
+    Returns:
+        ``withheld``, always, and ``notice`` when it is not zero.
+    """
+    notice = withheld_notice(withheld)
+    fields: dict[str, Any] = {"withheld": withheld}
+    if notice is not None:
+        fields["notice"] = notice
+    return fields
+
+
+def _written(
+    outcome: list[Path] | _DecisionsWritten,
+) -> tuple[list[Path], dict[str, Any]]:
+    """Split a generator's answer into its paths and its extra response keys.
+
+    Args:
+        outcome: What an :data:`_MCP_REPORTS` entry returned.
+
+    Returns:
+        The written paths, and the keys only this report type carries.
+    """
+    if isinstance(outcome, _DecisionsWritten):
+        return outcome.paths, _withheld_fields(outcome.withheld)
+    return outcome, {}
 
 
 def report_tool(
@@ -559,6 +614,9 @@ def report_tool(
 
     Returns:
         The ``"ok"`` envelope with ``report_paths``, or a structured refusal.
+        A ``decisions`` answer also carries ``withheld``, how many fragments
+        the unconditional intimate screen refused, and a ``notice`` explaining
+        it when that is not zero (#1511). Every other type omits both.
     """
     if report_type not in REPORT_TYPES:
         return refusal_response(
@@ -579,12 +637,14 @@ def report_tool(
             ),
         )
     try:
-        written_paths = _MCP_REPORTS[report_type](
-            _ReportRequest(
-                vault_path=vault_path,
-                override=to_privacy_override(privacy_tier_ceiling),
-                period=period,
-            ),
+        written_paths, extra_fields = _written(
+            _MCP_REPORTS[report_type](
+                _ReportRequest(
+                    vault_path=vault_path,
+                    override=to_privacy_override(privacy_tier_ceiling),
+                    period=period,
+                ),
+            )
         )
     except EmbeddingModelUnavailableError as exc:
         # Type name in the message, the engine's detail on the traceback only.
@@ -635,4 +695,4 @@ def report_tool(
         "tier_ceiling": privacy_tier_ceiling.value,
         "report_type": report_type,
         "report_paths": relative_paths,
-    }
+    } | extra_fields

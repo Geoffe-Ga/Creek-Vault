@@ -30,7 +30,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final
 
 from creek_mcp.bench.eval import PASS_THRESHOLD, RUBRIC_VERSION
-from creek_mcp.bench.eval.rubric import Basis, Dimension, RubricVerdict
+from creek_mcp.bench.eval.rubric import Dimension, RubricVerdict
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -160,18 +160,14 @@ class ModelRow:
 
 def _rank_key(row: ModelRow) -> tuple[int, int, float, str]:
     """Return *row*'s sort key; see :data:`RANKING_BASIS`."""
-    scores = row.quality.per_dimension
-    passing = sum(
-        1
-        for score in scores.values()
-        if score.basis is not Basis.UNSUPPORTED and score.score >= PASS_THRESHOLD
-    )
+    measured = {
+        dimension: score.score
+        for dimension, score in row.quality.per_dimension.items()
+        if score.score is not None
+    }
+    passing = sum(1 for score in measured.values() if score >= PASS_THRESHOLD)
     weakest = min(
-        (
-            score.score
-            for dimension, score in scores.items()
-            if dimension not in _EXCLUDED and score.basis is not Basis.UNSUPPORTED
-        ),
+        (score for dimension, score in measured.items() if dimension not in _EXCLUDED),
         default=0.0,
     )
     return (_VERDICT_ORDER[row.quality.verdict], -passing, -weakest, row.model_tag)

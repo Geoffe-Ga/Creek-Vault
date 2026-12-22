@@ -70,7 +70,7 @@ def test_help() -> None:
     """Test that --help shows application help text."""
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "Creek knowledge organization pipeline" in result.output
+    assert "connect your own writing" in _strip_ansi(result.output)
 
 
 def test_process_help() -> None:
@@ -147,7 +147,7 @@ def test_process_summary_reports_persistence_not_a_bare_link_count(
     assert "Links found:" not in normalized
     assert "Eddies linker:" in normalized
     assert "Threads linker:" in normalized
-    assert "Link artefacts persisted: 0" in normalized, (
+    assert "Link pages written: 0" in normalized, (
         "a corpus too small to cluster must report zero persisted artefacts, "
         "not a non-zero in-memory count"
     )
@@ -180,7 +180,7 @@ def test_process_into_unscaffolded_vault_reports_honest_zero(
     )
     assert result.exit_code == 0, result.output
     normalized = " ".join(_strip_ansi(result.output).split())
-    assert "Link artefacts persisted: 0" in normalized
+    assert "Link pages written: 0" in normalized
 
 
 def test_process_embedding_model_unavailable_exits_nonzero(
@@ -631,9 +631,10 @@ def test_classify_rejects_retired_aggregate_direction(tmp_path: Path) -> None:
     ``aggregate`` was a silent no-op: the flag was accepted, the run
     proceeded, and nothing aggregated. ADR-0011 retires the operator, and
     a retired value must fail loudly rather than keep pretending. The
-    message has to name the retirement and the issue so an operator whose
-    script still passes the flag learns where the decision lives instead
-    of just seeing "unknown value".
+    message has to say that the value was removed, and that removing it
+    changes nothing, so an operator whose script still passes the flag
+    learns more than "unknown value". It says so without issue numbers,
+    which mean nothing to someone reading a terminal (#1840).
     """
     vault = tmp_path / "vault"
     (vault / "01-Fragments").mkdir(parents=True)
@@ -653,8 +654,11 @@ def test_classify_rejects_retired_aggregate_direction(tmp_path: Path) -> None:
     # whitespace before substring-asserting (same idiom as the help tests
     # above). Assert on wrapping-robust single tokens, never a phrase.
     normalised = re.sub(r"\s+", " ", _strip_ansi(result.output)).lower()
-    assert "retired" in normalised
-    assert "1342" in normalised
+    assert "supported: auto" in normalised
+    assert "no longer supported" in normalised
+    assert "removed" in normalised
+    assert "1342" not in normalised
+    assert "adr-" not in normalised
 
 
 def test_classify_reatomize_help_lists_flag() -> None:
@@ -1495,7 +1499,7 @@ def _run_link_embeddings(vault: Path) -> tuple[int, str]:
 
 
 def test_link_embeddings_output_phrases_similarity_edges(tmp_path: Path) -> None:
-    """Embeddings CLI output explicitly says "similarity edges", not "links".
+    """Embeddings CLI output explicitly says "similar pairs", not "links".
 
     Issue #338 Problem B: the pre-fix output used "link(s)" for pairwise
     similarity edges that never reached fragment frontmatter. That
@@ -1504,11 +1508,11 @@ def test_link_embeddings_output_phrases_similarity_edges(tmp_path: Path) -> None
     Issue #1303 finished the job: the #338 wording said the *edges* were
     cached in the parquet, when in fact only the *vectors* are — the
     edges are computed and dropped, because no resonance writer exists.
-    The output must therefore name both halves. The three vocabulary
-    assertions below are unchanged from #338/#1303 on purpose: the
-    accurate vocabulary has to survive the rewording, not be replaced by
-    it. They read the whitespace-normalised output because the honest
-    sentence no longer fits the pinned terminal width.
+    The output must therefore name both halves. #1840 put both in plain
+    words, and the two facts survive it: what was found is a *pair*, and
+    it is not in the vault. The assertions read the whitespace-normalised
+    output because the honest sentence no longer fits the pinned terminal
+    width.
 
     Issue #1337 ties the sentence to the artifact, and the tie runs both
     ways. The vault is *seeded*, so a parquet genuinely exists (the
@@ -1530,11 +1534,11 @@ def test_link_embeddings_output_phrases_similarity_edges(tmp_path: Path) -> None
     exit_code, output = _run_link_embeddings(vault)
 
     assert exit_code == 0, output
-    # #338 phrasing — accurate to what the embeddings method does.
-    assert "similarity edge" in output.lower()
+    # #338: accurate to what the embeddings method does.
+    assert "similar pair(s) found" in output.lower()
     assert "embeddings.parquet" in output
     # #1303: and it must not claim the edges themselves were persisted.
-    assert "not persisted" in output.lower()
+    assert "not written into the vault" in output.lower()
 
     # #1337 tie, half one: the number the operator reads is the number of
     # rows the artifact actually holds.
@@ -1550,8 +1554,8 @@ def test_link_embeddings_output_phrases_similarity_edges(tmp_path: Path) -> None
 
     # Because there is no edge column, the sentence may not claim the edges
     # were cached — only the vectors were.
-    assert "edge(s) cached" not in output
-    assert "edges cached" not in output
+    assert "pair(s) cached" not in output
+    assert "pairs cached" not in output
 
 
 def test_link_embeddings_warm_run_reports_zero_vectors_computed(
@@ -4216,7 +4220,7 @@ def test_gdrive_command_revoke_removes_local_token(
     fake = CreekConfig(
         google_drive=GoogleDriveConfig(token_file=str(token)),
     )
-    monkeypatch.setattr("creek.cli.load_config", lambda: fake)
+    monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _vault: fake)
 
     class _StubResponse:
         status_code = 200
@@ -6434,7 +6438,7 @@ def _install_canned_download(
     from creek.ingest.gdrive import GoogleApiDriveClient
 
     monkeypatch.setattr(
-        "creek.cli.load_config",
+        "creek.cli._load_config_for_vault",
         lambda *_a, **_k: CreekConfig(vault_path=tmp_path, source_drive=tmp_path),
     )
     monkeypatch.setattr(GoogleApiDriveClient, "is_available", lambda _self: True)

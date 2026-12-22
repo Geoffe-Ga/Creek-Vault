@@ -41,11 +41,13 @@ from creek.classify.llm.pool_boundary import (
     pool_prompt_tokens,
     pool_prompt_within_cap,
 )
-from creek.config import CreekConfig
-from creek_mcp.api.models import INFERENCE_SOURCE_POOL_CREEK
+from creek.config import CreekConfig, load_vault_config
+from creek.models import PrivacyTier
+from creek_mcp.api.models import INFERENCE_SOURCE_LOCAL, INFERENCE_SOURCE_POOL_CREEK
 from creek_mcp.api.routes import PROVIDER_HEADER, PROVIDER_KEY_HEADER
 from creek_mcp.httpapi import pipeline as pipeline_module
 from creek_mcp.httpapi.errors import RETRY_AFTER_HEADER, RETRY_AFTER_SECONDS
+from creek_mcp.provenance import stage_inference_source
 from creek_mcp.tools import reflect as reflect_module
 from tests.pool_support import (
     PINNED_MODEL,
@@ -350,6 +352,43 @@ class TestProvenance:
             body = http.get(CAPABILITIES_PATH, headers=headers()).json()
 
         assert body["inference_pool"] is False
+
+    @pytest.mark.usefixtures("isolated")
+    def test_a_pinned_pool_the_vault_does_not_route_to_is_not_advertised(
+        self, tmp_path: Path, answering_pool: FakePool
+    ) -> None:
+        """The handshake names the route the answer will name, not the platform's.
+
+        A Machine with the pool pinned and ``generation`` routed to a local
+        model used to say ``inference_pool: true`` and then answer
+        ``inference_source: "local"``, which a consumer reads as a stale route
+        (#1923). The label is taken from the function the answer's own comes
+        from, for the stage the vault resolves.
+        """
+        vault = _pool_vault(tmp_path, provider="ollama")
+        with _client(vault) as http:
+            body = http.get(CAPABILITIES_PATH, headers=headers()).json()
+
+        stage = load_vault_config(vault).model_router.resolve(
+            "generation", PrivacyTier.PERSONAL
+        )
+        assert stage_inference_source(stage.provider) == INFERENCE_SOURCE_LOCAL
+        assert body["inference_pool"] is False
+        assert answering_pool.accepted == 0
+
+    @pytest.mark.usefixtures("isolated", "answering_pool")
+    def test_an_unreadable_config_advertises_no_pool_and_still_answers(
+        self, tmp_path: Path
+    ) -> None:
+        """The handshake is how an operator finds a broken config, never a 500."""
+        vault = _pool_vault(tmp_path)
+        vault.joinpath(*_CONFIG_SUBPATH).write_text("llm: [", encoding="utf-8")
+
+        with _client(vault) as http:
+            response = http.get(CAPABILITIES_PATH, headers=headers())
+
+        assert response.status_code == HTTP_OK, response.text
+        assert response.json()["inference_pool"] is False
 
 
 # --------------------------------------------------------------------------- #
@@ -1087,6 +1126,7 @@ class TestCapOrder:
         assert ENTRY in prompt
         assert self._snippet(2000) not in prompt
         assert pool_prompt_within_cap(prompt)
+        assert capped.kept == 0
 
     def test_only_as_many_snippets_as_needed_are_dropped(self) -> None:
         """Dropping from the tail keeps the relevant neighbours it can.
@@ -1103,6 +1143,7 @@ class TestCapOrder:
         prompt = capped.text
         assert keeper in prompt
         assert pool_prompt_within_cap(prompt)
+        assert capped.kept == 1
 
     def test_an_entry_over_the_cap_is_refused_rather_than_trimmed(self) -> None:
         """``None`` is the refusal; there is no shortened-entry branch to take."""
