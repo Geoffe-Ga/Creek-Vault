@@ -198,6 +198,6 @@ def test_a_failed_review_run_still_wakes_a_session() -> None:
     review = load_yaml(WORKFLOWS_DIR / "code-review.yml")
     assert review["name"] == "Claude Code Review"
 
-    (wake,) = [s for s in job["steps"] if "verdict-wake.sh" in str(s.get("run", ""))]
+    (wake,) = (s for s in job["steps"] if "verdict-wake.sh" in str(s.get("run", "")))
     expected = "${{ " + run + ".conclusion }}"
     assert wake["env"]["RUN_CONCLUSION"] == expected
