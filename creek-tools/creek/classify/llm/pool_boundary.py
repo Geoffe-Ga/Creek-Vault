@@ -352,6 +352,15 @@ class PoolUnreachableError(PoolBoundaryError):
     """The pool could not be reached, or answered something undecodable."""
 
 
+class PoolUndecodableAnswerError(PoolUnreachableError):
+    """The pool answered in full, and the answer was not JSON (#1906).
+
+    A subclass, because every caller degrades on it exactly as on a pool that
+    never answered. The name exists for the operator: ``--check pool`` gives
+    it its own exit code, so a proxy's error page is not read as an outage.
+    """
+
+
 class PoolPromptTooLongError(PoolBoundaryError):
     """The prompt exceeds :data:`POOL_PROMPT_TOKEN_CAP`, so nothing is sent.
 
@@ -1016,8 +1025,8 @@ class PoolDial:
             PoolResponseTooLargeError: When the answer exceeds
                 *max_response_bytes*.
             PoolDialCancelledError: When the dial was cancelled, before or during.
-            PoolUnreachableError: On a transport failure or an undecodable
-                body.
+            PoolUnreachableError: On a transport failure or, as
+                :class:`PoolUndecodableAnswerError`, an undecodable body.
         """
         body = _encode(payload)
         connection = self._connect()
@@ -1183,13 +1192,13 @@ def _decode(raw: bytes) -> object:
         The decoded value.
 
     Raises:
-        PoolUnreachableError: When the body is not JSON. The message carries
-            none of it.
+        PoolUndecodableAnswerError: When the body is not JSON. The message
+            carries none of it.
     """
     try:
         return json.loads(raw)
     except ValueError as exc:
-        raise PoolUnreachableError(_UNREACHABLE) from exc
+        raise PoolUndecodableAnswerError(_UNREACHABLE) from exc
 
 
 def open_pool_dial(

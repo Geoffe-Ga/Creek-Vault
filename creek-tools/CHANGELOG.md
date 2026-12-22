@@ -296,6 +296,14 @@ to locate the originating commit for any reference below.
   The staging lock moved to `00-Creek-Meta/locks/staged-uploads.lock` and
   survives `creek purge vault`.
 
+- **`--check pool` says when the pool answered and the vault threw the answer
+  away (#1906).** `python -m creek_mcp.container_health --check pool` used to
+  report `pool-unreachable` (exit 31) for three different failures. A listing
+  over the 1 MiB cap is now `pool-answer-too-large` (35), and one that is not
+  JSON, such as a proxy's error page, is `pool-answer-undecodable` (36). Exit
+  31 keeps its meaning for a pool that did not answer in time or answered an
+  error status. No `/v1` route, field or error code moves.
+
 - **One definition of a fragment's embedding text, and a body-aware hash in
   the index (#2206, 1 of 4 under epic #2188).** New `creek/embedding_text.py`
   holds `EmbeddingRecipe` (`TITLE`, `TITLE_AND_BODY`), `embedding_text`,
