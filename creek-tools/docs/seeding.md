@@ -716,9 +716,10 @@ Drive reachable: skipped (no token)
 No network calls were made. Nothing was downloaded.
 ```
 
-`creek gdrive` has no `--vault` flag, so point it at your vault's config with
-`CREEK_CONFIG` or `--config` — otherwise it runs on built-in defaults and
-says so.
+Pass `--vault <path>` so `creek gdrive` uses that vault's credentials, token
+and staging directory. Without it (and without `CREEK_CONFIG`) it reads
+`creek_config.yaml` from the directory you run it in, or runs on built-in
+defaults and says so.
 
 ### What works over the network, and what does not
 
