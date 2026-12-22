@@ -399,6 +399,10 @@ _SEPTEMBER_AUDIT_FLOORS = (
     # Superseded in place again (2026-11): PYSEC-2026-4402 reaches 21.14.12,
     # and OSV lists no advisory for 21.14.13.
     _AuditFloor("virtualenv", Version("21.14.12"), Version("21.14.13")),
+    # 2026-12: CVE-2026-145808 reaches every transformers release through
+    # 5.24.1 and is fixed at 5.25.0. Transitive-only (embeddings extra ->
+    # sentence-transformers), so the floor is a uv constraint (DEP-003).
+    _AuditFloor("transformers", Version("5.24.1"), Version("5.25.0")),
 )
 
 #: The anyio floor. No CVE here — the floor simply records the version
