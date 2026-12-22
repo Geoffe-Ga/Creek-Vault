@@ -203,4 +203,4 @@ graphify query "how does the link engine detect eddies"
 
 ## License
 
-MIT (declared in [`creek-tools/pyproject.toml`](creek-tools/pyproject.toml)).
+All rights reserved. See [`LICENSE`](LICENSE).
