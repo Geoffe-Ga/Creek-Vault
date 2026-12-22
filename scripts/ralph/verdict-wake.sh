@@ -37,7 +37,7 @@
 # guards are KEPT as a cheap second line; they are no longer the only line.
 #
 # ------------------------------------------------------------------- CONTRACT
-# ENV (all required; a missing one is a configuration error, not a wait):
+# ENV (a missing one is a configuration error, not a wait, except where said):
 #   GH_TOKEN  the PAT the summary is authored as. `iteration-trigger.yml` sets
 #             it from `secrets.GEOFFE_GA_PAT` with NO `secrets.GITHUB_TOKEN`
 #             fallback, because await-claude-review's recognition list names
@@ -49,14 +49,20 @@
 #   MARKER    the summary's own first line, `<!-- iteration-trigger -->`. It is
 #             both the self-post cap's needle and the bytes `pr-ready.sh`'s
 #             ITER_SUMMARY_RE excludes from its verdict selector.
+#   RUN_CONCLUSION  optional: how the workflow run that fired this ended,
+#             `success` when unset. On anything else only a fresh
+#             CHANGES_REQUESTED is posted, because that is the one failed review
+#             run with something to report (#2117).
 #
-# OUTPUT — one of four terminal shapes, and only the last of them posts:
+# OUTPUT — one of five terminal shapes, and only the last of them posts:
 #   1. `Cap reached (N/10) - skipping`                         exit 0, no post
 #   2. `No Claude review from an accepted author yet - skipping` exit 0, no post
 #   3. `The selected verdict carried no usable comment id ('X') - skipping`
 #                                                              exit 0, no post
-#   4. a four-line comment posted with `gh pr comment`.
-# Plus, on any refused verdict and BEFORE shapes 2-4, one `::warning::` line
+#   4. `The review run ended 'X' without a fresh CHANGES_REQUESTED … - skipping`
+#                                                              exit 0, no post
+#   5. a four-line comment posted with `gh pr comment`.
+# Plus, on any refused verdict and BEFORE shapes 2-5, one `::warning::` line
 # naming what was refused.
 #
 # THE FIVE INVARIANTS. This file emits a merge instruction, so it must enforce
@@ -82,7 +88,7 @@
 # separately that SKILL.md names each value this file can emit.
 #
 # Run:  REPO=owner/name PR=123 SHA=abc MARKER='<!-- iteration-trigger -->' \
-#         bash scripts/ralph/verdict-wake.sh
+#         [RUN_CONCLUSION=success|failure] bash scripts/ralph/verdict-wake.sh
 set -euo pipefail
 
 die() { printf 'verdict-wake: %s\n' "$1" >&2; exit 2; }
@@ -399,6 +405,19 @@ HELD=$(jq -r 'if .labels == null then "unknown"
 # the empty string is true for every non-empty stamp, which would have made an
 # API hiccup clear the merge.
 HEAD_DATE=$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.committer.date' 2>/dev/null || true)
+
+# A FAILED review run wakes a session for one reason: it posted a fresh, attested
+# `CHANGES_REQUESTED` and exited non-zero so that GitHub holds the merge (#2117).
+# Any other failed review is one that broke, and there is nothing new to say about
+# the PR: the verdict on the thread, if any, is an older run's. Composing a
+# summary from it would report last week's review as today's.
+if [ "${RUN_CONCLUSION:-success}" != "success" ]; then
+  if [ "$VERDICT" != "CHANGES REQUESTED" ] || [ "$MARKER_PR" != "$PR" ] ||
+     [ -z "$HEAD_DATE" ] || ! [[ "$VDATE" > "$HEAD_DATE" ]]; then
+    echo "The review run ended '${RUN_CONCLUSION}' without a fresh CHANGES_REQUESTED for this head - skipping"
+    exit 0
+  fi
+fi
 
 # A COMMENTS verdict never asks for another iteration: its findings become
 # follow-up issues prioritized P0-P3 by severity (address-feedback Step 1A).

@@ -19,14 +19,13 @@ cache-freedom -- not output formatting:
   ``--exclude``, ``--extend-exclude``, ``--preview`` / ``--no-preview``,
   ``--fix``, ``--cache-dir``.
 
-``.github/workflows/ci.yml`` runs ruff **inline** rather than through
-``scripts/lint.sh`` / ``scripts/format.sh`` -- one ``ruff check`` step and
-one ``ruff format --check`` step. The rule-configuration and no-autofix
-tests below therefore intentionally pin that "exactly one inline CI ruff
-line per mode" shape. The follow-up that switches CI over to calling the
-scripts must update this module as part of that change: these assertions
-record what CI does today, they are not an argument that it should stay
-inline.
+``.github/workflows/ci.yml`` runs ruff **through** ``scripts/lint.sh
+--check`` and ``scripts/format.sh --check``, the same commands
+``check-all.sh`` runs (#1188). It used to spell ruff inline, and this
+module compared the two spellings. There is one spelling now, so what is
+left to pin is that CI keeps calling it: exactly one step per script, no
+inline ruff beside it, no ``--fix``, and no ``RUFF_*`` environment variable
+that would change the answer from the outside.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tests.shell_command_support import (
     PRE_COMMIT_CONFIG,
@@ -46,6 +45,8 @@ from tests.shell_command_support import (
     non_comment_lines,
     shell_tokens,
     step_run_lines,
+    workflow_files,
+    workflow_steps,
 )
 
 if TYPE_CHECKING:
@@ -86,10 +87,6 @@ _VALUE_FLAGS = frozenset(
     }
 )
 
-# Differences that do not change which code is accepted.
-_COSMETIC_FLAGS = frozenset(
-    {"--output-format", "--exit-non-zero-on-fix", "--quiet", "-q", "--no-cache"}
-)
 # Flags that change the rule set or the file set, i.e. that stop the gate
 # taking its configuration from creek-tools/pyproject.toml.
 _RULE_CONFIG_FLAGS = frozenset(
@@ -271,21 +268,56 @@ def _local_ruff_lines() -> list[str]:
     return lines
 
 
-def _ci_ruff_lines() -> list[str]:
-    """Return every ruff command line in the root CI workflow's run blocks.
+def _ci_gate_step(script: str) -> dict[str, Any]:
+    """Return the one CI step that runs ``script`` from ``creek-tools/scripts``.
+
+    Args:
+        script: Gate script file name, e.g. ``"lint.sh"``.
 
     Returns:
-        The stripped command lines, in workflow order.
+        The step mapping. Zero matches would leave the gate unenforced and
+        two would leave one of them unexamined, so both fail here.
     """
-    return step_run_lines(ci_steps(), r"^ruff\s")
+    command = f"./scripts/{script}"
+    steps = [
+        step
+        for step in ci_steps()
+        if command in shell_tokens(str(step.get("run", "")).replace("\n", " ; "))
+    ]
+    assert len(steps) == 1, (
+        f"expected exactly one ci.yml step running {command}, got {steps!r}"
+    )
+    return steps[0]
+
+
+def _ruff_environment(workflow: Path) -> set[str]:
+    """Return the ``RUFF_*`` variables a workflow sets at any level.
+
+    Ruff reads its flags from the environment too, so ``RUFF_CACHE_DIR`` or
+    ``RUFF_NO_CACHE: false`` changes a run whose command line looks clean.
+
+    Args:
+        workflow: Path to a GitHub Actions workflow file.
+
+    Returns:
+        The variable names, from the workflow, its jobs and their steps.
+    """
+    document = load_yaml(workflow)
+    jobs = [job for job in document.get("jobs", {}).values() if isinstance(job, dict)]
+    scopes = [document, *jobs, *workflow_steps(workflow)]
+    return {
+        str(name)
+        for scope in scopes
+        for name in (scope.get("env") or {})
+        if str(name).startswith("RUFF_")
+    }
 
 
 def _is_checking_ruff_check(line: str) -> bool:
     """Return whether ``line`` is the gate's plain, whole-tree ``ruff check``.
 
     The gate scripts also spell a mutating ``ruff check … --fix`` and an
-    import-sorting ``ruff check --select I …``; neither is the line CI's
-    inline ``ruff check`` corresponds to.
+    import-sorting ``ruff check --select I …``; neither is the lint gate.
 
     Args:
         line: A stripped shell command line from a gate script.
@@ -324,44 +356,24 @@ def _single_gate_line(
     return matching[0]
 
 
-def _assert_same_rule_configuration(local: str, ci: str, label: str) -> None:
-    """Assert a local gate line and its CI twin accept exactly the same code.
+def _assert_rules_come_from_pyproject(line: str, label: str) -> None:
+    """Assert a gate line checks the whole tree with the project's own rules.
 
-    Both sides must take their rule set from ``creek-tools/pyproject.toml``:
-    neither may narrow it on the command line, both must target the whole
-    tree, they must agree on preview rules, and the only flags they may
-    disagree on are cosmetic ones.
+    The rule set must come from ``creek-tools/pyproject.toml``: a gate line
+    may not narrow it, switch preview rules, or check less than the tree.
 
     Args:
-        local: The gate line from ``scripts/``.
-        ci: The corresponding inline line from ``ci.yml``.
+        line: The gate line from ``scripts/``.
         label: Human-readable name of the gate, used in failure messages.
     """
-    local_argv = _ruff_argv(local)
-    ci_argv = _ruff_argv(ci)
-    for source, line, argv in (
-        ("scripts/", local, local_argv),
-        ("ci.yml", ci, ci_argv),
-    ):
-        narrowing = sorted(_flag_names(argv) & _RULE_CONFIG_FLAGS)
-        assert not narrowing, (
-            f"{source} {label} narrows the rule set with {narrowing!r} instead "
-            f"of taking it from pyproject.toml: {line!r}"
-        )
-        assert _targets(argv) == ["."], (
-            f"{source} {label} no longer checks the whole tree: {line!r}"
-        )
-
-    local_flags = _flag_names(local_argv)
-    ci_flags = _flag_names(ci_argv)
-    assert (local_flags & _PREVIEW_FLAGS) == (ci_flags & _PREVIEW_FLAGS), (
-        f"{label} disagrees on preview rules between local and CI: {local!r} vs {ci!r}"
+    argv = _ruff_argv(line)
+    flags = _flag_names(argv)
+    overriding = sorted(flags & (_RULE_CONFIG_FLAGS | _PREVIEW_FLAGS))
+    assert not overriding, (
+        f"{label} overrides the rule set with {overriding!r} instead of "
+        f"taking it from pyproject.toml: {line!r}"
     )
-    difference = sorted((local_flags ^ ci_flags) - _COSMETIC_FLAGS)
-    assert not difference, (
-        f"{label} differs between local and CI by non-cosmetic flag(s) "
-        f"{difference!r}: {local!r} vs {ci!r}"
-    )
+    assert _targets(argv) == ["."], f"{label} no longer checks the whole tree: {line!r}"
 
 
 def test_every_local_ruff_invocation_is_cache_free() -> None:
@@ -480,46 +492,76 @@ def test_ci_does_not_restore_a_ruff_cache() -> None:
             f"caches {cached_path!r}"
         )
 
-    ruff_lines = step_run_lines(steps, r"^ruff\s")
-    assert ruff_lines, "no ruff command line was found in any workflow run block"
-    for line in ruff_lines:
-        assert not _has_flag(line, "--cache-dir"), (
+    for line in step_run_lines(steps, r"\bruff\s"):
+        assert "--cache-dir" not in line, (
             f"a CI ruff invocation points at a cache directory: {line!r}"
+        )
+    for workflow in workflow_files():
+        overrides = _ruff_environment(workflow) - {"RUFF_OUTPUT_FORMAT"}
+        assert not overrides, (
+            f"{workflow.name} reconfigures ruff from the environment, which no "
+            f"local run sees: {sorted(overrides)!r}"
         )
 
 
-def test_ci_and_local_ruff_share_the_same_rule_configuration() -> None:
-    """The local gate and CI must accept exactly the same code.
+def test_ci_runs_ruff_through_the_gate_scripts() -> None:
+    """CI and ``check-all.sh`` must run ruff by the same two commands (#1188).
 
-    Both sides must read their rules from ``creek-tools/pyproject.toml``.
-    If either narrows the rule set on the command line, or checks a smaller
-    target, ``--no-cache`` alone would not close the gap this issue is
-    about: the local gate would still be answering a different question
-    than CI asks.
+    An inline ``ruff`` step is a second definition of the gate, free to drift
+    from the first; that drift is what #1119 was. The scripts are looked up
+    in ``check-all.sh`` as well, so neither side can move alone.
     """
-    lint_local = _single_gate_line(
+    check_all = "\n".join(non_comment_lines(SCRIPTS_DIR / "check-all.sh"))
+    for script in _GATE_SCRIPTS:
+        step = _ci_gate_step(script)
+        assert str(step["run"]).strip() == f"./scripts/{script} --check", (
+            f"ci.yml must run {script} as the plain gate, got {step['run']!r}"
+        )
+        assert "continue-on-error" not in step
+        assert "if" not in step
+        assert script in check_all
+        assert "--check" in check_all.partition(script)[2].splitlines()[0]
+
+    inline = step_run_lines(ci_steps(), r"(^|[\s;&|])ruff\s+(check|format)\b")
+    assert not inline, f"ci.yml spells ruff inline beside the scripts: {inline!r}"
+
+
+def test_ci_ruff_findings_still_annotate_the_pull_request() -> None:
+    """``RUFF_OUTPUT_FORMAT: github`` is what puts findings on the diff.
+
+    The inline step passed ``--output-format=github``. The scripts must not,
+    because a developer reads the default format, so the step sets it.
+    """
+    for script in _GATE_SCRIPTS:
+        env = _ci_gate_step(script).get("env") or {}
+        assert env.get("RUFF_OUTPUT_FORMAT") == "github", (
+            f"the {script} step lost its PR annotations: env is {env!r}"
+        )
+
+
+def test_the_gate_takes_its_rules_from_pyproject() -> None:
+    """The one lint line and the one format line must check everything.
+
+    ``format.sh`` also runs an import-sorting ``ruff check --select I``. It
+    narrows on purpose and gates nothing on its own: the lint line covers
+    the same tree with the full rule set.
+    """
+    lint = _single_gate_line(
         _local_ruff_lines(),
         _is_checking_ruff_check,
         "checking `ruff check` line in the gate scripts",
     )
-    lint_ci = _single_gate_line(
-        _ci_ruff_lines(),
-        lambda line: line.startswith("ruff check "),
-        "inline `ruff check` line in ci.yml",
-    )
-    _assert_same_rule_configuration(lint_local, lint_ci, "ruff check")
+    _assert_rules_come_from_pyproject(lint, "ruff check")
 
-    format_local = _single_gate_line(
+    formatter = _single_gate_line(
         _mode_branch_ruff_lines(SCRIPTS_DIR / "format.sh")["check"],
         lambda line: line.startswith("ruff format "),
         "`ruff format` line in format.sh's --check branch",
     )
-    format_ci = _single_gate_line(
-        _ci_ruff_lines(),
-        lambda line: line.startswith("ruff format "),
-        "inline `ruff format` line in ci.yml",
+    _assert_rules_come_from_pyproject(formatter, "ruff format")
+    assert _has_flag(formatter, "--check"), (
+        f"the format gate would rewrite the tree and exit 0: {formatter!r}"
     )
-    _assert_same_rule_configuration(format_local, format_ci, "ruff format --check")
 
 
 def test_gate_ruff_invocations_do_not_autofix() -> None:
@@ -539,12 +581,7 @@ def test_gate_ruff_invocations_do_not_autofix() -> None:
         "expected the import-sorting and formatter lines in format.sh's "
         f"--check branch, got {format_check!r}"
     )
-    ci_lines = _ci_ruff_lines()
-    assert len(ci_lines) == 2, (
-        f"expected exactly the two inline ruff lines in ci.yml, got {ci_lines!r}"
-    )
-
-    for line in [*lint_check, *format_check, *ci_lines]:
+    for line in [*lint_check, *format_check]:
         mutating = sorted(_flag_names(_ruff_argv(line)) & _MUTATION_FLAGS)
         assert not mutating, (
             f"a gate ruff invocation autofixes with {mutating!r}, so it can "
