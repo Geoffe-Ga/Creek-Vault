@@ -33,6 +33,13 @@ allowance, and the Decision 3.4 vendor-key token caps. The two shapes share one
 sheet, one staleness rule and one refusal style; a sheet may carry either
 block, both, or neither.
 
+**The metered model assumes flat per-token pricing (#1925).** A sheet holds one
+:class:`MeteredPrices` per model and no tiers, so cost per 1,000 reflections
+comes out the same at every volume *by construction*. That is a property of
+this arithmetic, not something measured about vendors. A vendor whose price
+changes with volume cannot be expressed here, and its higher-volume rows would
+be wrong: give the sheet a tier structure before pricing one.
+
 **One rule governs every metered figure: only provider-reported counts may
 price it.** The measured block from #1909 carries its own
 :class:`~creek_mcp.bench.usage.TokenBasis`, and
@@ -184,6 +191,9 @@ class PriceSheet(BaseModel):
     per-token pool). A sheet carrying neither is dated and well-formed and
     still prices nothing; the refusal then names the block that is missing,
     from :func:`cost_bands` or :func:`metered_estimate`.
+
+    Metered prices are flat: one price per direction per model, with no volume
+    tiers. A vendor that tiers its prices cannot be written down here.
 
     Attributes:
         observed_on: When these prices were read; required.
@@ -556,9 +566,10 @@ def metered_estimate(
     contributes nothing here — the allowance priced is the pooled one, not the
     account's whole journal.
 
-    Metering has no fixed component, so cost per 1,000 reflections is the same
-    at every volume. That equality is R6's finding about O5, not a defect: it
-    is what makes the cap, not the volume, the brake.
+    Metering has no fixed component and the sheet's prices are flat, so cost
+    per 1,000 reflections is the same at every volume. That is what makes the
+    cap, not the volume, the brake (R6). It follows from the flat-price
+    assumption, and does not hold for a vendor that tiers.
 
     No network request, no vendor call, no provisioned resource: ADR-0016
     Decision 4 authorizes no spend, and every input here is an operator file

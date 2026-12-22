@@ -1430,6 +1430,21 @@ to locate the originating commit for any reference below.
   resolving the wrong stage fails those tests. `creek draft` on a config that
   sets no `generation` stage falls back to `default`, as every other stage does.
 
+- **The bench report is schema version 2, and a failure can no longer hide in
+  it (#1928, #1925, #1915, #1912, #1922).** Breaking for anyone holding a
+  version-1 report: `load_report` and `bench cost --token-report` refuse it, so
+  re-run the measurement. `run.digest` is split into `run.weights_digest` and
+  `run.measurement_set_digest`, and a test now fails when the report's shape
+  moves without `REPORT_SCHEMA_VERSION`. One failed trial at R2's concurrency
+  makes both pool rows read `exceeds`, though a failure has no token count.
+  `bench cost` refuses a Machine-month flag beside the metered pair:
+  `--allowance 100` was dropped and the default cap of 20 priced instead. An
+  unsupported eval dimension scores `null`, not `0.0`, and stops the model
+  ladder even beside a measured failure; `refusal_behaviour.probes` counts every
+  candidate. `write_record` writes the prompt-bearing eval record only into a
+  fresh directory under the system temp directory. The pool-cap docstrings no longer
+  imply a monthly reset that nothing performs yet (#1896 owns it).
+
 - `bench eval --reasoning-effort low|medium|high` (OpenAI provider only). A
   reasoning model behind an OpenAI-compatible endpoint can spend the whole
   `--max-tokens` budget on hidden reasoning and answer with nothing. Through

@@ -161,7 +161,10 @@ JSON schema.
 
 | Field | Meaning |
 |---|---|
+| `schema_version` | The version of this shape, `2`. It moves whenever a field or a closed vocabulary does; a report of another version is refused, not read. See below. |
 | `run.provider` | `fake`, `ollama` or `pool`. A pool run also records `run.pool_vendor` and `run.pool_identity` — an identity, never a destination. |
+| `run.weights_digest` | The digest of the model weights served, from `--digest`. `null` for the pool. |
+| `run.measurement_set_digest` | The attested measurement-set digest a **pool** run pinned, from `--digest`. `null` for every other provider. |
 | `host` | Capacity facts (CPUs, RAM, kernel, free disk) of the machine the **harness** ran on (`scope: harness`). `describes_model_host` is true only when the model ran there too: fake mode or a loopback endpoint. Free disk is from `--model-store-path` when given (`disk_scope: model_store`), otherwise from the harness's temp directory (`harness_temp`). |
 | `budget_seconds` | `min(limits.DEFAULT_TIMEOUT_SECONDS, OllamaProvider.REQUEST_TIMEOUT)`. Grounding and generation share this one budget. It is the deadline **this process** enforces; ADR-0016 R2's four budgets are in `budgets`. |
 | `per_sweep.<sweep>.latency` | p50 and p95 over **ok** trials; the error rate over all trials; `generation_p95_s`, the model call's share; `ttft_p95_s`, the p95 time to first token over the trials whose backend reported one (`null` when none did). |
@@ -180,6 +183,21 @@ JSON schema.
 | `per_sweep.<sweep>.tokens`, `…per_phase.<phase>.tokens` | Measured prompt and output tokens over the **ok** trials of that group: p50, p95, mean, max, plus `reported_count`, `unreported_count` and `output_cap_exceeded_count`. |
 | `tokens_per_reflection` | The run-level measured token block. See below. |
 | `quality_score` | The voice-fidelity eval's per-dimension scores, rubric version, seed and verdict ([#1898](https://github.com/Geoffe-Ga/Creek-Vault/issues/1898)), or `null` for a capacity-only run. See below. |
+
+**Comparing digests.** Two reports with the same non-null `run.weights_digest`
+ran the same weights. Two with the same non-null `run.measurement_set_digest`
+ran against the same attested pool build, which says nothing about its weights.
+Exactly one of the two applies to any provider, so no rule about `run.provider`
+is needed: the comparison that would mislead has no shared field to make it
+with. Before version 2 both lived in one `run.digest`
+([#1915](https://github.com/Geoffe-Ga/Creek-Vault/issues/1915)).
+
+**Which version covers what.** `schema_version` is the report's shape: every
+field, whether it is required, its type, and every closed vocabulary. Additive
+changes count. `run.harness_version` is the program that wrote it, and its major
+version equals `schema_version`. `tests/bench/report_surface.json` records the
+shape beside the number, and a test fails when either moves without the other.
+A version-1 report is refused with exit 2 naming `schema_version`: re-run it.
 
 ## Latency budgets: ADR-0016 R2's named table
 
@@ -248,10 +266,13 @@ pool client is what will answer it. A `null` `ttft_s` is "unknown" — never
 "instant", which is also why a negative figure from a skewed clock becomes
 `null` rather than `0.0`.
 
-Both pool rows are judged on that one group and no other, which scopes the
-error-rate clause with it. Judged over every trial, one deliberate
-out-of-memory in the context sweep published a `pool_ttft_p95` row reading
-"limit 2.0 s, measured 1.0 s, verdict `exceeds`".
+Each pool row draws on two groups. **Any** failed trial at level 4 makes both
+rows `exceeds`, whether or not its prompt size is known: a trial that timed out
+or ran out of memory has no usage record, so requiring one would hide the
+failure. The **measured** value comes only from the trials confirmed at R2's
+prompt size. Neither group is every trial in the run: judged that way, one
+deliberate out-of-memory in the context sweep published a `pool_ttft_p95` row
+reading "limit 2.0 s, measured 1.0 s, verdict `exceeds`".
 
 **Which budget is code-derived and which is ADR-derived.** `source: code`
 means the limit is read through its module or class at call time, so patching
@@ -468,9 +489,20 @@ What the estimate reports:
 | `monthly_reflection_cap` / `cost_per_account_month` | The per-account allowance priced (default 20, mirroring adepthood's `DEFAULT_MONTHLY_CAP`) and one account's bill at it. |
 | `vendor_key_input_token_cap` / `vendor_key_output_token_cap` | ADR-0016 Decision 3 item 4's independent per-activation caps: `tokens spent so far + monthly cap x measured tokens per reflection x 2`, computed by `creek_mcp/provisioning/pool_bundle.py`'s `pool_cap_tokens` — the same function that sizes the real vendor key, so the reported number is the number set. Pass `--tokens-spent-input` / `--tokens-spent-output` to roll a key forward. |
 
-**Cost per 1,000 reflections is the same at every volume.** Metering has no
-fixed component, so volume buys no discount. That equality is R6's finding
-about O5, not a defect: it is what makes the cap, not the volume, the brake.
+**Cost per 1,000 reflections is the same at every volume, because the model
+assumes flat per-token pricing.** Metering has no fixed component and a sheet
+holds one price per direction per model, so volume buys no discount. That is
+what makes the cap, not the volume, the brake (R6). It is an assumption of the
+arithmetic, not a measured fact about vendors: a vendor with volume tiers
+cannot be written in a sheet, and its 10,000/month row would be wrong. Add tiers
+to the sheet before pricing one.
+
+**A flag from the other shape is refused, in both directions**, with exit 2. A
+metered-only flag (`--monthly-cap`, `--metered-currency`, `--tokens-spent-*`)
+needs the metered pair. A Machine-month flag (`--allowance`,
+`--seconds-per-reflection`, `--linger-seconds`, `--duty-*` and the allocation
+flags) is refused beside it. To price a different monthly allowance on the
+metered pool, use `--monthly-cap`, not `--allowance`.
 
 Metered amounts are rounded **up** to the micro-unit. A reflection can cost
 well under a cent, and rounding a price down understates a bill.
@@ -545,8 +577,14 @@ an instruction. Both measurements are pinned by
 letter prompt carries no evidence of the writer's voice today, so scoring voice
 match against it would be scoring a prompt production never supplies. A caller
 states `voice_evidence_present=True` only when the prompt really carried voice
-evidence; otherwise the dimension says so and the run's verdict is
-`insufficient_evidence` rather than a pass or a failure.
+evidence; otherwise the dimension says so. An unsupported dimension's `score` is
+`null`, never `0.0`, so it cannot be read as a measured failure. The run's
+verdict is then `insufficient_evidence`, unless another dimension was measured
+and failed, in which case it is `fails`.
+
+Each dimension's `probes` is how many units its score averaged over:
+candidates, or candidates times checks for `instruction_obedience` and
+`refusal_behaviour`.
 
 ### Blinding
 
@@ -588,9 +626,10 @@ prompt used to interpolate; the version now rides only on the recorded score.)
 Per the ratification comment on #1849 the owner's quality bar is **explicitly
 not frontier** — a Sonnet 4.x-class model produced voice drafts he was happy
 with. So `next_candidate` (and `EvalResult.next_model`) climbs a cheapest-first
-ladder **only on a rubric failure**. A pass stops the climb; missing evidence
-does not spend money either, because the remedy for an unsupported dimension is
-to supply the evidence, not to buy a bigger model.
+ladder **only on a rubric failure with every dimension measured**. A pass stops
+the climb. So does any unsupported dimension, even when another one failed: the
+remedy for missing evidence is to supply it, and the next model up would come
+back with the same dimension unmeasured.
 
 ### Running it
 
@@ -697,8 +736,9 @@ plan = EvalPlan(
 )
 with tempfile.TemporaryDirectory() as tmp:
     result = run_eval(plan, Path(tmp) / "corpus")
-write_record(result.record, Path("eval.json"))
-print(result.quality.verdict, result.quality.per_dimension)
+record = Path(tempfile.mkdtemp(prefix="creek-eval-")) / "eval.json"
+write_record(result.record, record)
+print(record, result.quality.verdict, result.quality.per_dimension)
 ```
 
 ### Owner-run real-voice check
@@ -816,9 +856,13 @@ There are deliberately **two** artifacts:
 - `BenchReport.quality_score` — the score, closed by construction like the rest
   of the report (enums, numbers, a semver). Shareable as evidence.
 - `EvalRecord`, written by `write_record` and read back by `load_record` — the
-  prompts and raw scores #1875 asks to be recorded. It is honest about being
-  prompt-bearing, and everything in it is synthetic. It carries no model
-  identity: the payloads it holds are the blinded ones the judge saw.
+  prompts and raw scores #1875 asks to be recorded. It holds prompt and output
+  text, so it is for debugging only and is never an operational record. Nothing
+  proves that text is synthetic, so `write_record` refuses any destination that
+  is not an absent or empty directory under the system temp directory, through
+  the corpus's own `confined_root` gate: a record cannot be written into a
+  vault. It carries no model identity: the payloads it holds are the blinded
+  ones the judge saw.
   `load_record` validates the score through pydantic rather than trusting the
   file, so a hand-edited artifact is refused instead of read back as evidence.
 

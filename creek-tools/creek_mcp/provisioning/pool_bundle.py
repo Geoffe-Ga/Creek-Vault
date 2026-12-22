@@ -200,9 +200,12 @@ class PoolSpendCap:
     """Decision 3.4's independent per-key caps, the only external brake.
 
     Caps bound total spend, not rate: the per-hour limit of Decision 1 item 8
-    is enforced in the vault's own limiter under every vendor.  An exhausted
-    cap answers ``insufficient_quota`` (429, non-transient), so the vault
-    refuses rather than spending on.
+    is enforced in the vault's own limiter under every vendor.
+
+    This is a record of the caps, not the thing that enforces them (#1925).
+    The vendor enforces them: an exhausted cap is its ``insufficient_quota``
+    (429, non-transient), and the vault's part is to refuse on that answer
+    rather than spend on, in :mod:`creek.classify.llm.pool_attested`.
 
     Attributes:
         lifetime_usd: The lifetime dollar cap, or ``None`` when the vendor
@@ -317,8 +320,15 @@ def size_pool_caps(
     """Size one activation's caps to the allowance, per Decision 3.4.
 
     The cap is ``tokens spent so far + monthly cap x measured tokens per
-    reflection x 2``, independently per direction, reset monthly by the
-    vendor's update call.  The measured block (#1909) is the only admissible
+    reflection x 2``, independently per direction.
+
+    **Nothing resets it monthly today** (#1925).  Decision 3.4 has the control
+    plane re-size the cap each month through the vendor's update call; that
+    call belongs to the pool issuer, which does not exist in production, and
+    this function has no production caller either.  Until #1896 supplies both,
+    a cap set once stays set: it stops spending, and does not start it again.
+
+    The measured block (#1909) is the only admissible
     source: the ADR's 2,500 and 128 figures are a superseded planning
     assumption, and a ``byte_upper_bound`` basis is an upper bound rather than
     a measurement, so neither may price a cap.  The worst-case surface is

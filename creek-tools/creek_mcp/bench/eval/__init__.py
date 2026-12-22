@@ -16,7 +16,7 @@ Four properties are load-bearing:
   with, so the eval starts at the cheapest catalogue model and climbs only on
   a rubric *failure*. :func:`~creek_mcp.bench.eval.rubric.next_candidate` is
   the whole escalation policy, and a pass stops the ladder — "bigger is
-  better" is not expressible in it.
+  better" is not expressible in it. So does a dimension nobody could measure.
 - **Hermetic by default.** The default judge is
   :class:`~creek_mcp.bench.eval.judge.HermeticJudge`: deterministic, offline,
   no key. A frontier judge is
@@ -42,11 +42,16 @@ from __future__ import annotations
 
 from typing import Final
 
-RUBRIC_VERSION: Final[str] = "1.1.0"
+RUBRIC_VERSION: Final[str] = "1.2.0"
 """Version of the rubric and its artifact schema, recorded in every run.
 
 Bumped whenever a dimension changes meaning, a threshold moves, or a scorer's
-arithmetic changes — anything that makes two scores incomparable.
+arithmetic changes — anything that makes two scores incomparable — or when the
+artifact's own fields change.
+
+1.2.0 (#1922) changed the artifact, not the scoring: an unsupported dimension's
+``score`` is ``null`` where it was ``0.0``, and ``refusal_behaviour.probes``
+counts every candidate times every probe, where it counted the probes once.
 """
 
 PASS_THRESHOLD: Final[float] = 0.7

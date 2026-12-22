@@ -411,9 +411,10 @@ def _validate(plan: BenchPlan) -> None:
 def _pinned_metadata(plan: BenchPlan) -> RunMetadata:
     """Verify a live run's digest and fold the weights' details into it."""
     metadata = plan.metadata
-    if metadata.mode != "live" or plan.backend.pin is None or metadata.digest is None:
+    expected = metadata.pinned_digest
+    if metadata.mode != "live" or plan.backend.pin is None or expected is None:
         return metadata
-    pinned = plan.backend.pin(metadata.digest)
+    pinned = plan.backend.pin(expected)
     return RunMetadata.model_validate(
         metadata.model_dump()
         | {
