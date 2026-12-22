@@ -446,3 +446,31 @@ jobs:
           fi
           gh pr comment "$PR_NUMBER" -R "$REPO" --body-file review.md
           echo "Posted review with verdict: ${verdict}"
+          # THE CHECK CARRIES THE VERDICT (#2117). GitHub's auto-merge reads
+          # checks and never reads comments, so while this job was green on every
+          # verdict, a push that drew CHANGES_REQUESTED could merge under an
+          # auto-merge an earlier LGTM had earned. With `claude-review` a required
+          # check on `main`, a red job holds that merge until a fresh LGTM or
+          # COMMENTS.
+          #
+          # AFTER the comment, always: `scripts/ralph/pr-ready.sh` tells this red
+          # from a broken reviewer by finding the fresh verdict on the thread, so
+          # failing before posting would read as `review-failed` and get the run
+          # re-run instead of the code fixed. A whitelist, so that a value the
+          # schema does not allow today holds the merge as well.
+          #
+          # NOT ON A DISPATCH. That run's check lands on the commit it was fired
+          # from, which is `main`'s head and not the PR's, so failing would mark
+          # `main` red and hold nothing. The posted verdict still reaches
+          # pr-ready.sh, which reads the thread.
+          case "$verdict" in
+            LGTM|COMMENTS) ;;
+            *)
+              if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+                echo "::warning::The review asked for changes (${verdict}). A dispatched run cannot hold the PR's merge; if auto-merge is on, turn it off."
+                exit 0
+              fi
+              echo "::error::The review asked for changes (${verdict}). It is posted on the PR; address it and push. Re-running this job will not clear it."
+              exit 1
+              ;;
+          esac

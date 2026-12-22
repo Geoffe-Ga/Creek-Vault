@@ -30,10 +30,18 @@ asserted over the raw file, exactly once, and never as ``>= 0``.
 
 from __future__ import annotations
 
+import json
+import os
 import re
-from typing import Any
+import subprocess
+from typing import TYPE_CHECKING, Any
+
+import pytest
 
 from tests.shell_command_support import WORKFLOWS_DIR, load_yaml
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 REVIEW_WORKFLOW = WORKFLOWS_DIR / "code-review.yml"
 
@@ -266,3 +274,139 @@ def test_the_job_resolves_pr_number_with_a_dispatch_fallback() -> None:
         f"PR_NUMBER is {expression!r}; without the `|| inputs.pr_number` "
         "fallback a dispatched run resolves it to the empty string"
     )
+
+
+def _run_post_review(
+    tmp_path: Path,
+    structured: dict[str, Any] | None,
+    *,
+    changed: str = "a.py",
+    event: str = "pull_request",
+) -> tuple[subprocess.CompletedProcess[str], str | None]:
+    """Execute the real ``Post review`` step with ``gh`` stubbed.
+
+    Args:
+        tmp_path: Pytest temporary directory, used as the workspace.
+        structured: The reviewer's structured output, or ``None`` for none.
+        changed: What ``gh pr diff --name-only`` answers.
+        event: The event that triggered the run.
+
+    Returns:
+        The finished process, and the comment body it posted, if any.
+    """
+    (step,) = (s for s in _review_job()["steps"] if s.get("name") == "Post review")
+    posted = tmp_path / "posted.md"
+    stub = tmp_path / "bin" / "gh"
+    stub.parent.mkdir()
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1 $2" in\n'
+        '  "pr diff") echo "$CHANGED" ;;\n'
+        '  "pr view") echo 0 ;;\n'
+        '  "pr comment")\n'
+        "    while [ $# -gt 0 ]; do\n"
+        '      case "$1" in\n'
+        '        --body-file) cp "$2" "$POSTED" ;;\n'
+        '        --body) printf %s "$2" > "$POSTED" ;;\n'
+        "      esac\n"
+        "      shift\n"
+        "    done ;;\n"
+        "  *) exit 97 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-c", str(step["run"])],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{stub.parent}:{os.environ['PATH']}",
+            "GITHUB_EVENT_NAME": event,
+            "PR_NUMBER": "100",
+            "REPO": "owner/repo",
+            "STRUCTURED": json.dumps(structured) if structured else "",
+            "CHANGED": changed,
+            "POSTED": str(posted),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    body = posted.read_text(encoding="utf-8") if posted.exists() else None
+    return result, body
+
+
+def _review(verdict: str, pr_number: int = 100) -> dict[str, Any]:
+    """Return a structured review the workflow would accept for PR #100."""
+    return {
+        "verdict": verdict,
+        "verdict_rationale": "because",
+        "review_markdown": "## Summary\nfine",
+        "reviewed_pr_number": pr_number,
+    }
+
+
+@pytest.mark.parametrize(
+    ("verdict", "holds_the_merge"),
+    [("LGTM", False), ("COMMENTS", False), ("CHANGES_REQUESTED", True)],
+)
+def test_the_check_is_red_exactly_when_the_review_asks_for_changes(
+    verdict: str, holds_the_merge: bool, tmp_path: Path
+) -> None:
+    """GitHub reads the check, never the comment, so the check says it (#2117).
+
+    The comment is posted either way. ``pr-ready.sh`` finds it to tell this
+    red from a reviewer that broke, so failing first would send the loop to
+    re-run a review that worked.
+    """
+    result, body = _run_post_review(tmp_path, _review(verdict))
+
+    assert (result.returncode != 0) is holds_the_merge, result.stdout + result.stderr
+    assert body is not None, "the verdict was never posted"
+    assert body.startswith("<!-- creek-review pr=100 -->\n")
+    assert f"\n## Verdict: {verdict}\n" in body
+    assert ("::error::" in result.stdout) is holds_the_merge
+
+
+def test_a_verdict_outside_the_schema_holds_the_merge(tmp_path: Path) -> None:
+    """Only the two sign-offs pass, whatever a later schema adds."""
+    result, body = _run_post_review(tmp_path, _review("APPROVED"))
+
+    assert result.returncode != 0
+    assert body is not None
+
+
+def test_a_dispatched_refusal_does_not_mark_main_red(tmp_path: Path) -> None:
+    """A dispatched run's check lands on ``main``'s head, not on the PR's."""
+    result, body = _run_post_review(
+        tmp_path, _review("CHANGES_REQUESTED"), event="workflow_dispatch"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning::" in result.stdout
+    assert body is not None
+    assert "## Verdict: CHANGES_REQUESTED" in body
+
+
+def test_a_review_of_another_pr_is_red_and_posts_nothing(tmp_path: Path) -> None:
+    """The #1181 cross-check still comes before any comment."""
+    result, body = _run_post_review(tmp_path, _review("LGTM", pr_number=99))
+
+    assert result.returncode != 0
+    assert body is None
+
+
+def test_the_self_skip_on_this_workflows_own_edits_stays_green(
+    tmp_path: Path,
+) -> None:
+    """A PR that edits the workflow gets no review, and must not dead-lock.
+
+    It stays held all the same: no verdict exists, so nothing clears it.
+    """
+    result, body = _run_post_review(
+        tmp_path, None, changed=".github/workflows/code-review.yml"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert body is not None
+    assert "## Verdict" not in body
