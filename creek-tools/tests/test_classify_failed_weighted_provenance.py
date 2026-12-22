@@ -24,13 +24,12 @@ This is the weighted twin of :mod:`tests.test_classify_failed_llm_provenance`
 frontmatter** (or on the run summary / the vault's file tree), never on mock
 call counts.
 
-Test seam: ``classify_weighted`` builds its *own* :class:`LLMClassifier` via a
-function-local import, which is a different object from the engine's, and
-``_assert_classifiers_available`` aborts the run up front if the engine's
-classifier is unavailable. So both ends are patched: the engine's class is
-swapped for :class:`_EngineStub` (available, and loud if the single-pick path
-is ever reached), while the *failure* is injected onto the real class that
-``classify_weighted`` constructs for itself.
+Test seam: the engine's class is swapped for :class:`_EngineStub` (the real
+classifier, loud if the single-pick path is ever reached), and the *failure* is
+injected onto the base class it inherits. An unavailable provider is not one of
+the modes: ``_assert_classifiers_available`` refuses such a run up front, and a
+route ruled out for one tier is pinned in :mod:`tests.test_inference_provenance`
+(#2362). A provider that stops answering *after* that check is.
 
 Since #2156 a failed call writes no verdict at all — not ``llm``, and not the
 rules verdict that used to stand in for it — so the fragment keeps exactly
@@ -44,11 +43,12 @@ from typing import TYPE_CHECKING, Final
 from unittest.mock import patch
 
 import frontmatter
+import httpx
 import pytest
 
 from creek.classify.classify_engine import run_classify
 from creek.classify.constants import CLASSIFICATION_PROVIDER_KEY
-from creek.classify.llm.orchestrator import LLMClassificationResult
+from creek.classify.llm import LLMClassificationResult, LLMClassifier
 from creek.config import (
     ClassificationConfig,
     CreekConfig,
@@ -68,10 +68,10 @@ _ENGINE_CLASSIFIER: Final[str] = "creek.classify.classify_engine.LLMClassifier"
 """The engine's own classifier reference — swapped for a stub wholesale."""
 
 _AVAILABILITY: Final[str] = "creek.classify.llm.LLMClassifier._check_availability"
-"""Availability hook on the real class ``classify_weighted`` builds itself."""
+"""Availability hook on the class the engine classifies with."""
 
 _INVOKE: Final[str] = "creek.classify.llm.LLMClassifier.invoke_prompt"
-"""Transport hook on the real class ``classify_weighted`` builds itself."""
+"""Transport hook on the class the engine classifies with."""
 
 # ---- Fixture data ----
 
@@ -115,34 +115,14 @@ overall_confidence: 0.7
 # ---- Provider stubs and failure injection ----
 
 
-class _EngineStub:
-    """Stands in for the *engine's* ``LLMClassifier`` (the #1330 test seam).
+class _EngineStub(LLMClassifier):
+    """The engine's classifier, with the single-pick entry point closed.
 
-    Only two things are asked of it: pass
-    :func:`~creek.classify.classify_engine._assert_classifiers_available`'s
-    up-front check, and expose the ``config`` that
-    ``_classify_one_weighted`` forwards to ``classify_weighted``. The
-    single-pick entry point raises, so a silent fall-through off the weighted
-    path fails loudly instead of quietly passing these tests.
+    The weighted path asks the engine's own classifier (#2362), so the
+    availability and transport hooks patched on the base class reach it.
+    ``classify_with_reasoning`` raises, so a silent fall-through off the
+    weighted path fails loudly instead of quietly passing these tests.
     """
-
-    def __init__(self, config: LLMConfig) -> None:
-        """Retain the routed config the weighted path will re-use.
-
-        Args:
-            config: The per-stage config the ModelRouter resolved.
-        """
-        self.config = config
-
-    @property
-    def available(self) -> bool:
-        """Report the engine-side provider as reachable.
-
-        Returns:
-            Always ``True`` — the failure under test is injected further
-            down, inside ``classify_weighted``'s own classifier.
-        """
-        return True
 
     def classify_with_reasoning(
         self,
@@ -192,6 +172,24 @@ class _ReatomizingEngineStub(_EngineStub):
         """
         del content
         return LLMClassificationResult(fragment=fragment, reasoning="")
+
+
+def _raise_unreachable(self: object, prompt: str) -> str:
+    """Simulate a provider that went away after the availability check.
+
+    Args:
+        self: Unused bound instance.
+        prompt: Unused prompt text.
+
+    Returns:
+        Never returns.
+
+    Raises:
+        httpx.ConnectError: Always.
+    """
+    del self, prompt
+    msg = "connection refused"
+    raise httpx.ConnectError(msg)
 
 
 def _raise_transport_error(self: object, prompt: str) -> str:
@@ -259,6 +257,7 @@ def _forbid_invocation(self: object, prompt: str) -> str:
 
 
 _RESPONDERS: Final[dict[str, Callable[[object, str], str]]] = {
+    "provider_unreachable": _raise_unreachable,
     "transport_error": _raise_transport_error,
     "malformed_yaml": _return_malformed_yaml,
 }
@@ -267,20 +266,17 @@ _RESPONDERS: Final[dict[str, Callable[[object, str], str]]] = {
 
 @contextmanager
 def _failing_weighted_provider(mode: str) -> Iterator[None]:
-    """Make ``classify_weighted``'s own classifier fail in the named way.
+    """Make the classifier ``classify_weighted`` asks fail in the named way.
 
     Args:
-        mode: ``"provider_unavailable"`` (the availability check says no),
+        mode: ``"provider_unreachable"`` (``httpx`` cannot connect, which is
+            what Ollama raises once it has gone away),
             ``"transport_error"`` (``OSError`` out of the provider call), or
             ``"malformed_yaml"`` (a payload the parser rejects).
 
     Yields:
         ``None`` while the failure is injected.
     """
-    if mode == "provider_unavailable":
-        with patch(_AVAILABILITY, return_value=False):
-            yield
-        return
     responder = _RESPONDERS[mode]
     with patch(_AVAILABILITY, return_value=True), patch(_INVOKE, new=responder):
         yield
@@ -354,7 +350,7 @@ def _fragment_files(vault: Path) -> list[Path]:
 
 @pytest.mark.parametrize(
     "failure_mode",
-    ["provider_unavailable", "transport_error", "malformed_yaml"],
+    ["provider_unreachable", "transport_error", "malformed_yaml"],
 )
 def test_failed_weighted_call_writes_no_verdict(
     tmp_path: Path,
@@ -490,7 +486,7 @@ def test_failed_weighted_fragment_is_reclassifiable_without_force(
     _seed(vault, F3_BODY)
     config = _weighted_config()
 
-    with _failing_weighted_provider("provider_unavailable"):
+    with _failing_weighted_provider("provider_unreachable"):
         first = run_classify(
             vault_path=vault,
             config=config,
@@ -556,7 +552,7 @@ def test_whitespace_body_is_not_stamped_llm(
 ) -> None:
     """A whitespace-only body never reaches a provider, so it is not ``llm``.
 
-    ``classify_weighted`` short-circuits before it builds a classifier, so
+    ``classify_weighted`` short-circuits before it asks the classifier, so
     claiming ``classification_method: llm`` (with a provider, and a fabricated
     empty profile) is the same lie the three provider-side failures tell. The
     ``invoke_prompt`` patch asserts the short-circuit really is a
@@ -592,7 +588,7 @@ def test_whitespace_body_is_not_stamped_llm(
 
 @pytest.mark.parametrize(
     "failure_mode",
-    ["provider_unavailable", "transport_error", "malformed_yaml"],
+    ["provider_unreachable", "transport_error", "malformed_yaml"],
 )
 def test_failed_weighted_call_is_counted_as_an_llm_failure(
     tmp_path: Path,

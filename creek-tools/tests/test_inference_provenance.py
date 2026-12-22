@@ -109,6 +109,10 @@ _PERSONAL_TEXT: Final[str] = "The ferry timetable changes in spring."
 _INTIMATE_TEXT: Final[str] = "The kitchen light was still on at four."
 _VERDICT: Final[str] = "```yaml\nfrequency:\n  primary: F3\n```"
 """One usable classification answer, as either destination returns it."""
+_WEIGHTED_VERDICT: Final[str] = (
+    "```yaml\nfrequencies:\n  - value: F3\n    weight: 0.8\n```"
+)
+"""The same answer in the shape a weighted pass asks for."""
 
 
 def _attested(*_args: object, **_kwargs: object) -> None:
@@ -121,12 +125,16 @@ def _answer(*_args: object, **_kwargs: object) -> str:
 
 
 def _destinations(
-    monkeypatch: pytest.MonkeyPatch, *, local_answer: str = _VERDICT
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pool_answer: str = _VERDICT,
+    local_answer: str = _VERDICT,
 ) -> tuple[FakePool, FakePool]:
     """Open the pinned pool and the local runtime a pool-routed vault dials.
 
     Args:
         monkeypatch: Pins the pool for this test.
+        pool_answer: What the pool answers every prompt with.
         local_answer: What the local runtime answers every prompt with.
 
     Returns:
@@ -136,7 +144,7 @@ def _destinations(
     pool = FakePool.routing(
         {
             "/v1/models": identity_listing(),
-            "/v1/generate": generation(text=_VERDICT),
+            "/v1/generate": generation(text=pool_answer),
         }
     )
     local = FakePool.routing(
@@ -554,7 +562,7 @@ class TestAMixedTierPassDialsTwoDestinations:
     def test_a_weighted_pass_reports_its_split_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The weighted path builds its own classifier, and is still seen."""
+        """The weighted path asks through its own entry point, and is still seen."""
         pool, local = _destinations(monkeypatch)
         with closing(pool), closing(local):
             result = classify_module.classify_tool(
@@ -584,17 +592,26 @@ class TestAMixedTierPassDialsTwoDestinations:
         assert _INTIMATE_TEXT in json.dumps(local.bodies)
         assert result["split_route"] is True
 
+    @pytest.mark.parametrize("weighted", [False, True], ids=["plain", "weighted"])
     def test_a_writers_key_pass_whose_local_route_may_not_serve_is_not_split(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, weighted: bool
     ) -> None:
-        """An INTIMATE fragment nobody was asked about used no second route."""
-        pool, local = _destinations(monkeypatch)
+        """A ruled-out local model is never sent the INTIMATE text (#2362)."""
+        answer = _WEIGHTED_VERDICT if weighted else _VERDICT
+        pool, local = _destinations(
+            monkeypatch, pool_answer=answer, local_answer=answer
+        )
         with closing(pool), closing(local):
-            vault = self._vault(tmp_path, local.url)
+            vault = self._vault(
+                tmp_path,
+                local.url,
+                classification={"weighted_classification": weighted},
+            )
             config = load_vault_config(vault)
             stage = config.model_router.resolve("classification", NON_INTIMATE_ROUTE)
-            summaries = {
-                serves: run_classify(
+            summaries, saw_intimate = {}, {}
+            for serves in (False, True):
+                summaries[serves] = run_classify(
                     vault_path=vault,
                     config=config,
                     method="llm",
@@ -605,10 +622,11 @@ class TestAMixedTierPassDialsTwoDestinations:
                         intimate_route_serves=serves,
                     ),
                 )
-                for serves in (False, True)
-            }
+                saw_intimate[serves] = _INTIMATE_TEXT in json.dumps(local.bodies)
 
         assert summaries[False].llm_call_failed == 1
+        assert summaries[False].classified == 1
+        assert saw_intimate == {False: False, True: True}
         assert summaries[False].split_route is False
         assert summaries[True].split_route is True
 
