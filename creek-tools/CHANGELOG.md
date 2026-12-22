@@ -53,6 +53,12 @@ to locate the originating commit for any reference below.
   is 86400. A policy file that set 14400, the earlier example, no longer
   loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
+- **A classification pass says when it used two models (contract 0.61,
+  #1921).** On a vault whose classification stage is the shared pool, a cloud
+  key or a writer's key, `intimate` fragments go to the vault's own model, but
+  the result named one `inference_source` for the whole pass. The result now
+  carries `split_route`, `true` when any fragment went to a route other than
+  the named one. A caller below 0.61 is answered as before.
 - **Two MCP results and the handshake stop overstating what happened
   (contract 0.60, #1511, #1923).** `creek.report` with
   `report_type="decisions"` now says how many fragments the intimate screen

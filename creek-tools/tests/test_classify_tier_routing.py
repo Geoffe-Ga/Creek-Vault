@@ -42,6 +42,7 @@ class _FakeClassifier:
     def __init__(self, config: LLMConfig) -> None:
         """Capture the resolved config (its ``provider`` is what we assert on)."""
         self.config = config
+        self.asked = False
 
     @property
     def available(self) -> bool:
@@ -54,6 +55,7 @@ class _FakeClassifier:
         """Record ``(provider, fragment id)`` and echo the fragment back."""
         _ = content
         _CALLS.append(_Call(provider=self.config.provider, fragment_id=fragment.id))
+        self.asked = True
         return LLMClassificationResult(fragment=fragment, reasoning="")
 
 

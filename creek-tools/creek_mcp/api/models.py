@@ -106,6 +106,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.60",
     "0.59",
     "0.58",
     "0.57",
@@ -722,6 +723,14 @@ because they are one contract change and a consumer that can name any of them
 can name all of them. Splitting it into three would let a future edit withhold
 the field while serving the code, which is a combination no vendored schema
 describes. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
+SPLIT_ROUTE_SINCE_MINOR: Final[str] = "0.61"
+"""First minor whose ``ClassificationResponse`` carries ``split_route`` (#1921).
+
+A caller declaring an earlier minor vendored a closed body without the key, so
+it is withheld from that caller. It is a literal for the reason
+:data:`_UPLOAD_MINOR` is.
 """
 
 KEYLESS_INFERENCE_SINCE_MINOR: Final[str] = "0.20"
@@ -3132,7 +3141,7 @@ class ClassificationResponse(_WireModel):
     file paths, so they are collapsed into :attr:`complete`. That is what makes
     it safe for this route to run over the *whole* vault while serving a caller
     capped at ``personal``: the pass reads material above the ceiling on the
-    host, and reports nothing whatsoever about it.
+    host, and reports nothing about it beyond :attr:`split_route`.
 
     Attributes:
         status: Always ``"ok"``. Failure is an :class:`ErrorEnvelope`.
@@ -3170,7 +3179,19 @@ class ClassificationResponse(_WireModel):
             attested enclave (unreadable, and still off-device). The
             consumer's use for the field is to notice a route it did not
             expect, so a label the server cannot stand behind would be worse
-            than none.
+            than none. It names the route non-intimate fragments use, which is
+            not always the only one: see :attr:`split_route`.
+        split_route: Whether any fragment was sent to a different route from
+            the one :attr:`inference_source` names (#1921). ``True`` when the
+            named route may not see intimate content (the pool, a cloud key, a
+            writer's key) and this pass sent an intimate fragment to the
+            vault's own model instead. The label therefore only ever
+            over-states what left. ``False`` means the named route is the only
+            one the pass used. Since contract 0.61, and omitted for a caller
+            declaring an earlier minor and for a job recorded before it. A job
+            resumed after a restart reports its last run, as its counts do.
+            Like ``intimate_skipped`` on :class:`LinkResponse`, ``True`` tells
+            the caller that intimate content exists, and nothing else about it.
     """
 
     status: Literal["ok"] = Field(description="Always ok; failure is an error.")
@@ -3189,8 +3210,17 @@ class ClassificationResponse(_WireModel):
         default=None,
         pattern=INFERENCE_SOURCE_PATTERN,
         description=(
-            "Route that answered: pool:creek, pool:attested:<vendor>, "
-            "request_key:<vendor> or local. Since contract 0.19."
+            "Route non-intimate fragments used: pool:creek, "
+            "pool:attested:<vendor>, request_key:<vendor> or local. Since "
+            "contract 0.19."
+        ),
+    )
+    split_route: bool | None = Field(
+        default=None,
+        description=(
+            "Whether any fragment was sent to a route other than the one "
+            "inference_source names: intimate fragments use the vault's own "
+            "model when that route may not see them. Since contract 0.61."
         ),
     )
 

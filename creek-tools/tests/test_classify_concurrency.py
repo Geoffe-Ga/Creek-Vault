@@ -109,6 +109,7 @@ class _ProbingClassifier:
     def __init__(self, config: LLMConfig) -> None:
         """Capture the resolved config; its ``provider`` selects this call's probe."""
         self.config = config
+        self.asked = False
 
     @property
     def available(self) -> bool:
@@ -125,6 +126,7 @@ class _ProbingClassifier:
             f"no probe registered for provider {self.config.provider!r}"
         )
         probe.enter()
+        self.asked = True
         return LLMClassificationResult(fragment=fragment, reasoning="")
 
 
