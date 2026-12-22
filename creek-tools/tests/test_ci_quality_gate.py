@@ -42,8 +42,9 @@ _NEEDS_RESULT_RE = re.compile(r"needs\.([A-Za-z0-9_-]+)\.result")
 # `run:` blocks so a step can move between jobs freely — the contract is that
 # the check runs, not where.
 _REQUIRED_GATES: dict[str, str] = {
-    r"ruff check \.": "ruff lint",
-    r"ruff format --check": "ruff format check",
+    # Anchored on ./scripts/ because a bare `lint\.sh` also matches pylint.sh.
+    r"\./scripts/lint\.sh --check": "ruff lint",
+    r"\./scripts/format\.sh --check": "ruff format check",
     r"lint-interrogate\.sh": "docstring coverage",
     r"lint-tryceratops\.sh": "tryceratops exception hygiene",
     r"bandit -r creek/ creek_mcp/ -ll": "bandit medium-severity gate",

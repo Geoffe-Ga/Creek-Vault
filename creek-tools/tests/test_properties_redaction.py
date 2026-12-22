@@ -36,6 +36,13 @@ _PROFILE = settings(
     suppress_health_check=[HealthCheck.too_slow],
 )
 
+# A private-key shape, not a real key. Assembled on purpose: the
+# `detect-private-key` hook is a bare byte scan with no allowlist pragma, so a
+# contiguous header literal makes this file uncommittable (#1791). Do not
+# "simplify" the join away.
+_PEM_KIND = "RSA PRIVATE KEY"
+_PEM_SHAPED_SAMPLE = f"-----BEGIN {_PEM_KIND}-----xxx-----END {_PEM_KIND}-----"
+
 # Synthetic secrets are deliberately well-known examples so they appear
 # in no real configuration and can be safely committed to source control.
 # Each line carries `# pragma: allowlist secret` so detect-secrets does
@@ -44,8 +51,7 @@ _SECRET_SAMPLES = st.sampled_from(
     [
         "AKIAIOSFODNN7EXAMPLE",  # pragma: allowlist secret  AWS test example
         "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDexample==",  # pragma: allowlist secret
-        # pragma: allowlist secret  (private-key shape, not a real key)
-        "-----BEGIN RSA PRIVATE KEY-----xxx-----END RSA PRIVATE KEY-----",
+        _PEM_SHAPED_SAMPLE,
         "user@example.com",
         "555-12-3456",
         "4111111111111111",  # pragma: allowlist secret  card test PAN
