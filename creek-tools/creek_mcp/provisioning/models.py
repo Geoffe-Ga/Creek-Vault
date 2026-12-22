@@ -213,6 +213,9 @@ class DivergenceKind(StrEnum):
     # #1918: a rolled-away pool credential the vendor has not confirmed
     # revoked.  Reported from the first pass; alerts past the deletion bound.
     PENDING_REVOCATION = "pending_revocation"
+    # #1919: a failed deletion whose runtime-secret record cannot be read, so
+    # its pool credential cannot be revoked and no retry can finish it.
+    UNREADABLE_BUNDLE = "unreadable_bundle"
 
 
 @unique
@@ -263,6 +266,12 @@ class FleetTelemetry:
     like snapshots and egress it is injected rather than measured (ADR-0016
     Decision 4).  ``None`` means uninjected, which the cost estimate lists as
     unpriced rather than zeroing.
+    """
+    pool_min_residency: int | None = None
+    """The pool's declared warm minimum, injected by the operator (T19).
+
+    A declaration, not a measurement: ``None`` means none was injected, and a
+    value of one or more does not prove the vendor keeps the model loaded.
     """
 
 

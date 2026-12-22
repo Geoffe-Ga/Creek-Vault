@@ -44,6 +44,7 @@ from creek_mcp.provisioning.pool_bundle import (
 )
 from creek_mcp.provisioning.replay_contract import is_replay_state
 from creek_mcp.provisioning.routing import FlyReplayTarget, PrivateVaultTarget
+from creek_mcp.provisioning.secret_guard import SERIALIZATION_GUARD, SerializationGuard
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -243,6 +244,9 @@ class FlyCredential:
     organization: str
     scope: FlyCredentialScope
     expires_at: datetime
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Reject broad, blank, or time-unbounded provider credentials."""
@@ -304,6 +308,9 @@ class FlyRuntimeSecrets:
     ``CREEK_MCP_RESOURCE_URL`` and ``CREEK_MCP_AUTHORIZATION_SERVER`` exactly;
     ``None`` — every activation issued before #1974 — it carries neither, so
     an existing vault keeps verifying until it is rolled.
+
+    ``serialization_guard`` makes ``dataclasses.asdict`` and ``pickle`` refuse
+    the bundle: ``repr=False`` alone would let either yield it in clear (#1919).
     """
 
     consumer_credential: str = field(repr=False)
@@ -313,6 +320,9 @@ class FlyRuntimeSecrets:
     tls_private_key: bytes = field(repr=False)
     pool: PoolRuntimeBundle | None = field(default=None, repr=False)
     mcp_oauth: McpOAuthSettings | None = field(default=None, repr=False)
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Refuse incomplete bundles before creating a billable resource."""

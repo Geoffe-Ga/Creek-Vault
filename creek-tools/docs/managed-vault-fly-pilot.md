@@ -724,14 +724,16 @@ month to date. Prices must be pinned first; see
 [Spend metering and the €5 alert](pool-measurement-pin.md#spend-metering-and-the-5-alert-r4-2-2007).
 
 **Deploy order for a new alert kind: receiver first.** Adepthood's alert
-receiver validates its own closed kind list, which today admits every
-`AlertKind` member (adepthood#3646). It refuses a payload naming any kind it
-does not know with `400`, which Creek treats as an alert-delivery failure
+receiver validates its own closed kind list (adepthood#3646), so it knows a
+kind only once a release of its own has added it. It refuses a payload naming
+any kind it does not know with `400`, which Creek treats as an alert-delivery failure
 under R2-4 below. That failure repeats on every retry, so it keeps new
 activations refused, and holds back every other owed count, until the receiver
 admits the kind. A new kind therefore ships to Adepthood's receiver first, then
 to Creek: deploy a Creek build that can raise it only after the receiver admits
-it. `provider_credential_expiring` followed this order.
+it. `provider_credential_expiring` followed this order, and so did
+`pool_min_below_one` (#1931) and `runtime_secret_unreadable` (#1919), which the
+receiver has admitted since adepthood#4093.
 
 Configure `/internal/vault-provisioning/alerts` on the approved Adepthood HTTPS
 origin with the existing mounted handoff bearer. The supervised process sends

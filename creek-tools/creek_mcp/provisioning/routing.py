@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 import httpx
 
 from creek_mcp.provisioning.replay_contract import is_replay_state
+from creek_mcp.provisioning.secret_guard import SERIALIZATION_GUARD, SerializationGuard
 
 _FLY_APP_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _FLY_MACHINE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -24,6 +25,9 @@ class RoutingPrincipal:
     requester_identity: str = field(repr=False)
     consumer_identity: str = field(repr=False)
     replay_state: str | None = field(default=None, repr=False)
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Refuse incomplete verifier output before it can reach the store."""

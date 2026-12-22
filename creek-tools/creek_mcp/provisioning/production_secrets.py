@@ -41,6 +41,7 @@ from creek_mcp.provisioning.pool_bundle import (
 )
 from creek_mcp.provisioning.replay_contract import REPLAY_STATE_BYTES, is_replay_state
 from creek_mcp.provisioning.routing import RoutingPrincipal
+from creek_mcp.provisioning.secret_guard import SERIALIZATION_GUARD, SerializationGuard
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -136,6 +137,9 @@ class _BundleDocument:
     pool: PoolRuntimeBundle | None = field(default=None, repr=False)
     mcp_oauth: McpOAuthSettings | None = field(default=None, repr=False)
     pending_revocations: tuple[_SupersededPool, ...] = field(default=(), repr=False)
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
     def encode(self) -> bytes:
         """Encode the in-memory bundle for authenticated encryption."""
@@ -790,6 +794,31 @@ class ReadOnlyFlySecretManager:
             One content-free record per owed credential.
         """
         return _pending_pool_revocations(self._state_directory, self._cipher)
+
+    def runtime_secret_is_unreadable(self, activation_id: str) -> bool:
+        """Return whether *activation_id*'s stored record cannot be read (#1919).
+
+        A corrupt or undecryptable record makes
+        :meth:`EncryptedFileFlySecretManager.revoke` raise on every attempt,
+        because the pool credential inside it cannot be named to the vendor.
+        That fails closed on purpose; this only lets the fleet report say so.
+
+        Args:
+            activation_id: The activation whose record to try.
+
+        Returns:
+            ``True`` only for a record that exists and cannot be read; a
+            missing one, or one deleted while it was being read, is ``False``.
+        """
+        digest = _activation_digest(activation_id)
+        path = self._state_directory / f"{digest}.bundle"
+        if not path.exists():
+            return False
+        try:
+            _load_document(self._cipher, path, digest)
+        except ValueError:
+            return path.exists()
+        return False
 
 
 def _encode_pool(bundle: PoolRuntimeBundle) -> dict[str, object]:

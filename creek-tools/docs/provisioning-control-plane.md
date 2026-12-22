@@ -742,6 +742,7 @@ months_over_budget = 3
 # snapshot_bytes = 0
 # egress_bytes = 0
 # running_seconds = 0
+# pool_min_residency = 1   the pool's declared warm minimum, from the vendor's terms
 ```
 
 `max_continuous_running_seconds` is the reconcile backstop: a guard against a
@@ -767,6 +768,8 @@ old 14400 example.
 | `stuck_deletion` | a deletion has been unconfirmed for at least `stuck_deletion_seconds` | `reconcile` requeues a retryable failure; a non-retryable one needs the provider console |
 | `continuous_running` | a Machine has been observed running for at least `max_continuous_running_seconds` | `reconcile` stops it only when the allocation is live (this interrupts background work); an orphan or deleting Machine is reported only - stop it on the provider console; `report` only reports |
 | `incomplete_create` | a provider-rejected create remains terminal with residue or after its single bounded repair opportunity | inspect the deterministic app and job; a successfully requeued empty app is not alerted |
+| `runtime_secret_unreadable` | a deletion has failed and its encrypted runtime-secret record cannot be decrypted, so its pool credential cannot be revoked and no retry can finish it (#1919). Raised by the supervised pilot, which holds the secret mount; this CLI does not | restore the record from a volume snapshot and requeue the deletion; or revoke that activation's key in the vendor's console, and only then remove the record, since the deletion proceeds without one |
+| `pool_min_below_one` | `[usage]` declares `pool_min_residency` below one, so the shared pool may be cold (#1931). It repeats the declaration: the vault cannot observe the vendor's residency, and silence does not prove the pool is warm | check the vendor's current residency terms, then correct the figure or treat the first reflection after an idle spell as slow |
 | `monthly_budget_departure` | the month estimate is greater than or equal to `monthly_budget` (equal fires) | reconcile the invoice below and revisit the budget or the fleet |
 
 `missing_resource` and `unconfirmed_deletion` appear under `divergences` but
@@ -794,6 +797,7 @@ from the invoice into `[usage]`), or `unavailable` (`null`, never `0`).
 | `running_seconds_injected` | Machine compute hours | injected; reported beside the sampled figure, never instead of it |
 | `snapshot_bytes` | volume snapshot storage | injected or unavailable |
 | `egress_bytes` | outbound data transfer | injected or unavailable |
+| `pool_min_residency` | (none; the pool's declared warm minimum) | injected or unavailable |
 | `machines_without_rootfs_size` | Machines whose root filesystem size the provider did not report; when non-zero, `stopped_rootfs` is also listed under `unpriced` | provider |
 | `activated_allocations`, `allocations_by_state` | number of billable allocations | store |
 | `duplicate_allocation_attempts` | (none; duplicate attempts the store absorbed) | store |

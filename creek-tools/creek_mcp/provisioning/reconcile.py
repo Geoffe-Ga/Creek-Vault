@@ -18,6 +18,11 @@ is read from an optional ``PendingRevocationSource`` and reported as
 ``pending_revocation`` from the first pass; it alerts once it outlives the
 policy's deletion bound.  The source is listing-only: retrying belongs to the
 process holding the pool issuer, so this pass still calls no delete.
+
+A failed deletion whose runtime-secret record cannot be decrypted (#1919) is
+reported as ``unreadable_bundle`` and alerts from the first pass, read from an
+optional ``RuntimeSecretHealth``: the credential inside the record cannot be
+revoked, so requeueing that deletion can never finish it.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol
 
 from creek_mcp.provisioning.budget import (
     estimate_monthly_cost,
@@ -114,8 +119,20 @@ _INJECTED_FIELDS: Final[dict[str, str]] = {
     "egress_bytes": "egress_bytes",
     "pool_input_tokens": "pool_input_tokens",
     "pool_output_tokens": "pool_output_tokens",
+    "pool_min_residency": "pool_min_residency",
 }
 """Telemetry field -> ``InjectedUsage`` attribute it is copied from."""
+
+
+class RuntimeSecretHealth(Protocol):
+    """Whether a stored runtime-secret record can be read; nothing about it.
+
+    Deliberately one yes-or-no question: the reconciler learns that a record
+    is unreadable and never sees what any record holds.
+    """
+
+    def runtime_secret_is_unreadable(self, activation_id: str) -> bool:
+        """Return whether *activation_id* has a record that cannot be read."""
 
 
 class ReconcileUnavailableError(RuntimeError):
@@ -179,6 +196,12 @@ def _is_pending_delete(job: FleetJob) -> bool:
     return job.job.state is JobState.DELETING or (
         job.job.state is JobState.FAILED and job.job.operation is JobOperation.DELETE
     )
+
+
+def _deletion_age(job: FleetJob, now: datetime) -> int:
+    """Return the whole seconds since *job*'s deletion was requested."""
+    requested = job.delete_requested_at or job.job.updated_at
+    return max(0, int((now - requested).total_seconds()))
 
 
 def _divergence_key(divergence: Divergence) -> tuple[str, str, str, str]:
@@ -321,13 +344,16 @@ class FleetReconciler:
         usage: InjectedUsage | None = None,
         admission: ActivationAdmissionPolicy | None = None,
         pending_revocations: PendingRevocationSource | None = None,
+        secret_health: RuntimeSecretHealth | None = None,
     ) -> None:
         """Bind the durable store, narrow provider seams, and operator policy.
 
         *admission* is the control plane's create fence; a failed create is
         resumed only through it, so ``None`` leaves every one reported.
         *pending_revocations* lists the pool credentials a roll left owed
-        (#1918); ``None`` reports none.
+        (#1918); ``None`` reports none.  *secret_health* says which failed
+        deletions hold a record that cannot be read (#1919); ``None``, a
+        process without the secret mount, reports none.
         """
         self._store = store
         self._inventory = inventory
@@ -337,6 +363,7 @@ class FleetReconciler:
         self._usage = usage
         self._admission = admission
         self._pending_revocations = pending_revocations
+        self._secret_health = secret_health
 
     def run_once(
         self,
@@ -371,6 +398,7 @@ class FleetReconciler:
         divergences.extend(
             self._classify_failed_creates(desired, groups, now, repair=repair)
         )
+        divergences.extend(self._classify_unreadable_secrets(pending_deletes, now))
         divergences.extend(
             self._classify_deletions(pending_deletes, now, repair=repair)
         )
@@ -384,7 +412,12 @@ class FleetReconciler:
             observed_at=now,
             telemetry=telemetry,
             divergences=tuple(divergences),
-            alerts=evaluate_alerts(divergences, estimate, self._policy),
+            alerts=evaluate_alerts(
+                divergences,
+                estimate,
+                self._policy,
+                pool_min_residency=telemetry.pool_min_residency,
+            ),
             estimate=estimate,
             review_triggers=evaluate_review_checkpoint(
                 telemetry,
@@ -453,6 +486,40 @@ class FleetReconciler:
             record.superseded_at,
         )
 
+    def _classify_unreadable_secrets(
+        self,
+        pending_deletes: Sequence[FleetJob],
+        now: datetime,
+    ) -> list[Divergence]:
+        """Report each failed deletion whose secret record cannot be read (#1919).
+
+        Only a *failed* one: until the worker has tried and failed, nothing
+        shows that the record is what stops the deletion.
+
+        Args:
+            pending_deletes: The deletions the provider has not confirmed.
+            now: When the pass observed them.
+
+        Returns:
+            One reported divergence per wedged deletion, keyed by its job.
+        """
+        health = self._secret_health
+        if health is None:
+            return []
+        return [
+            Divergence(
+                DivergenceKind.UNREADABLE_BUNDLE,
+                Disposition.REPORTED,
+                entry.provider_allocation_id,
+                ResourceClass.CREDENTIAL,
+                entry.job.job_id,
+                _deletion_age(entry, now),
+            )
+            for entry in pending_deletes
+            if entry.job.state is JobState.FAILED
+            and health.runtime_secret_is_unreadable(entry.job.activation_id)
+        ]
+
     def _classify_deletions(
         self,
         pending_deletes: Sequence[FleetJob],
@@ -464,8 +531,7 @@ class FleetReconciler:
         stuck_after = self._policy.stuck_deletion_after.total_seconds()
         divergences: list[Divergence] = []
         for entry in pending_deletes:
-            requested = entry.delete_requested_at or entry.job.updated_at
-            age = max(0, int((now - requested).total_seconds()))
+            age = _deletion_age(entry, now)
             kind = (
                 DivergenceKind.STUCK_DELETION
                 if age >= stuck_after
@@ -643,6 +709,7 @@ class FleetReconciler:
             egress_bytes=_injected(usage, "egress_bytes"),
             pool_input_tokens=_injected(usage, "pool_input_tokens"),
             pool_output_tokens=_injected(usage, "pool_output_tokens"),
+            pool_min_residency=_injected(usage, "pool_min_residency"),
             duplicate_allocation_attempts=self._store.duplicate_allocation_attempts(),
             orphan_resources=_count_kind(divergences, DivergenceKind.ORPHAN_RESOURCE),
             unconfirmed_deletions=len(pending_deletes),

@@ -350,10 +350,13 @@ about an expiry that arrives later. Until #1896 wires it, near-expiry is
 The receiving end is already open. Adepthood's alert receiver enforces its
 *own* closed kind list, and since
 [adepthood#3646](https://github.com/Geoffe-Ga/adepthood/pull/3646) that list
-admits every `AlertKind` member (17 today), including the three admin-key kinds
-and `pool_credential_orphan`. A payload naming any kind the receiver does not
-know is refused whole with `400`. `HttpFleetAlertSink` does not retry a `400`
-and raises `AlertDeliveryError`, and the R2-4 alert relay
+has admitted the three admin-key kinds and `pool_credential_orphan`.
+[adepthood#4093](https://github.com/Geoffe-Ga/adepthood/pull/4093) added the
+two newer kinds, `pool_min_below_one` (#1931) and `runtime_secret_unreadable`
+(#1919), and was live before Creek could raise either. A payload naming any
+kind the receiver does not know is refused whole with `400`.
+`HttpFleetAlertSink` does not retry a `400` and raises `AlertDeliveryError`,
+and the R2-4 alert relay
 ([#1999](https://github.com/Geoffe-Ga/Creek-Vault/issues/1999)) contains it:
 routing keeps running, the undelivered counts stay owed and are retried with
 backoff, and new activations are refused until a delivery succeeds (see the
@@ -704,7 +707,7 @@ Status, clause by clause, at this commit:
 | The scaling policy refuses a minimum of zero | There is no Creek-run engine host to scale. Residency is the vendor's property, asserted in its documentation and bounded by the contract's "a vendor outage is a refusal, never a fallback". The O3 policy that refuses a minimum of zero is dormant (section 7) | **Not met, and not implementable vault-side.** The vendor is chosen; what replaces it is the documented-residency row below plus the measured equivalence |
 | The first reflection after idle shows no load or download event | The attested channel gives the vault no engine-level telemetry, and no catalogue in ADR-0016's sources documents a load or download event, so unless the chosen vendor publishes one this clause has no observable signal under O5. The substitute is weaker and is recorded as such: latency equivalence below, plus the vendor's written residency terms | **Not met.** Needs Privatemode's written residency terms and the live run ([#1899](https://github.com/Geoffe-Ga/Creek-Vault/issues/1899)) |
 | Its p95 equals the warm p95 within measurement noise | The harness's `idle` sweep (`--idle-cycles`, `--idle-seconds`) reports a `resume` phase in `per_sweep.idle.per_phase` — only `resume`, since `_idle` runs no warm trial — and the warm p95 comes from the `cold_warm` sweep, at `per_sweep.cold_warm.per_phase.warm.latency.p95_s`; the two are compared | **Not met, but no longer blocked on the harness.** Pool mode has landed ([#1892](https://github.com/Geoffe-Ga/Creek-Vault/issues/1892), closed): `--pool-url`, `--pool-identity` and `--pool-vendor` drive the real pool client through the same sweeps, hermetic against an in-process fake unless the run is live. What remains is the live run itself ([#1899](https://github.com/Geoffe-Ga/Creek-Vault/issues/1899)); its budget is authorized and the owner created the pilot key on 2026-10-27 |
-| The fleet report raises `pool_min_below_one` | Hermetic: the alert kind is in the closed `AlertKind` vocabulary and the report raises it when a warm minimum reads below one | **Not met:** `pool_min_below_one` is **not registered** in `AlertKind`, which registers the pool credential orphan and the admin-key kinds of [#1930](https://github.com/Geoffe-Ga/Creek-Vault/issues/1930) but no warm-minimum kind. [#1900](https://github.com/Geoffe-Ga/Creek-Vault/issues/1900) was expected to register it and merged without doing so, so no open issue owns it today. `tests/test_pool_runbook_docs.py` fails this page the moment it lands, so this row cannot go stale |
+| The fleet report raises `pool_min_below_one` | Hermetic: the alert kind is in the closed `AlertKind` vocabulary and the report raises it when a warm minimum reads below one | **Not met, though the alert half is built.** `pool_min_below_one` is registered in `AlertKind` ([#1931](https://github.com/Geoffe-Ga/Creek-Vault/issues/1931)) and the fleet report raises it when the policy file's `[usage]` table declares `pool_min_residency = 0`. Under O5 that figure is what the vendor declares, copied in by the operator: the vault cannot observe residency, so neither the alert nor its silence proves the vendor's engine is warm. No minimum is declared today, and declaring one needs Privatemode's written residency terms, as the second row does |
 
 ### The procedure, for when those gates clear
 

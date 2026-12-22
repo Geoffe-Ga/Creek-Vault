@@ -60,6 +60,7 @@ from creek.vault_alerts import (
 from creek_mcp.provisioning.driver import ProviderError
 from creek_mcp.provisioning.models import FailureReason
 from creek_mcp.provisioning.replay_contract import is_replay_state
+from creek_mcp.provisioning.secret_guard import SERIALIZATION_GUARD, SerializationGuard
 from creek_mcp.provisioning.vault_alert_schema import CollectionOutcome
 
 if TYPE_CHECKING:
@@ -103,6 +104,9 @@ class VaultAlertTarget:
     base_url: str = field(repr=False)
     replay_state: str = field(repr=False)
     bearer: str = field(repr=False)
+    serialization_guard: SerializationGuard = field(
+        default=SERIALIZATION_GUARD, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Refuse a target that is not a plain private origin and closed state."""

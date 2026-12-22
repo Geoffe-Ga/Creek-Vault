@@ -183,6 +183,8 @@ class FakeFlyAPI:
         self.volumes: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
         self.machines: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
         self.requests: list[tuple[str, str]] = []
+        self.bodies: list[tuple[str, str, bytes]] = []
+        """Every request's method, path and raw body: where a secret travels."""
         self.failures: dict[tuple[str, str], list[int]] = {}
         self.failure_body = "provider unavailable"
         self.malformed: dict[tuple[str, str], str] = {}
@@ -209,6 +211,7 @@ class FakeFlyAPI:
         method = request.method
         path = request.url.path
         self.requests.append((method, path))
+        self.bodies.append((method, path, request.content))
         for key, statuses in self.failures.items():
             if statuses and method == key[0] and path.endswith(key[1]):
                 return httpx.Response(

@@ -86,7 +86,10 @@ _USAGE_KEYS: Final[tuple[str, ...]] = (
     "running_seconds",
     "pool_input_tokens",
     "pool_output_tokens",
+    "pool_min_residency",
 )
+POOL_MIN_RESIDENCY: Final[int] = 1
+"""The least warm minimum the pool may declare (ADR-0016 R1, D2.4, T19)."""
 CONTINUOUS_RUNNING_FLOOR: Final[timedelta] = timedelta(
     seconds=math.ceil(
         DEFAULT_ENVELOPE.max_first_pass_cpu_seconds / MANAGED_VAULT_CPU_DUTY_CYCLE
@@ -199,6 +202,17 @@ class InjectedUsage:
 
     Optional like every other injected figure: absent leaves the pool cost
     line unpriced and listed, never zero.
+    """
+    pool_min_residency: int | None = None
+    """The pool's declared warm minimum: how many replicas stay loaded.
+
+    The operator copies it in, because no provider API reports it.  Under O5
+    residency is the vendor's property: it is what the vendor's current terms
+    or documentation say, and there is no Creek-run engine host to read or
+    scale.  Under the dormant O3 option it would be the scaling policy's own
+    minimum.  Absent means undeclared: listed as unavailable in the report's
+    sources and never alerted on, which is not a statement that the pool is
+    warm.
     """
 
 
@@ -487,15 +501,12 @@ def _pool_component(
         (telemetry.pool_input_tokens, policy.pool_input_mtoken_rate),
         (telemetry.pool_output_tokens, policy.pool_output_mtoken_rate),
     )
-    if any(tokens is None or rate is None for tokens, rate in priced):
-        return None
-    return sum(
-        (
-            Decimal(tokens or 0) / _TOKENS_PER_MTOKEN * (rate or Decimal(0))
-            for tokens, rate in priced
-        ),
-        Decimal(0),
-    )
+    total = Decimal(0)
+    for tokens, rate in priced:
+        if tokens is None or rate is None:
+            return None
+        total += Decimal(tokens) / _TOKENS_PER_MTOKEN * rate
+    return total
 
 
 @unique
@@ -538,6 +549,17 @@ class AlertKind(StrEnum):
     POOL_ADMISSION_REFUSED = "pool_admission_refused"
     POOL_VENDOR_RATE_LIMITED = "pool_vendor_rate_limited"
     POOL_QUOTA_EXHAUSTED = "pool_quota_exhausted"
+    # The pool's *declared* warm minimum is below one, so it may be cold (T19,
+    # #1931).  Not ``CONTINUOUS_RUNNING`` (a vault Machine that never stops)
+    # and not ``POOL_CREDENTIAL_ORPHAN`` (a key still spendable): this names
+    # the pool's residency.  Under O5 the vault cannot observe residency at
+    # all, so the alert repeats what the vendor declared; its absence never
+    # proves the vendor's engine is warm.  Only the measured idle sweep does.
+    POOL_MIN_BELOW_ONE = "pool_min_below_one"
+    # A failed deletion whose runtime-secret record cannot be decrypted
+    # (#1919): the pool credential inside it cannot be revoked, so no retry
+    # can finish the deletion.  ``STUCK_DELETION`` says only that it is late.
+    RUNTIME_BUNDLE_UNREADABLE = "runtime_secret_unreadable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,6 +646,15 @@ def _alert_for(divergence: Divergence, policy: FleetPolicy) -> Alert | None:
     if resource_kind is not None:
         subject = divergence.provider_allocation_id or FLEET_SUBJECT
         return Alert(_narrowed(resource_kind, divergence), subject, None, None, None)
+    if divergence.kind is DivergenceKind.UNREADABLE_BUNDLE:
+        subject = divergence.job_id or FLEET_SUBJECT
+        return Alert(
+            AlertKind.RUNTIME_BUNDLE_UNREADABLE,
+            subject,
+            divergence.age_seconds,
+            None,
+            None,
+        )
     if divergence.kind is DivergenceKind.STUCK_DELETION:
         kind, subject = AlertKind.STUCK_DELETION, divergence.job_id or FLEET_SUBJECT
         threshold = policy.stuck_deletion_after
@@ -643,12 +674,46 @@ def _alert_for(divergence: Divergence, policy: FleetPolicy) -> Alert | None:
     )
 
 
+def _pool_min_alert(pool_min_residency: int | None) -> Alert | None:
+    """Alert when the pool's declared warm minimum is below one (T19, #1931).
+
+    Args:
+        pool_min_residency: The operator-injected minimum, or ``None`` when
+            none was declared.
+
+    Returns:
+        The alert, or ``None`` at one or more, or with nothing declared.
+    """
+    if pool_min_residency is None or pool_min_residency >= POOL_MIN_RESIDENCY:
+        return None
+    return Alert(
+        AlertKind.POOL_MIN_BELOW_ONE,
+        FLEET_SUBJECT,
+        None,
+        str(pool_min_residency),
+        str(POOL_MIN_RESIDENCY),
+    )
+
+
 def evaluate_alerts(
     divergences: Sequence[Divergence],
     estimate: CostEstimate,
     policy: FleetPolicy,
+    *,
+    pool_min_residency: int | None = None,
 ) -> tuple[Alert, ...]:
-    """Return the sorted alerts for a pass; budget departure fires at ``>=``."""
+    """Return the sorted alerts for a pass.
+
+    Args:
+        divergences: Every divergence the pass observed.
+        estimate: The month's cost estimate; departure fires at ``>=``.
+        policy: The dated operator policy.
+        pool_min_residency: The pool's declared warm minimum, or ``None``
+            when the operator declared none; it alerts below one.
+
+    Returns:
+        The alerts, ordered by kind and then subject.
+    """
     alerts = [
         alert
         for divergence in divergences
@@ -664,6 +729,9 @@ def evaluate_alerts(
                 str(policy.monthly_budget),
             )
         )
+    pool_min = _pool_min_alert(pool_min_residency)
+    if pool_min is not None:
+        alerts.append(pool_min)
     return tuple(sorted(alerts, key=lambda alert: (alert.kind.value, alert.subject)))
 
 
