@@ -1,10 +1,8 @@
 """Tests for the creek.classify classification pipeline."""
 
 import logging
-import sys
-import threading
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch, seal
 
 import httpx
 import pytest
@@ -26,7 +24,6 @@ from creek.classify.llm import (
 )
 from creek.classify.llm import LLMClassifier as LLMClassifierDirect
 from creek.classify.llm.parsing import _apply_praxis, _merge_textures
-from creek.classify.llm.providers import _extract_anthropic_usage
 from creek.classify.review import ReviewQueueGenerator as ReviewQueueGeneratorDirect
 from creek.config import ClassificationConfig, LLMConfig
 from creek.models import (
@@ -1354,8 +1351,10 @@ def _make_mock_anthropic_response(
     """Build a mock Anthropic response the provider can read completely.
 
     Every attribute :mod:`creek.classify.llm.providers` reads off a real SDK
-    response is set explicitly. Leaving one unset hands back a lazily-created
-    child mock, and ``str()`` on such a child races with ``MagicProxy`` (#1625).
+    response is set explicitly, and the mock is sealed. An unsealed one answers
+    an unset attribute with a child mock created on first read, and ``str()``
+    on such a child races with ``MagicProxy`` when threads share the response
+    (#1625). A sealed one raises ``AttributeError``, as a real object would.
 
     Args:
         *blocks: The content blocks the response carries.
@@ -1368,6 +1367,7 @@ def _make_mock_anthropic_response(
     response.content = list(blocks)
     response.stop_reason = stop_reason
     response.usage = None
+    seal(response)
     return response
 
 
@@ -1378,10 +1378,11 @@ def _make_mock_anthropic_block(text: str) -> MagicMock:
         text: The block's text payload.
 
     Returns:
-        A ``MagicMock`` with a real ``str`` ``text`` attribute.
+        A sealed ``MagicMock`` with a real ``str`` ``text`` attribute.
     """
     block = MagicMock()
     block.text = text
+    seal(block)
     return block
 
 
@@ -1401,12 +1402,6 @@ def _make_mock_anthropic_client(response_text: str) -> MagicMock:
     return mock_client
 
 
-# The #1625 race was measured at ~38% per trial with 8 threads at a 1e-6
-# switch interval; 20 trials makes a red run essentially certain.
-_RACE_THREADS = 8
-_RACE_TRIALS = 20
-
-
 class TestAnthropicResponseMockContract:
     """The Anthropic response mock must not rely on MagicMock auto-attributes.
 
@@ -1415,77 +1410,26 @@ class TestAnthropicResponseMockContract:
     lazily-created child mocks. ``str()`` on such a child races with
     ``MagicProxy.create_mock`` installing ``__str__`` before its return value,
     which reddened CI on unrelated PRs.
+
+    The race needs a child mock to be created during a read, so these tests pin
+    that none can be. They start no threads: a version that raced real ones
+    hung the Python 3.11 CI job (#2350).
     """
 
     def test_factory_configures_every_attribute_the_provider_reads(self) -> None:
-        """stop_reason is a real str and usage is a real dict or None (#1625)."""
+        """stop_reason, usage and each block's text are real values (#1625)."""
         response = _make_mock_anthropic_client("body").messages.create.return_value
-        assert isinstance(response.stop_reason, str)
-        usage = _extract_anthropic_usage(response)
-        assert usage is None or all(isinstance(v, int) for v in usage.values())
+        assert response.stop_reason == "end_turn"
+        assert response.usage is None
+        assert [block.text for block in response.content] == ["body"]
 
-    def test_shared_response_survives_concurrent_reads(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """One mock response read by many threads must never raise (#1625)."""
-        _set_anthropic_env(monkeypatch)
-        previous = sys.getswitchinterval()
-        errors: list[Exception] = []
-        try:
-            sys.setswitchinterval(1e-6)
-            for _ in range(_RACE_TRIALS):
-                response = _make_mock_anthropic_client(
-                    _VALID_YAML_RESPONSE,
-                ).messages.create.return_value
-                barrier = threading.Barrier(_RACE_THREADS)
-
-                def read_metadata(
-                    shared: MagicMock = response,
-                    gate: threading.Barrier = barrier,
-                ) -> None:
-                    """Read the shared response the way the provider does."""
-                    gate.wait()
-                    try:
-                        str(shared.stop_reason)
-                        _extract_anthropic_usage(shared)
-                    except Exception as exc:
-                        errors.append(exc)
-
-                threads = [
-                    threading.Thread(target=read_metadata) for _ in range(_RACE_THREADS)
-                ]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join()
-        finally:
-            sys.setswitchinterval(previous)
-        assert not errors, f"concurrent reads raised: {errors[:3]}"
-
-    def test_classify_batch_is_stable_under_concurrency(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """classify_batch over a shared mock never degrades to UNCLASSIFIED."""
-        _set_anthropic_env(monkeypatch)
-        previous = sys.getswitchinterval()
-        try:
-            sys.setswitchinterval(1e-6)
-            for _ in range(_RACE_TRIALS):
-                mock_client = _make_mock_anthropic_client(_VALID_YAML_RESPONSE)
-                with (
-                    patch("anthropic.Anthropic", return_value=mock_client),
-                    patch("creek.classify.llm.time.sleep"),
-                ):
-                    classifier = LLMClassifier(
-                        config=LLMConfig(provider="anthropic", max_concurrent=8),
-                    )
-                    fragments = [_make_fragment() for _ in range(16)]
-                    results = classifier.classify_batch(fragments, progress=False)
-                assert [r.frequency.primary for r in results] == [Frequency.F3] * 16
-        finally:
-            sys.setswitchinterval(previous)
+    def test_reading_an_unset_attribute_never_creates_a_child_mock(self) -> None:
+        """An attribute the factory leaves out raises on every read (#1625)."""
+        response = _make_mock_anthropic_client("body").messages.create.return_value
+        for shared in (response, *response.content):
+            for _read in range(2):
+                with pytest.raises(AttributeError):
+                    _ = shared.not_configured
 
 
 class TestAnthropicProviderInit:
