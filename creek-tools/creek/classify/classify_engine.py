@@ -266,7 +266,6 @@ from creek.vault.mutations import (
     ContentMutationHold,
     Fingerprint,
     file_fingerprint,
-    hold_content_mutation,
     hold_content_mutation_in_batches,
 )
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
@@ -890,7 +889,7 @@ def _run_classify_with_content_lock_held(
     scope = _pass_scope(vault_path, fragment_ids, widen=force or retier)
     files = scope.files
     _require_classifiers(
-        tier_classifiers, files, force=force, retier=retier, pacer=pacer
+        tier_classifiers, files, force=force, retier=retier, pacer=pacer, hold=hold
     )
     counts = _RunCounts(
         total=scope.settled_llm + scope.settled_manual,
@@ -1218,6 +1217,7 @@ def _require_classifiers(
     force: bool,
     retier: bool,
     pacer: CpuPacer | None,
+    hold: ContentMutationHold,
 ) -> None:
     """Refuse a pass no classifier can run, after running the privacy gate (#2156).
 
@@ -1235,6 +1235,8 @@ def _require_classifiers(
         force: The run's ``--force``, the tier merge's switch.
         retier: The run's ``--retier``.
         pacer: The run's CPU pacer, or ``None``.
+        hold: The pass's content-lock hold, let go while the pacer is
+            consulted (#2337).
 
     Raises:
         LLMProviderUnavailableError: When a configured provider is unavailable.
@@ -1242,7 +1244,7 @@ def _require_classifiers(
     try:
         _assert_classifiers_available(tier_classifiers)
     except LLMProviderUnavailableError:
-        _tier_files(files, force=force, retier=retier, pacer=pacer)
+        _tier_files(files, force=force, retier=retier, pacer=pacer, hold=hold)
         raise
 
 
@@ -1273,23 +1275,33 @@ def tier_without_classifying(
             mutation held the shared boundary past its bounded wait.
     """
     fragments_root = vault_path / "01-Fragments"
-    with hold_content_mutation(vault_path):
+    with hold_content_mutation_in_batches(vault_path) as hold:
         if not fragments_root.exists():
             return
         scope = _pass_scope(vault_path, fragment_ids, widen=force or retier)
-        _tier_files(scope.files, force=force, retier=retier, pacer=pacer)
+        _tier_files(scope.files, force=force, retier=retier, pacer=pacer, hold=hold)
 
 
 def _tier_files(
-    files: list[Path], *, force: bool, retier: bool, pacer: CpuPacer | None
+    files: list[Path],
+    *,
+    force: bool,
+    retier: bool,
+    pacer: CpuPacer | None,
+    hold: ContentMutationHold,
 ) -> None:
     """Apply :func:`_tier_only` to every file in *files*, serially and paced.
+
+    Each file is one read-modify-write under the lock, and the pacer is
+    consulted between files with the lock let go (#2337): a paced sleep never
+    refuses an upload ``busy``, and no read outlives a release.
 
     Args:
         files: The fragment files.
         force: Whether the merge may raise a concrete tier.
         retier: Whether ``--retier`` re-derives a concrete tier.
         pacer: Consulted after every file, or ``None``.
+        hold: The pass's content-lock hold.
     """
     counts = _RunCounts()
     tier_one = partial(
@@ -1299,7 +1311,7 @@ def _tier_files(
         privacy=PrivacyClassifier(),
         counts=counts,
     )
-    _dispatch_files(files, _paced(tier_one, pacer), workers=1)
+    _dispatch_files(files, _paced(tier_one, pacer, hold=hold), workers=1)
     if counts.errors:
         # A count only: each entry names a vault path.
         logger.warning(
@@ -1431,13 +1443,18 @@ class _Verdict:
 
 
 def _paced(
-    process_one: Callable[[Path], None], pacer: CpuPacer | None
+    process_one: Callable[[Path], None],
+    pacer: CpuPacer | None,
+    *,
+    hold: ContentMutationHold,
 ) -> Callable[[Path], None]:
     """Return *process_one*, consulting *pacer* after every file when given.
 
     Args:
-        process_one: Callback handling one file.
+        process_one: Callback handling one file, with the lock held.
         pacer: The run's pacer, or ``None``.
+        hold: The pass's content-lock hold, let go while the pacer is
+            consulted (#2337).
 
     Returns:
         *process_one* itself when there is no pacer.
@@ -1447,7 +1464,8 @@ def _paced(
 
     def _process_then_pace(md_file: Path) -> None:
         process_one(md_file)
-        pacer.pace()
+        with hold.released():
+            pacer.pace()
 
     return _process_then_pace
 
