@@ -379,13 +379,16 @@ plane that created it. Publishing a new vault image (section 2) or shipping a
 release that changes the runtime config leaves every existing vault behind
 policy. Routing verifies each Machine exactly and never changes one, so after
 the control Machine is redeployed with a new `CREEK_PILOT_VAULT_IMAGE` (or a
-runtime-config change), every older vault answers with the fast
+runtime-config change), an older vault answers with the fast
 `503 temporarily_unavailable` until it is converged. The refusal is retryable,
 and Adepthood degrades the reflection meanwhile. A Machine whose identity
-differs is still a permanent rejection.
+differs is still a permanent rejection: routing never trusts a Machine whose
+app, volume or secrets do not match its allocation.
 
-Owner decision R2-1 (2026-10-27) makes an operator-run batch the single
-mutator. Its safety rule:
+Since #2208 the control plane converges the fleet **on its own** after a
+release (owner decisions of 2026-12-22, replacing R2-1's operator-run batch).
+The operator watches it and steps in only for a failure. The safety rule is
+the same for the automatic pass and the operator command:
 
 - **Exact identity.** Convergence needs the exact name and region, the
   `creek_allocation_id`/`creek_activation_id` metadata, the root filesystem,
@@ -396,21 +399,96 @@ mutator. Its safety rule:
 - **Policy-owned fields only.** Only `image`, the runtime `env`,
   `processes`, `init` and `user`, `guest`, `services`, `restart` and `files`
   may differ. The update writes exactly what a new provision would write.
-- **Stopped Machines only.** A running vault is `skipped-running`, untouched.
-  Re-run once it has scaled to zero.
+- **Stopped Machines only.** A running vault is `skipped-running`, untouched:
+  a job in progress is never interrupted. It keeps the old image until its
+  proxy autostop scales it to zero, and a later pass converges it.
 - **No volume or credential change**, except the volume's snapshot settings.
   The volume is never detached, replaced or recreated. A volume whose
   snapshot retention or automatic backup differs from policy is updated to
-  it, as described in [Snapshot retention](#snapshot-retention-2215). The
-  run reads activation records through the read-only
-  reader the router uses, so it cannot issue, rotate or revoke the consumer
-  credential.
+  it, as described in [Snapshot retention](#snapshot-retention-2215). Both
+  paths read activation records through the read-only reader the router
+  uses, so neither can issue, rotate or revoke the consumer credential.
 
-Run it from the control Machine, after discovering the app in the dedicated
-organization and confirming the control app belongs to it:
+#### Automatic release convergence (#2208)
+
+The control Machine's scheduler runs one release-converge pass after every
+completed fleet report (every `--fleet-interval-seconds`, 300 by default). A
+report the provider refused or could not answer skips the pass. Each pass
+holds an exclusive lock on the release's journal and does one step:
+
+1. **Canary.** The first pass converges one vault alone
+   (`CANARY_SIZE = 1`): it records the prior config, updates the stopped
+   Machine, re-verifies it exactly and proves readiness the way a route does
+   (start, bounded wait, re-verify). The Machine is left running, and its
+   autostop scales it back to zero.
+2. **Confirm the canary.** On a later pass the canary must be healthy again
+   (`CANARY_CONFIRMATIONS = 1`): still identity-exact, no drift, and started
+   within the routing readiness timeout. Until it is, no other vault is
+   touched and each pass logs
+   `release converge: canary <allocation> is not healthy (...); the rest of the fleet waits`.
+   A canary whose own update failed is retried alone.
+3. **The rest in small batches.** Each later pass converges at most
+   `RELEASE_BATCH_SIZE = 5` Machines. A pass carries on past a Machine that
+   fails, and logs it as
+   `release converge: vault <allocation> <outcome> reason=<reason>`. A vault
+   that failed is retried only after every vault not yet tried. At 100
+   vaults a release takes about 20 passes (about 100 minutes at the default
+   interval); a vault answers `503` until its own turn.
+4. **Settled.** Once nothing is left that a later pass could finish (no vault
+   behind policy, running or failed retryably), the release is settled and
+   later passes make no provider request. A release that settled with
+   failures logs
+   `release converge: settled with <n> failed vault(s); see <journal>`.
+
+Every pass logs one line,
+`release converge: phase=<phase> canary=<allocation> counts={...} journal=<path>`,
+naming allocation ids, outcomes and field names only. Read them with
+`fly logs --app <control-app>`.
+
+Each release has its own owner-only journal in `/data/vault-converge/`,
+`release-<16 hex digits>.json`. A release is the driver's whole vault policy
+(including `CREEK_PILOT_VAULT_IMAGE`) plus the control Machine's own image
+(Fly's `FLY_IMAGE_REF`, or `--fly-control-image`), so redeploying either
+starts a new journal. Besides each Machine's prior config (secret file values
+as SHA-256 digests only), the journal's `release` section holds the canary,
+whether the release settled, and the last pass: its phase, time, outcome
+counts and a `failed` list of
+`{provider_allocation_id, outcome, reason, drift}` entries.
+
+To stop automatic convergence during an incident, redeploy the control
+Machine with `--disable-release-converge`. Convergence then waits for the
+operator command below.
+
+#### When a vault fails to converge
+
+Read the newest journal's `release.last_pass.failed` from the control
+Machine, after discovering the app in the dedicated organization and
+confirming the control app belongs to it:
 
 ```console
 fly apps list --org adepthood-managed-vault-pilot
+fly ssh console --app <control-app> --command \
+  "sh -c 'ls -t /data/vault-converge/release-*.json | head -1'"
+```
+
+- `failed-retryable` is retried by later passes on its own.
+- `refused-identity` is never converged automatically: investigate the
+  Machine's identity before anything else.
+- `failed` (a non-retryable provider answer, or `journal`: the entry belongs
+  to another Machine or upgrade) needs the operator command below once the
+  cause is fixed.
+- A canary that stays unhealthy holds the whole release. If the new image is
+  bad, roll back (step 4 below).
+
+#### Operator command
+
+`creek-managed-vault-pilot --converge-vault-machines` is the same converge
+run by hand, over `fly ssh console`. Name the release's journal from
+`/data/vault-converge/` with `--converge-journal`: the command and the
+automatic pass then share one record. A run that finds the journal in use by
+a pass exits `75`; run it again.
+
+```console
 fly ssh console --app <control-app> --command \
   "creek-managed-vault-pilot --converge-vault-machines"
 ```
@@ -420,34 +498,32 @@ fly ssh console --app <control-app> --command \
    drifted field names (`image`, `env.<NAME>`, `processes` and so on),
    `already-current`, `skipped-running` or `refused-identity`. Stop and
    investigate any `refused-identity` before applying.
-2. **Apply in batches.** Add `--converge-apply`, a fresh journal on the data
-   volume for this upgrade, and a bound. The default bound is one Machine,
-   so the first apply is a canary:
+2. **Apply in batches.** Add `--converge-apply`, the release's journal, and
+   a bound. The default bound is one Machine:
 
    ```console
    creek-managed-vault-pilot --converge-vault-machines --converge-apply \
-     --converge-journal /data/vault-converge-<release>.json --converge-limit 1
+     --converge-journal /data/vault-converge/release-<digits>.json \
+     --converge-limit 1
    ```
 
-   Before each update the run writes the Machine's prior config to the
-   owner-only journal, with secret file values recorded only as SHA-256
-   digests. It then updates the stopped Machine in place (still stopped),
-   re-verifies it exactly, and proves readiness the way a route does: start,
-   bounded wait, re-verify. The Machine is left running, and its proxy
-   autostop scales it back to zero. The batch halts at the first Machine
-   whose update or verification fails. Raise `--converge-limit` once the
-   canary routes, and re-run the same command with the same journal until it
-   exits `0`.
+   The run carries on past a Machine whose update or verification fails and
+   reports it (#2208); the bound, not a halt, limits how many a bad image
+   can reach. Re-proving a Machine an earlier run updated but did not prove
+   ready counts against the bound. Re-run until it exits `0`.
 3. **Verify.** A converged vault reports `converged`; a later run reports it
    `already-current`. Confirm one real reflection routes, and that the
    scheduled fleet report stays clean.
 4. **Roll back if the new image is bad.** Run the same command with
-   `--converge-rollback` (a dry run that lists `would-restore`), then add
-   `--converge-apply`. Rollback restores only a Machine that is still exactly
-   what this journal's converge left, and only while it is stopped. It
-   rebuilds the secret files from the record, which must match the recorded
-   digests, then verifies the restored config exactly. A restored vault is
-   behind the current policy again, so finish by redeploying the control
+   `--converge-rollback` and the release's journal (a dry run that lists
+   `would-restore`), then add `--converge-apply`. Rollback restores only a
+   Machine that is still exactly what this journal's converge left, and only
+   while it is stopped. It rebuilds the secret files from the record, which
+   must match the recorded digests, then verifies the restored config
+   exactly. An applied rollback marks the journal rolled back, and the
+   automatic pass never touches that release again (it logs
+   `release converge: held, the release was rolled back`). A restored vault
+   is behind the current policy, so finish by redeploying the control
    Machine with the prior `CREEK_PILOT_VAULT_IMAGE`; until then those vaults
    answer `503`.
 
@@ -456,8 +532,9 @@ Re-running after any interruption is safe. A Machine already converged is
 re-updated. The journal is never overwritten with a later prior, and one
 journal belongs to one upgrade. Exit statuses are `0` done, `3` work remains
 (a dry run found some, or the bound was reached), `75` retry later (a running
-Machine or a retryable provider failure) and `2` refused (identity, an
-unusable journal, or a non-retryable failure). The full outcome table is in
+Machine, a retryable provider failure, or a journal in use) and `2` refused
+(identity, an unusable journal, or a non-retryable failure). The full outcome
+table is in
 [provisioning-control-plane.md](provisioning-control-plane.md#converging-vault-machines-after-an-upgrade-1869).
 
 ### Deploy from GitHub Actions
@@ -469,8 +546,9 @@ Never run `fly deploy` against the controller app: that replaces the
 controller Machine from a stale saved release config and has caused an outage.
 
 The workflow rolls images only. A release that changes the runtime config a
-vault Machine is created with (env, guest, services, files) still needs the
-converge batch above after the image roll.
+vault Machine is created with (env, guest, services, files) is converged by
+the control plane's [automatic release convergence](#automatic-release-convergence-2208)
+once the controller runs the new release.
 
 #### One-time setup
 
@@ -844,8 +922,9 @@ Every vault volume carries a snapshot retention from policy: 1 day by default
 snapshots left on. New volumes are created with it. Existing volumes take it
 from the [converge batch](#upgrade-existing-vault-machines-1869), which reports
 a drifted volume as `volume.snapshot_retention` or `volume.auto_backup_enabled`
-and updates it on `--converge-apply`. After deploying a release that changes
-the retention, run the batch so every existing volume takes it.
+and updates it. After deploying a release that changes the retention, the
+automatic release convergence updates every existing volume as it reaches
+each allocation.
 
 Fly has no snapshot delete. After a vault is deleted, Fly keeps the destroyed
 volume restorable for 24 hours, and each snapshot taken before the deletion
@@ -1049,14 +1128,16 @@ found by the drill below, not during an incident.
 
 ### Release convergence
 
-[Converging existing vault Machines](#upgrade-existing-vault-machines-1869)
-runs `creek-managed-vault-pilot --converge-vault-machines` over
-`fly ssh console` on the control app. Until #2208 removes that dependency on a
-shell, each run is a recorded operator action. The operator must add an entry
-before it with the reason `release_convergence`, and after it add the digest
-of that day's `fly ssh log` export, as for steps 2 and 4 above. It needs no
-separate token minted for it, but it is still a shell on the app that holds
-the org token.
+Since #2208 the control plane
+[converges a release on its own](#automatic-release-convergence-2208), with
+no shell. Only the operator command — reading a journal, re-running a failed
+vault, or a rollback — runs `creek-managed-vault-pilot
+--converge-vault-machines` over `fly ssh console` on the control app, and each
+such run is a recorded operator action. The operator must add an entry before
+it with the reason `release_convergence`, and after it add the digest of that
+day's `fly ssh log` export, as for steps 2 and 4 above. It needs no separate
+token minted for it, but it is still a shell on the app that holds the org
+token.
 
 ### Quarterly review
 

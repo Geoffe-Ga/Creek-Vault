@@ -768,6 +768,25 @@ class FlyProviderDriver:
         )
         return True
 
+    def policy_fingerprint(self) -> str:
+        """Return the SHA-256 of this driver's whole provider policy (#2208).
+
+        The release converger names each release's journal after it, so a new
+        vault image or any change to what a vault Machine is created with
+        starts a new journal.  The policy holds no secret; only the digest
+        leaves this method.
+
+        Returns:
+            The lowercase hex digest.
+        """
+        canonical = json.dumps(
+            dataclasses.asdict(self._policy),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
     def plan_vault_machine(self, allocation: RoutableAllocation) -> VaultMachinePlan:
         """Classify one store-owned allocation's Machine against policy (#1869).
 
@@ -1604,7 +1623,8 @@ class FlyProviderDriver:
 
         A Machine whose identity is exact but whose policy-owned fields are
         behind is refused retryably and left untouched: routing never mutates
-        it, the operator's converge does.  Any identity mismatch is rejected.
+        it; the release converger (#2208) or the operator's converge does.
+        Any identity mismatch is rejected.
         """
         if not isinstance(machine.get("config"), dict):
             self._rejected("Fly Machine has no inspectable config")
@@ -1613,7 +1633,7 @@ class FlyProviderDriver:
         if self._machine_identity_is_exact(
             machine, reference, volume_id, runtime_secrets
         ):
-            self._unavailable("Fly Machine awaits operator convergence")
+            self._unavailable("Fly Machine awaits release convergence")
         self._rejected("Fly Machine does not match allocation policy")
 
     def _machine_identity_is_exact(

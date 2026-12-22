@@ -377,26 +377,38 @@ def test_apply_skips_a_running_machine(tmp_path: Path) -> None:
     assert report.exit_status == vault_converge.EXIT_RETRY
 
 
-def test_an_update_failure_halts_the_batch_and_a_rerun_resumes(
+def test_an_update_failure_does_not_halt_the_batch_and_a_rerun_resumes(
     tmp_path: Path,
 ) -> None:
-    """A failed update is retryable, stops the batch, and a re-run finishes."""
+    """A failed update is reported, the batch carries on, a re-run finishes (#2208).
+
+    Owner decision 3 (2026-12-22): continue past failures and report the
+    Machines that failed; never halt the batch at the first failure.
+    """
     api, _secrets, driver, allocations = _fleet(2)
     first = _machine(api, driver, 0)
     api.fail_once("POST", f"/machines/{first['id']}")
     journal_path = tmp_path / "converge.json"
 
-    halted = _converge(allocations, driver, ConvergeJournal(journal_path))
+    carried_on = _converge(allocations, driver, ConvergeJournal(journal_path))
 
-    assert _outcomes(halted) == [ConvergeOutcome.FAILED_RETRYABLE]
-    assert halted.allocations[0].reason == FailureReason.PROVIDER_UNAVAILABLE.value
-    assert halted.exit_status == vault_converge.EXIT_RETRY
-    assert api.updates == []
+    assert _outcomes(carried_on) == [
+        ConvergeOutcome.FAILED_RETRYABLE,
+        ConvergeOutcome.CONVERGED,
+    ]
+    assert carried_on.allocations[0].reason == FailureReason.PROVIDER_UNAVAILABLE.value
+    assert carried_on.exit_status == vault_converge.EXIT_RETRY
+    assert len(api.updates) == 1
+    assert first["config"]["image"] == _OLD_IMAGE
     recorded = json.loads(journal_path.read_text(encoding="utf-8"))
+    _machine(api, driver, 1)["state"] = "stopped"
 
     resumed = _converge(allocations, driver, ConvergeJournal(journal_path))
 
-    assert _outcomes(resumed) == [ConvergeOutcome.CONVERGED] * 2
+    assert _outcomes(resumed) == [
+        ConvergeOutcome.CONVERGED,
+        ConvergeOutcome.ALREADY_CURRENT,
+    ]
     entries = json.loads(journal_path.read_text(encoding="utf-8"))["entries"]
     first_id = allocations.allocations[0].provider_allocation_id
     assert (
@@ -427,6 +439,29 @@ def test_a_readiness_failure_is_resumed_by_the_next_run(tmp_path: Path) -> None:
     resumed = _converge(allocations, driver, ConvergeJournal(journal_path))
     assert _outcomes(resumed) == [ConvergeOutcome.CONVERGED]
     assert len(api.updates) == 1
+
+
+def test_a_readiness_reproof_counts_against_the_limit(tmp_path: Path) -> None:
+    """Re-proving an unverified converge is bounded like an update (#2208).
+
+    A re-proof starts the Machine and waits for it, so a fleet of Machines
+    that keep failing readiness cannot make one bounded run unbounded.
+    """
+    api, _secrets, driver, allocations = _fleet(2)
+    for index in range(2):
+        allocation_id = allocations.allocations[index].provider_allocation_id
+        app_name = "creek-vault-" + allocation_id.removeprefix("fly-")
+        machine_id = _machine(api, driver, index)["id"]
+        api.fail_once("GET", f"/apps/{app_name}/machines/{machine_id}/wait")
+    journal_path = tmp_path / "converge.json"
+    failed = _converge(allocations, driver, ConvergeJournal(journal_path), limit=2)
+    assert _outcomes(failed) == [ConvergeOutcome.FAILED_RETRYABLE] * 2
+
+    bounded = _converge(allocations, driver, ConvergeJournal(journal_path), limit=1)
+
+    assert _outcomes(bounded) == [ConvergeOutcome.CONVERGED]
+    assert bounded.limit_reached is True
+    assert len(api.updates) == 2
 
 
 def test_the_limit_bounds_updates_and_a_rerun_converges_the_rest(
@@ -772,23 +807,132 @@ def test_rollback_of_an_unfinished_converge_asks_for_the_converge_first(
     assert report.allocations[0].reason == "journal"
 
 
-def test_rollback_is_bounded_and_halts_on_a_failed_restore(tmp_path: Path) -> None:
-    """The limit and the halt apply to rollback exactly as to converge."""
+def _fleet_after_failed_restore(directory: Path) -> vault_converge.FleetReport:
+    """Converge two vaults, fail the first restore, and return the rollback."""
+    directory.mkdir()
+    api, _secrets, driver, allocations = _fleet(2)
+    journal_path = directory / "converge.json"
+    _converge(allocations, driver, ConvergeJournal(journal_path), limit=2)
+    for index in range(2):
+        _machine(api, driver, index)["state"] = "stopped"
+    api.fail_once("POST", f"/machines/{_machine(api, driver, 0)['id']}")
+    return _rollback(allocations, driver, journal_path)
+
+
+def test_rollback_is_bounded_and_continues_past_a_failed_restore(
+    tmp_path: Path,
+) -> None:
+    """The limit applies to rollback as to converge; a failure never halts it."""
     api, _secrets, driver, allocations = _fleet(2)
     journal_path = tmp_path / "converge.json"
     _converge(allocations, driver, ConvergeJournal(journal_path), limit=2)
     for index in range(2):
         _machine(api, driver, index)["state"] = "stopped"
     api.fail_once("POST", f"/machines/{_machine(api, driver, 0)['id']}")
+    continued = _fleet_after_failed_restore(tmp_path / "continued")
+    assert _outcomes(continued) == [
+        ConvergeOutcome.FAILED_RETRYABLE,
+        ConvergeOutcome.RESTORED,
+    ]
 
-    halted = _rollback(allocations, driver, journal_path)
     bounded = vault_converge.rollback_fleet(
         allocations, driver, ConvergeJournal(journal_path), apply=True, limit=1
     )
+    carried_on = _rollback(allocations, driver, journal_path)
 
-    assert _outcomes(halted) == [ConvergeOutcome.FAILED_RETRYABLE]
-    assert _outcomes(bounded) == [ConvergeOutcome.RESTORED]
+    assert _outcomes(bounded) == [ConvergeOutcome.FAILED_RETRYABLE]
     assert bounded.limit_reached is True
+    assert _outcomes(carried_on) == [ConvergeOutcome.RESTORED] * 2
+    assert carried_on.limit_reached is False
+
+
+def test_an_applied_rollback_marks_the_journal_rolled_back(tmp_path: Path) -> None:
+    """The release converger must never re-converge what an operator restored."""
+    _api, driver, allocations, journal_path, _prior = _converged(tmp_path)
+
+    _rollback(allocations, driver, journal_path, apply=False)
+    assert ConvergeJournal(journal_path).rolled_back is False
+
+    _rollback(allocations, driver, journal_path)
+
+    assert ConvergeJournal(journal_path).rolled_back is True
+
+
+def test_the_run_refuses_a_journal_another_run_holds(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two runs never write one journal at once: the second asks for a retry."""
+    api, _secrets, driver, allocations = _fleet()
+    journal_path = tmp_path / "converge.json"
+    requests = len(api.requests)
+
+    with vault_converge.journal_lock(journal_path):
+        status = vault_converge.run(
+            allocations,
+            driver,
+            vault_converge.ConvergeRequest(journal_path, apply=True),
+        )
+
+    assert status == vault_converge.EXIT_RETRY
+    assert len(api.requests) == requests
+    assert "in use" in capsys.readouterr().out
+    assert api.updates == []
+
+
+def test_the_journal_lock_is_released_and_reusable(tmp_path: Path) -> None:
+    """A finished run's lock never blocks the next one."""
+    journal_path = tmp_path / "converge.json"
+    with vault_converge.journal_lock(journal_path):
+        pass
+    with (
+        vault_converge.journal_lock(journal_path),
+        pytest.raises(vault_converge.ConvergeJournalBusyError),
+        vault_converge.journal_lock(journal_path),
+    ):
+        pass
+
+
+def test_the_release_section_round_trips(tmp_path: Path) -> None:
+    """The release converger's canary and pass record survive a reload."""
+    journal_path = tmp_path / "converge.json"
+    journal = ConvergeJournal(journal_path)
+    journal.record_canary(vault_converge.CanaryState("fly-canary", 1))
+    journal.record_pass({"phase": "batch"}, settled=True)
+
+    loaded = ConvergeJournal(journal_path)
+
+    assert loaded.canary == vault_converge.CanaryState("fly-canary", 1)
+    assert loaded.settled is True
+    assert loaded.rolled_back is False
+    assert loaded.last_pass == {"phase": "batch"}
+    loaded.record_canary(None)
+    assert ConvergeJournal(journal_path).canary is None
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        "not-a-section",
+        {"canary": "fly-x"},
+        {"canary": {"allocation_id": "fly-x", "confirmations": "1"}},
+        {"canary": {"allocation_id": 3, "confirmations": 1}},
+        {"last_pass": []},
+    ],
+)
+def test_a_malformed_release_section_is_refused(
+    tmp_path: Path, release: object
+) -> None:
+    """The release record is trusted only in the shape the converger writes."""
+    journal_path = tmp_path / "converge.json"
+    journal_path.write_text(
+        json.dumps({"version": 1, "entries": {}, "release": release}),
+        encoding="utf-8",
+    )
+    journal_path.chmod(0o600)
+
+    with pytest.raises(ValueError, match="journal"):
+        ConvergeJournal(journal_path)
 
 
 @pytest.mark.parametrize(

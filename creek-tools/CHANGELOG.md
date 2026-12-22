@@ -9,6 +9,20 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The control plane converges a release on its own (#2208).** A new vault
+  image or runtime config no longer leaves every vault answering `503` until
+  an operator converges each Machine over `fly ssh console`. The pilot's
+  scheduler runs one release-converge pass after each completed fleet report:
+  it converges one canary vault, re-proves it healthy on a later pass, then
+  converges at most five stopped Machines per pass. A running Machine is never
+  interrupted; it is converged once it stops. A failure never halts the
+  batch: each failed vault is logged and listed in the release journal
+  (`/data/vault-converge/release-<digits>.json`, `release.last_pass.failed`).
+  The operator command now carries on past failures too, shares the journal
+  under a lock, and an applied rollback holds the automatic pass off that
+  release. `--disable-release-converge` switches it off. The identity rule is
+  unchanged: routing still trusts only an exact Machine.
+
 - **The decisions pass files a completed decision into
   `08-Decisions/Archive` (#2137).** Nothing used to move a decision there:
   `DecisionDetector.update_decision_phase` had no caller, so the folder stayed
