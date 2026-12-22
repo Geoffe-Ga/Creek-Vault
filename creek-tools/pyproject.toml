@@ -380,6 +380,10 @@ constraint-dependencies = [
     # so the floor lives here rather than [project].dependencies.
     # Fixed in 2.13.0 (#861).
     "torch>=2.13.0",
+    # Security: pin transformers above CVE-2026-145808 — transitive-only
+    # via the embeddings extra → sentence-transformers, so the floor lives
+    # here. Fixed in 5.25.0 (pip-audit, 2026-12-22).
+    "transformers>=5.25.0",
     # NOT a CVE. rpds-py switched from SemVer to CalVer at 2026.5.1 —
     # the line runs 0.29.0, 0.30.0, 2026.5.1, with no 0.31 or 1.0 in
     # between — and raised requires-python to >=3.11, which this project
