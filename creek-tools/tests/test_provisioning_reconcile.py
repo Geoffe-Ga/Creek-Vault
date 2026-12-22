@@ -80,7 +80,7 @@ _POLICY: dict[str, Any] = {
     "running_hour_rate": "0.01",
     "snapshot_gb_month_rate": None,
     "egress_gb_rate": None,
-    "max_continuous_running_seconds": 3600,
+    "max_continuous_running_seconds": 86400,
     "stuck_deletion_seconds": 1800,
     "review_activated_vaults": 10,
     "review_provisioned_volumes": 20,
@@ -727,7 +727,7 @@ def test_continuous_running_is_stopped_once_only_by_repair_and_seconds_accrue(
     pid = driver.expected_allocation_id("activation-hot")
     driver.set_machine_state(pid, ResourceState.RUNNING)
     reconciler = _reconciler(store, driver)
-    later = _NOW + timedelta(hours=1)
+    later = _NOW + timedelta(hours=24)
 
     first = reconciler.run_once(now=_NOW, repair=True)
     reported = reconciler.run_once(now=later, repair=False)
@@ -743,19 +743,19 @@ def test_continuous_running_is_stopped_once_only_by_repair_and_seconds_accrue(
             pid,
             ResourceClass.MACHINE,
             job_id,
-            3600,
+            86400,
         ),
     )
     assert stops_after_report == 0
     assert repaired.divergences[0].disposition is Disposition.REPAIRED
     assert repaired.alerts == (
-        Alert(AlertKind.CONTINUOUS_RUNNING, pid, 3600, "3600", "3600"),
+        Alert(AlertKind.CONTINUOUS_RUNNING, pid, 86400, "86400", "86400"),
     )
     assert driver.stop_count == 1
     assert driver.stopped_activation_ids == ("activation-hot",)
     assert settled.divergences == ()
-    assert settled.telemetry.running_machine_seconds_by_allocation == {pid: 3600}
-    assert settled.telemetry.running_machine_seconds_fleet == 3600
+    assert settled.telemetry.running_machine_seconds_by_allocation == {pid: 86400}
+    assert settled.telemetry.running_machine_seconds_fleet == 86400
     assert settled.telemetry.sources["running_machine_seconds_fleet"] == "store"
     assert settled.telemetry.stopped_rootfs_gb == 1
     assert repaired.telemetry.stopped_rootfs_gb == 0
@@ -783,7 +783,7 @@ def test_a_failing_stop_leaves_the_divergence_reported(
     reconciler.run_once(now=_NOW, repair=True)
 
     with caplog.at_level(logging.DEBUG):
-        report = reconciler.run_once(now=_NOW + timedelta(hours=1), repair=True)
+        report = reconciler.run_once(now=_NOW + timedelta(hours=24), repair=True)
 
     assert report.divergences[0].kind is DivergenceKind.CONTINUOUS_RUNNING
     assert report.divergences[0].disposition is Disposition.REPORTED
@@ -1122,7 +1122,7 @@ def test_a_stopped_duplicate_machine_does_not_mask_its_running_twin(
     reconciler = _reconciler(store, driver)
 
     reconciler.run_once(now=_NOW, repair=False)
-    report = reconciler.run_once(now=_NOW + timedelta(hours=1), repair=False)
+    report = reconciler.run_once(now=_NOW + timedelta(hours=24), repair=False)
 
     kinds = [(d.kind, d.resource_class) for d in report.divergences]
     assert (DivergenceKind.CONTINUOUS_RUNNING, ResourceClass.MACHINE) in kinds
@@ -1130,9 +1130,9 @@ def test_a_stopped_duplicate_machine_does_not_mask_its_running_twin(
     hot = next(
         d for d in report.divergences if d.kind is DivergenceKind.CONTINUOUS_RUNNING
     )
-    assert hot.age_seconds == 3600
+    assert hot.age_seconds == 86400
     assert hot.job_id == job_id
-    assert report.telemetry.running_machine_seconds_by_allocation == {pid: 3600}
+    assert report.telemetry.running_machine_seconds_by_allocation == {pid: 86400}
     assert _machine_rows(tmp_path) == 1
 
 
