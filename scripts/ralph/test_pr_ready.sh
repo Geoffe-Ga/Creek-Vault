@@ -3227,6 +3227,57 @@ check "tally: failed review + QUEUED sibling → pending (D2)" "pending" \
 check "tally: failed review + its own re-run in flight → review-failed" "review-failed" \
   "$(CHECKS_EC=1 TALLY_JSON="$(rt "$CR_FAIL"',{"name":"claude-review","conclusion":null},'"$CQ_OK")" run 100)"
 
+# (n2) #2117 — A RED REVIEW MEANS "CHANGES REQUESTED" WHEN A FRESH VERDICT SAYS
+# SO. The review job exits non-zero after posting `CHANGES_REQUESTED`, so GitHub's
+# own required check holds the merge. Reading that red as `review-failed` would
+# send the orchestrator to re-run a review that worked, over and over, while the
+# fix worker the verdict is owed is never dispatched.
+#
+# The other half matters as much: a red review NEVER clears, whatever the thread
+# says. A fresh LGTM beside it is an earlier run's, and the later one broke.
+CR_ONLY="$(rt "$CR_FAIL,$CQ_OK")"
+CR_AND_CI="$(rt "$CR_FAIL"',{"name":"ci","conclusion":"FAILURE"}')"
+CR_AND_RUNNING="$(rt "$CR_FAIL"',{"name":"ci","conclusion":null}')"
+red_review() { CHECKS_EC=1 TALLY_JSON="${TALLY_JSON:-$CR_ONLY}" MERGE_STATE="${MERGE_STATE:-CLEAN}" \
+  HEAD_DATE="${HEAD_DATE-$H}" run 100; }
+
+check "red review + fresh CHANGES_REQUESTED → changes-requested" "changes-requested" \
+  "$(VERDICT="$FRESH|false" red_review)"
+check "red review + fresh CHANGES_REQUESTED, GitHub BLOCKED → changes-requested" "changes-requested" \
+  "$(MERGE_STATE=BLOCKED VERDICT="$FRESH|false" red_review)"
+check "red review + no verdict → review-failed" "review-failed" "$(red_review)"
+check "red review + STALE CHANGES_REQUESTED → review-failed (the re-run is owed)" "review-failed" \
+  "$(VERDICT="$STALE|false" red_review)"
+check "red review + verdict in the HEAD commit's own second → review-failed" "review-failed" \
+  "$(VERDICT="$H|false" red_review)"
+check "red review + unreadable HEAD time → review-failed" "review-failed" \
+  "$(HEAD_DATE='' VERDICT="$FRESH|false" red_review)"
+check "red review + UNATTESTED CHANGES_REQUESTED → review-failed" "review-failed" \
+  "$(VERDICT_PR='' VERDICT="$FRESH|false" red_review)"
+check "red review + CHANGES_REQUESTED naming another PR → review-failed" "review-failed" \
+  "$(VERDICT_PR=101 VERDICT="$FRESH|false" red_review)"
+check "red review + malformed verdict flag → review-failed" "review-failed" \
+  "$(VERDICT="$FRESH|garbage" red_review)"
+check "red review + fresh LGTM never clears → review-failed" "review-failed" \
+  "$(VERDICT="$FRESH|true" red_review)"
+check "red review + fresh COMMENTS never clears → review-failed" "review-failed" \
+  "$(VERDICT="$FRESH|false" VERDICT_COMMENTS=true red_review)"
+# Precedence is untouched: a red or unfinished tree outranks the verdict.
+check "red review + red CI + fresh CHANGES_REQUESTED → ci-failed" "ci-failed" \
+  "$(TALLY_JSON="$CR_AND_CI" VERDICT="$FRESH|false" red_review)"
+check "red review + CI running + fresh CHANGES_REQUESTED → pending" "pending" \
+  "$(TALLY_JSON="$CR_AND_RUNNING" VERDICT="$FRESH|false" red_review)"
+# Through the REAL selector, on the comment code-review.yml really writes.
+check "red review + the emitter's own CHANGES_REQUESTED comment → changes-requested" "changes-requested" \
+  "$(COMMENTS_JSON="$(cj '{"createdAt":"'"$FRESH"'","body":"<!-- creek-review pr=100 -->\n\n## Summary\nx\n\n## Verdict: CHANGES_REQUESTED\n"}')" red_review)"
+# One token, exit 0, and no probe that only a mergeable lane may pay for.
+S_RED="$WORK/probe-red-review"
+t_rc=0
+t_out="$(COMPARE_SENTINEL="$S_RED" VERDICT="$FRESH|false" red_review)" || t_rc=$?
+check "red review + CHANGES_REQUESTED exits 0" "0" "$t_rc"
+check "red review + CHANGES_REQUESTED prints exactly one line" "1" "$(printf '%s\n' "$t_out" | wc -l | tr -d ' ')"
+probed "red review never asks the compare API" "no" "$S_RED"
+
 # (o)(p) The two pre-existing `pending` classifications are untouched.
 check "tally: 'no checks reported' still → pending" "pending" \
   "$(CHECKS_NO_CHECKS=1 TALLY_JSON="$(rt "$CR_FAIL,$CQ_OK")" run 100)"

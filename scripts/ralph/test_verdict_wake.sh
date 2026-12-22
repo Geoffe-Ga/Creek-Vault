@@ -382,6 +382,53 @@ lacks "#1199: …and nothing in that summary clears a merge" \
       'cleared to squash merge' "$buried"
 
 # ===========================================================================
+# #2117 — A FAILED REVIEW RUN SPEAKS ONLY FOR A FRESH CHANGES_REQUESTED
+# ===========================================================================
+# The review job exits non-zero after posting CHANGES_REQUESTED, so this script
+# now also runs on a failed review. Two directions, and both have to hold: the
+# verdict that needs work must still wake a session, and a review that merely
+# broke must not be reported as an older run's verdict.
+red_wake() { # red_wake <createdAt> <marker pr> <verdict line> [VAR=VALUE ...]
+  local ts="$1" pr="$2" line="$3"
+  shift 3
+  wake RUN_CONCLUSION=failure CHECK_RUNS="$MIXED_RUNS" \
+       COMMENTS_NODES="$(nodes "$(node 111 "$ts" "$PAT_LOGIN" "$(marked "$pr" "$line")")")" "$@"
+}
+BEFORE_HEAD='2026-08-30T08:00:00Z'   # the stubbed head commit is 09:00:00Z
+
+red_wake "$FRESH" 100 "$CR_LINE"
+red_cr="$(posted)"
+says  "#2117: a failed review run that asked for changes still wakes the session" \
+      '^\*\*VERDICT\*\*: CHANGES REQUESTED$' "$red_cr"
+says  "#2117: …and points at the review comment to read" 'pull comment 111 ' "$red_cr"
+lacks "#2117: …and clears nothing" 'cleared to squash merge' "$red_cr"
+
+red_silent() { # red_silent <desc> — the run posted nothing, said why, and exited 0
+  check "#2117: $1 → no summary" "" "$(posted)"
+  check "#2117: $1 → exits 0" "0" "$WAKE_RC"
+  says  "#2117: $1 → says why it stayed silent" 'without a fresh CHANGES_REQUESTED' "$WAKE_OUT"
+}
+red_wake "$BEFORE_HEAD" 100 "$CR_LINE"
+red_silent "a broken review beside a STALE refusal"
+red_wake "$FRESH" 999 "$CR_LINE"
+red_silent "a broken review beside another PR's refusal"
+red_wake "$FRESH" 100 "$LGTM_LINE"
+red_silent "a broken review beside an earlier LGTM"
+red_wake "$FRESH" 100 "$COMMENTS_LINE"
+red_silent "a broken review beside an earlier COMMENTS"
+red_wake "$FRESH" 100 "$CR_LINE" HEAD_DATE=''
+red_silent "a failed review whose head commit time is unreadable"
+# All green and an LGTM is the shape that CLEARS on a successful run, so this is
+# the case that proves the guard sits ahead of the clearance chain.
+red_wake "$FRESH" 100 "$LGTM_LINE" CHECK_RUNS="$GREEN_RUNS"
+red_silent "a failed run can never clear a merge"
+
+wake RUN_CONCLUSION=success CHECK_RUNS="$GREEN_RUNS" \
+     COMMENTS_NODES="$(nodes "$(node 111 "$FRESH" "$PAT_LOGIN" "$(marked 100 "$LGTM_LINE")")")"
+says "#2117: a successful run clears exactly as it does with the variable unset" \
+     '^\*\*VERDICT\*\*: LGTM$' "$(posted)"
+
+# ===========================================================================
 # NEAR MISSES — the off-diagonal of every guard above
 # ===========================================================================
 # Each dimension of the clearance chain above is exercised with exactly ONE

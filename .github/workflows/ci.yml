@@ -124,13 +124,21 @@ jobs:
         run: |
           mkdir -p reports
 
-      - name: Run Ruff linting
-        # --exit-non-zero-on-fix: if ruff finds an auto-fixable issue
-        # the developer didn't commit, fail rather than silently report.
-        run: ruff check . --output-format=github --exit-non-zero-on-fix
+      - name: Run Ruff linting (CI-004)
+        # Same script the local check-all.sh runs, so a developer who passes
+        # locally cannot fail this gate (#1188). The check path never passes
+        # --fix, so an auto-fixable finding still fails the step.
+        # RUFF_OUTPUT_FORMAT is what keeps the findings as PR annotations.
+        env:
+          RUFF_OUTPUT_FORMAT: github
+        run: ./scripts/lint.sh --check
 
-      - name: Run Ruff format check
-        run: ruff format --check .
+      - name: Run Ruff format check (CI-004)
+        # Also the script: it adds the import-sorting check the inline
+        # `ruff format --check .` left to the lint step alone.
+        env:
+          RUFF_OUTPUT_FORMAT: github
+        run: ./scripts/format.sh --check
 
       - name: Check docstring coverage
         # The wrapper is the single definition of this gate (GAP-007 parity,

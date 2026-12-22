@@ -14,4 +14,4 @@ for arg in "$@"; do
     esac
 done
 
-ruff format $MODE crawdad tests
+ruff format $MODE --no-cache crawdad tests  # cold, as CI always is (#1513)

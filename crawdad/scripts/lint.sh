@@ -12,4 +12,4 @@ for arg in "$@"; do
     esac
 done
 
-ruff check $FIX crawdad tests
+ruff check $FIX --no-cache crawdad tests  # cold, as CI always is (#1513)
