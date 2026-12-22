@@ -106,9 +106,17 @@ jobs:
     # follow-up rather than smuggled in here. The consequence of leaving it: a
     # dispatched review still posts its verdict comment and pr-ready.sh reads it
     # normally; only the executive-summary wake does not fire for that run.
+    #
+    # A FAILED REVIEW RUN IS ADMITTED TOO (#2117). The review job exits non-zero
+    # after posting `CHANGES_REQUESTED`, so on `success` alone the one verdict
+    # that needs a session to act on it would never wake one. A review that
+    # simply broke arrives here as well; verdict-wake.sh tells the two apart from
+    # `RUN_CONCLUSION` and stays silent on it. Failed CI is still not admitted.
     if: |
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request'
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'success' ||
+       (github.event.workflow_run.conclusion == 'failure' &&
+        github.event.workflow_run.name == 'Claude Code Review'))
     runs-on: ubuntu-latest
     steps:
       - name: Resolve PR number from head branch
@@ -181,5 +189,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ steps.pr.outputs.number }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           MARKER: '<!-- iteration-trigger -->'
         run: bash scripts/ralph/verdict-wake.sh

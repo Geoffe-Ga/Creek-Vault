@@ -18,12 +18,13 @@ to its canonical script's scope. Issue #965 widened refurb and interrogate to
 from __future__ import annotations
 
 import re
+import subprocess
 from typing import Any
 
 import pytest
 import yaml
 
-from tests.shell_command_support import PRE_COMMIT_CONFIG
+from tests.shell_command_support import PRE_COMMIT_CONFIG, REPO_ROOT
 
 PYPROJECT = PRE_COMMIT_CONFIG.parent / "pyproject.toml"
 
@@ -99,6 +100,51 @@ def test_generated_contract_hash_manifest_is_not_scanned_as_secrets() -> None:
     )
     assert not excluded.search(
         "docs/contracts/adepthood-v1/examples/voice-drafts/success.json"
+    )
+
+
+# The headers ``detect-private-key`` rejects, minus the words every one of
+# them shares, so that this list does not trip the hook it describes.
+_PRIVATE_KEY_KINDS = ("", "RSA ", "DSA ", "EC ", "OPENSSH ", "ENCRYPTED ")
+
+
+def _tracked_files() -> list[str]:
+    """Return every file git tracks, as repository-relative paths."""
+    listing = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [name for name in listing.stdout.split("\0") if name]
+
+
+def test_no_tracked_file_is_uncommittable_through_detect_private_key() -> None:
+    """The hook stays at full strength, and no tracked file trips it (#1791).
+
+    ``detect-private-key`` is a byte scan with no allowlist pragma, and CI
+    does not run it. A PEM header written as one literal in a redaction test
+    therefore merges green and then blocks whoever edits that file next.
+    Test vectors are assembled from parts instead; excluding the files would
+    blind the hook on the ones most likely to gain a real key later.
+    """
+    _, hook = _hooks()["detect-private-key"]
+    assert "exclude" not in hook
+    assert "files" not in hook
+
+    headers = [f"BEGIN {kind}PRIVATE KEY".encode() for kind in _PRIVATE_KEY_KINDS]
+    tracked = _tracked_files()
+    assert "creek-tools/tests/test_redact.py" in tracked
+    offenders = [
+        name
+        for name in tracked
+        if (path := REPO_ROOT / name).is_file()
+        and any(header in path.read_bytes() for header in headers)
+    ]
+    assert not offenders, (
+        "these files hold a contiguous PEM private-key header, so the "
+        f"detect-private-key hook refuses every commit that touches them: {offenders}"
     )
 
 

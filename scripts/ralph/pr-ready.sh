@@ -56,7 +56,10 @@
 #                    is not the reviewer's → Step 2 (ci-debugging). A rollup we
 #                    could not read is NOT this token; see `ci-unreadable` below
 #                    (#1408).
-#   review-failed    EVERY failing rollup entry is the `claude-review` check, so
+#   review-failed    EVERY failing rollup entry is the `claude-review` check, AND
+#                    no fresh, attested `CHANGES_REQUESTED` explains the red (that
+#                    one is `changes-requested`, below: since #2117 the review job
+#                    fails on purpose after posting that verdict). So
 #                    CI itself is fine and THE CODE NEEDS NO CHANGE. The reviewer
 #                    malfunctioned: a rate limit, a timeout, a `cancel-in-progress`
 #                    cancellation, or one of code-review.yml's two deliberate
@@ -94,7 +97,8 @@
 #                    watch-pr.sh's ~30-minute TIMEOUT, which exits
 #                    `timeout ci-unreadable`; ralph-tick.md carries the escalation
 #                    policy for a lane that stays unreadable for the whole window.
-#   changes-requested CI green + a FRESH verdict (posted after HEAD) exists and
+#   changes-requested CI green, or red in `claude-review` ALONE (#2117), + a FRESH
+#                    verdict (posted after HEAD) exists and
 #                    clears neither as LGTM nor as COMMENTS (i.e. CHANGES_REQUESTED)
 #                    → Step 2
 #                    (address-feedback). This is Gate 4 FAILED — an actionable
@@ -342,7 +346,11 @@
 # before everything else; then CI state (`pending` / `ci-failed` /
 # `review-failed` / `ci-unreadable`), exactly as it always was — #1200 subdivided
 # that middle rung and #1408 subdivided it once more, neither of them moving it;
-# the verdict is only consulted once CI is green. So
+# the verdict is only consulted once every NON-REVIEW check is green. A red
+# `claude-review` on its own consults it too (#2117), because the review job exits
+# non-zero after posting `CHANGES_REQUESTED`, and that lane is owed a fix worker
+# and not a re-run. A red review can only ever answer `changes-requested` or
+# `review-failed`: no verdict, however fresh, clears a merge past it. So
 # `changes-requested` never outranks `pending`/`ci-failed` — a lane whose CI is
 # still running classifies `pending` even if the verdict already landed, and the
 # wake arrives when CI resolves (green → `changes-requested`, red → `ci-failed`;
@@ -691,6 +699,7 @@ readonly MERGE_STATE_BEHIND="BEHIND"
 # conclusions GitHub reports for a job whose `if:` evaluated false and for one
 # that genuinely passed.
 readonly REVIEW_CHECK_NAME="claude-review"
+readonly REVIEW_FAILED_TOKEN="review-failed"
 readonly SKIPPED_CONCLUSION="SKIPPED"
 readonly SUCCESS_CONCLUSION="SUCCESS"
 
@@ -1433,11 +1442,12 @@ ci_failure_token() {
   # are excluded from this count upstream in ROLLUP_TALLY_JQ — the review's own
   # re-run already being in flight is the remedy, not a reason to wait.
   [[ "$po" -eq 0 ]]     || { echo "pending"; return 0; }
-  echo "review-failed"
+  echo "$REVIEW_FAILED_TOKEN"
 }
 
 # --- CI state from the exit code, not the text table -----------------------
 ci_ec=0
+review_is_red=""   # non-empty ⇔ `claude-review` failed and nothing else did
 # `2>&1 >/dev/null`: route stderr into the capture, then drop stdout — so ci_err
 # holds gh's stderr (e.g. the no-checks-yet message) while the checks table is
 # discarded. The `|| ci_ec=$?` guard absorbs gh's non-zero exit under `set -e`.
@@ -1460,12 +1470,21 @@ elif [[ "$ci_ec" -ne 0 ]]; then
     # `ci-failed` ONLY if the rollup positively proves a non-review check red; a
     # rollup we cannot read, or cannot reconcile with this non-zero exit, answers
     # the non-terminal `ci-unreadable` and the lane keeps polling (#1408).
-    ci_failure_token
+    ci_token="$(ci_failure_token)"
+    # A red review and nothing else red is the one answer that needs the verdict:
+    # the job is red either because it broke or because it asked for changes
+    # (#2117). Every other token is final here, so none of them pays for the
+    # lookups below.
+    if [[ "$ci_token" == "$REVIEW_FAILED_TOKEN" ]]; then
+      review_is_red="yes"
+    else
+      echo "$ci_token"
+    fi
   fi
-  exit 0
+  [[ -n "$review_is_red" ]] || exit 0
 fi
 
-# --- CI is green: check mergeability + a FRESH LGTM verdict -----------------
+# --- CI is green, or red in the review alone: mergeability + a FRESH verdict -
 # One call yields "<mergeStateStatus>|<HEAD committedDate>|<HEAD author login>",
 # another the latest top-level verdict as "<createdAt>|<isLGTM>|<marker pr= value>"
 # — one call for both halves of the verdict question, see below. `gh` applies the
@@ -1943,6 +1962,30 @@ if [[ -n "$verdict_date" && "$verdict_pr" != "$pr" ]]; then
   verdict_comments=""
 fi
 
+# True when the latest verdict refuses this HEAD: attested (the guard above blanks
+# it otherwise), posted after the HEAD commit, and neither LGTM nor COMMENTS.
+# Exactly `false` (jq's tostring), never `!= true`: anything else in those fields
+# is a malformed answer, and the dispatch-a-worker token must not fire on garbage.
+verdict_requests_changes() {
+  [[ "$verdict_lgtm" == "false" && "$verdict_comments" != "true" ]] &&
+    [[ -n "$head_date" && "$verdict_date" > "$head_date" ]]
+}
+
+# --- a red review, and nothing else red (#2117) -----------------------------
+# ALWAYS EXITS, and never with a token that merges. An LGTM beside a red review is
+# a later run that broke after an earlier one approved: the gate GitHub enforces
+# is red, so the lane waits for a review run that finishes, whatever the older
+# comment says. The same goes for a stale or unattested refusal: it is not about
+# this HEAD, so the red is a malfunction and the remedy is a re-run.
+if [[ -n "$review_is_red" ]]; then
+  if verdict_requests_changes; then
+    echo "changes-requested"
+  else
+    echo "$REVIEW_FAILED_TOKEN"
+  fi
+  exit 0
+fi
+
 # Without a HEAD commit time we cannot prove the verdict is fresh — fail closed.
 if [[ -z "$head_date" ]]; then
   echo "awaiting-review"; exit 0
@@ -2186,10 +2229,8 @@ if [[ "$verdict_lgtm" == "false" && "$verdict_comments" == "true" && -n "$verdic
    [[ "$verdict_date" > "$head_date" ]]; then
   ready_token="ready-comments"
 elif [[ "$verdict_lgtm" != "true" || -z "$verdict_date" ]] || ! [[ "$verdict_date" > "$head_date" ]]; then
-  # Exactly `false` (jq's tostring), never `!= true`: anything else in that
-  # field is a malformed answer, and the dispatch-a-worker token must fail
-  # closed to the wait token below rather than fire on garbage.
-  if [[ "$verdict_lgtm" == "false" && -n "$verdict_date" ]] && [[ "$verdict_date" > "$head_date" ]]; then
+  # Anything malformed falls through to the wait token below.
+  if verdict_requests_changes; then
     echo "changes-requested"; exit 0
   fi
   review_gate_absent || { echo "awaiting-review"; exit 0; }
