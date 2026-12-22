@@ -26,9 +26,9 @@ to locate the originating commit for any reference below.
   report (#1789, #1794).** The loaders behind `creek mine`, `creek draft`,
   `creek state`, the voice skill tree, the compiled-page index and the
   wavelength reports each walked their folder themselves and read a symlink
-  that left it. They now share one contained walk. A linked published essay still suppresses the seed
-  it echoes, held at `intimate`. While a linked fragment sits under
-  `01-Fragments/`, `creek state` and the skill tree below `intimate` withhold
+  that left it. They now share one contained walk. A linked published essay
+  still suppresses the seed it echoes, held at `intimate`. While a linked
+  fragment sits under `01-Fragments/`, `creek state` and the skill tree below `intimate` withhold
   every eddy and thread title, because the refused note may have been what
   held one back.
 - **The Unnamed digest compares only runs taken at the same tier ceiling
