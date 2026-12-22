@@ -1623,7 +1623,8 @@ class FlyProviderDriver:
 
         A Machine whose identity is exact but whose policy-owned fields are
         behind is refused retryably and left untouched: routing never mutates
-        it, the operator's converge does.  Any identity mismatch is rejected.
+        it; the release converger (#2208) or the operator's converge does.
+        Any identity mismatch is rejected.
         """
         if not isinstance(machine.get("config"), dict):
             self._rejected("Fly Machine has no inspectable config")
@@ -1632,7 +1633,7 @@ class FlyProviderDriver:
         if self._machine_identity_is_exact(
             machine, reference, volume_id, runtime_secrets
         ):
-            self._unavailable("Fly Machine awaits operator convergence")
+            self._unavailable("Fly Machine awaits release convergence")
         self._rejected("Fly Machine does not match allocation policy")
 
     def _machine_identity_is_exact(

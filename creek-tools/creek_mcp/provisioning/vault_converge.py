@@ -1,10 +1,12 @@
-"""Operator batch converge of vault Machines after an upgrade (#1869).
+"""Batch converge of vault Machines after an upgrade (#1869, #2208).
 
 Publishing a new vault image, or changing the runtime config the control plane
 writes, leaves every existing vault Machine behind policy.  Routing refuses
 such a Machine retryably and never changes it; this module is the single
-mutator, run by an operator through ``--converge-vault-machines`` on the
-worker or the pilot (owner decision R2-1, 2026-10-27).
+mutator.  The pilot's scheduler runs it on its own after a release, canary
+first (:mod:`creek_mcp.provisioning.release_converge`, #2208), and an
+operator runs it through ``--converge-vault-machines`` on the worker or the
+pilot (owner decision R2-1, 2026-10-27).
 
 The safety rule is the driver's: a Machine is converged only when its
 identity is exact and only policy-owned fields differ, only while it is

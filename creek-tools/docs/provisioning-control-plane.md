@@ -406,8 +406,10 @@ digests. `converge_vault_machine` re-reads the Machine, refuses it retryably
 if it changed since it was planned, updates it in place to the
 provision-time request (`skip_launch`, so still stopped), and re-verifies it
 with `_verify_machine`. `verify_vault_machine_ready` then runs the route's
-start-and-wait readiness proof. The batch halts at the first failure after an
-update.
+start-and-wait readiness proof. The run carries on past a failed Machine and
+reports it (#2208); re-proving a Machine an earlier run left unproven counts
+against `--converge-limit` like an update. A run holds an exclusive lock on
+`<journal>.lock` for its duration; a run that finds it held exits `75`.
 
 After each allocation's Machine pass, the run also compares the volume's
 snapshot settings with policy (`plan_vault_volume`) and, when applying,
@@ -434,7 +436,7 @@ names are listed too. It never names an identity, image, address or secret.
 | `restored` | Rolled back to its exact prior config. | `0` |
 | `would-converge` / `would-restore` | Dry run: an apply would update it. | `3` |
 | `skipped-running` | Not stopped; untouched. Re-run after it scales to zero. | `75` |
-| `failed-retryable` | A retryable provider failure; the batch halted. Re-run. | `75` |
+| `failed-retryable` | A retryable provider failure; the run carried on. Re-run. | `75` |
 | `refused-identity` | Identity mismatch, or (rollback) changed since its converge; untouched. | `2` |
 | `failed` | A non-retryable failure, or `journal`: its entry belongs to another Machine or upgrade, or (rollback) its converge never finished. | `2` |
 
@@ -448,6 +450,41 @@ whose identity is exact but whose policy-owned fields are behind as
 handed off and the batch never sees a non-ready job, so `_ensure_machine`
 converges its own stopped Machine in place under the same identity rule and
 refuses a running one retryably.
+
+### Automatic release convergence (#2208)
+
+On the pilot, `creek_mcp.provisioning.release_converge.ReleaseConverger`
+drives the same `converge_fleet` after a release, with no operator. The
+scheduler runs one pass after each completed fleet report, after the report
+marks health fresh; a degraded or unavailable report skips it. The converger
+is the worker's driver over `ReadOnlyFlySecretManager`, composed on its first
+pass, and a pass that cannot run (journal in use, unusable journal, provider
+failure outside one Machine's step) is logged, never raised, so the scheduler
+outlives it. `--disable-release-converge` leaves it out.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `CANARY_SIZE` | `1` | Vaults the first pass converges alone. |
+| `CANARY_CONFIRMATIONS` | `1` | Later passes at which the canary must be identity-exact, drift-free and ready again before any other vault is touched. |
+| `RELEASE_BATCH_SIZE` | `5` | The most Machines one later pass updates. |
+
+Each pass is one step under the journal's lock: choose and converge the
+canary; finish or confirm it (an unhealthy canary holds the release); or
+converge one batch, vaults not yet tried before earlier failures, carrying on
+past each failure. A release settles once no outcome is left that a later
+pass could finish (`would-converge`, `skipped-running`, `failed-retryable`, or
+the bound reached); a settled or rolled-back release makes no provider
+request.
+
+The journal is `<database dir>/vault-converge/release-<16 hex>.json`, named by
+`release_key(driver.policy_fingerprint(), control_image)`: the SHA-256 of the
+whole `FlyProviderPolicy` and the control Machine's `FLY_IMAGE_REF`
+(`--fly-control-image`). Its `release` section holds the canary
+(`allocation_id`, `confirmations`), `settled`, `rolled_back` (set by an
+applied `--converge-rollback` before its first restore) and `last_pass`
+(`phase`, `at`, `canary`, `settled`, `failed`, and the run document). The key
+affects liveness only: a needless new key starts a journal whose first pass
+finds every vault current.
 
 ## Fly Machines driver (#1770)
 
