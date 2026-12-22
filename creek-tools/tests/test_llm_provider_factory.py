@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from creek.classify.llm import providers as providers_module
 from creek.classify.llm.base import LLMProvider
 from creek.classify.llm.completion import Completion
 from creek.classify.llm.orchestrator import LLMClassifier
@@ -32,6 +33,7 @@ from creek.classify.llm.providers import (
     known_providers,
     provider_egresses,
     provider_is_cloud,
+    stage_egresses,
 )
 from creek.config import LLMConfig
 from creek.models import Fragment, FragmentSource, SourcePlatform
@@ -197,6 +199,51 @@ class TestProviderEgresses:
         read from the class.
         """
         assert provider_egresses("anthropic") is True
+
+
+class TestStageEgresses:
+    """#1934: the destination question, asked of a resolved stage."""
+
+    @pytest.mark.parametrize("provider", sorted(set(known_providers()) - {"ollama"}))
+    def test_a_backend_that_dials_out_egresses_whatever_its_url_says(
+        self, provider: str
+    ) -> None:
+        """A loopback ``ollama_url`` left in the config is not its destination."""
+        config = LLMConfig(provider=provider, ollama_url="http://127.0.0.1:11434")
+        assert stage_egresses(config) is True
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            pytest.param("http://localhost:11434", False, id="loopback"),
+            pytest.param("http://192.168.1.50:11434", True, id="lan"),
+            pytest.param("http://127.0.0.1@evil.test", True, id="userinfo"),
+            pytest.param("", True, id="blank"),
+        ],
+    )
+    def test_ollama_answers_from_its_url(self, url: str, expected: bool) -> None:
+        """Its class-level flag says what it can do; the URL says what it did."""
+        config = LLMConfig(provider="ollama", ollama_url=url)
+        assert stage_egresses(config) is expected
+
+    def test_every_registered_backend_declares_the_flag_itself(self) -> None:
+        """The guard the instance-level answer must not have weakened."""
+        for name, provider_cls in providers_module._PROVIDER_REGISTRY.items():
+            assert isinstance(vars(provider_cls).get("egresses"), bool), name
+
+    def test_a_backend_that_declares_nothing_gets_no_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An omission raises rather than reading as "stays on the device"."""
+
+        class _Undeclared:
+            is_cloud = False
+            intimate_eligible = False
+
+        monkeypatch.setitem(providers_module._PROVIDER_REGISTRY, "ollama", _Undeclared)
+
+        with pytest.raises(AttributeError, match="egresses"):
+            stage_egresses(LLMConfig(provider="ollama"))
 
 
 class TestOllamaProvider:

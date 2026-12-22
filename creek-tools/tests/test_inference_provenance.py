@@ -17,9 +17,11 @@ can show is only that a label *survives* the job record.
 from __future__ import annotations
 
 import json
+import logging
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Final
 
+import frontmatter
 import pytest
 import yaml
 from starlette.requests import Request
@@ -27,6 +29,11 @@ from starlette.testclient import TestClient
 
 from creek.classify.classify_engine import _PreparedFragment
 from creek.classify.llm import providers as providers_module
+from creek.classify.llm.local_boundary import (
+    LOOPBACK_ONLY_ENV,
+    NonLoopbackOllamaError,
+    ollama_endpoint,
+)
 from creek.classify.llm.pool_boundary import (
     POOL_SIDECAR_VENDOR,
     POOL_URL_ENV,
@@ -34,7 +41,7 @@ from creek.classify.llm.pool_boundary import (
     pool_wire_tier,
 )
 from creek.classify.llm.request_key import RequestKey
-from creek.config import CreekConfig, load_vault_config
+from creek.config import CreekConfig, LLMConfig, load_vault_config
 from creek.models import PrivacyTier
 from creek_mcp.api.models import (
     INFERENCE_SOURCE_LOCAL,
@@ -52,6 +59,7 @@ from creek_mcp.provenance import (
     stage_inference_source,
 )
 from creek_mcp.tools import classify as classify_module
+from tests.pool_support import PINNED_MODEL, FakePool, generation, identity_listing
 from tests.v1_api_support import REFLECTIONS_PATH, build_app, headers, seed_vault
 
 if TYPE_CHECKING:
@@ -69,6 +77,30 @@ _TURN: Final[str] = json.dumps(
 
 _HTTP_OK: Final[int] = 200
 
+_LOOPBACK_URLS: Final[tuple[str, ...]] = (
+    "http://127.0.0.1:11434",
+    "http://localhost:11434",
+    "http://[::1]:11434",
+)
+"""Ollama endpoints that are this device."""
+
+_OFF_DEVICE_URLS: Final[tuple[str, ...]] = (
+    "http://192.168.1.50:11434",
+    "http://10.0.0.5:11434",
+    "http://[fd00::5]:11434",
+    "https://ollama.example.test",
+    "http://ollama-box:11434",
+    "http://[::bad",
+    "not a url",
+    "",
+)
+"""LAN, public, unresolved-name and malformed endpoints: none may say ``local``."""
+
+_PERSONAL_TEXT: Final[str] = "The ferry timetable changes in spring."
+_INTIMATE_TEXT: Final[str] = "The kitchen light was still on at four."
+_VERDICT: Final[str] = "```yaml\nfrequency:\n  primary: F3\n```"
+"""One usable classification answer, as either destination returns it."""
+
 
 def _attested(*_args: object, **_kwargs: object) -> None:
     """Stand in for a verified attestation; the real gate has its own suite."""
@@ -79,12 +111,17 @@ def _answer(*_args: object, **_kwargs: object) -> str:
     return _TURN
 
 
+def _stage(provider: str, **settings: str) -> LLMConfig:
+    """Return one resolved stage, every unnamed setting at its default."""
+    return LLMConfig.model_validate({"provider": provider, **settings})
+
+
 class TestStageLabelling:
     """One resolved stage in, one published value — or none — out."""
 
     def test_a_creek_run_pool_is_named_without_a_vendor(self) -> None:
         """``CREEK_POOL_VENDOR`` unset is ADR-0016 O3: the Creek-run pool."""
-        assert stage_inference_source("pool", {}) == INFERENCE_SOURCE_POOL_CREEK
+        assert stage_inference_source(_stage("pool"), {}) == INFERENCE_SOURCE_POOL_CREEK
 
     def test_an_attested_pool_carries_the_vendor_the_machine_names(self) -> None:
         """O5's label is parameterised, which is why the wire takes a pattern.
@@ -93,7 +130,9 @@ class TestStageLabelling:
         other name publishes nothing, which ``tests/test_pool_attested_label.py``
         pins.
         """
-        source = stage_inference_source("pool", {POOL_VENDOR_ENV: POOL_SIDECAR_VENDOR})
+        source = stage_inference_source(
+            _stage("pool"), {POOL_VENDOR_ENV: POOL_SIDECAR_VENDOR}
+        )
         assert source == attested_pool_source(POOL_SIDECAR_VENDOR)
         assert source == f"pool:attested:{POOL_SIDECAR_VENDOR}"
 
@@ -112,7 +151,8 @@ class TestStageLabelling:
         consumer splits it, so a vendor name carrying one would silently
         change the shape the consumer parses.
         """
-        assert stage_inference_source("pool", {POOL_VENDOR_ENV: offered}) is None
+        source = stage_inference_source(_stage("pool"), {POOL_VENDOR_ENV: offered})
+        assert source is None
 
     @pytest.mark.parametrize("provider", [pytest.param("ollama", id="ollama")])
     def test_a_provider_whose_dial_never_leaves_the_device_is_local(
@@ -120,13 +160,13 @@ class TestStageLabelling:
     ) -> None:
         """``local`` means what the constant says: no socket leaves the device.
 
-        The predicate is :func:`provider_egresses`, not ``is_cloud``.
+        The predicate is :func:`stage_egresses`, not ``is_cloud``.
         ``is_cloud`` asks whether an *operator cloud key* and its consent gate
         are involved, which is a question about billing and consent rather
         than about destination — and two registered providers answer ``False``
         to it while dialling a remote host.
         """
-        assert stage_inference_source(provider, {}) == INFERENCE_SOURCE_LOCAL
+        assert stage_inference_source(_stage(provider), {}) == INFERENCE_SOURCE_LOCAL
 
     @pytest.mark.parametrize(
         "provider",
@@ -157,7 +197,54 @@ class TestStageLabelling:
         route needs a name, it needs a contract minor that publishes one — not
         a fifth value smuggled in behind an existing one.
         """
-        assert stage_inference_source(provider, {}) is None
+        assert stage_inference_source(_stage(provider), {}) is None
+
+
+class TestLocalIsAClaimAboutTheDestination:
+    """#1934: an Ollama stage earns ``local`` from its URL, not its name."""
+
+    @pytest.mark.parametrize("url", _LOOPBACK_URLS)
+    def test_a_loopback_ollama_is_local(self, url: str) -> None:
+        """The three spellings of "this device"."""
+        stage = _stage("ollama", ollama_url=url)
+        assert stage_inference_source(stage, {}) == INFERENCE_SOURCE_LOCAL
+
+    @pytest.mark.parametrize("url", _OFF_DEVICE_URLS)
+    def test_an_ollama_that_is_not_loopback_is_never_local(self, url: str) -> None:
+        """A LAN or public host crossed the network; a malformed one proves nothing."""
+        assert stage_inference_source(_stage("ollama", ollama_url=url), {}) is None
+
+    @pytest.mark.parametrize("url", _LOOPBACK_URLS)
+    def test_a_managed_vault_pinned_to_loopback_is_unaffected(
+        self, monkeypatch: pytest.MonkeyPatch, url: str
+    ) -> None:
+        """``CREEK_OLLAMA_LOOPBACK_ONLY`` admits only the URLs that are local."""
+        monkeypatch.setenv(LOOPBACK_ONLY_ENV, "1")
+        stage = _stage("ollama", ollama_url=url)
+
+        assert ollama_endpoint(stage, "/api/tags") == f"{url}/api/tags"
+        assert stage_inference_source(stage) == INFERENCE_SOURCE_LOCAL
+
+    @pytest.mark.parametrize("url", _OFF_DEVICE_URLS)
+    def test_a_managed_vault_never_dials_the_url_that_loses_the_label(
+        self, monkeypatch: pytest.MonkeyPatch, url: str
+    ) -> None:
+        """The other half: what is not ``local`` is refused there before a dial."""
+        monkeypatch.setenv(LOOPBACK_ONLY_ENV, "1")
+
+        with pytest.raises(NonLoopbackOllamaError):
+            ollama_endpoint(_stage("ollama", ollama_url=url), "/api/tags")
+
+    @pytest.mark.parametrize("url", ["http://192.168.1.50:11434", "http://[::bad"])
+    def test_the_address_that_decided_it_is_not_logged(
+        self, caplog: pytest.LogCaptureFixture, url: str
+    ) -> None:
+        """Losing the label must not trade it for a leaked hostname."""
+        with caplog.at_level(logging.DEBUG):
+            source = stage_inference_source(_stage("ollama", ollama_url=url), {})
+
+        assert source is None
+        assert caplog.records == []
 
 
 class TestRequestKeyLabelling:
@@ -297,6 +384,80 @@ class TestClassificationPassLabelling:
         source = classify_module._pass_inference_source(config, None, None)
 
         assert source == expected
+
+
+class TestAMixedTierPassDialsTwoDestinations:
+    """#1921: what the pass-wide label does, and does not, say.
+
+    A pool-routed classification stage is the normal managed shape, and the
+    router never shows the pool an INTIMATE fragment. So one pass over both
+    tiers dials the pool *and* the local ``default``, and publishes one label.
+    Both destinations here are real loopback listeners, so every claim below
+    is about bytes that left the process.
+    """
+
+    @staticmethod
+    def _vault(tmp_path: Path, ollama_url: str) -> Path:
+        """Scaffold a pool-routed vault holding one fragment of each tier."""
+        vault = tmp_path / "vault"
+        notes = vault / "01-Fragments" / "Notes"
+        notes.mkdir(parents=True)
+        (vault / "00-Creek-Meta").mkdir(parents=True)
+        data: dict[str, Any] = CreekConfig().model_dump(mode="json")
+        data["vault_path"] = str(vault)
+        data["llm"]["default"].update(model=PINNED_MODEL, ollama_url=ollama_url)
+        data["llm"]["classification"] = {**data["llm"]["default"], "provider": "pool"}
+        vault.joinpath(*_CONFIG_SUBPATH).write_text(
+            yaml.dump(data, sort_keys=False), encoding="utf-8"
+        )
+        for tier, body in (("personal", _PERSONAL_TEXT), ("intimate", _INTIMATE_TEXT)):
+            post = frontmatter.Post(
+                content=f"{body}\n",
+                type="fragment",
+                id=f"frag-{tier}",
+                title=tier,
+                source={"platform": "markdown", "author": "self"},
+                privacy_tier=tier,
+            )
+            (notes / f"{tier}.md").write_text(frontmatter.dumps(post), encoding="utf-8")
+        return vault
+
+    def test_the_label_names_the_route_that_left_and_never_claims_local(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two destinations, one label, and the error only ever over-states."""
+        monkeypatch.delenv(POOL_VENDOR_ENV, raising=False)
+        pool = FakePool.routing(
+            {
+                "/v1/models": identity_listing(),
+                "/v1/generate": generation(text=_VERDICT),
+            }
+        )
+        local = FakePool.routing(
+            {
+                "/api/tags": {"models": [{"name": PINNED_MODEL}]},
+                "/api/generate": {"response": _VERDICT, "done_reason": "stop"},
+            }
+        )
+        pool.pin(monkeypatch)
+        try:
+            result = classify_module.classify_tool(
+                vault_path=self._vault(tmp_path, local.url)
+            )
+        finally:
+            pool.close()
+            local.close()
+
+        assert result["status"] == "ok", result
+        assert result["classified"] == 2, result
+        assert ("POST", "/v1/generate") in pool.requests
+        assert ("POST", "/api/generate") in local.requests
+        to_pool, to_local = json.dumps(pool.bodies), json.dumps(local.bodies)
+        assert _PERSONAL_TEXT in to_pool
+        assert _INTIMATE_TEXT not in to_pool
+        assert _INTIMATE_TEXT in to_local
+        assert _PERSONAL_TEXT not in to_local
+        assert result["inference_source"] == INFERENCE_SOURCE_POOL_CREEK
 
 
 class TestMinorGateEdges:

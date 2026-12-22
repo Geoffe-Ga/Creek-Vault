@@ -232,13 +232,19 @@ def _pass_inference_source(
 ) -> str | None:
     """Return the provenance value for one classification pass, or ``None``.
 
-    One pass, one configured stage, so one label: the route is decided before
-    the walk starts and does not change per fragment. A tier *redirection* can
-    still send an INTIMATE fragment to the local ``default`` mid-pass, which is
-    why the label is a statement about the route the pass was **admitted on**
-    rather than a count of what each fragment did — and it never contradicts a
-    socket spy, because the only destination such a pass dials is the one named
-    here.
+    The label names the route the pass was **admitted on**: the configured
+    ``classification`` stage that every non-INTIMATE fragment uses, or the
+    writer's own key. It is not a list of every destination the pass dialled.
+    When that route may not see INTIMATE content (the pool, a cloud key, a
+    writer's key), the router sends INTIMATE fragments to the local
+    ``default`` instead, so a pass over mixed tiers dials two destinations and
+    this names one of them (#1921).
+
+    The imprecision runs one way. A stage that may see INTIMATE content is
+    never redirected, so the label can over-state exposure — ``pool:creek``
+    on a pass whose INTIMATE fragments stayed local — but it can never say
+    ``local`` about a pass that reached the pool. Publishing the split itself
+    would change the ``/v1`` contract, which #1921 tracks.
 
     Args:
         config: The classified vault's own configuration.
@@ -252,7 +258,7 @@ def _pass_inference_source(
     if request_scoped is not None and request_key is not None:
         return request_key_inference_source(request_key)
     return stage_inference_source(
-        config.model_router.resolve("classification", NON_INTIMATE_ROUTE).provider
+        config.model_router.resolve("classification", NON_INTIMATE_ROUTE)
     )
 
 

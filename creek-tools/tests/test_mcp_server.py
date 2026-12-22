@@ -908,6 +908,7 @@ def test_build_reflect_llm_factory_routes_then_degrades(
     class _Cfg:
         provider = "ollama"
         model = "m"
+        ollama_url = "http://localhost:11434"
 
     class _Router:
         def resolve(self, stage: str, tier: object) -> _Cfg:

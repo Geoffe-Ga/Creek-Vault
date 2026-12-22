@@ -50,7 +50,7 @@ from creek.classify.llm.pool_boundary import (
     pool_generate,
     pool_list_models,
 )
-from creek.config import CreekConfig, load_vault_config
+from creek.config import CreekConfig, LLMConfig, load_vault_config
 from creek_mcp.api.models import INFERENCE_SOURCE_POOL_CREEK
 from creek_mcp.provenance import stage_inference_source
 from creek_mcp.tools import classify as classify_module
@@ -72,6 +72,9 @@ _UNGATED_VENDORS: Final[tuple[str, ...]] = (
 
 _SIDECAR_LOOPBACK: Final[tuple[str, int]] = ("127.0.0.1", 18443)
 """Sidecar mode admits only a plain-HTTP loopback literal as the destination."""
+
+_POOL_STAGE: Final[LLMConfig] = LLMConfig(provider="pool")
+"""A resolved stage routed to the shared pool."""
 
 _POOL_HOST: Final[str] = "pool.internal"
 _POOL_PORT: Final[int] = 8443
@@ -117,7 +120,7 @@ class TestTheLabelFollowsTheGate:
         self, vendor: str
     ) -> None:
         """The #2040 defect: the name alone used to yield the label."""
-        source = stage_inference_source("pool", {POOL_VENDOR_ENV: vendor})
+        source = stage_inference_source(_POOL_STAGE, {POOL_VENDOR_ENV: vendor})
 
         assert source is None
         assert attested_pool_vendor({POOL_VENDOR_ENV: vendor}) is None
@@ -127,13 +130,13 @@ class TestTheLabelFollowsTheGate:
         environ = {POOL_VENDOR_ENV: POOL_SIDECAR_VENDOR}
 
         assert attested_pool_vendor(environ) == POOL_SIDECAR_VENDOR
-        assert stage_inference_source("pool", environ) == (
+        assert stage_inference_source(_POOL_STAGE, environ) == (
             f"pool:attested:{POOL_SIDECAR_VENDOR}"
         )
 
     def test_the_creek_run_pool_is_unchanged(self) -> None:
         """O3 has no vendor, makes no attestation claim, and keeps its value."""
-        assert stage_inference_source("pool", {}) == INFERENCE_SOURCE_POOL_CREEK
+        assert stage_inference_source(_POOL_STAGE, {}) == INFERENCE_SOURCE_POOL_CREEK
 
 
 class TestTheClassificationReceipt:

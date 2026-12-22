@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`inference_source: local` is a claim about where the prompt went, not
+  about the provider's name (#1934).** An Ollama stage used to be labelled
+  `local` whatever `ollama_url` said, so a self-hosted vault pointed at a LAN
+  host told its writer the work had stayed on their machine. The label now
+  needs a literal loopback URL (`localhost`, `127.0.0.0/8` or `::1`); any
+  other or malformed one publishes no `inference_source`. A managed vault is
+  unaffected: `CREEK_OLLAMA_LOOPBACK_ONLY` already refuses every other
+  endpoint. No wire value or schema moves, and the address that decided it is
+  never logged. The structural check that keeps pool and Ollama dials inside
+  their boundary modules now also catches a module that reaches the
+  destination through an exported helper such as `POOL_URL_ENV` (#1907).
+
 - **Vault Machines run with proxy autostop off (#2310).** A managed vault
   Machine is created and converged with `autostart: true` and
   `autostop: "off"`, so the Fly proxy no longer stops a Machine whose job has

@@ -955,4 +955,7 @@ def test_a_managed_vault_answers_through_the_sidecar_labelled_attested(
 
     assert _generate().text == "a reflection"
     assert sidecar.paths == [POOL_ATTESTATION_PATH, POOL_CHAT_COMPLETIONS_PATH]
-    assert stage_inference_source("pool") == "pool:attested:privatemode"
+    assert (
+        stage_inference_source(LLMConfig(provider="pool"))
+        == "pool:attested:privatemode"
+    )
