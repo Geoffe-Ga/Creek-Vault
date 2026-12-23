@@ -383,6 +383,91 @@ class TestErasureSeesCheckpoints:
             embeddings_cache_path(vault), ["frag-io-0002"]
         )
 
+    @pytest.mark.parametrize("scoped", [True, False], ids=["scoped", "whole-cache"])
+    def test_erasure_deletes_the_edge_memo_and_the_next_pass_rescans(
+        self, tmp_path: Path, scans: list[int], scoped: bool
+    ) -> None:
+        """The memo's digest covered the erased ids, so it goes with them (#2280)."""
+        vault = _vault(tmp_path)
+        _link(vault)
+        cache = embeddings_cache_path(vault)
+        memo = edge_memo_path(cache)
+        assert memo.is_file()
+
+        if scoped:
+            assert purge_fragment_ids_from_cache(cache, ["frag-io-0001"]) == 1
+        else:
+            assert delete_embeddings_cache(cache) == _FRAGMENTS
+
+        assert not memo.exists()
+        _link(vault)
+        assert len(scans) == 2
+
+    def test_erasing_a_fragment_with_no_vector_deletes_the_memo(
+        self, tmp_path: Path
+    ) -> None:
+        """The digest covers every loaded fragment, not only the embedded ones."""
+        vault = _vault(tmp_path)
+        _link(vault)
+        cache = embeddings_cache_path(vault)
+
+        assert purge_fragment_ids_from_cache(cache, ["frag-io-unembedded"]) == 0
+
+        assert not edge_memo_path(cache).exists()
+
+    def test_a_cache_already_gone_does_not_keep_its_memo(self, tmp_path: Path) -> None:
+        """An operator who deleted the parquet by hand still gets the memo erased."""
+        vault = _vault(tmp_path)
+        _link(vault)
+        cache = embeddings_cache_path(vault)
+        cache.unlink()
+
+        assert delete_embeddings_cache(cache) == 0
+
+        assert not edge_memo_path(cache).exists()
+
+    def test_a_dry_run_erasure_leaves_the_memo(self, tmp_path: Path) -> None:
+        """A preview changes nothing on disk."""
+        vault = _vault(tmp_path)
+        _link(vault)
+        cache = embeddings_cache_path(vault)
+        before = edge_memo_path(cache).read_bytes()
+
+        purge_fragment_ids_from_cache(cache, ["frag-io-0001"], dry_run=True)
+        delete_embeddings_cache(cache, dry_run=True)
+
+        assert edge_memo_path(cache).read_bytes() == before
+
+    def test_an_undeletable_memo_is_loud_and_never_blocks_the_vault_purge(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The whole-cache delete finishes and says what it left (#1480)."""
+        vault = _vault(tmp_path)
+        _link(vault)
+        cache = embeddings_cache_path(vault)
+        memo = edge_memo_path(cache)
+        memo.unlink()
+        memo.mkdir()
+
+        assert delete_embeddings_cache(cache) == _FRAGMENTS
+
+        assert not cache.exists()
+        assert "edge memo" in caplog.text
+
+    def test_an_undeletable_memo_fails_a_scoped_purge(self, tmp_path: Path) -> None:
+        """A scoped purge reports the shortfall rather than claiming completion."""
+        vault = _vault(tmp_path)
+        _link(vault)
+        cache = embeddings_cache_path(vault)
+        memo = edge_memo_path(cache)
+        memo.unlink()
+        memo.mkdir()
+
+        with pytest.raises(OSError):
+            purge_fragment_ids_from_cache(cache, ["frag-io-0001"])
+
+        assert not cache_contains_fragment_ids(cache, ["frag-io-0001"])
+
 
 class TestWarmPassSkipsTheScan:
     """A pass with nothing new reuses the last pass's edge count."""

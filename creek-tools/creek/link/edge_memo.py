@@ -11,7 +11,9 @@ pass persisted here instead of scanning again.
 
 The memo holds a SHA-256 fingerprint of those inputs and the count, never a
 fragment id, title or vector. A missing, damaged or foreign memo is simply not
-trusted, and the scan runs.
+trusted, and the scan runs. Erasure deletes it with the vectors it was taken
+over (:func:`~creek.link.embeddings.purge_fragment_ids_from_cache`,
+:func:`~creek.link.embeddings.delete_embeddings_cache`, #2280).
 """
 
 from __future__ import annotations
