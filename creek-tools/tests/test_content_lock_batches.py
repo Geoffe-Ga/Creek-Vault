@@ -410,6 +410,52 @@ def test_the_member_rewrites_let_a_writer_in_between_batches(
     assert events[:3] == ["rewrite", "writer", "rewrite"]
 
 
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "untouched"])
+def test_a_member_edited_while_its_cluster_is_named_sinks_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """A page is never named after a body that has since changed (#2278).
+
+    Before, only a *missing* member dropped its cluster, so the page kept a
+    name derived from the old text while the member's own link was skipped.
+    A later pass that finds its members settled writes the page.
+    """
+    vault = tmp_path / "vault"
+    fragments = _embedded_eddy_fragments(vault)
+    member = vault / "01-Fragments" / "Notes" / f"{fragments[0].id}.md"
+    loaded = member.read_text(encoding="utf-8")
+    pass_hold = _PassHold(monkeypatch)
+    held: list[bool] = []
+    real_name = link_module.name_clusters
+
+    def _name_then_edit(*args: Any, **kwargs: Any) -> object:
+        held.append(pass_hold.held)
+        outcome = real_name(*args, **kwargs)
+        if edited:
+            with hold_content_mutation(vault):
+                member.write_text(f"{loaded}\nan edit made meanwhile\n", "utf-8")
+        return outcome
+
+    def _link() -> link_module.LinkSummary:
+        return run_link(
+            vault_path=vault, config=CreekConfig(), method="eddies", rebuild=False
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(link_module, "name_clusters", _name_then_edit)
+        summary = _link()
+
+    assert held == [False]
+    assert summary.eddies_detected == 1
+    assert summary.eddies_written == (0 if edited else 1)
+    assert summary.member_fragments_updated == (0 if edited else 6)
+    assert any((vault / "03-Eddies").rglob("*.md")) is not edited
+
+    if edited:
+        member.write_text(loaded, "utf-8")
+        assert _link().eddies_written == 1
+
+
 def test_clustering_runs_unlocked_and_a_withdrawn_member_sinks_its_cluster(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -542,9 +542,18 @@ class _StageLock:
             if self.pacer is not None:
                 self.pacer.pace()
 
-    def withdrawn(self) -> set[str]:
-        """Return the loaded fragment ids whose file has gone since the load."""
-        return {fid for fid, (path, _) in self.seen.items() if not path.exists()}
+    def changed(self) -> set[str]:
+        """Return the loaded fragment ids whose file is gone or is not what we read.
+
+        The test :func:`_rewrite_member` makes before stamping a member, so a
+        cluster page and its members' links are written or skipped on one rule
+        (#2278).
+        """
+        return {
+            fid
+            for fid, (path, fingerprint) in self.seen.items()
+            if fingerprint is None or file_fingerprint(path) != fingerprint
+        }
 
 
 def _run_threads(
@@ -842,10 +851,11 @@ def _name_write_and_stamp(
     this pass is replaced, and its members' links move to the new name.
 
     The naming calls run with the content lock let go (#2202). Once it is
-    taken back, a cluster with a member withdrawn meanwhile is dropped whole:
-    its name and its membership were derived from that member, so writing it
-    would put a trace of withdrawn content back in the vault. The next pass
-    clusters what is left.
+    taken back, a cluster with a member withdrawn or edited meanwhile is
+    dropped whole: its name and its membership were derived from what that
+    member said, so writing it would put withdrawn content back in the vault,
+    or describe text that has changed (#2278). The next pass clusters what is
+    there then.
 
     Args:
         models: The detected eddies or threads.
@@ -894,7 +904,11 @@ def _still_whole(
     outcome: NamingOutcome,
     stage: _StageLock,
 ) -> tuple[list[_M], NamingOutcome]:
-    """Drop every cluster that lost a member while the lock was let go (#2202).
+    """Drop every cluster a member of which moved while the lock was let go.
+
+    A withdrawn member's content must not come back as a page (#2202), and an
+    edited one's name and summary would describe a body that no longer exists
+    (#2278). The next pass clusters and names what is there then.
 
     Args:
         models: The detected clusters, named.
@@ -903,14 +917,13 @@ def _still_whole(
         stage: The pass's hold and what it loaded.
 
     Returns:
-        The clusters with every member still on disk, and *outcome* with
-        renames for the dropped ones removed, so their placeholder pages stay.
+        The clusters whose every member is the file the pass loaded, and
+        *outcome* with renames for the dropped ones removed, so their
+        placeholder pages stay.
     """
-    withdrawn = stage.withdrawn()
+    changed = stage.changed()
     kept = [
-        model
-        for model in models
-        if withdrawn.isdisjoint(members_by_id.get(model.id, ()))
+        model for model in models if changed.isdisjoint(members_by_id.get(model.id, ()))
     ]
     kept_ids = {model.id for model in kept}
     renamed = {cid: pair for cid, pair in outcome.renamed.items() if cid in kept_ids}

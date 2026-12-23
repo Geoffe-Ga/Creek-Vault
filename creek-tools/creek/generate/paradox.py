@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek._fsio import atomic_write_text
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     raw_privacy_tier,
@@ -95,6 +96,10 @@ _FILENAME_SANITIZER = re.compile(r"[^\w\-]+")
 
 _PARADOX_SUBPATH: tuple[str, str] = ("10-Liminal", "Paradoxes")
 """Vault-relative folder paradox notes are written to and read back from."""
+
+
+_REDACTED_LINE: str = "[Tier-redacted: kept with the intimate stub]"
+"""What an ``intimate`` note says where an excerpt or the tension would stand."""
 
 
 _PAIR_SIZE: int = 2
@@ -357,6 +362,13 @@ class ParadoxDetector:
         the Section 12.4 guard :func:`soften_directives`, as a decision's
         reason is, #2237) and the :data:`REFLECTION_PROMPT`.
 
+        **An ``intimate`` pair's words are diverted (#1506).** The excerpts and
+        the tension go to a stub of the same name in the gitignored
+        ``10-Liminal/Compost/intimate-stubs/``, where ``creek save`` puts an
+        intimate body, and the note keeps the links, the prompt and
+        ``saved_from.intimate_body_pointer``. The stub is written first, so a
+        failure leaves no note pointing at a stub that never existed.
+
         **This method clobbers.** The path embeds ``paradox.detected_date``,
         so it is stable for one :class:`Paradox` value only. Idempotency
         across runs belongs to :func:`generate_paradoxes` (#1320).
@@ -371,8 +383,10 @@ class ParadoxDetector:
         target_dir = vault_path.joinpath(*_PARADOX_SUBPATH)
         target_dir.mkdir(parents=True, exist_ok=True)
         tags = ["paradox", *(freq.lower() for freq in paradox.frequencies)]
+        name = self._filename(paradox)
+        redacted = paradox.privacy_tier == PrivacyTier.INTIMATE.value
         post = frontmatter.Post(
-            content=self._render_body(paradox),
+            content=self._render_body(paradox, redacted=redacted),
             type="paradox",
             fragments=paradox.fragment_ids.copy(),
             frequencies=paradox.frequencies.copy(),
@@ -382,24 +396,62 @@ class ParadoxDetector:
             privacy_tier=paradox.privacy_tier,
             tags=tags,
         )
-        note_path = target_dir / self._filename(paradox)
+        if redacted:
+            pointer = self._write_stub(paradox, vault_path, name)
+            post["saved_from"] = {"intimate_body_pointer": pointer}
+        note_path = target_dir / name
         note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
         return note_path
 
+    def _write_stub(self, paradox: Paradox, vault_path: Path, name: str) -> str:
+        """Write an intimate paradox's full body to the gitignored stub folder.
+
+        Args:
+            paradox: The paradox to record.
+            vault_path: Path to the root of the Obsidian vault.
+            name: The note's filename, which the stub shares.
+
+        Returns:
+            The stub's vault-relative path, for the note to point at.
+        """
+        from creek.save._constants import INTIMATE_STUB_RELPATH
+
+        relpath = INTIMATE_STUB_RELPATH / name
+        stub = frontmatter.Post(
+            content=self._render_body(paradox, redacted=False),
+            type="intimate-stub",
+            fragments=paradox.fragment_ids.copy(),
+            privacy_tier=PrivacyTier.INTIMATE.value,
+        )
+        (vault_path / relpath).parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(vault_path / relpath, frontmatter.dumps(stub))
+        return relpath.as_posix()
+
     @staticmethod
-    def _render_body(paradox: Paradox) -> str:
-        """Render the Markdown body for a paradox note."""
+    def _render_body(paradox: Paradox, *, redacted: bool) -> str:
+        """Render the Markdown body for a paradox note.
+
+        Args:
+            paradox: The paradox to record.
+            redacted: Whether to leave out what is written from the fragments:
+                the excerpts and the tension.
+
+        Returns:
+            The body.
+        """
+        tension = _REDACTED_LINE if redacted else soften_directives(paradox.tension)
         lines: list[str] = []
         for idx, (fid, excerpt) in enumerate(
             zip(paradox.fragment_ids, paradox.excerpts, strict=False),
             start=1,
         ):
-            lines.extend((f"## Fragment {idx}: [[{fid}]]", "", f"> {excerpt}", ""))
+            shown = _REDACTED_LINE if redacted else excerpt
+            lines.extend((f"## Fragment {idx}: [[{fid}]]", "", f"> {shown}", ""))
         lines.extend(
             (
                 "## Observed Tension",
                 "",
-                soften_directives(paradox.tension),
+                tension,
                 "",
                 "## Reflection Prompt",
                 "",

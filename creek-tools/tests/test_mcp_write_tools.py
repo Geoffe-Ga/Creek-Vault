@@ -1641,6 +1641,33 @@ def test_compile_refuses_unknown_target_kind(vault: Path) -> None:
     assert "unknown target_kind" in result["reason"]
 
 
+def test_compile_answers_on_a_vault_reached_through_a_symlink(
+    vault: Path, tmp_path: Path
+) -> None:
+    """The page's path is reported vault-relative, not as a crash (#1296).
+
+    The engine answers with a resolved path, so a vault opened through a link
+    (macOS's ``/var``, say) used to raise ``ValueError`` once the page was
+    already on disk.
+    """
+    _write_fragment(vault, frag_id="frag-1")
+    alias = tmp_path / "alias-1296"
+    alias.symlink_to(vault, target_is_directory=True)
+
+    result = compile_tool(
+        vault_path=alias,
+        fragment_ids=["frag-1"],
+        target_kind="thread",
+        target_id="thread-x",
+        target_title="Thread X",
+        llm_factory=_noop_llm_factory,
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+
+    assert result["status"] == "ok", result
+    assert (vault / str(result["compiled_path"])).is_file()
+
+
 def test_compile_refuses_empty_fragment_ids(vault: Path) -> None:
     """An empty fragment_ids list is refused before any work."""
     result = compile_tool(

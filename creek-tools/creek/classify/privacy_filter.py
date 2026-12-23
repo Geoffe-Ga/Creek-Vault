@@ -94,6 +94,7 @@ from typing import TYPE_CHECKING, Any, Final, TypeGuard
 from creek.audit import AuditLog
 from creek.models import PrivacyTier
 from creek.vault.reader import iter_vault_fragments
+from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier, parse_tier
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -362,9 +363,10 @@ def fragment_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
 
     This sits directly beneath :func:`tier_of` because the two are halves
     of one fail-closed reading: ``tier_of`` fails closed on a tier string
-    it does not recognise, this one on a tier that was never written down.
-    :func:`creek_mcp.tools.reflect._fragment_tier` (#847) is the third,
-    and every caller of the three must agree: two tools that disagree
+    it does not recognise, this one on a tier that was never written down,
+    by the rule :mod:`creek.vault.tier_reading` holds for every reader
+    (#2291). :func:`creek_mcp.tools.reflect._fragment_tier` (#847) is the
+    third, and every caller of the three must agree: two tools that disagree
     about the same file is precisely the divergence the shared-loader
     design of :func:`source_tiers` below exists to prevent.
 
@@ -385,12 +387,14 @@ def fragment_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
         raw: The file's raw frontmatter, before model defaults applied.
 
     Returns:
-        ``PrivacyTier.INTIMATE`` when ``privacy_tier`` is absent from
-        *raw*, else the fragment's own classified tier.
+        :data:`~creek.vault.tier_reading.UNDECLARED_TIER` when *raw* names no
+        tier, else :func:`tier_of`: always a :class:`PrivacyTier` member, never
+        the bare ``str`` ``Fragment`` stores (#1752), so a caller may compare it
+        by identity.
     """
-    if "privacy_tier" not in raw:
-        return PrivacyTier.INTIMATE
-    return fragment.privacy_tier
+    if not declares_tier(raw):
+        return UNDECLARED_TIER
+    return tier_of(fragment)
 
 
 def raw_privacy_tier(raw: Mapping[str, object]) -> PrivacyTier:
@@ -433,19 +437,19 @@ def raw_privacy_tier(raw: Mapping[str, object]) -> PrivacyTier:
         empty, or a string the enum does not recognise; otherwise the
         declared tier.
     """
+    if not declares_tier(raw):
+        return UNDECLARED_TIER
     value = raw.get("privacy_tier")
-    if value is None or value == "":
-        return PrivacyTier.INTIMATE
-    try:
-        return PrivacyTier(str(value))
-    except ValueError:
+    tier = parse_tier(value)
+    if tier is None:
         logger.warning(
             "Vault note carries unrecognised privacy_tier %r; "
             "treating as INTIMATE for fail-closed filtering. "
             "Re-run `creek classify` to assign a recognised tier.",
             value,
         )
-        return PrivacyTier.INTIMATE
+        return UNDECLARED_TIER
+    return tier
 
 
 def within_ceiling(raw: Mapping[str, object], override: PrivacyTierOverride) -> bool:

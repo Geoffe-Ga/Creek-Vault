@@ -27,6 +27,29 @@ to locate the originating commit for any reference below.
   note before writing it. They now stage and rename, keeping its mode and
   owner. The staged writer also writes through a symlink, as `write_text`
   did, where it used to replace the alias with a copy.
+- **`creek mine` and `creek state` see the synchronicities the report wrote
+  (#1438).** Both looked for `fragment_a_id` and `fragment_b_id`, which
+  `creek report --type synchronicity` never writes, so a vault full of
+  synchronicity notes produced no echo chain and an empty Surprising
+  Connections section. They now read the note's `fragments:` pair, and skip one
+  with a purged end. The miner's empty-state hint names
+  `creek report --type synchronicity`, not `creek link`, which writes none.
+- **An `intimate` paradox note holds none of its fragments' words (#1506).**
+  `creek report --type paradox` writes the two excerpts and the model's
+  tension to `10-Liminal/Compost/intimate-stubs/`, as `creek save` does an
+  intimate body, and the note keeps the links and a pointer. Other tiers are
+  unchanged. Notes already on disk are not rewritten.
+- **A cluster page is not named after text that changed while it was being
+  named (#2278).** `creek link` dropped a cluster whose member was withdrawn
+  during the unlocked naming call, but wrote the page when a member was
+  edited. Both now wait for a later pass, as the member's own link already did.
+- **One fail-closed reading of a missing or unknown `privacy_tier` (#2291,
+  #1752, #1742, #1743).** The fragment, MCP and index readers share
+  `creek.vault.tier_reading`; `fragment_tier` answers an enum member, not a
+  bare string; and the compile prompt and the voice corpus treat a tier they
+  do not recognise as `intimate`. No tier that validates reads differently.
+- **`creek.compile` answers on a vault opened through a symlink (#1296).** It
+  wrote the page, then failed computing the path it reports.
 - **A weighted classify pass uses the model each fragment's tier was given
   (#2362).** With `weighted_classification` on, the pass built its own model
   client from the tier's settings. A local model ruled out for INTIMATE text
