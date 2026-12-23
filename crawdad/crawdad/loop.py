@@ -45,7 +45,9 @@ FEAT-015 §pre-decided choice §27.
 Paradox routing (§31): if any tool result mentions a paradox AND the
 advertised tool set includes ``creek.save``, the loop injects a
 ``creek.save`` call (target=paradox) so the surfaced contradiction is
-routed to ``10-Liminal/Paradoxes/`` before the composer sees it. When
+routed to ``10-Liminal/Paradoxes/`` before the composer sees it. The note's
+body is the text of the results that named the paradox, and it is filed at
+the highest tier any result in the turn was read at (#1493). When
 ``creek.save`` is not advertised (FEAT-011 not yet merged, etc.) the
 loop still composes — the composer's prompt carries the paradox-name-
 no-resolution rule independently.
@@ -105,6 +107,14 @@ _COMPOSER_FAILURE_REPLY = (
 )
 
 _SAVE_TOOL_NAME = "creek.save"
+
+_PARADOX_NOTE_TITLE = "Paradox surfaced in conversation"
+"""Title of an auto-filed paradox note: fixed wording, so it quotes nothing.
+
+A note's title is also its filename, and ``creek.save`` writes a supplied title
+verbatim at every tier, so a title drawn from the tool results would publish
+them past the tier the note is filed at.
+"""
 
 
 OutcomeKind = Literal[
@@ -290,6 +300,11 @@ class AgentLoop:
         sat at. Using a fixed OPEN ceiling would silently fail when a
         paradox surfaced inside personal- or intimate-tier content.
 
+        The note's ``tier`` comes from that same ceiling, never a fixed
+        ``open``: its body quotes the results, so a lower tier would file
+        private text in the clear (#1491, #1493). ``creek.save`` requires
+        ``body`` and refuses a call that names no ``tier``.
+
         Returns the (possibly augmented) results list. Idempotent — if
         a ``creek.save`` was already dispatched in this turn, no extra
         call is made.
@@ -306,10 +321,17 @@ class AgentLoop:
         if already_saved:
             return results
 
+        ceiling = _max_ceiling_from(results)
+        surfacing = [result for result in results if mentions_paradox([result])]
         save_intent = Intent(
             type=_SAVE_TOOL_NAME,
-            privacy_tier_ceiling=_max_ceiling_from(results),
-            args={"target": "paradox"},
+            privacy_tier_ceiling=ceiling,
+            args={
+                "target": "paradox",
+                "body": _render_tool_results(surfacing),
+                "title": _PARADOX_NOTE_TITLE,
+                "tier": _filing_tier(ceiling),
+            },
         )
         save_response = RouterResponse(intents=[save_intent], compose=False)
         try:
@@ -322,7 +344,7 @@ class AgentLoop:
 
 
 def _render_tool_results(results: list[ToolResult]) -> str:
-    """Render tool results into a compact transcript line for the router.
+    """Render tool results as text for the router, or for a paradox note.
 
     Each result becomes a ``<intent_type>: <body>`` line so the router
     can see both which tool ran and what it returned. The body is left
@@ -330,6 +352,17 @@ def _render_tool_results(results: list[ToolResult]) -> str:
     per-entry character budget.
     """
     return "\n".join(f"{result.intent_type}: {result.body}" for result in results)
+
+
+def _filing_tier(ceiling: PrivacyTierCeiling) -> str:
+    """Return the privacy tier a note drawn from *ceiling* content is filed at.
+
+    Each ceiling but ``all`` is spelled like the tier it admits. ``all`` is no
+    tier a note can carry, so it files at ``intimate``, the strictest one.
+    """
+    if ceiling is PrivacyTierCeiling.ALL:
+        return PrivacyTierCeiling.INTIMATE.value
+    return ceiling.value
 
 
 def _max_ceiling_from(results: list[ToolResult]) -> PrivacyTierCeiling:
