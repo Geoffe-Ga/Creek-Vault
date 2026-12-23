@@ -49,7 +49,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
 from creek.vault.tier_reading import DEFAULT_TIER
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterator
 
     from pydantic import BaseModel
 
@@ -1371,7 +1371,7 @@ class VaultWriter:
         body: str,
         *,
         reclassify_threshold: float = 0.0,
-        findings: Mapping[str, object] | None = None,
+        findings: dict[str, object] | None = None,
     ) -> Path | None:
         """Rewrite an existing fragment's body in place, or return ``None``.
 

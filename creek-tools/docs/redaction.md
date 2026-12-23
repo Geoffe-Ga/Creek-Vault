@@ -299,7 +299,7 @@ governs the next run. `false_positive_allowlist` entries were the one class
 of value it could never touch — the allowlist check is exact-string
 membership, so the scanner declines the match before the redactor sees it —
 but `exclude_patterns` tokens, custom `patterns`, paths and comments were
-all in scope. An entry like `backups-AKIAIOSFODNN7EXAMPLE` became
+all in scope. An entry like `backups-` followed by an access key became
 `[REDACTED:high_entropy_string]`, and losing an exclusion *widens* what the
 next run walks.
 
