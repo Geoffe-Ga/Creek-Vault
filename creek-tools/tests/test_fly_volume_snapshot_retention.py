@@ -49,6 +49,7 @@ _ACTIVATIONS: Final[tuple[str, ...]] = (
 )
 _RETENTION_DRIFT: Final[str] = "volume.snapshot_retention"
 _BACKUP_DRIFT: Final[str] = "volume.auto_backup_enabled"
+_BEHIND_IMAGE: Final[str] = "registry.fly.io/creek-vault@sha256:" + "e" * 64
 
 
 class _Allocations:
@@ -265,6 +266,59 @@ def test_apply_updates_a_stale_volume_and_leaves_a_current_one_alone(
     assert len(_volume_puts(api)) == 1
 
 
+@pytest.mark.parametrize(
+    ("apply", "volume_outcome", "retention"),
+    [
+        pytest.param(
+            False,
+            ConvergeOutcome.WOULD_CONVERGE,
+            FLY_DEFAULT_SNAPSHOT_RETENTION,
+            id="dry-run",
+        ),
+        pytest.param(True, ConvergeOutcome.CONVERGED, 1, id="apply"),
+    ],
+)
+def test_a_volume_change_shows_beside_a_skipped_running_machine(
+    tmp_path: Path,
+    apply: bool,
+    volume_outcome: ConvergeOutcome,
+    retention: int,
+) -> None:
+    """#2321: the Machine is skipped, its volume is not, and both are printed."""
+    api, driver, allocations = _fleet()
+    (machine,) = (m for machines in api.machines.values() for m in machines)
+    machine["state"] = "started"
+    machine["config"]["image"] = _BEHIND_IMAGE
+    _make_stale(_volume(api, driver))
+
+    report = _converge(
+        allocations, driver, ConvergeJournal(tmp_path / "converge.json"), apply=apply
+    )
+
+    (entry,) = report.allocations
+    assert entry.outcome is ConvergeOutcome.SKIPPED_RUNNING
+    assert entry.volume is volume_outcome
+    (printed,) = report.document()["allocations"]
+    assert printed["outcome"] == "skipped-running"
+    assert printed["volume"] == volume_outcome.value
+    assert _RETENTION_DRIFT in printed["drift"]
+    assert api.updates == []
+    assert _volume(api, driver)["snapshot_retention"] == retention
+    # The Machine still needs its pass, so the run still asks for a re-run.
+    assert report.exit_status == vault_converge.EXIT_RETRY
+
+
+def test_a_current_volume_adds_no_volume_line(tmp_path: Path) -> None:
+    """The line appears only when a volume changed, would change or failed."""
+    _api, driver, allocations = _fleet()
+
+    report = _converge(allocations, driver, ConvergeJournal(tmp_path / "c.json"))
+
+    (printed,) = report.document()["allocations"]
+    assert printed["outcome"] == "already-current"
+    assert "volume" not in printed
+
+
 def test_the_journal_records_the_converged_volume_content_free(
     tmp_path: Path,
 ) -> None:
@@ -303,6 +357,7 @@ def test_a_volume_update_the_provider_did_not_take_fails_and_carries_on(
     ] * 2
     for entry in report.allocations:
         assert entry.reason == FailureReason.PROVIDER_REJECTED.value
+        assert entry.volume is ConvergeOutcome.FAILED
         assert entry.drift == (_RETENTION_DRIFT,)
     assert len(_volume_puts(api)) == 2
     assert report.exit_status == vault_converge.EXIT_REFUSED

@@ -7,13 +7,17 @@ the lifespan's shutdown runs, ``serve`` returns, and a request that arrives
 after the decision is completed or refused at the socket, never half-answered.
 
 The watchdog's clock and sleep are still injected: the test decides when each
-check happens and how much time it sees, so nothing waits on wall time.
+check happens and how much time it sees, so nothing waits on wall time. The one
+exception is ``serve_until_idle`` itself, the seam the managed runtime calls: it
+runs whole, on the loop uvicorn's own config picks, with a window of a few
+hundredths of a second (#2317).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
@@ -23,10 +27,12 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
 from creek_mcp.httpapi.idle_exit import (
+    IDLE_EXIT_LOGGER_NAME,
     IDLE_EXIT_SECONDS,
     RequestActivity,
     build_idle_server,
     serve_and_watch,
+    serve_until_idle,
 )
 from creek_mcp.httpapi.job_runtime import JobRuntime
 
@@ -95,6 +101,11 @@ def _app(release: asyncio.Event, phases: list[str]) -> Starlette:
     return app
 
 
+def _loopback() -> argparse.Namespace:
+    """Return serve arguments for an ephemeral loopback port, without TLS."""
+    return argparse.Namespace(host="127.0.0.1", port=0, tls_cert=None, tls_key=None)
+
+
 async def _request(port: int, path: str) -> bytes:
     """Send one ``GET`` on a fresh connection and read until it closes."""
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -126,9 +137,8 @@ async def _scenario() -> tuple[list[str], bytes, bool, bytes | None]:
     release = asyncio.Event()
     phases: list[str] = []
     watchdog = _Watchdog()
-    args = argparse.Namespace(host="127.0.0.1", port=0, tls_cert=None, tls_key=None)
     server, monitor = build_idle_server(
-        _app(release, phases), args, clock=watchdog.clock
+        _app(release, phases), _loopback(), clock=watchdog.clock
     )
     serving = asyncio.create_task(
         serve_and_watch(server, monitor, sleep=watchdog.sleep)
@@ -164,3 +174,24 @@ def test_an_idle_exit_is_graceful_on_a_real_server() -> None:
     assert _complete(slow_answer)
     assert phases == ["startup", "shutdown"]
     assert late is None or late == b"" or _complete(late)
+
+
+def test_serve_until_idle_returns_after_a_whole_server_lifetime(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#2317: the managed runtime's own entry point, run rather than replaced.
+
+    Nothing here depends on how fast the machine is. uvicorn finishes starting
+    and then shuts down whenever ``should_exit`` was set, so a slow start only
+    moves the idle decision earlier in the same sequence.
+    """
+    phases: list[str] = []
+    caplog.set_level(logging.INFO, logger=IDLE_EXIT_LOGGER_NAME)
+
+    serve_until_idle(
+        _app(asyncio.Event(), phases), _loopback(), idle_seconds=0.02, interval=0.01
+    )
+
+    assert phases == ["startup", "shutdown"]
+    exits = [r for r in caplog.records if r.name == IDLE_EXIT_LOGGER_NAME]
+    assert [record.getMessage() for record in exits] == ["idle exit after 0s"]

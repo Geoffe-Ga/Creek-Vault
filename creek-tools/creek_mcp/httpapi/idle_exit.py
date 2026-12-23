@@ -203,6 +203,7 @@ async def serve_and_watch(
     monitor: IdleMonitor,
     *,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    interval: float = IDLE_CHECK_SECONDS,
 ) -> None:
     """Serve on this loop with the idle watchdog beside it.
 
@@ -210,8 +211,11 @@ async def serve_and_watch(
         server: The server to run.
         monitor: The idle decision.
         sleep: The watchdog's wait between checks; injected by tests.
+        interval: Seconds between the watchdog's checks.
     """
-    watchdog = asyncio.create_task(watch_for_idle(server, monitor, sleep=sleep))
+    watchdog = asyncio.create_task(
+        watch_for_idle(server, monitor, sleep=sleep, interval=interval)
+    )
     try:
         await server.serve()
     finally:
@@ -224,6 +228,7 @@ def build_idle_server(
     args: argparse.Namespace,
     *,
     clock: Callable[[], float] = time.monotonic,
+    idle_seconds: float = IDLE_EXIT_SECONDS,
 ) -> tuple[uvicorn.Server, IdleMonitor]:
     """Build the managed server for *app* and the monitor that can stop it.
 
@@ -231,6 +236,7 @@ def build_idle_server(
         app: The public ``/v1`` and ``/mcp`` application.
         args: Host, port and TLS material, as :func:`cli.serve` takes them.
         clock: A monotonic clock, in seconds.
+        idle_seconds: The window that must pass with nothing to do.
 
     Returns:
         A server whose app is *app* wrapped in :class:`RequestActivity`, under
@@ -239,22 +245,28 @@ def build_idle_server(
     activity = RequestActivity(app, clock=clock)
     jobs: JobRuntime = app.state.pipeline_jobs
     server = uvicorn.Server(build_uvicorn_config(activity, args))
-    return server, IdleMonitor(activity, jobs, clock=clock)
+    monitor = IdleMonitor(activity, jobs, clock=clock, idle_seconds=idle_seconds)
+    return server, monitor
 
 
 def serve_until_idle(
-    app: Starlette, args: argparse.Namespace
-) -> None:  # pragma: no cover - the one seam that binds the public socket
+    app: Starlette,
+    args: argparse.Namespace,
+    *,
+    idle_seconds: float = IDLE_EXIT_SECONDS,
+    interval: float = IDLE_CHECK_SECONDS,
+) -> None:
     """Serve *app* until it is idle, then return after a graceful shutdown.
 
-    Tests replace this seam, as they replace :func:`cli.serve`; everything
-    decidable without a socket is in :func:`build_idle_server` and
-    :func:`serve_and_watch`.
+    The managed runtime passes neither window; tests shorten both, so this
+    seam runs against a real server without waiting out the shipped one.
 
     Args:
         app: The public application.
         args: Host, port and TLS material.
+        idle_seconds: The window that must pass with nothing to do.
+        interval: Seconds between checks.
     """
-    server, monitor = build_idle_server(app, args)
+    server, monitor = build_idle_server(app, args, idle_seconds=idle_seconds)
     with asyncio.Runner(loop_factory=server.config.get_loop_factory()) as runner:
-        runner.run(serve_and_watch(server, monitor))
+        runner.run(serve_and_watch(server, monitor, interval=interval))

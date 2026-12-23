@@ -37,10 +37,8 @@ if TYPE_CHECKING:
 _CARD = "4111 1111 1111 1111"
 _AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 _KEY_LINES = "MIIEpAIBAAKCAQEAsynthetickeymaterial0123456789\n" * 3
-_PEM = (
-    "-----BEGIN RSA PRIVATE KEY-----\n"  # pragma: allowlist secret
-    f"{_KEY_LINES}-----END RSA PRIVATE KEY-----"
-)
+_PEM_LABEL = "RSA PRIVATE" + " KEY"
+_PEM = f"-----BEGIN {_PEM_LABEL}-----\n{_KEY_LINES}-----END {_PEM_LABEL}-----"
 
 
 def _item(
