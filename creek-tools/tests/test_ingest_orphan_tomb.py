@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import frontmatter
 import pytest
@@ -23,6 +24,9 @@ from creek.ingest.markdown import _infer_platform
 from creek.ingest.pipeline import TOMBING_SOURCES, tomb_missing_units
 from creek.models import Fragment, FragmentSource, SourcePlatform
 from creek.vault.writer import _PLATFORM_SUBFOLDER, VaultWriter
+
+if TYPE_CHECKING:
+    import os
 
 
 def _make_vault(tmp_path: Path) -> Path:
@@ -84,6 +88,53 @@ def _colliding_fragment(frag_id: str, platform: SourcePlatform) -> Fragment:
         source=FragmentSource(platform=platform),
         created=_COLLIDING_CREATED,
     )
+
+
+def _move(writer: VaultWriter, fragment: Fragment, direction: str) -> Path | None:
+    """Relocate *fragment* the way *direction* names."""
+    if direction == "tomb":
+        return writer.tomb_fragment(fragment.id)
+    return writer.restore_fragment(fragment)
+
+
+def _refuse_unlink(
+    monkeypatch: pytest.MonkeyPatch,
+    refused: Path,
+    *,
+    remove_first: bool = False,
+    blind: bool = False,
+) -> None:
+    """Make ``unlink`` fail for *refused* alone, leaving every other path be.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        refused: The path whose removal is refused.
+        remove_first: Remove the file before failing, as when another process
+            got there first.
+        blind: Make ``lstat`` on *refused* fail as well from then on, as when
+            its directory stopped being readable.
+    """
+    real_unlink = Path.unlink
+    real_lstat = Path.lstat
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        """Refuse *refused*, defer to the real call otherwise."""
+        if self != refused:
+            real_unlink(self, missing_ok=missing_ok)
+            return
+        if remove_first:
+            real_unlink(self)
+        if blind:
+            monkeypatch.setattr(Path, "lstat", lstat)
+        raise PermissionError(13, "refused")
+
+    def lstat(self: Path) -> os.stat_result:
+        """Fail for *refused*, defer to the real call otherwise."""
+        if self == refused:
+            raise PermissionError(13, "no access")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
 
 
 def _raw_id_index(target_dir: Path) -> dict[str, str]:
@@ -417,6 +468,78 @@ class TestTombRestoreFilenameCollisions:
         assert tombed.exists()
         assert tombed.read_bytes() == before
         assert _journal_files(vault) == []
+
+    @pytest.mark.parametrize("direction", ["tomb", "restore"])
+    def test_a_failed_source_unlink_leaves_no_second_copy(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        direction: str,
+    ) -> None:
+        """A source that cannot be removed takes its new copy back with it.
+
+        The destination is created first, so a refused ``unlink`` used to
+        leave the finished copy there with no index entry: a duplicate no
+        lookup would ever find again (#1325).
+        """
+        vault = _make_vault(tmp_path)
+        writer = VaultWriter(vault_path=vault)
+        frag = _colliding_fragment("frag-coll-stuck", SourcePlatform.JOURNAL)
+        source = writer.write_fragment(frag, body=_MARKER_A)
+        if direction == "restore":
+            tombed = writer.tomb_fragment(frag.id)
+            assert tombed is not None  # setup guard
+            source = tombed
+        before = source.read_bytes()
+        _refuse_unlink(monkeypatch, source)
+
+        with pytest.raises(PermissionError, match="refused"):
+            _move(writer, frag, direction)
+
+        assert [*_journal_files(vault), *_orphan_files(vault)] == [source]
+        assert source.read_bytes() == before
+        monkeypatch.undo()
+        moved = _move(writer, frag, direction)
+        assert moved is not None
+        assert [*_journal_files(vault), *_orphan_files(vault)] == [moved]
+
+    def test_a_source_that_is_already_gone_keeps_the_new_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rolling back here would delete the only copy left.
+
+        The source vanished between the create and the unlink, so the move has
+        in fact happened; finishing it is what makes the copy findable.
+        """
+        vault = _make_vault(tmp_path)
+        writer = VaultWriter(vault_path=vault)
+        frag = _colliding_fragment("frag-coll-gone", SourcePlatform.JOURNAL)
+        source = writer.write_fragment(frag, body=_MARKER_A)
+        _refuse_unlink(monkeypatch, source, remove_first=True)
+
+        tombed = writer.tomb_fragment(frag.id)
+
+        assert tombed is not None
+        assert _MARKER_A in tombed.read_text(encoding="utf-8")
+        assert [*_journal_files(vault), *_orphan_files(vault)] == [tombed]
+        assert writer.find_tombed_fragment(frag.id) == tombed
+
+    def test_an_unreadable_source_directory_keeps_both_copies(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """When nobody can say whether the source survived, nothing is deleted."""
+        vault = _make_vault(tmp_path)
+        writer = VaultWriter(vault_path=vault)
+        frag = _colliding_fragment("frag-coll-unsure", SourcePlatform.JOURNAL)
+        source = writer.write_fragment(frag, body=_MARKER_A)
+        _refuse_unlink(monkeypatch, source, blind=True)
+
+        with pytest.raises(PermissionError, match="refused"):
+            writer.tomb_fragment(frag.id)
+
+        monkeypatch.undo()
+        assert source.exists()
+        assert len(_orphan_files(vault)) == 1
 
     def test_round_trip_without_collision_keeps_the_original_filename(
         self, tmp_path: Path
