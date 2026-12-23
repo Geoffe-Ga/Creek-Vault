@@ -629,7 +629,9 @@ def compile_tool(
         # reason. BaseException (KeyboardInterrupt, SystemExit) still escapes.
         return _compile_refusal(exc, privacy_tier_ceiling)
 
-    relative = str(written.relative_to(vault_path))
+    # Both sides resolved: the engine answers with a resolved path, so a vault
+    # reached through a symlink would otherwise raise after the page is written.
+    relative = str(written.resolve().relative_to(vault_path.resolve()))
     post_hash = _fingerprint(written)
     pre_hash_marker_path = (
         vault_path / "00-Creek-Meta" / "audit" / f"compile-{target_id}.hash"

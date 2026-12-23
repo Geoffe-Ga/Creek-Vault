@@ -51,6 +51,7 @@ from creek.time import effective_authored_at
 from creek.vault.links import read_header_meta
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from creek.config import EmbeddingsConfig
@@ -82,6 +83,39 @@ _LEGACY_TUPLE_ARITY: int = 3
 
 _PAIR_SIZE: int = 2
 """A synchronicity links exactly two fragments (its idempotency key)."""
+
+
+_PURGED_ID: str = "purged"
+"""What a purge leaves where an erased fragment's id stood, brackets stripped."""
+
+
+def recorded_pair(meta: Mapping[str, object]) -> tuple[str, str] | None:
+    """Return the two fragment ids a synchronicity note records, or ``None``.
+
+    The one reading of that pair for ``creek mine`` and ``creek state``. Both
+    used to ask for ``fragment_a_id`` and ``fragment_b_id``, which
+    :meth:`SynchronicityDetector.create_synchronicity_note` never writes, so
+    neither saw a note the report had made (#1438). It writes
+    ``fragments: ["[[a]]", "[[b]]"]``; the older keys are still honoured.
+
+    Args:
+        meta: The note's front matter.
+
+    Returns:
+        The pair, brackets stripped, or ``None`` when the note names no two
+        different fragments, or names one that has been purged.
+    """
+    listed = meta.get("fragments")
+    named = (
+        listed
+        if isinstance(listed, list) and len(listed) == _PAIR_SIZE
+        else [meta.get("fragment_a_id"), meta.get("fragment_b_id")]
+    )
+    ids = [item.strip("[] ") for item in named if isinstance(item, str)]
+    if len(set(ids) - {"", _PURGED_ID}) != _PAIR_SIZE:
+        return None
+    first, second = ids
+    return first, second
 
 
 def _normalise_resonance(

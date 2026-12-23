@@ -38,6 +38,7 @@ from creek.classify.privacy_filter import (
     build_ancestor_index,
     fragment_tier,
     max_source_tier,
+    tier_of,
 )
 from creek.compile.provenance import ProvenanceEntry, merge_provenance
 from creek.hierarchy import (
@@ -631,12 +632,15 @@ def _fragment_excerpt_for_prompt(fragment: Fragment, body: str) -> str:
     ``intimate`` fragments contribute title-only — their bodies must
     never reach the LLM (FEAT-003 acceptance criterion). ``personal``
     is also reduced to a title-only summary, matching the default
-    contract in :mod:`creek.classify.privacy_filter`.
+    contract in :mod:`creek.classify.privacy_filter`. The tier comes from
+    that module's :func:`~creek.classify.privacy_filter.tier_of`, so one it
+    does not recognise is summarised as ``intimate``, not sent whole (#1742).
     """
     title = fragment.title.strip() or fragment.id
-    if fragment.privacy_tier == PrivacyTier.INTIMATE:
+    tier = tier_of(fragment)
+    if tier is PrivacyTier.INTIMATE:
         return f"[Intimate-tier summary: {title}]"
-    if fragment.privacy_tier == PrivacyTier.PERSONAL:
+    if tier is PrivacyTier.PERSONAL:
         return f"[Personal-tier summary: {title}]"
     return body
 
