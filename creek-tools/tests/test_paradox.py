@@ -370,6 +370,74 @@ class TestCreateParadoxNote:
         assert len(files) == 1
 
 
+class TestIntimateParadoxIsRedacted:
+    """An ``intimate`` paradox keeps its fragments' words off the note (#1506)."""
+
+    _WORDS = ("Solitude as refuge", "Solitude as exile", "held as refuge")
+    """The two excerpts, and a phrase of the model's tension."""
+
+    @staticmethod
+    def _paradox(tier: str) -> Paradox:
+        """Build one paradox at *tier*."""
+        return Paradox(
+            fragment_ids=["frag-a", "frag-b"],
+            tension="Solitude is held as refuge and as exile.",
+            privacy_tier=tier,
+            excerpts=["Solitude as refuge", "Solitude as exile"],
+            detected_date=date(2026, 4, 12),
+        )
+
+    def test_the_words_move_to_the_stub_and_the_note_points_at_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The note keeps the links and the prompt; the stub holds the full body."""
+        note = ParadoxDetector().create_paradox_note(
+            self._paradox("intimate"), tmp_path
+        )
+        text = note.read_text(encoding="utf-8")
+        post = frontmatter.loads(text)
+
+        assert not [words for words in self._WORDS if words in text]
+        assert post["privacy_tier"] == "intimate"
+        assert "[[frag-a]]" in post.content
+        assert "[[frag-b]]" in post.content
+        assert REFLECTION_PROMPT in post.content
+
+        pointer = post["saved_from"]["intimate_body_pointer"]
+        assert pointer == f"10-Liminal/Compost/intimate-stubs/{note.name}"
+        stub = frontmatter.load(str(tmp_path / pointer))
+        assert stub["privacy_tier"] == "intimate"
+        assert all(words in stub.content for words in self._WORDS)
+
+    @pytest.mark.parametrize("tier", ["open", "unclassified", "personal"])
+    def test_a_lower_tier_is_written_whole_and_leaves_no_stub(
+        self, tmp_path: Path, tier: str
+    ) -> None:
+        """Only ``intimate`` is diverted; the common path is unchanged."""
+        note = ParadoxDetector().create_paradox_note(self._paradox(tier), tmp_path)
+        post = frontmatter.load(str(note))
+
+        assert all(words in post.content for words in self._WORDS)
+        assert post["privacy_tier"] == tier
+        assert "saved_from" not in post.metadata
+        assert not (tmp_path / "10-Liminal" / "Compost").exists()
+
+    def test_a_failed_stub_leaves_no_note_behind(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The stub is written first, so no note can point at a missing one."""
+
+        def _full_disk(*_args: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("creek.generate.paradox.atomic_write_text", _full_disk)
+
+        with pytest.raises(OSError, match="No space left"):
+            ParadoxDetector().create_paradox_note(self._paradox("intimate"), tmp_path)
+
+        assert not list((tmp_path / "10-Liminal" / "Paradoxes").glob("*.md"))
+
+
 def test_recorded_pairs_lists_each_note_pair_sorted(tmp_path: Path) -> None:
     """The lint check's reader: one sorted pair per distinct recorded pair."""
     detector = ParadoxDetector()

@@ -61,6 +61,7 @@ from creek.generate.mining_similarity import (
     cosine,
     require,
 )
+from creek.generate.synchronicity import recorded_pair
 from creek.models import (
     Dosage,
     Eddy,
@@ -114,9 +115,8 @@ _NO_LIMINAL_FRAGMENTS: str = "no liminal fragments in 10-Liminal/{Unnamed,Compos
 _NO_PHASE_MATCHES: str = "no fragments matched the current phase"
 _NO_EXPLICIT_PRAXIS: str = "phase matches found but none had praxis_potential=EXPLICIT"
 _NO_SYNCHRONICITIES: str = (
-    "no synchronicity records on disk under 10-Liminal/Synchronicities; "
-    "embeddings.parquet edges do not contribute until they are written as "
-    "synchronicity notes (run `creek link` to populate)"
+    "no synchronicity records on disk under 10-Liminal/Synchronicities "
+    "(run `creek report --type synchronicity` to look for some)"
 )
 _NO_QUALIFYING_CHAIN: str = (
     "synchronicities exist but largest component has {largest} fragments, "
@@ -522,14 +522,11 @@ def _load_synchronicities(root: Path) -> list[tuple[str, str, float]]:
     pairs: list[tuple[str, str, float]] = []
     for md_file in contained_markdown(root):
         meta = read_header_meta(md_file)
-        frag_a = meta.get("fragment_a_id")
-        frag_b = meta.get("fragment_b_id")
+        pair = recorded_pair(meta)
         similarity = meta.get("similarity")
-        if not (isinstance(frag_a, str) and isinstance(frag_b, str)):
+        if pair is None or not isinstance(similarity, (int, float)):
             continue
-        if not isinstance(similarity, (int, float)):
-            continue
-        pairs.append((frag_a, frag_b, float(similarity)))
+        pairs.append((*pair, float(similarity)))
     return pairs
 
 
