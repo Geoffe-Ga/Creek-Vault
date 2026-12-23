@@ -356,6 +356,46 @@ def test_a_key_declared_not_in_use_verifies_without_touching_the_file(
     assert check.alert() is None
 
 
+@pytest.mark.parametrize("in_use", [None, "", POOL_ADMIN_KEY_NOT_IN_USE])
+def test_a_not_in_use_declaration_beside_an_expiry_refuses(
+    tmp_path: Path,
+    in_use: str | None,
+) -> None:
+    """#1946: a dated key is a key, whatever the flag beside it says."""
+    check = verify_pool_admin_key(
+        tmp_path / "absent", environ=_environ(in_use=in_use), now=_NOW
+    )
+
+    assert check.status is PoolAdminKeyStatus.UNDECLARED
+    assert check.refused is True
+
+
+@pytest.mark.parametrize("in_use", [None, "", POOL_ADMIN_KEY_NOT_IN_USE])
+def test_a_not_in_use_declaration_beside_the_key_file_refuses(
+    tmp_path: Path,
+    in_use: str | None,
+) -> None:
+    """#1946: a mounted secret contradicts "not in use", and refuses."""
+    check = verify_pool_admin_key(
+        _admin_key_file(tmp_path), environ=_environ("", in_use=in_use), now=_NOW
+    )
+
+    assert check.status is PoolAdminKeyStatus.UNDECLARED
+    assert check.refused is True
+
+
+def test_a_dangling_link_at_the_key_path_contradicts_not_in_use(
+    tmp_path: Path,
+) -> None:
+    """Anything at the declared path counts, so a broken mount refuses too."""
+    link = tmp_path / "creek_pool_admin_key"
+    link.symlink_to(tmp_path / "gone")
+
+    check = verify_pool_admin_key(link, environ={}, now=_NOW)
+
+    assert check.status is PoolAdminKeyStatus.UNDECLARED
+
+
 @pytest.mark.parametrize("declared", ["2", "true", "yes", "01", "0x1", "no"])
 def test_a_garbled_in_use_declaration_refuses(
     tmp_path: Path,
@@ -493,6 +533,15 @@ def test_the_expiry_window_is_inclusive_at_both_of_its_edges(
 
     assert check.status is status
     assert check.remaining_seconds == remaining
+    alert = check.alert()
+    if status is PoolAdminKeyStatus.READY:
+        assert alert is None
+        return
+    window = str(int(POOL_ADMIN_KEY_RENEW_WITHIN.total_seconds()))
+    assert alert is not None
+    assert alert.subject == "fleet"
+    assert alert.measured == (None if remaining is None else str(remaining))
+    assert alert.threshold == (None if remaining is None else window)
 
 
 def test_a_near_expiry_alert_carries_only_counts(tmp_path: Path) -> None:
@@ -578,10 +627,16 @@ def test_the_loader_returns_the_value_only_for_a_custodied_in_date_key(
             id="undeclared-expiry",
         ),
         pytest.param(
-            _admin_key_file,
+            lambda root: root / "absent",
             {POOL_ADMIN_KEY_IN_USE_ENV: POOL_ADMIN_KEY_NOT_IN_USE},
             PoolAdminKeyStatus.NOT_IN_USE,
             id="not-in-use",
+        ),
+        pytest.param(
+            _admin_key_file,
+            {POOL_ADMIN_KEY_IN_USE_ENV: POOL_ADMIN_KEY_NOT_IN_USE},
+            PoolAdminKeyStatus.UNDECLARED,
+            id="not-in-use-beside-a-key",
         ),
     ],
 )
@@ -1182,6 +1237,28 @@ def test_startup_refuses_a_garbled_regime_declaration_end_to_end(
     assert caught.value.code == PoolAdminKeyStatus.UNDECLARED.exit_code
     assert started == []
     assert capsys.readouterr().err == (
+        f"creek-fly-pilot: pool admin key: {PoolAdminKeyStatus.UNDECLARED.value}\n"
+    )
+
+
+def test_startup_refuses_a_key_mounted_without_its_flag_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#1946: an env edit that drops the flag refuses; it does not demote."""
+    started = _stub_startup(monkeypatch, key_path=_admin_key_file(tmp_path))
+    monkeypatch.delenv(POOL_ADMIN_KEY_IN_USE_ENV, raising=False)
+    monkeypatch.delenv(POOL_ADMIN_KEY_EXPIRES_AT_ENV, raising=False)
+
+    with pytest.raises(SystemExit) as caught:
+        pilot_bootstrap.main()
+
+    assert caught.value.code == PoolAdminKeyStatus.UNDECLARED.exit_code
+    assert started == []
+    printed = capsys.readouterr().err
+    assert _CANARY not in printed
+    assert printed == (
         f"creek-fly-pilot: pool admin key: {PoolAdminKeyStatus.UNDECLARED.value}\n"
     )
 

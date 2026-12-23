@@ -401,11 +401,11 @@ class TestInjectionTableCompleteness:
         config: AIStyleConfig,
     ) -> None:
         """The excluded family is excluded because it cannot fire, not by choice."""
-        (tell,) = [
+        (tell,) = (
             candidate
             for candidate in get_tells(config.enabled_categories)
             if candidate.feature_key == _SIGNATURE_FAMILY
-        ]
+        )
         user_rate = fingerprint.rate_for(tell.feature_key) or 0.0
         polarity = effective_polarity(
             tell,
@@ -620,6 +620,21 @@ class TestOwnWritingDoesNotFlag:
         assert report.voice_distance == 0.0
         assert report.family_evidence[_SIGNATURE_FAMILY] == 0.0
         assert {gap.feature_key for gap in report.signature_gaps} == {_SIGNATURE_FAMILY}
+
+    def test_tuning_an_unrelated_weight_does_not_bring_the_flag_back(
+        self,
+        live_signature_fingerprint: VoiceFingerprint,
+    ) -> None:
+        """#1949: a vault that set one other weight keeps its own voice clean."""
+        config = AIStyleConfig(
+            feature_weights={"ai_vocab_density": 1.5}, category_weights={"lexical": 1.5}
+        )
+        report = scan(
+            self._LONG_FORM, fingerprint=live_signature_fingerprint, config=config
+        )
+
+        assert report.voice_distance <= config.voice_distance_upper
+        assert report.voice_distance == 0.0
 
     def test_a_long_form_draft_in_the_users_own_voice_is_not_flagged(
         self,

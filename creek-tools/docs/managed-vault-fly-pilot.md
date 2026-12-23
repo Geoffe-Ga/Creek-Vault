@@ -212,7 +212,10 @@ to disk or logged.
   are startup failures; the admin key's environment form is refused in both
   regimes. After the mounts, startup verifies the pool admin key's custody and
   refuses with its own content-free code when a key declared in use is
-  malformed, undated or expired.
+  malformed, undated or expired. It refuses the same way when the Machine
+  declares no key in use but carries an expiry for one, or a file at the key's
+  path: an environment edit that drops the flag cannot turn custody off
+  (#1946).
 - A replay vault Machine explicitly starts as root only through
   `creek_mcp.provisioning.fly_vault_bootstrap`. That bootstrap validates the
   exact `/vault` mount and the two exact injected consumer/replay files,
@@ -317,14 +320,20 @@ today is in, since no vendor is chosen and no admin key exists. Passing a
 timezone-aware instant switches the config into the in-use regime: it appends
 the `CREEK_POOL_ADMIN_KEY_B64` `[[files]]` entry, so that Fly app secret must
 then be set out of band like the other seven, and it makes every admin-key
-custody refusal binding. The operator
+custody refusal binding. Both `render` and `deploy` print the regime as
+`Fly pilot pool admin key custody: in-use` or `not-in-use`. The operator
 must first create
 the named app and volume and set each declared base64 secret out of band. The
 live `deploy` mode requires the SHA-256 of a private, short-lived authorization
 record bound to the exact app, organization slug and private provider
 organization ID, region, the exact USD 60.00 pilot spend cap
-(`max_spend_usd_cents = 6000`), and
-`cross_network_replays_enabled=true`. Pass the approved mode-0400 or mode-0600
+(`max_spend_usd_cents = 6000`),
+`cross_network_replays_enabled=true`, and the admin-key regime as
+`pool_admin_key_in_use`, `true` or `false`. A deploy whose
+`--pool-admin-key-expires-at` does not match that answer is refused before any
+Fly call, so forgetting the flag cannot drop the key's custody (#1946). The
+record's `schema` is `creek_fly_pilot_deploy_authorization_v2`; a v1 record,
+which has no such answer, is refused. Pass the approved mode-0400 or mode-0600
 org-token file with `--token-file`; the helper requires the effective operator
 to own the regular file, admits Fly's exact `FlyV1 ` prefix separator and
 provider token alphabet, rejects symlinks and every other whitespace,
@@ -406,7 +415,8 @@ the same for the automatic pass and the operator command:
 - **No volume or credential change**, except the volume's snapshot settings.
   The volume is never detached, replaced or recreated. A volume whose
   snapshot retention or automatic backup differs from policy is updated to
-  it, as described in [Snapshot retention](#snapshot-retention-2215). Both
+  it even while its Machine is `skipped-running`, as described in
+  [Snapshot retention](#snapshot-retention-2215). Both
   paths read activation records through the read-only reader the router
   uses, so neither can issue, rotate or revoke the consumer credential.
 
@@ -498,8 +508,11 @@ fly ssh console --app <control-app> --command \
 1. **Dry run (the default).** The command mutates nothing. It prints one
    JSON document listing each allocation as `would-converge` with the
    drifted field names (`image`, `env.<NAME>`, `processes` and so on),
-   `already-current`, `skipped-running` or `refused-identity`. Stop and
-   investigate any `refused-identity` before applying.
+   `already-current`, `skipped-running` or `refused-identity`. A `volume`
+   line beside the outcome says the volume's snapshot settings would change
+   (or, when applying, did): they change even while the Machine is
+   `skipped-running`. Stop and investigate any `refused-identity` before
+   applying.
 2. **Apply in batches.** Add `--converge-apply`, the release's journal, and
    a bound. The default bound is one Machine:
 

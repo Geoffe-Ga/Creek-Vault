@@ -8,7 +8,7 @@ This page is the field-by-field reference. Every section maps to a `BaseModel` y
 
 Every field of `CreekConfig` is shipped into a user's vault by `creek init`, so a field that no production code reads is a knob wired to nothing — and `ruff`, `mypy --strict`, `radon` and `interrogate` all pass on one. `tests/test_config_contract.py` is the gate that does not (issue #1042). It derives the field list from the live Pydantic model and asserts each leaf field is either:
 
-- **read** somewhere under `creek/` or `creek_mcp/` — the test resolves attribute chains through annotations, `load_config`-style helpers, aliases, `self` attributes, structural `Protocol`s and dynamic `getattr`; or
+- **read** somewhere under `creek/` or `creek_mcp/` — the test resolves attribute chains through annotations, `load_config`-style helpers, aliases, `self` attributes, structural `Protocol`s, a model's own accessor methods and dynamic `getattr`; or
 - **listed in `DORMANT_CONFIG_FIELDS`** with a reason citing the issue that tracks wiring it in.
 
 The allowlist is a ratchet: a field that is both allowlisted *and* read fails as a stale entry, so the list can only shrink. If you add a field and the contract fails, wire it up or declare it — do not delete the assertion. Fields currently on the allowlist are documented below only as *configured*, never as effective.
@@ -511,13 +511,53 @@ voice_audience_weighting:
 | **Citation density** of a voice profile — `creek report --type voice`, the MCP `voice` report and the `/v1` voice job | `privacy_tier_authority[tier] × representativeness_authority[value]` | Only these two maps. `platform_authority` and `audience_authority` have no effect here. |
 | **Fingerprint** — `creek report --type fingerprint` | `audience_authority[audience] × privacy_tier_authority[tier] × representativeness_authority[value] × platform_authority[platform]` | All four maps. |
 
-**The weighting no longer ranks exemplars (#2161).** Which passages a register keeps as samples, and which bodies a profile quotes under `### Sample Passages`, are a model's judgment now: the model is shown each candidate's audience and asked to prefer work written for one when two are equally strong, but no multiplier decides it. On the voice-profile path the weighting only shapes the measured `citation_density` — the rate at which the profile's voice prompt tells drafts to quote their sources — as a weighted mean over the register's whole corpus, so public-work citation habits dominate. Setting `enabled: false` makes every authority `1.0` (an unweighted mean). Missing keys default to `1.0` on every map, so a new privacy tier, representativeness value, platform, or audience classification never silently zeroes a fragment out.
+**The weighting no longer ranks exemplars (#2161).** Which passages a register keeps as samples, and which bodies a profile quotes under `### Sample Passages`, are a model's judgment now: the model is shown each candidate's audience and asked to prefer work written for one when two are equally strong, but no multiplier decides it. On the voice-profile path the weighting only shapes the measured `citation_density` — the rate at which the profile's voice prompt tells drafts to quote their sources — as a weighted mean over the register's whole corpus, so public-work citation habits dominate. Setting `enabled: false` makes every authority `1.0` (an unweighted mean). A key you leave out keeps its default (see [weight maps](#weight-maps-set-one-entry-keep-the-rest)), and a value with no default at all counts as `1.0`, so a new privacy tier, representativeness value, platform, or audience classification never silently zeroes a fragment out.
 
 **A `0.0` authority means two different things depending on the path.** On the fingerprint path it is a membership gate: `_eligible_texts` drops a fragment from the corpus outright when its combined weight is not greater than zero, so `intimate: 0.0` (the default) keeps intimate fragments out of the fingerprint. Note when that actually bites: `_eligible_texts` already skips intimate fragments outright unless its caller passes `include_intimate=True`, so on a default run the zero authority is a redundant second gate. It becomes the operative one precisely when an operator opts intimate content in — at which point the shipped `0.0` quietly overrides that opt-in. If you deliberately want intimate writing in your fingerprint, you must raise `privacy_tier_authority.intimate` above zero as well. On the voice-profile path a `0.0` only removes a fragment's citation habits from the mean. **Do not set any authority to zero expecting it to exclude fragments from the exemplar corpus, register samples, or lexicon — it will not.** Exclusion there is the job of the privacy-tier ceiling and the self-authorship/consent gates, described next.
 
 **This is not a privacy control.** Setting `enabled: false`, or editing any of the four maps, never widens who is eligible for the voice corpus. Membership is decided upstream and independently of this section — by the privacy-tier ceiling (`--include-tier`, #968) and the self-authorship/consent gates in `VoiceExemplarCollector._eligible_register` — before any passage reaches the model or any authority multiplier is applied. No value of `voice_audience_weighting`, not even `intimate: 10.0`, can admit an intimate or above-ceiling fragment into the corpus.
 
 **Upgrade note.** The values `creek init` writes above are byte-identical to the code defaults the voice path was already using before this section was wired to the vault's file (issue #1313).
+
+## Weight maps: set one entry, keep the rest
+
+Seven settings are tables of weights: `category_weights`, `feature_weights` and
+`authorship_weights` under `ai_style`, and the four `*_authority` maps under
+`voice_audience_weighting`. What you write in one is laid over its defaults, so
+this raises one category and leaves the other four alone:
+
+```yaml
+ai_style:
+  category_weights:
+    lexical: 1.5
+```
+
+Until [#1949](https://github.com/Geoffe-Ga/Creek-Vault/issues/1949) a map you set
+replaced the whole table. A vault that set one entry lost every other default,
+including any a later release added. A config written by `creek init` lists
+every entry, so it loads to the same weights as before. If yours sets only part
+of a map, the entries you left out now use the defaults.
+
+To use exactly the entries you list and none of the defaults, say so inside the
+map:
+
+```yaml
+ai_style:
+  authorship_weights:
+    replace: true
+    journal: 1.0
+```
+
+The range rules (finite, not negative, zero allowed) apply to the merged map. To
+see the weights a vault really runs with:
+
+```console
+python -m creek.effective_weights --vault <path>
+```
+
+Two other tables are not merged. `sync.sources` turns a source on or off, and
+merging it would start pulling a source you had left out. `redaction.custom_patterns`
+has no defaults of its own to lose.
 
 ## `ai_style` — voice fidelity
 

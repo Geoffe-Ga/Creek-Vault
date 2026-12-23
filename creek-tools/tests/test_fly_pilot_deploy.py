@@ -50,10 +50,11 @@ def _authorization(
     *,
     cross_network: bool = True,
     max_spend_usd_cents: int = 6000,
+    pool_admin_key_in_use: object = False,
 ) -> tuple[Path, str]:
     path = tmp_path / "private-authorization.json"
     document = {
-        "schema": "creek_fly_pilot_deploy_authorization_v1",
+        "schema": "creek_fly_pilot_deploy_authorization_v2",
         "app": "creek-control-pilot",
         "organization": "creek-vaults",
         "organization_id": _ORG_ID,
@@ -61,6 +62,7 @@ def _authorization(
         "max_spend_usd_cents": max_spend_usd_cents,
         "approved_until": "2026-09-28T12:00:00+00:00",
         "cross_network_replays_enabled": cross_network,
+        "pool_admin_key_in_use": pool_admin_key_in_use,
     }
     path.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
     digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1210,33 +1212,127 @@ def test_provider_process_success_returns_only_stdout(
     }
 
 
+_IN_USE_UNTIL = "2026-12-28T12:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("authorized", "expires_at"),
+    [
+        pytest.param(True, None, id="the-flag-was-forgotten"),
+        pytest.param(False, _IN_USE_UNTIL, id="the-key-was-not-approved"),
+        pytest.param(0, None, id="not-a-boolean"),
+        pytest.param(None, None, id="unanswered"),
+    ],
+)
+def test_deploy_refuses_an_admin_key_regime_the_owner_did_not_approve(
+    tmp_path: Path, authorized: object, expires_at: str | None
+) -> None:
+    """#1946: a redeploy cannot drop or take on key custody by omission."""
+    authorization, digest = _authorization(tmp_path, pool_admin_key_in_use=authorized)
+    commands: list[list[str]] = []
+
+    def observe(command: list[str], _environ: dict[str, str]) -> CommandResult:
+        commands.append(command)
+        return CommandResult(b"")
+
+    with pytest.raises(ValueError, match="pool admin key regime"):
+        deploy(
+            _TEMPLATE,
+            replace(_coordinates(), pool_admin_key_expires_at=expires_at),
+            _token_file(tmp_path),
+            authorization,
+            digest,
+            run=observe,
+            now=_NOW,
+        )
+
+    assert commands == []
+
+
+@pytest.mark.parametrize("expires_at", [None, _IN_USE_UNTIL])
+def test_the_authorization_carries_the_approved_admin_key_regime(
+    tmp_path: Path, expires_at: str | None
+) -> None:
+    """Either regime deploys once the owner has named it."""
+    in_use = expires_at is not None
+    path, digest = _authorization(tmp_path, pool_admin_key_in_use=in_use)
+
+    approval = fly_pilot_deploy.load_authorization(
+        path,
+        digest,
+        replace(_coordinates(), pool_admin_key_expires_at=expires_at),
+        now=_NOW,
+    )
+
+    assert approval.pool_admin_key_in_use is in_use
+
+
+@pytest.mark.parametrize(
+    ("extra", "regime"),
+    [
+        ([], "not-in-use"),
+        (["--pool-admin-key-expires-at", _IN_USE_UNTIL], "in-use"),
+    ],
+)
+def test_the_cli_names_the_admin_key_regime_when_rendering_and_deploying(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: list[str],
+    regime: str,
+) -> None:
+    """A demotion is readable in the log, not inferred from a missing block."""
+    monkeypatch.setattr(fly_pilot_deploy, "deploy", lambda *_args: None)
+    announced = f"Fly pilot pool admin key custody: {regime}\n"
+    unused = str(tmp_path / "unread")
+
+    fly_pilot_deploy.main(
+        ["render", *_cli_coordinates(), *extra, "--output", str(tmp_path / "fly.toml")]
+    )
+    assert capsys.readouterr().out == announced
+
+    fly_pilot_deploy.main(
+        [
+            "deploy",
+            *_cli_coordinates(),
+            *extra,
+            "--authorization-file",
+            unused,
+            "--authorization-sha256",
+            unused,
+            "--token-file",
+            unused,
+        ]
+    )
+    assert capsys.readouterr().out == (
+        announced + "Fly pilot deployment verified machine_count=1 volume_count=1\n"
+    )
+
+
+def _cli_coordinates() -> list[str]:
+    """Return the CLI spelling of :func:`_coordinates`."""
+    coordinates = _coordinates()
+    options = {
+        "--template": str(_TEMPLATE),
+        "--app": coordinates.app,
+        "--region": coordinates.region,
+        "--organization": coordinates.organization,
+        "--vault-image": coordinates.vault_image,
+        "--control-image": coordinates.control_image,
+        "--token-expires-at": coordinates.token_expires_at,
+        "--handoff-url": coordinates.handoff_url,
+        "--alert-url": coordinates.alert_url,
+        "--volume": coordinates.volume,
+    }
+    return [part for option in options.items() for part in option]
+
+
 def test_cli_render_is_offline_and_deploy_requires_all_private_inputs(
     tmp_path: Path,
 ) -> None:
     """Render cannot mutate Fly and deploy cannot infer credential inputs."""
     output = tmp_path / "fly.toml"
-    common = [
-        "--template",
-        str(_TEMPLATE),
-        "--app",
-        _coordinates().app,
-        "--region",
-        _coordinates().region,
-        "--organization",
-        _coordinates().organization,
-        "--vault-image",
-        _coordinates().vault_image,
-        "--control-image",
-        _coordinates().control_image,
-        "--token-expires-at",
-        _coordinates().token_expires_at,
-        "--handoff-url",
-        _coordinates().handoff_url,
-        "--alert-url",
-        _coordinates().alert_url,
-        "--volume",
-        _coordinates().volume,
-    ]
+    common = _cli_coordinates()
 
     fly_pilot_deploy.main(["render", *common, "--output", str(output)])
 

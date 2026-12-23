@@ -19,7 +19,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, TypeAlias
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 if TYPE_CHECKING:
@@ -65,6 +71,10 @@ VAULT_CONFIG_RELPATH = Path("00-Creek-Meta") / "creek_config.yaml"
 Mirrors the path written by ``creek init --vault <path>`` so callers
 can resolve a vault's config without re-deriving the layout.
 """
+
+
+CWD_CONFIG_PATH = Path("creek_config.yaml")
+"""The working-directory config read when nothing more specific is found."""
 
 
 def resolve_config_path(
@@ -116,6 +126,29 @@ def resolve_config_path(
         if candidate.exists():
             return candidate
     return None
+
+
+def selected_config_file(vault: Path | None) -> Path | None:
+    """Return the file :func:`load_vault_config` reads for *vault*, if any.
+
+    :func:`resolve_config_path` answers ``None`` for "defer to
+    :func:`load_config`", which then still opens :data:`CWD_CONFIG_PATH` when
+    it exists. A caller that fingerprints the configuration needs that file
+    too, or an edit to it goes unseen (#1992).
+
+    Args:
+        vault: Vault root to resolve against, or ``None``.
+
+    Returns:
+        The config file in effect, or ``None`` when built-in defaults are.
+
+    Raises:
+        FileNotFoundError: When ``CREEK_CONFIG`` names a missing path.
+    """
+    resolved = resolve_config_path(vault, None)
+    if resolved is not None:
+        return resolved
+    return CWD_CONFIG_PATH if CWD_CONFIG_PATH.exists() else None
 
 
 class LLMConfig(BaseModel):
@@ -1731,6 +1764,52 @@ class AuthorConfig(BaseModel):
         return PrivacyTier.OPEN.value
 
 
+REPLACE_DEFAULTS_KEY: Final[str] = "replace"
+"""Key that, set to ``true`` inside a weight map, drops the map's defaults."""
+
+
+def _over_defaults(
+    model: type[BaseModel], field_name: str | None, value: object
+) -> object:
+    """Lay a configured weight map over its field's defaults (#1949).
+
+    A weight map is a table of settings, so a config that sets one entry keeps
+    the shipped value of every other. Replacing the table wholesale instead
+    silently dropped each default the operator had not retyped, including one
+    added by a later release. ``replace: true`` inside the map asks for exactly
+    the entries listed and nothing else.
+
+    It runs before the field's own validation, so the keys, the numbers and the
+    range rules are all checked on the map that takes effect.
+
+    Args:
+        model: The config model declaring the map.
+        field_name: The map's field name.
+        value: The raw configured value.
+
+    Returns:
+        The effective map, or *value* unchanged when it is not a mapping, so
+        pydantic reports the wrong type itself.
+
+    Raises:
+        ValueError: If ``replace`` is present but is not a boolean.
+    """
+    if field_name is None or not isinstance(value, dict):
+        return value
+    entries = dict(value)
+    replace = entries.pop(REPLACE_DEFAULTS_KEY, False)
+    if not isinstance(replace, bool):
+        msg = (
+            f"`{REPLACE_DEFAULTS_KEY}` in {field_name} must be true or false: it "
+            "says whether to drop the defaults, and is not a weight"
+        )
+        raise ValueError(msg)  # noqa: TRY004  # pydantic reports only ValueError
+    if replace:
+        return entries
+    defaults = model.model_fields[field_name].get_default(call_default_factory=True)
+    return {**defaults, **entries}
+
+
 def _validate_weight(value: float, *, label: str) -> None:
     """Refuse a non-finite or negative voice weight, naming the offender.
 
@@ -1879,10 +1958,11 @@ class AIStyleConfig(BaseModel):
 
     feature_weights: dict[str, float] = Field(default_factory=dict)
     """Per-``feature_key`` weight overrides. A key present here wins over its
-    category weight. Empty by default. Until #1945 the default down-weighted
-    ``one_line_fragment_density`` to 0.25, a stopgap a vault's own
-    ``feature_weights: {}`` silently erased; signature under-use is no longer
-    scored at all (:attr:`ScanReport.signature_gaps
+    category weight. Empty by default, and any default a later release adds
+    stays in force under a vault's own entries (#1949). Until #1945 the
+    default down-weighted ``one_line_fragment_density`` to 0.25, a stopgap a
+    vault's own ``feature_weights: {}`` silently erased; signature under-use is
+    no longer scored at all (:attr:`ScanReport.signature_gaps
     <creek.generate.ai_style.model.ScanReport.signature_gaps>`), so no family
     needs a weight to keep the owner's own writing under the ceiling.
 
@@ -1905,6 +1985,17 @@ class AIStyleConfig(BaseModel):
     authorship_default_weight: float = Field(default=0.75, ge=0.0)
     """Weight for a source platform not listed in
     :attr:`authorship_weights`."""
+
+    @field_validator(
+        "category_weights",
+        "feature_weights",
+        "authorship_weights",
+        mode="before",
+    )
+    @classmethod
+    def _merge_weight_maps(cls, value: object, info: ValidationInfo) -> object:
+        """Lay each configured map over its defaults; see :func:`_over_defaults`."""
+        return _over_defaults(cls, info.field_name, value)
 
     @field_validator(
         "category_weights",
@@ -2160,6 +2251,18 @@ class VoiceAudienceWeightingConfig(BaseModel):
     platform/privacy/representativeness factors so an unclassified vault
     (every fragment ``mixed`` → 1.0) still falls back to the platform
     heuristic, while a classified vault is scoped by the real axis."""
+
+    @field_validator(
+        "privacy_tier_authority",
+        "representativeness_authority",
+        "platform_authority",
+        "audience_authority",
+        mode="before",
+    )
+    @classmethod
+    def _merge_authority_maps(cls, value: object, info: ValidationInfo) -> object:
+        """Lay each configured map over its defaults; see :func:`_over_defaults`."""
+        return _over_defaults(cls, info.field_name, value)
 
     @field_validator(
         "privacy_tier_authority",
@@ -2542,7 +2645,7 @@ def load_config(
                 )
                 raise FileNotFoundError(msg)
         else:
-            config_path = Path("creek_config.yaml")
+            config_path = CWD_CONFIG_PATH
 
     if config_path.exists():
         with config_path.open() as f:

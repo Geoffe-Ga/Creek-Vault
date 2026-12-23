@@ -47,6 +47,28 @@ to locate the originating commit for any reference below.
 - **The Unnamed digest compares only runs taken at the same tier ceiling
   (#2264).** `unnamed-history.json` records each run's `tier_ceiling` and keeps
   one row per week and ceiling. A row without one reads as `all`.
+- **Setting one weight no longer discards the other defaults (#1949).** The
+  three weight maps under `ai_style` and the four authority maps under
+  `voice_audience_weighting` are laid over their defaults, so a config that sets
+  one entry keeps the rest, including any a later release adds. The range rules
+  run on the merged map. `replace: true` inside a map uses only the entries
+  listed. **On upgrade,** a vault that sets part of a map gets the defaults for
+  the entries it left out; a file written by `creek init` lists them all and
+  does not change. `python -m creek.effective_weights --vault <path>` prints the
+  weights in force.
+- **The pool admin key's custody cannot be dropped by accident (#1946).** A
+  control plane that declares no admin key in use, but carries an expiry or the
+  key file, refuses to start with `pool-admin-key-undeclared` (43). The deploy
+  authorization is now `creek_fly_pilot_deploy_authorization_v2` and must
+  answer `pool_admin_key_in_use`, so a redeploy that forgets
+  `--pool-admin-key-expires-at` is refused. `render` and `deploy` print the
+  regime.
+- **A converge run shows a volume it changed behind a running Machine
+  (#2321).** Each printed allocation whose volume drifted has a `volume` line
+  with that volume's outcome. Its Machine may still read `skipped-running`.
+- **A reading recommendation follows the working directory's config (#1992).**
+  With no other config found, a change to `./creek_config.yaml` now starts a new
+  cache revision instead of reusing an answer for up to ten minutes.
 - **Vault Machines run with proxy autostop off (#2310).** A managed vault
   Machine is created and converged with `autostart: true` and
   `autostop: "off"`, so the Fly proxy no longer stops a Machine whose job has

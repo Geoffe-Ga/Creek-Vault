@@ -118,6 +118,11 @@ class FlyPilotCoordinates:
     token cannot be rendered into ``fly.toml``.
     """
 
+    @property
+    def pool_admin_key_in_use(self) -> bool:
+        """Whether these coordinates render the admin-key-in-use regime."""
+        return self.pool_admin_key_expires_at is not None
+
     def __post_init__(self) -> None:
         """Reject placeholders, mutable images, and TOML/shell injection."""
         if _APP_RE.fullmatch(self.app) is None:
