@@ -28,17 +28,29 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 META_RELDIR: Final[str] = "00-Creek-Meta"
 """The vault folder this module sweeps."""
+
+JOB_LOCK_RELPATH: Final[Path] = Path(META_RELDIR, "State", "jobs.lock")
+"""Serialises every read-then-write of a ``/v1`` job record, from the vault root.
+
+:mod:`creek_mcp.httpapi.jobs` takes it for each transition, and a whole-vault
+purge holds it over the sweep, so a worker cannot read a record before the
+sweep removes it and write it back after. Named here because ``creek`` never
+imports ``creek_mcp``.
+
+Not on :data:`META_PURGE_KEEP`, unlike the locks there: a waiter left on the
+deleted file and a newcomer on a fresh one can only meet after the records are
+gone, and a transition whose record is gone writes nothing.
+"""
 
 
 @dataclass(frozen=True)

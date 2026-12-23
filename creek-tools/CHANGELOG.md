@@ -216,7 +216,8 @@ to locate the originating commit for any reference below.
 - **Erasing a whole vault no longer stops when an upload finishes beside it.** A
   waiting upload's file could be discarded just as the purge reached it, and
   the erasure then ended partway with later files still on disk. It now goes
-  on, and still stops for a file it could not remove.
+  on, and still stops for a file it could not remove. A worker finishing a job
+  at that moment can no longer write its content-free record back afterwards.
 - **The vault writer and `creek redact` share one atomic write (#1405).** Their
   private copies are gone. File permissions do not change: a rewritten note,
   index or redacted file is still readable by its owner alone.
