@@ -60,29 +60,27 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek._fsio import atomic_write_text
 from creek.ingest.base import generate_fragment_id
 from creek.ingest.ledger import SourceLedger, store_unpinned_sources
 from creek.ingest.pipeline import (
     LEDGERED_SOURCE_TYPE,
     derive_source_key,
-    resolve_recorded_source,
 )
+from creek.ingest.source_roots import SourceRoots
 from creek.vault.authors import OTHER_AUTHORS_DIR
 from creek.vault.index import index_fragment_scrubbed
 from creek.vault.reader import iter_vault_fragments, load_post_or_raise
 
-# Importing these three from the writer rather than retyping them is
-# deliberate. ``_atomic_write_text`` is the vault's one crash-safe rewrite
-# (tempfile + ``os.replace``); the two relpart constants are the writer's
-# single source of truth for where fragments live, kept that way so the
-# scaffold drift guard can *derive* the directories ``creek init`` ships
-# (#1025). Re-typing a destination is how the scaffold and the writer drifted
-# apart in the first place. ``creek.ingest.refresh`` sets the precedent for
-# reaching across a module boundary for a private helper.
+# Importing these two from the writer rather than retyping them is
+# deliberate. The relpart constants are the writer's single source of truth
+# for where fragments live, kept that way so the scaffold drift guard can
+# *derive* the directories ``creek init`` ships (#1025). Re-typing a
+# destination is how the scaffold and the writer drifted apart in the first
+# place.
 from creek.vault.writer import (
     _FRAGMENTS_RELPART,
     _ORPHANED_RELPARTS,
-    _atomic_write_text,
 )
 
 if TYPE_CHECKING:
@@ -217,7 +215,7 @@ def _raw_created(metadata: dict[str, object]) -> datetime | None:
     return None
 
 
-def _unpinnable_reason(source_path_str: str, vault_path: Path) -> str | None:
+def _unpinnable_reason(source_path_str: str, sources: SourceRoots) -> str | None:
     """Return why *source_path_str* cannot be pinned, or ``None`` if it can.
 
     Three dispositions are refused, each for its own reason:
@@ -229,7 +227,10 @@ def _unpinnable_reason(source_path_str: str, vault_path: Path) -> str | None:
       it would only add a record no future run will ever match — and, worse,
       could shadow a *different* file that later takes that path.
 
-    The existence question is asked of :func:`~creek.ingest.pipeline.
+    The existence question is asked of
+    :meth:`~creek.ingest.source_roots.SourceRoots.locate`, which finds an
+    out-of-vault source under the configured source folders (#1595) and answers
+    everything else with :func:`~creek.ingest.pipeline.
     resolve_recorded_source`, the same resolution
     :func:`~creek.ingest.pipeline.derive_source_key` keys on, so this predicate
     and the key written for whatever it admits can never disagree about where a
@@ -241,14 +242,14 @@ def _unpinnable_reason(source_path_str: str, vault_path: Path) -> str | None:
 
     Args:
         source_path_str: The fragment's ``source.original_file``, verbatim.
-        vault_path: Vault root, used to anchor a relative record.
+        sources: Resolver for the recorded source path.
 
     Returns:
         A human-readable reason, or ``None`` when the source is pinnable.
     """
     if not source_path_str:
         return "fragment records no source.original_file"
-    source_path = resolve_recorded_source(source_path_str, vault_path)
+    source_path = sources.locate(source_path_str)
     if source_path.suffix.lower() != _MARKDOWN_SUFFIX:
         return f"source {source_path_str!r} is not a {_MARKDOWN_SUFFIX} file"
     if not source_path.exists():
@@ -269,12 +270,13 @@ def _collect_candidates(vault_path: Path) -> tuple[list[_Candidate], list[str]]:
     """
     candidates: list[_Candidate] = []
     unpinnable: list[str] = []
+    sources = SourceRoots.for_vault(vault_path)
     for relparts in _FRAGMENT_ROOTS:
         for md_file, fragment, body, raw in iter_vault_fragments(
             vault_path.joinpath(*relparts),
         ):
             source_path_str = fragment.source.original_file or ""
-            reason = _unpinnable_reason(source_path_str, vault_path)
+            reason = _unpinnable_reason(source_path_str, sources)
             if reason is not None:
                 unpinnable.append(f"{md_file}: {reason}")
                 continue
@@ -428,7 +430,7 @@ def _stamp_origin_key(md_file: Path, source_key: str) -> None:
     source: dict[str, object] = dict(existing) if isinstance(existing, dict) else {}
     source["origin_key"] = source_key
     post.metadata["source"] = source
-    _atomic_write_text(md_file, frontmatter.dumps(post))
+    atomic_write_text(md_file, frontmatter.dumps(post))
     index_fragment_scrubbed(md_file)
 
 
