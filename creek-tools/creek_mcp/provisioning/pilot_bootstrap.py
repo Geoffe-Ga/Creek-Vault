@@ -145,8 +145,10 @@ def _require_custodied_pool_admin_key() -> None:
     Which verdicts are reachable *here* is narrower than the vocabulary, and
     deliberately so:
 
-    * ``NOT_IN_USE`` whenever the Machine declares no admin key, which is the
-      default and today's only regime;
+    * ``NOT_IN_USE`` whenever the Machine declares no admin key and carries no
+      sign of one, which is the default and today's only regime;
+    * ``UNDECLARED`` when it declares none but carries an expiry or the key
+      file (#1946);
     * ``MALFORMED``, ``UNDECLARED``, ``EXPIRED`` and ``NEAR_EXPIRY`` once a
       key is declared in use;
     * ``MISSING`` only when the declaration says in use and the file is gone

@@ -35,11 +35,14 @@ from creek.vault.folder_writers import ONTOLOGY_FOLDERS
 from creek.vault.writer import VaultWriter
 from creek_mcp import pipeline_status
 from creek_mcp.api.models import (
+    PIPELINE_STATUS_MAX_JOBS,
     PIPELINE_STATUS_MAX_LIMIT,
     PIPELINE_STATUS_SINCE_MINOR,
     PIPELINE_TOTALS_SINCE_MINOR,
+    PIPELINE_VOICE_JOBS_SINCE_MINOR,
     Capability,
     FolderWriterlessReason,
+    JobFailureCode,
     JobState,
     PipelineStage,
     PipelineStageOutcome,
@@ -47,7 +50,7 @@ from creek_mcp.api.models import (
     PipelineStatusResponse,
 )
 from creek_mcp.api.routes import ROUTES
-from creek_mcp.httpapi.jobs import create_job
+from creek_mcp.httpapi.jobs import claim_job, create_job, finish_job
 from creek_mcp.tier_ceiling import TierCeiling
 from tests.v1_api_support import (
     LINKS_PATH,
@@ -67,6 +70,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from starlette.testclient import TestClient
+
+    from creek_mcp.httpapi.jobs import JobKind
 
 _OK: Final[int] = 200
 _INCOMPATIBLE_VERSION: Final[int] = 409
@@ -791,6 +796,7 @@ def test_totals_are_not_computed_when_not_asked_for(
         worker_id="worker",
         active_job_ids=frozenset(),
         with_totals=False,
+        with_voice_jobs=False,
     )
 
     assert status.totals is None
@@ -847,6 +853,94 @@ def test_jobs_are_this_callers_pipeline_jobs_read_without_recovery(
     assert job["state"] == JobState.FAILED.value
     assert job["failure_code"] is None
     assert record.read_bytes() == before
+
+
+_PRE_VOICE_JOBS_MINOR: Final[str] = "0.61"
+"""The last minor whose ``jobs`` rows cannot name a voice job (#2359)."""
+
+_JOB_CLOCK: Final[int] = 1_790_000_000
+"""When the newest job of a listing test was last written."""
+
+
+def _job(vault: Path, kind: JobKind, method: str, *, age: int = 0) -> str:
+    """Record one queued job of this caller's, *age* seconds old, and return its id.
+
+    The listing orders by the record's modification time, which is set here so
+    that two jobs written in one clock tick cannot tie.
+    """
+    record = create_job(
+        vault,
+        consumer="adepthood",
+        kind=kind,
+        method=method,
+        retier=False,
+        ceiling=TierCeiling.PERSONAL.value,
+        worker_id="a-dead-worker",
+    )
+    path = vault / "00-Creek-Meta" / "State" / "jobs" / f"{record.job_id}.json"
+    written = _JOB_CLOCK - age
+    os.utime(path, (written, written))
+    return record.job_id
+
+
+def _listed_jobs(vault: Path, minor: str) -> list[tuple[str, str]]:
+    """Return ``(kind, method)`` of every job a caller at *minor* is shown."""
+    response = client(vault_path=vault).get(
+        PIPELINE_STATUS_PATH, headers=headers(ceiling="personal", minor=minor)
+    )
+    assert response.status_code == _OK, response.text
+    return [(job["kind"], job["method"]) for job in envelope(response)["jobs"]]
+
+
+def test_a_voice_job_is_listed_newest_first_from_its_minor(vault: Path) -> None:
+    """adepthood#3816 shows a voice pass as running from this row (#2359)."""
+    _job(vault, "link", "embeddings", age=1)
+    voice = _job(vault, "voice", "voice")
+
+    body = _status(client(vault_path=vault))
+
+    assert PIPELINE_VOICE_JOBS_SINCE_MINOR == "0.62"
+    assert _listed_jobs(vault, PIPELINE_VOICE_JOBS_SINCE_MINOR) == [
+        ("voice", "voice"),
+        ("link", "embeddings"),
+    ]
+    assert body["jobs"][0]["job_id"] == voice
+
+
+def test_a_prior_minor_never_sees_a_voice_job(vault: Path) -> None:
+    """Filtered before the cap, so older jobs are not pushed off its list.
+
+    An earlier minor vendored a closed ``kind``, so one voice row would make
+    it reject the whole body.
+    """
+    _job(vault, "classification", "llm", age=1)
+    for _ in range(PIPELINE_STATUS_MAX_JOBS):
+        _job(vault, "voice", "voice")
+
+    assert _listed_jobs(vault, _PRE_VOICE_JOBS_MINOR) == [("classification", "llm")]
+    assert (
+        _listed_jobs(vault, PIPELINE_VOICE_JOBS_SINCE_MINOR)
+        == [("voice", "voice")] * PIPELINE_STATUS_MAX_JOBS
+    )
+
+
+def test_a_failed_voice_job_says_why(vault: Path) -> None:
+    """A voice row carries the code its own job read would serve."""
+    voice = _job(vault, "voice", "voice")
+    claim_job(vault, voice, "a-dead-worker")
+    finish_job(
+        vault,
+        voice,
+        "a-dead-worker",
+        result=None,
+        failure_reason="synthetic",
+        failure_code=JobFailureCode.INFERENCE_UNAVAILABLE,
+    )
+
+    [job] = _status(client(vault_path=vault))["jobs"]
+
+    assert job["state"] == JobState.FAILED.value
+    assert job["failure_code"] == JobFailureCode.INFERENCE_UNAVAILABLE.value
 
 
 # --------------------------------------------------------------------------- #

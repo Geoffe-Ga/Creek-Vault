@@ -408,6 +408,36 @@ def test_reading_recommendation_real_pool_factory_provenance_and_cache(
         pool.close()
 
 
+def test_reading_recommendation_http_regenerates_when_the_cwd_config_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1992: with no other config, the working directory's file is the revision."""
+    vault = seed_vault(tmp_path / "vault")
+    monkeypatch.delenv("CREEK_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    fallback = tmp_path / "creek_config.yaml"
+    llm = Mock(return_value=answer())
+    factory = Mock(return_value=llm)
+
+    with client(vault_path=vault, letter_llm_factory=lambda: factory) as api:
+
+        def ask(model: str) -> int:
+            """Route the fallback config at *model*, ask, and count dials so far."""
+            fallback.write_text(f"llm:\n  default:\n    model: {model}\n")
+            response = api.post(
+                "/v1/reading-recommendations",
+                headers=headers(minor="0.25", ceiling="personal"),
+                json=request().model_dump(mode="json"),
+            )
+            assert response.status_code == 200
+            assert response.json()["status"] == "ok"
+            return llm.call_count
+
+        assert ask("first") == 1
+        assert ask("first") == 1
+        assert ask("second") == 2
+
+
 def test_reading_recommendation_accepts_canonical_numeric_vendor_slug() -> None:
     """Provenance shares the standing vocabulary, including admitted numeric slugs."""
     from creek_mcp.api.models import attested_pool_source

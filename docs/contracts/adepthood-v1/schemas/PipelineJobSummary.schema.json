@@ -47,7 +47,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "One of this caller's durable pipeline jobs, counts-free.\n\nAttributes:\n    job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.\n    kind: ``classification`` or ``link``.\n    method: The method the job runs.\n    state: Its lifecycle state, read without side effects: a queued or\n        running job no live worker owns reads ``failed``, as\n        ``GET /v1/jobs/{job_id}`` would record it.\n    failure_code: Why a failed job failed, when the code changes what the\n        caller should do or say; the same closed vocabulary, served by\n        the same per-minor rule, as ``GET /v1/jobs/{job_id}``.\n    updated_at: When the job record last changed.",
+  "description": "One of this caller's durable pipeline jobs, counts-free.\n\nAttributes:\n    job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.\n    kind: ``classification``, ``link`` or, since contract 0.62 (#2359),\n        ``voice``.\n    method: The method the job runs; a voice job's is ``voice``.\n    state: Its lifecycle state, read without side effects: a queued or\n        running job no live worker owns reads ``failed``, as\n        ``GET /v1/jobs/{job_id}`` would record it.\n    failure_code: Why a failed job failed, when the code changes what the\n        caller should do or say; the same closed vocabulary, served by\n        the same per-minor rule, as ``GET /v1/jobs/{job_id}``.\n    updated_at: When the job record last changed.",
   "properties": {
     "failure_code": {
       "anyOf": [
@@ -67,10 +67,11 @@
       "type": "string"
     },
     "kind": {
-      "description": "What the job runs.",
+      "description": "What the job runs; voice since contract 0.62.",
       "enum": [
         "classification",
-        "link"
+        "link",
+        "voice"
       ],
       "title": "Kind",
       "type": "string"
@@ -82,9 +83,13 @@
         },
         {
           "$ref": "#/$defs/LinkMethod"
+        },
+        {
+          "const": "voice",
+          "type": "string"
         }
       ],
-      "description": "The job's method.",
+      "description": "The job's method; voice for a voice job.",
       "title": "Method"
     },
     "state": {

@@ -25,7 +25,7 @@ from creek_mcp.provisioning.fly_pilot_config import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
-_AUTH_SCHEMA: Final[str] = "creek_fly_pilot_deploy_authorization_v1"
+_AUTH_SCHEMA: Final[str] = "creek_fly_pilot_deploy_authorization_v2"
 _AUTH_KEYS: Final[frozenset[str]] = frozenset(
     {
         "schema",
@@ -36,6 +36,7 @@ _AUTH_KEYS: Final[frozenset[str]] = frozenset(
         "max_spend_usd_cents",
         "approved_until",
         "cross_network_replays_enabled",
+        "pool_admin_key_in_use",
     }
 )
 _HASH_PREFIX: Final[str] = "sha256:"
@@ -82,6 +83,7 @@ class DeployAuthorization:
     region: str
     max_spend_usd_cents: int
     approved_until: datetime
+    pool_admin_key_in_use: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +139,7 @@ def load_authorization(
         or approved_until > token_expires_at
     ):
         raise ValueError("Fly pilot authorization is not active for these coordinates")
+    _require_authorized_admin_key_regime(document["pool_admin_key_in_use"], coordinates)
     return DeployAuthorization(
         coordinates.app,
         coordinates.organization,
@@ -144,7 +147,30 @@ def load_authorization(
         coordinates.region,
         document["max_spend_usd_cents"],
         approved_until,
+        coordinates.pool_admin_key_in_use,
     )
+
+
+def _require_authorized_admin_key_regime(
+    authorized: object, coordinates: FlyPilotCoordinates
+) -> None:
+    """Refuse a deploy whose admin-key custody regime the owner did not approve.
+
+    Leaving out ``--pool-admin-key-expires-at`` renders the not-in-use regime,
+    which unmounts the key and turns off every custody refusal.  Bound here, a
+    redeploy that merely forgets the flag is refused instead (#1946).
+
+    Args:
+        authorized: The approval's ``pool_admin_key_in_use`` value.
+        coordinates: The coordinates about to be rendered.
+
+    Raises:
+        ValueError: When the approval names the other regime, or neither.
+    """
+    if authorized is not coordinates.pool_admin_key_in_use:
+        raise ValueError(
+            "Fly pilot authorization does not cover this pool admin key regime"
+        )
 
 
 def deploy(
@@ -606,6 +632,12 @@ async def _run_command_async(
     return CommandResult(stdout)
 
 
+def _announce_admin_key_regime(coordinates: FlyPilotCoordinates) -> None:
+    """Print which admin-key custody regime a config declares, and nothing else."""
+    regime = "in-use" if coordinates.pool_admin_key_in_use else "not-in-use"
+    print(f"Fly pilot pool admin key custody: {regime}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return an explicit render/deploy CLI with no implicit live mode."""
     parser = argparse.ArgumentParser(prog="creek-fly-pilot-deploy")
@@ -659,6 +691,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             render_fly_toml(args.template, coordinates),
             encoding="utf-8",
         )
+        _announce_admin_key_regime(coordinates)
         return
     if (
         args.authorization_file is None
@@ -669,6 +702,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "deploy requires --token-file, --authorization-file, "
             "and --authorization-sha256"
         )
+    _announce_admin_key_regime(coordinates)
     deploy(
         args.template,
         coordinates,

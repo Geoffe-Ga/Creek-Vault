@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from crawdad import intents as intents_module
 from crawdad import loop as loop_module
 from crawdad.composer import ComposerFailureError
 from crawdad.config import MAX_LOOP_ROUNDS
+from crawdad.dispatcher import ToolResult
 from crawdad.history import ConversationHistory
 from crawdad.intents import Intent, PrivacyTierCeiling, RouterResponse
 from crawdad.loop import AgentLoop, LoopOutcome, run_one_turn
@@ -1235,3 +1237,140 @@ def test_max_ceiling_from_uses_the_shared_rank_table() -> None:
     to agree today is the failure mode this guards against.
     """
     assert loop_module.CEILING_RANK is intents_module.CEILING_RANK
+
+
+# --------------------------------------------------------------------------
+# The injected paradox save must be a call the real MCP server accepts (#1493)
+# --------------------------------------------------------------------------
+
+_MCP_SERVER_SOURCE = (
+    Path(__file__).resolve().parents[2] / "creek-tools" / "creek_mcp" / "server.py"
+)
+"""The server CrawDad talks to, read as text: CrawDad never imports creek-tools."""
+
+
+def _registered_tool(name: str) -> ast.FunctionDef:
+    """Return the function creek-tools registers as the MCP tool *name*."""
+    tree = ast.parse(_MCP_SERVER_SOURCE.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and any(
+            isinstance(decorator, ast.Call)
+            and any(
+                keyword.arg == "name"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value == name
+                for keyword in decorator.keywords
+            )
+            for decorator in node.decorator_list
+        ):
+            return node
+    raise AssertionError(f"creek-tools registers no MCP tool named {name!r}")
+
+
+async def _paradox_save_args(
+    results: list[ToolResult], state: SessionState, skills: VoiceSkillStack
+) -> dict[str, object]:
+    """Return the arguments the loop sends to ``creek.save`` for *results*."""
+    session = _ScriptedSession(replies={"creek.save": "saved"})
+    loop = AgentLoop(
+        router=_ScriptedRouter([]),  # type: ignore[arg-type]
+        composer=_ScriptedComposer("(unused)"),  # type: ignore[arg-type]
+        mcp_client=_ScriptedMCPClient(session),  # type: ignore[arg-type]
+        known_tools=("creek.lint", "creek.save"),
+        history=ConversationHistory(),
+        session_state=state,
+        skills=skills,
+    )
+    await loop._maybe_route_paradox(results)
+    [(name, arguments)] = session.calls
+    assert name == "creek.save"
+    return arguments
+
+
+async def test_paradox_save_satisfies_the_real_creek_save_signature(
+    state: SessionState, skills: VoiceSkillStack
+) -> None:
+    """Every required ``creek.save`` argument is sent, and no unknown one.
+
+    The scripted session accepts anything, which is how a call with no
+    ``body`` passed every other test here while the real server rejected
+    it. ``tier`` has a default in the signature only so that the server can
+    refuse its absence by name, so it is required here too.
+    """
+    arguments = await _paradox_save_args(
+        [ToolResult(intent_type="creek.lint", body="a paradox in eddy-x")],
+        state,
+        skills,
+    )
+
+    signature = _registered_tool("creek.save").args
+    names = [arg.arg for arg in signature.args]
+    required = set(names[: len(names) - len(signature.defaults)]) | {"tier"}
+    assert "body" in required
+    assert required <= set(arguments) <= set(names)
+
+
+async def test_paradox_save_files_only_the_results_that_name_a_paradox(
+    state: SessionState, skills: VoiceSkillStack
+) -> None:
+    """The note's body is the surfacing text; its title quotes none of it."""
+    arguments = await _paradox_save_args(
+        [
+            ToolResult(intent_type="creek.state.read", body="an ordinary state body"),
+            ToolResult(intent_type="creek.lint", body="a paradox in eddy-x"),
+        ],
+        state,
+        skills,
+    )
+
+    assert arguments["target"] == "paradox"
+    assert arguments["body"] == "creek.lint: a paradox in eddy-x"
+    assert arguments["title"] == "Paradox surfaced in conversation"
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "tier"),
+    [
+        (PrivacyTierCeiling.OPEN, "open"),
+        (PrivacyTierCeiling.PERSONAL, "personal"),
+    ],
+)
+async def test_paradox_save_is_filed_at_the_tier_it_was_read_at(
+    state: SessionState,
+    skills: VoiceSkillStack,
+    ceiling: PrivacyTierCeiling,
+    tier: str,
+) -> None:
+    """A paradox read at ``personal`` is never filed ``open`` (#1491).
+
+    The other result sits lower on purpose: the tier is the highest one in
+    the round, whichever result carries it.
+    """
+    arguments = await _paradox_save_args(
+        [
+            ToolResult(intent_type="creek.lint", body="a paradox in eddy-x"),
+            ToolResult(
+                intent_type="creek.state.read",
+                body="state",
+                privacy_tier_ceiling=ceiling,
+            ),
+        ],
+        state,
+        skills,
+    )
+
+    assert arguments["tier"] == tier
+    assert arguments["privacy_tier_ceiling"] == tier
+
+
+def test_every_ceiling_names_a_tier_the_save_can_be_filed_at() -> None:
+    """``all`` is a ceiling and not a tier, so it files at the strictest one."""
+    assert {
+        ceiling.value: loop_module._filing_tier(ceiling)
+        for ceiling in PrivacyTierCeiling
+    } == {
+        "open": "open",
+        "personal": "personal",
+        "intimate": "intimate",
+        "all": "intimate",
+    }
