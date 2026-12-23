@@ -452,6 +452,10 @@ def sweep_unkept_meta(
             skipped so a preview does not count it twice.
         remove: Destroys one file. Called with a file the sweep has
             decided against; in a dry run the caller makes this a no-op.
+            A ``FileNotFoundError`` from it means the file's own owner
+            removed it first, as the staged-upload drain does with a
+            finished upload: the file is gone, so the sweep goes on, and
+            it is not counted because this operation did not destroy it.
         breaks_link: Reports whether the caller's own operation destroys
             what a ``00-Creek-Meta/`` symlink points at. Defaults to
             "nothing", which is right for every caller that is not also
@@ -473,7 +477,10 @@ def sweep_unkept_meta(
     for path in _sweep_candidates(meta_root, meta_root, breaks_link=breaks_link):
         if skip(path):
             continue
-        remove(path)
+        try:
+            remove(path)
+        except FileNotFoundError:
+            continue
         removed += 1
     return removed
 

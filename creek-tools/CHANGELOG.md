@@ -213,6 +213,10 @@ to locate the originating commit for any reference below.
   tombing or restoring a fragment failed at its last step, the new copy stayed
   on disk with no index entry. It is now taken back while the source is still
   there, and kept when it is the only copy left.
+- **Erasing a whole vault no longer stops when an upload finishes beside it.** A
+  waiting upload's file could be discarded just as the purge reached it, and
+  the erasure then ended partway with later files still on disk. It now goes
+  on, and still stops for a file it could not remove.
 - **The vault writer and `creek redact` share one atomic write (#1405).** Their
   private copies are gone. File permissions do not change: a rewritten note,
   index or redacted file is still readable by its owner alone.
