@@ -87,6 +87,7 @@ from creek.generate.state_tiers import (
     stamp_report,
     wikilink_targets,
 )
+from creek.generate.synchronicity import recorded_pair
 from creek.generate.wavelength import (
     DEFAULT_CURRENT_PHASE_WINDOW_DAYS,
     CurrentPhaseSummary,
@@ -623,14 +624,12 @@ def _load_synchronicities(root: Path) -> list[_SynchronicityRow]:
         if meta.get("type") != "synchronicity":
             continue
         sync_id = meta.get("id")
-        frag_a = meta.get("fragment_a_id")
-        frag_b = meta.get("fragment_b_id")
+        pair = recorded_pair(meta)
         similarity = meta.get("similarity")
         time_gap = meta.get("time_gap_days")
         if not (
             isinstance(sync_id, str)
-            and isinstance(frag_a, str)
-            and isinstance(frag_b, str)
+            and pair is not None
             and isinstance(similarity, (int, float))
             and isinstance(time_gap, int)
         ):
@@ -639,8 +638,8 @@ def _load_synchronicities(root: Path) -> list[_SynchronicityRow]:
         rows.append(
             _SynchronicityRow(
                 sync_id=sync_id,
-                fragment_a_id=frag_a,
-                fragment_b_id=frag_b,
+                fragment_a_id=pair[0],
+                fragment_b_id=pair[1],
                 similarity=float(similarity),
                 time_gap_days=int(time_gap),
             ),

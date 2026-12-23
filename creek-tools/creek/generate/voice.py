@@ -73,6 +73,7 @@ from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     raw_privacy_tier,
+    tier_of,
     tier_within_override,
     within_ceiling,
 )
@@ -341,8 +342,8 @@ def _eligible_register(
     # operator's opt-in to their *own* intimate writing.
     #
     # Compared by value, not identity: ``FragmentSource`` sets
-    # ``use_enum_values=True``, so ``author`` is a plain ``str`` at runtime
-    # — the same idiom as the privacy-tier comparison below. Deliberately
+    # ``use_enum_values=True``, so ``author`` is a plain ``str`` at runtime.
+    # Deliberately
     # not ``Authorship(...) is Authorship.SELF``, which raises on a
     # hand-corrupted frontmatter value instead of failing closed.
     if str(fragment.source.author) != Authorship.SELF.value:
@@ -356,7 +357,9 @@ def _eligible_register(
         return None
     if _confidence_value(fragment) not in _QUALIFYING_CONFIDENCE:
         return None
-    if not allow_intimate and str(fragment.privacy_tier) == PrivacyTier.INTIMATE.value:
+    # Through the canonical reader, so a tier nobody recognises is refused as
+    # ``intimate`` rather than admitted as "not intimate" (#1743).
+    if not allow_intimate and tier_of(fragment) is PrivacyTier.INTIMATE:
         return None
     register = _register_value(fragment)
     if register not in VOICE_REGISTERS:
