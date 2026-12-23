@@ -189,7 +189,7 @@ jobs:
         # exactly as CI does. `uv export --locked` fails if uv.lock drifted.
         working-directory: creek-tools
         run: |
-          python -m pip install 'uv==0.11.16'
+          python -m pip install 'uv==0.13.4'
           uv export --locked --all-extras --no-emit-project --no-hashes \
             -o /tmp/locked-requirements.txt
           uv pip install --system -r /tmp/locked-requirements.txt

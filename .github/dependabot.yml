@@ -33,6 +33,68 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Owner's call (2026-12-22): a new major version is a migration we choose,
+      # not a weekly PR. `update-types` mutes version updates only, so a
+      # security update still opens its PR.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
+  # CrawDad has its own uv.lock, which the entry above never opens.
+  - package-ecosystem: "uv"
+    directory: "/crawdad"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+      prefix-development: "chore"
+      include: "scope"
+    groups:
+      crawdad-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
+  # The two root Dockerfiles pin their base image by digest, so a rebuild
+  # never picks up a patched Python or Debian: only a PR can. Python stays on
+  # 3.12, the line tests/test_container_image_contract.py holds; what is
+  # proposed here is a new 3.12 patch release or a rebuilt digest.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      docker-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-minor"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -53,3 +115,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"

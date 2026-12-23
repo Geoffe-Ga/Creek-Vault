@@ -38,7 +38,7 @@ from tests.shell_command_support import DEPENDABOT_CONFIG, REPO_ROOT, load_yaml
 #: plausible typo such as ``"uv-lock"`` -- is rejected by Dependabot when
 #: the schedule fires, which produces no pull requests and no CI signal
 #: whatsoever, so the typo is invisible until someone notices the silence.
-_ACCEPTED_ECOSYSTEMS = frozenset({"uv", "github-actions"})
+_ACCEPTED_ECOSYSTEMS = frozenset({"uv", "github-actions", "docker"})
 
 #: The ecosystem that regenerates ``uv.lock``. ``pip`` is the value this
 #: entry carried before issue #1085 and the one that must never return.
@@ -63,19 +63,28 @@ def _updates() -> list[dict[str, Any]]:
     return entries
 
 
-def _entry_for(directory: str) -> dict[str, Any]:
-    """Return the single update entry whose ``directory`` is ``directory``.
+def _entry_for(directory: str, ecosystem: str | None = None) -> dict[str, Any]:
+    """Return the single update entry for ``directory``.
 
     Args:
         directory: The ``directory`` value to select on, e.g. ``/creek-tools``.
+        ecosystem: Narrows the match when one directory carries several
+            ecosystems, as the root does. ``None`` selects on directory alone,
+            so a second entry for a single-ecosystem directory still fails.
 
     Returns:
         The matching update entry.
     """
-    matches = [entry for entry in _updates() if entry.get("directory") == directory]
+    matches = [
+        entry
+        for entry in _updates()
+        if entry.get("directory") == directory
+        and ecosystem in (None, entry["package-ecosystem"])
+    ]
     if len(matches) != 1:
         pytest.fail(
-            f"expected exactly one Dependabot update entry for {directory!r}, "
+            f"expected exactly one Dependabot update entry for {directory!r} "
+            f"(ecosystem {ecosystem or 'any'}), "
             f"found {len(matches)} in {DEPENDABOT_CONFIG}"
         )
     return matches[0]
@@ -148,8 +157,7 @@ def test_creek_tools_entry_keeps_the_minor_patch_group(
     """The entry must keep grouping minor and patch bumps into one PR.
 
     Without the group, a weekly run opens one pull request per package
-    and saturates ``open-pull-requests-limit``, which starves the major
-    bumps that actually need a human decision. An ecosystem swap must not
+    and saturates ``open-pull-requests-limit``. An ecosystem swap must not
     drop it silently.
     """
     groups = creek_tools_entry.get("groups", {})
@@ -167,8 +175,7 @@ def test_github_actions_entry_is_untouched() -> None:
     It is a separate ecosystem with its own working history (#839 merged
     from it), so the ``/creek-tools`` fix must leave it alone.
     """
-    entry = _entry_for("/")
-    assert entry["package-ecosystem"] == "github-actions"
+    entry = _entry_for("/", "github-actions")
     assert _BRIDGE_LABEL in entry["labels"]
     groups = entry["groups"]
     assert groups["actions-minor-and-patch"]["update-types"] == ["minor", "patch"]
@@ -188,3 +195,56 @@ def test_every_ecosystem_is_one_dependabot_accepts() -> None:
         f"among the values this repository supports "
         f"({sorted(_ACCEPTED_ECOSYSTEMS)!r})"
     )
+
+
+def test_every_uv_lock_has_a_lock_aware_entry() -> None:
+    """Each committed ``uv.lock`` is watched, not only creek-tools' own.
+
+    ``crawdad/uv.lock`` is a second, separate resolution. Dependabot reads
+    only the directories it is given, so without an entry it proposes no
+    version updates there and says nothing about it.
+    """
+    locks = {f"/{path.parent.name}" for path in REPO_ROOT.glob("*/uv.lock")}
+    assert locks, "found no uv.lock one level down; this guard reads the wrong tree"
+    watched = {
+        entry["directory"]
+        for entry in _updates()
+        if entry["package-ecosystem"] == _LOCK_AWARE_ECOSYSTEM
+    }
+    assert locks <= watched, (
+        f"no uv entry in {DEPENDABOT_CONFIG} watches {sorted(locks - watched)!r}"
+    )
+
+
+def test_the_digest_pinned_base_images_are_watched() -> None:
+    """The root Dockerfiles have a ``docker`` entry held to Python's minor.
+
+    Both pin their base image by digest, so no rebuild ever takes a patched
+    Python or Debian: the pin moves by pull request or not at all. The image
+    contract holds the 3.12 line, so a minor or major proposal could only
+    ever arrive red.
+    """
+    assert list(REPO_ROOT.glob("Dockerfile*")), "no root Dockerfile to watch"
+    entry = _entry_for("/", "docker")
+    assert _BRIDGE_LABEL in entry["labels"]
+    held = {rule["dependency-name"]: rule["update-types"] for rule in entry["ignore"]}
+    assert held == {
+        "*": ["version-update:semver-major"],
+        "python": ["version-update:semver-minor"],
+    }
+
+
+def test_every_entry_groups_small_updates_and_skips_majors() -> None:
+    """No entry proposes majors, or one pull request per small update.
+
+    The rule names an update *type*. A version range would silence security
+    updates too, and those must keep arriving.
+    """
+    for entry in _updates():
+        name = f"{entry['package-ecosystem']} {entry['directory']}"
+        batched = [group.get("update-types") for group in entry["groups"].values()]
+        assert ["minor", "patch"] in batched, f"{name} does not batch small updates"
+        assert {
+            "dependency-name": "*",
+            "update-types": ["version-update:semver-major"],
+        } in entry["ignore"], f"{name} still proposes major versions"

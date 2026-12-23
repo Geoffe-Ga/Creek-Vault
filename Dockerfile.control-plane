@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM python:3.12.14-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254 AS dependencies
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS dependencies
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -9,10 +9,10 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
 
 WORKDIR /build/creek-tools
 COPY creek-tools/pyproject.toml creek-tools/uv.lock ./
-RUN python -m pip install --no-cache-dir "uv==0.11.16" \
+RUN python -m pip install --no-cache-dir "uv==0.13.4" \
     && uv sync --locked --no-dev --no-install-project
 
-FROM python:3.12.14-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 LABEL org.opencontainers.image.source="https://github.com/Geoffe-Ga/Creek-Vault" \
       org.opencontainers.image.title="Creek managed-vault pilot control plane" \

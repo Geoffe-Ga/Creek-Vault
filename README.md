@@ -165,7 +165,7 @@ the command reference, and configuration. Task guides live under
 
 | Layer | Tools |
 | --- | --- |
-| Language | Python 3.11+ (CI covers 3.11, 3.12, 3.13) |
+| Language | Python 3.11.5+ (CI covers 3.11, 3.12, 3.13) |
 | CLI | Typer, Rich |
 | Data models | Pydantic v2 |
 | Agent and HTTP surfaces | MCP Python SDK, Starlette, Uvicorn |

@@ -96,7 +96,7 @@ pytest tests/test_main.py::test_main_runs -v
 ## Architecture
 
 ### creek-tools
-- **Python >=3.11** (CI tests 3.11, 3.12, 3.13)
+- **Python >=3.11.5** (CI tests 3.11, 3.12, 3.13)
 - Package source: `creek/` (flat layout, not src/)
 - Tests: `tests/` (pytest lane markers: `integration`, `e2e` — both hermetic
   and blocking in CI; `live` — needs real keys/services, never run in CI;
