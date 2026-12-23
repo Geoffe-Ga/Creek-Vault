@@ -2120,6 +2120,65 @@ def test_report_synchronicity_writes_notes(
     assert sorted((vault / "10-Liminal" / "Synchronicities").glob("*.md"))
 
 
+def test_the_empty_synchronicity_hint_names_a_command_that_clears_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running what the hint says makes the empty state go away (#1438).
+
+    It used to send the operator to ``creek link``, which writes nothing under
+    ``10-Liminal/Synchronicities/``.
+    """
+    import re
+    import shlex
+    from datetime import UTC, datetime
+
+    from creek.generate.mining import IdeaMiner, MiningStrategy
+    from creek.models import Fragment, FragmentSource, Phase, SourcePlatform
+    from tests.generate.voice_model import FakeVoiceModel, install_configured_model
+    from tests.helpers import write_fragment_file
+
+    install_configured_model(monkeypatch, FakeVoiceModel())
+    vault = _report_vault(tmp_path)
+    ids = ("frag-hint-aa", "frag-hint-bb")
+    for fid, platform, month in zip(
+        ids, (SourcePlatform.DISCORD, SourcePlatform.JOURNAL), (1, 4), strict=True
+    ):
+        created = datetime(2025, month, 20, tzinfo=UTC)
+        write_fragment_file(
+            vault=vault,
+            fragment=Fragment(
+                id=fid,
+                title="the river remembers every stone it has touched",
+                source=FragmentSource(platform=platform),
+                created=created,
+                authored_at=created,
+            ),
+            body="a near-identical meaning arriving from a different source",
+        )
+    _cache_identical_vectors(vault, ids)
+
+    def _hint() -> str:
+        report = IdeaMiner(similarity=None).mine_all_with_report(
+            vault, current_phase=Phase.UNCLASSIFIED
+        )
+        (reason,) = (
+            d.fallback_reason or ""
+            for d in report.diagnostics
+            if d.strategy is MiningStrategy.RESONANCE_CHAIN
+        )
+        return reason
+
+    before = _hint()
+    named = re.search(r"`creek ([^`]+)`", before)
+    assert named is not None, before
+
+    result = runner.invoke(app, [*shlex.split(named[1]), "--vault", str(vault)])
+
+    assert result.exit_code == 0, result.output
+    assert "no synchronicity records" in before
+    assert "no synchronicity records" not in _hint()
+
+
 def test_report_decisions_no_candidates_is_friendly(tmp_path: Path) -> None:
     """``report --type decisions`` with no signalling fragments is friendly (#581).
 

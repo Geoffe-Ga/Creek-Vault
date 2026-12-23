@@ -72,7 +72,6 @@ from creek._fslock import vault_lock
 from creek.embedding_text import EmbeddingRecipe, embedding_hash, fragment_text
 from creek.models import (
     Fragment,
-    PrivacyTier,
     VoiceClassification,
     WavelengthClassification,
 )
@@ -82,6 +81,7 @@ from creek.vault.reader import (
     FRONTMATTER_LOAD_ERRORS,
     try_validate_fragment,
 )
+from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -551,14 +551,13 @@ def _embedding_hash(fragment: Fragment, body: str, recipe: EmbeddingRecipe) -> s
 def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:
     """Return the tier a privacy gate reads off this file, failing closed.
 
-    The rule of :func:`creek.classify.privacy_filter.fragment_tier` and
-    :func:`creek_mcp.tier_ceiling.frontmatter_tier` for a validated fragment
-    (a file that never wrote its tier down ranks ``intimate``), restated here
-    because ``creek.vault`` cannot import the classify stage behind every
-    vault write. ``tests/test_index_backed_routes.py`` pins all three equal.
+    The rule :mod:`creek.vault.tier_reading` holds for this column,
+    :func:`creek.classify.privacy_filter.fragment_tier` and
+    :func:`creek_mcp.tier_ceiling.frontmatter_tier` alike (#2291).
+    ``tests/test_index_backed_routes.py`` pins all three equal.
     """
-    if metadata.get("privacy_tier") is None:
-        return PrivacyTier.INTIMATE.value
+    if not declares_tier(metadata):
+        return UNDECLARED_TIER.value
     return str(fragment.privacy_tier)
 
 

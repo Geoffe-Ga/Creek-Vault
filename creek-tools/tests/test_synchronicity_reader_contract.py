@@ -24,7 +24,7 @@ the header-only reader.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from typer.testing import CliRunner
@@ -78,7 +78,7 @@ def _read_lint(root: Path) -> object:
     return check.run(root)
 
 
-def _read_state(root: Path) -> object:
+def _read_state(root: Path) -> list[Any]:
     """Invoke ``creek state``'s synchronicity loader over *root*."""
     from creek.generate.state import _load_synchronicities
 
@@ -233,6 +233,75 @@ def test_mine_reads_the_non_string_key_note_and_the_cli_exits_zero(
     result = runner.invoke(app, ["mine", "--vault", str(vault)])
 
     assert result.exit_code == 0, result.output
+
+
+def test_mine_and_state_read_the_note_the_report_writes(tmp_path: Path) -> None:
+    """Both loaders see a pair ``creek report --type synchronicity`` recorded.
+
+    Each asked for ``fragment_a_id``/``fragment_b_id``, keys only the test
+    fixtures ever wrote, so a real vault's synchronicities reached neither the
+    miner's echo chains nor the state report (#1438).
+    """
+    from creek.generate.synchronicity import SynchronicityDetector
+    from creek.models import Fragment, FragmentSource, SourcePlatform, Synchronicity
+
+    platforms = {"frag-a": SourcePlatform.JOURNAL, "frag-b": SourcePlatform.DISCORD}
+    fragments = {
+        fid: Fragment(id=fid, title=fid, source=FragmentSource(platform=platform))
+        for fid, platform in platforms.items()
+    }
+    SynchronicityDetector().create_synchronicity_note(
+        Synchronicity(
+            id="sync-real",
+            fragment_a_id="frag-a",
+            fragment_b_id="frag-b",
+            similarity=0.95,
+            time_gap_days=40,
+            source_a=SourcePlatform.JOURNAL,
+            source_b=SourcePlatform.DISCORD,
+        ),
+        fragments,
+        tmp_path,
+    )
+
+    (row,) = _read_state(tmp_path)
+
+    assert _read_mining(tmp_path) == [("frag-a", "frag-b", 0.95)]
+    assert (row.sync_id, row.fragment_a_id, row.fragment_b_id) == (
+        "sync-real",
+        "frag-a",
+        "frag-b",
+    )
+
+
+def test_a_purged_endpoint_is_no_fragment() -> None:
+    """Two purged endpoints must not join unrelated notes into one chain."""
+    from creek.generate.synchronicity import _PURGED_ID, recorded_pair
+    from creek.purge.engine import PURGED_MARKER
+
+    assert PURGED_MARKER.strip("[]") == _PURGED_ID
+    assert recorded_pair({"fragments": ["[[a]]", f"[[{PURGED_MARKER}]]"]}) is None
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {},
+        {"fragments": "[[a]]"},
+        {"fragments": ["[[a]]"]},
+        {"fragments": ["[[a]]", "[[a]]"]},
+        {"fragments": ["[[a]]", 7]},
+        {"fragments": ["[[a]]", ""]},
+        {"fragment_a_id": "a"},
+    ],
+)
+def test_a_note_naming_no_two_fragments_records_no_pair(
+    meta: dict[str, object],
+) -> None:
+    """A hand-edited list that is not a pair is skipped, never guessed at."""
+    from creek.generate.synchronicity import recorded_pair
+
+    assert recorded_pair(meta) is None
 
 
 # ---- C4: the over-broad-catch guard ----------------------------------------
