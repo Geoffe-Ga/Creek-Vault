@@ -52,9 +52,11 @@ from creek.vault.index import (
     INDEX_FILENAME,
     SCHEMA_VERSION,
     IndexedFragment,
+    LinkKind,
     index_fragment_removed,
     index_fragment_written,
     index_path,
+    link_target,
     open_index,
 )
 from creek.vault.mutations import file_fingerprint
@@ -969,3 +971,60 @@ def test_at_reads_a_file_the_index_has_never_seen(vault: Path) -> None:
     assert row.id == "frag-idx000003"
     assert row.declared_tier == "open"
     assert row.primary_frequency == "unclassified"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("[[River]]", "River"),
+        ("[[River|the river]]", "River"),
+        (" River ", "River"),
+        ("[[ ]]", None),
+        (None, None),
+        (7, None),
+    ],
+)
+def test_a_link_names_one_page_however_it_is_spelled(
+    raw: object, expected: str | None
+) -> None:
+    """One reading of ``threads:`` and ``eddies:`` entries, shared by every caller."""
+    assert link_target(raw) == expected
+
+
+def test_members_are_every_fresh_row_linking_to_a_page(vault: Path) -> None:
+    """Any author and any tier, minus a file that stopped linking or left."""
+    writer = VaultWriter(vault)
+    paths = [
+        writer.write_fragment(
+            _fragment(number, tier=tier).model_copy(
+                update={"eddies": ["[[River|water]]"], "threads": ["River"]}
+            ),
+            body=f"body {number}",
+        )
+        for number, tier in enumerate(
+            (PrivacyTier.OPEN, PrivacyTier.INTIMATE, PrivacyTier.OPEN, PrivacyTier.OPEN)
+        )
+    ]
+    writer.write_fragment(_fragment(9), body="unlinked")
+    with open_index(vault) as index:
+        before = [row.id for row in index.members(LinkKind.EDDY, "River")]
+        post = frontmatter.load(paths[2])
+        post["eddies"] = []
+        paths[2].write_text(frontmatter.dumps(post), encoding="utf-8")
+        paths[3].unlink()
+        eddy = [row.id for row in index.members(LinkKind.EDDY, "River")]
+        thread = [row.id for row in index.members(LinkKind.THREAD, "River")]
+
+    assert before == [f"frag-idx{number:06d}" for number in range(4)]
+    assert eddy == ["frag-idx000000", "frag-idx000001"]
+    assert thread == ["frag-idx000000", "frag-idx000001", "frag-idx000002"]
+
+
+def test_deleting_by_id_forgets_the_links_too(vault: Path) -> None:
+    """A purged fragment leaves no link record naming its threads."""
+    VaultWriter(vault).write_fragment(_fragment(1), body="body")
+    with open_index(vault) as index:
+        index.delete("frag-idx000001")
+        left = index._connection.execute("SELECT * FROM fragment_links").fetchall()
+
+    assert left == []

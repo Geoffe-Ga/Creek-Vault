@@ -199,6 +199,17 @@ def test_more_matching_dimensions_beat_a_shared_link(vault: Path) -> None:
     ]
 
 
+def test_a_link_counts_however_it_is_spelled(vault: Path) -> None:
+    """``[[River|the river]]`` and ``River`` are one thread."""
+    _write(vault, "linked", day=1, threads=["[[River|the river]]"])
+    _write(vault, "newer", day=9)
+    position = Position(
+        frequency="F3", phase="rising", dosage="toxic", threads=("River",)
+    )
+
+    assert _names(_find(vault, position))[0] == ("linked", "same_place")
+
+
 def test_an_unplaced_entry_can_still_follow_its_links(vault: Path) -> None:
     """Links alone find notes; labels alone are not required."""
     _write(vault, "linked", eddies=["eddy-1"])
@@ -308,7 +319,9 @@ def test_a_deleted_note_is_passed_over_and_forgotten(vault: Path) -> None:
     with open_index(vault) as index:
         path.unlink()
         notes = find_past_notes(index, PastNoteQuery(HERE, PERSONAL))
-        links = index._connection.execute("SELECT COUNT(*) FROM own_links").fetchone()
+        links = index._connection.execute(
+            "SELECT COUNT(*) FROM fragment_links"
+        ).fetchone()
 
     assert _names(notes) == [("kept", "same_place")]
     assert links == (0,)
@@ -465,13 +478,14 @@ def _multiply(vault: Path, total: int) -> None:
     measure the disk instead.
     """
     connection = sqlite3.connect(index_path(vault))
+    connection.execute("CREATE TEMP TABLE number (n INTEGER)")
+    connection.executemany(
+        "INSERT INTO number VALUES (?)", ((n,) for n in range(1, total + 1))
+    )
+    connection.commit()
     connection.executescript(
-        f"""
+        """
         CREATE TEMP TABLE seed AS SELECT * FROM fragments LIMIT 1;
-        CREATE TEMP TABLE number AS
-        WITH RECURSIVE count(n) AS (
-            SELECT 1 UNION ALL SELECT n + 1 FROM count WHERE n < {total:d}
-        ) SELECT n FROM count;
         CREATE TEMP TABLE many AS SELECT seed.*, n FROM number, seed;
         UPDATE many SET
             path = printf('01-Fragments/bulk/%06d.md', n),
@@ -484,8 +498,9 @@ def _multiply(vault: Path, total: int) -> None:
             dosage = (SELECT value FROM json_each(
                 '["medicine","toxic","ambiguous"]') WHERE key = (n / 60) % 3),
             written_at = n;
-        INSERT INTO own_links (path, kind, target, declared_tier, written_at)
-            SELECT path, 'thread', printf('thread-%d', n % 40), declared_tier, n
+        INSERT INTO fragment_links
+            (path, kind, target, own_voice, declared_tier, written_at)
+            SELECT path, 'thread', printf('thread-%d', n % 40), 1, declared_tier, n
             FROM many;
         ALTER TABLE many DROP COLUMN n;
         INSERT INTO fragments SELECT * FROM many;

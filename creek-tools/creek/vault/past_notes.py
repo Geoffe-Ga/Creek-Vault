@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Final
 from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR
 from creek.models import Dosage, Frequency, Phase, PrivacyTier
 from creek.time import LA_TZ
-from creek.vault.index import LinkKind
+from creek.vault.index import LinkKind, link_targets
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -108,8 +108,8 @@ class Position:
         mode: The engagement mode, or ``unclassified``.
         orientation: The orientation, or ``unclassified``.
         voice_register: The voice register, or ``None``.
-        threads: Thread ids the entry belongs to.
-        eddies: Eddy ids the entry belongs to.
+        threads: Names of the threads the entry belongs to.
+        eddies: Names of the eddies the entry belongs to.
     """
 
     frequency: str = _UNPLACED
@@ -136,8 +136,8 @@ class Position:
             mode=row.mode,
             orientation=row.orientation,
             voice_register=row.voice_register,
-            threads=row.threads,
-            eddies=row.eddies,
+            threads=tuple(link_targets(row.threads)),
+            eddies=tuple(link_targets(row.eddies)),
         )
 
 
@@ -313,9 +313,7 @@ class _Lookup:
                 _position_cell(position), _cell_of(row), strict=True
             )
         )
-        shared = len({*position.threads} & {*row.threads}) + len(
-            {*position.eddies} & {*row.eddies}
-        )
+        shared = _shared_links(position, row)
         manner = (position.voice_register == row.voice_register is not None) + (
             position.mode == row.mode != _UNPLACED
         )
@@ -347,8 +345,7 @@ class _Lookup:
         return (
             position.frequency == row.primary_frequency != _UNPLACED
             or position.phase == row.phase != _UNPLACED
-            or bool({*position.threads} & {*row.threads})
-            or bool({*position.eddies} & {*row.eddies})
+            or _shared_links(position, row) > 0
         )
 
     def _use(
@@ -395,6 +392,13 @@ class _Lookup:
             or _is_kin(row, chosen.id, chosen.parent_id)
             for chosen in self._rows
         )
+
+
+def _shared_links(position: Position, row: IndexedFragment) -> int:
+    """Return how many threads and eddies *row* shares with *position*."""
+    return len({*position.threads}.intersection(link_targets(row.threads))) + len(
+        {*position.eddies}.intersection(link_targets(row.eddies))
+    )
 
 
 def _is_kin(row: IndexedFragment, other: str | None, parent: str | None) -> bool:

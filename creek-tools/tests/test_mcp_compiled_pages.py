@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from creek.vault.index import VaultIndex, open_index
 from creek_mcp.compiled_pages import (
     EXCERPT_CHARS,
     MAX_RELATED_EDDIES,
@@ -642,3 +643,48 @@ def test_the_body_reader_never_returns_front_matter(text: str, expected: str) ->
     published excerpt.
     """
     assert _body_of(text) == expected
+
+
+def test_the_lookup_reads_only_what_the_seeds_touch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No walk of the vault and no scan of the index, so its size costs nothing.
+
+    The lookup runs inside a reflection. Checking every file and reading every
+    row took seconds of CPU at 50,000 fragments.
+    """
+    vault = _vault(tmp_path)
+    _fragment(vault, _OPEN_FRAGMENT, tier="open", eddies=(f"[[{_EDDY_TITLE}]]",))
+    for number in range(5):
+        _fragment(vault, f"frag-elsewhere-{number}", tier="open")
+    _eddy(vault, fragment_count=1)
+    _praxis(vault, derived_from=(_OPEN_FRAGMENT,))
+    _praxis(vault, title="Elsewhere", derived_from=("frag-elsewhere-1",))
+    with open_index(vault):
+        pass
+
+    def unbounded(*_args: object, **_kwargs: object) -> None:
+        msg = "the lookup read the whole vault"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(VaultIndex, "refresh", unbounded)
+    monkeypatch.setattr(VaultIndex, "iter", unbounded)
+
+    related = related_compiled([_OPEN_FRAGMENT], vault, TierCeiling.OPEN)
+
+    assert _titles(related.eddies) == [_EDDY_TITLE]
+    assert _titles(related.praxis) == [_PRAXIS_TITLE]
+
+
+def test_a_member_raised_after_indexing_withholds_the_page(tmp_path: Path) -> None:
+    """Without a refresh, a member's own file still decides its tier."""
+    vault = _vault(tmp_path)
+    link = (f"[[{_EDDY_TITLE}]]",)
+    _fragment(vault, _OPEN_FRAGMENT, tier="open", eddies=link)
+    _fragment(vault, _PERSONAL_FRAGMENT, tier="open", eddies=link)
+    _eddy(vault, fragment_count=2)
+    assert related_compiled([_OPEN_FRAGMENT], vault, TierCeiling.OPEN).eddies
+
+    _fragment(vault, _PERSONAL_FRAGMENT, tier="intimate", eddies=link)
+
+    assert not related_compiled([_OPEN_FRAGMENT], vault, TierCeiling.OPEN).eddies

@@ -109,7 +109,8 @@ SCHEMA_VERSION: Final[int] = 5
 """Stored as ``PRAGMA user_version``; any other value triggers a rebuild.
 
 Version 4 added ``body_text_hash`` (#2206). Version 5 added the labels a
-reflection finds past notes by (``phase`` to ``parent_id``) and ``own_links``.
+reflection finds past notes by (``phase`` to ``parent_id``) and
+``fragment_links``.
 """
 
 INDEXED_SUBDIRS: Final[tuple[str, ...]] = CORPUS_SUBDIRS
@@ -219,17 +220,18 @@ CREATE INDEX fragments_by_source ON fragments (source_id);
 CREATE INDEX own_by_cell ON fragments (
     primary_frequency, phase, dosage, declared_tier, written_at
 ) WHERE own_voice = 1;
-CREATE TABLE own_links (
+CREATE TABLE fragment_links (
     path TEXT NOT NULL,
     kind TEXT NOT NULL,
     target TEXT NOT NULL,
+    own_voice INTEGER NOT NULL,
     declared_tier TEXT NOT NULL,
     written_at INTEGER NOT NULL
 );
-CREATE INDEX own_links_by_target ON own_links (
-    kind, target, declared_tier, written_at
+CREATE INDEX links_by_target ON fragment_links (
+    kind, target, own_voice, declared_tier, written_at
 );
-CREATE INDEX own_links_by_path ON own_links (path);
+CREATE INDEX links_by_path ON fragment_links (path);
 CREATE TABLE index_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE non_fragments (
     path TEXT PRIMARY KEY,
@@ -294,12 +296,13 @@ FROM fragments WHERE path = ?"""
 
 
 _INSERT_LINK: Final[str] = (
-    "INSERT INTO own_links (path, kind, target, declared_tier, written_at) "
-    "VALUES (?, ?, ?, ?, ?)"
+    "INSERT INTO fragment_links "
+    "(path, kind, target, own_voice, declared_tier, written_at) "
+    "VALUES (?, ?, ?, ?, ?, ?)"
 )
 
 _DELETE_LINKS_OF_ID: Final[str] = (
-    "DELETE FROM own_links WHERE path IN (SELECT path FROM fragments WHERE id = ?)"
+    "DELETE FROM fragment_links WHERE path IN (SELECT path FROM fragments WHERE id = ?)"
 )
 
 _SELECT_OWN_CELL: Final[str] = """SELECT
@@ -313,13 +316,16 @@ WHERE own_voice = 1 AND primary_frequency = ? AND phase = ? AND dosage = ?
   AND declared_tier = ?
 ORDER BY written_at DESC LIMIT ?"""
 
-_SELECT_OWN_LINKED: Final[str] = """SELECT path FROM own_links
-WHERE kind = ? AND target = ? AND declared_tier = ?
+_SELECT_OWN_LINKED: Final[str] = """SELECT path FROM fragment_links
+WHERE kind = ? AND target = ? AND own_voice = 1 AND declared_tier = ?
 ORDER BY written_at DESC LIMIT ?"""
+
+_SELECT_LINKED: Final[str] = """SELECT DISTINCT path FROM fragment_links
+WHERE kind = ? AND target = ? ORDER BY path"""
 
 
 class LinkKind(StrEnum):
-    """What an ``own_links`` record joins a note to."""
+    """What a ``fragment_links`` record joins a fragment to."""
 
     THREAD = "thread"
     EDDY = "eddy"
@@ -954,10 +960,10 @@ def _store(connection: sqlite3.Connection, read: _Read) -> None:
     """
     connection.execute("DELETE FROM fragments WHERE path = ?", (read.relpath,))
     connection.execute("DELETE FROM non_fragments WHERE path = ?", (read.relpath,))
-    connection.execute("DELETE FROM own_links WHERE path = ?", (read.relpath,))
+    connection.execute("DELETE FROM fragment_links WHERE path = ?", (read.relpath,))
     if read.row is not None:
         connection.execute(_UPSERT, read.row.as_params())
-        connection.executemany(_INSERT_LINK, _own_links(read.row))
+        connection.executemany(_INSERT_LINK, _links_of(read.row))
     elif read.stamp is not None:
         connection.execute(
             "INSERT INTO non_fragments (path, mtime_ns, size) VALUES (?, ?, ?)",
@@ -965,16 +971,42 @@ def _store(connection: sqlite3.Connection, read: _Read) -> None:
         )
 
 
-def _own_links(row: IndexedFragment) -> list[tuple[object, ...]]:
-    """Return *row*'s ``own_links`` records: none unless it is the owner's own."""
-    if not row.own_voice:
-        return []
+def link_target(raw: object) -> str | None:
+    """Return the page name a ``[[Wiki|link]]`` entry points at.
+
+    The one reading of a fragment's ``threads:`` and ``eddies:`` entries, so a
+    page is matched the same way whichever way the link was spelled.
+
+    Args:
+        raw: One list entry. A non-string is rejected rather than stringified,
+            so ``eddies: [null]`` cannot invent a page named ``None``.
+
+    Returns:
+        The bare page name, or ``None`` when the entry names nothing.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        text = text[2:-2]
+    return text.split("|", 1)[0].strip() or None
+
+
+def link_targets(links: Iterable[object]) -> list[str]:
+    """Return the page names *links* point at, once each, in order."""
+    named = (link_target(raw) for raw in links)
+    return list(dict.fromkeys(target for target in named if target is not None))
+
+
+def _links_of(row: IndexedFragment) -> list[tuple[object, ...]]:
+    """Return *row*'s ``fragment_links`` records, one per thread and eddy."""
     targets = [
-        *((LinkKind.THREAD, target) for target in dict.fromkeys(row.threads)),
-        *((LinkKind.EDDY, target) for target in dict.fromkeys(row.eddies)),
+        *((LinkKind.THREAD, target) for target in link_targets(row.threads)),
+        *((LinkKind.EDDY, target) for target in link_targets(row.eddies)),
     ]
+    own = int(row.own_voice)
     return [
-        (row.path, kind.value, target, row.declared_tier, row.written_at)
+        (row.path, kind.value, target, own, row.declared_tier, row.written_at)
         for kind, target in targets
     ]
 
@@ -1169,7 +1201,7 @@ class VaultIndex:
 
         Args:
             kind: Whether *target* is a thread or an eddy.
-            target: The thread or eddy id.
+            target: The page name, as :func:`link_target` reads it.
             tier: The one ``declared_tier`` to look in.
             limit: Most rows to return.
 
@@ -1183,6 +1215,34 @@ class VaultIndex:
             self._connection.execute(_SELECT_BY_PATH, path).fetchone() for path in paths
         )
         return [IndexedFragment.from_db(record) for record in records if record]
+
+    def members(self, kind: LinkKind, target: str) -> list[IndexedFragment]:
+        """Return every fresh row linking to one thread or eddy, in path order.
+
+        Every author and every tier: a compiled page is admitted only when all
+        of its members are, so the caller has to see the ones it may not use.
+
+        Args:
+            kind: Whether *target* is a thread or an eddy.
+            target: The page name, as :func:`link_target` reads it.
+
+        Returns:
+            The rows, each checked against its file and still linking there.
+        """
+        paths = self._connection.execute(
+            _SELECT_LINKED, (kind.value, target)
+        ).fetchall()
+        records = [
+            record
+            for path in paths
+            if (record := self._connection.execute(_SELECT_BY_PATH, path).fetchone())
+        ]
+
+        def still_links(row: IndexedFragment) -> bool:
+            links = row.threads if kind is LinkKind.THREAD else row.eddies
+            return target in link_targets(links)
+
+        return self._fresh_rows(records, still_links)
 
     def read_note(self, relpath: str) -> IndexedNote | None:
         """Open one note and return what its file says now, storing any change.
@@ -1367,7 +1427,7 @@ def _reset(connection: sqlite3.Connection) -> None:
             connection.execute("DROP TABLE IF EXISTS fragments")
             connection.execute("DROP TABLE IF EXISTS index_state")
             connection.execute("DROP TABLE IF EXISTS non_fragments")
-            connection.execute("DROP TABLE IF EXISTS own_links")
+            connection.execute("DROP TABLE IF EXISTS fragment_links")
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     connection.execute(statement)
