@@ -257,4 +257,4 @@ Re-run with `--force` so the model re-classifies every fragment:
 creek classify --vault ~/Obsidian/Creek-Vault --method llm --force
 ```
 
-`method: manual` decisions are still preserved even with `--force`.
+`--force` replaces `method: manual` decisions too. Every fragment you reviewed by hand gets the model's verdict and the model's `classification_method`, and there is no way back. To keep your reviewed fragments, leave `--force` off: without it, a `manual` fragment is never touched.
