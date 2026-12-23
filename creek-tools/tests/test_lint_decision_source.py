@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from creek.cli import app
 from creek.generate.decisions import DecisionCandidate, DecisionDetector
+from creek.lint.checks import decision_source
 from creek.lint.checks.decision_source import run
 from creek.models import (
     Fragment,
@@ -26,6 +27,7 @@ from creek.models import (
 from tests.helpers import write_fragment_file
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 runner = CliRunner()
@@ -89,8 +91,18 @@ def test_a_note_named_after_a_now_intimate_fragment_is_reported(tmp_path: Path) 
     assert str(tmp_path) not in finding
 
 
-def test_a_source_with_no_tier_key_counts_as_intimate(tmp_path: Path) -> None:
-    """An undeclared tier fails closed, as it does for every other reader."""
+@pytest.mark.parametrize(
+    ("undeclared", "reported"),
+    [(PrivacyTier.PERSONAL, False), (PrivacyTier.INTIMATE, True)],
+)
+def test_a_source_with_no_tier_key_reads_as_the_shared_rule_says(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    undeclared: PrivacyTier,
+    *,
+    reported: bool,
+) -> None:
+    """The check asks Creek's one tier reader and adds no rule of its own."""
     source = _write_source(tmp_path, PrivacyTier.OPEN)
     lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
     kept = [line for line in lines if not line.startswith("privacy_tier:")]
@@ -98,9 +110,13 @@ def test_a_source_with_no_tier_key_counts_as_intimate(tmp_path: Path) -> None:
     source.write_text("".join(kept), encoding="utf-8")
     _write_decision(tmp_path)
 
-    (finding,) = _findings(tmp_path)
+    def shared_rule(raw: Mapping[str, object]) -> PrivacyTier:
+        assert "privacy_tier" not in raw
+        return undeclared
 
-    assert finding.startswith("- source-intimate:")
+    monkeypatch.setattr(decision_source, "raw_privacy_tier", shared_rule)
+
+    assert bool(_findings(tmp_path)) is reported
 
 
 @pytest.mark.parametrize(

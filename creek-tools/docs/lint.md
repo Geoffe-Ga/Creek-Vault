@@ -109,10 +109,10 @@ Deterministic (always run by default):
 - `voice-fidelity` — drafts whose distance from your *measured voice*
   exceeds `ai_style.voice_distance_upper` (see below).
 
-- `decision-source` — Decision notes whose source fragment is `intimate`
-  (or declares no tier), reported as `source-intimate`, or no longer in the
-  vault, reported as `source-missing`. A Decision note is named after its
-  source fragment's title, and since #1431 `creek fill` no longer writes one
+- `decision-source` — Decision notes whose source fragment is `intimate`,
+  reported as `source-intimate`, or no longer in the vault, reported as
+  `source-missing`. A Decision note is named after its source fragment's
+  title, and since #1431 `creek fill` no longer writes one
   for an `intimate` fragment, but notes older runs wrote are still there
   (#1488). The finding gives the note's path and the fragment id, never the
   title. It offers no fix, on purpose: the note may hold prose you wrote, and

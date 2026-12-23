@@ -7,9 +7,10 @@ screened out *before* detection, so a note an older run already wrote is never
 re-detected, never re-resolved and never removed. This check is what notices
 it, and it reports two different conditions, told apart by their token:
 
-* :data:`RULE_SOURCE_INTIMATE` — the source fragment exists and is
-  ``intimate``, or declares no ``privacy_tier`` at all, which
-  :func:`~creek.classify.privacy_filter.raw_privacy_tier` ranks the same.
+* :data:`RULE_SOURCE_INTIMATE` — the source fragment exists and reads as
+  ``intimate``. :func:`~creek.classify.privacy_filter.raw_privacy_tier` does
+  the reading, so a source that declares no ``privacy_tier`` ranks wherever
+  :mod:`creek.vault.tier_reading` puts one. This check has no rule of its own.
 * :data:`RULE_SOURCE_MISSING` — no fragment in the vault declares that id. The
   note has outlived the fragment it was made from.
 
