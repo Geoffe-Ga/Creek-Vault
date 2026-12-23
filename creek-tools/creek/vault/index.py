@@ -60,7 +60,7 @@ import sqlite3
 import stat
 from dataclasses import dataclass
 from datetime import date, datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Self
 from urllib.request import pathname2url
 
@@ -71,11 +71,12 @@ from creek._containment import escaping_child
 from creek._fslock import vault_lock
 from creek.embedding_text import EmbeddingRecipe, embedding_hash, fragment_text
 from creek.models import (
+    Authorship,
     Fragment,
     VoiceClassification,
     WavelengthClassification,
 )
-from creek.time import LA_TZ
+from creek.time import LA_TZ, effective_authored_at
 from creek.vault.reader import (
     CORPUS_SUBDIRS,
     FRONTMATTER_LOAD_ERRORS,
@@ -104,14 +105,18 @@ STALE_MARKER_SUFFIX: Final[str] = "-stale"
 INDEX_LOCK_RELPATH: Final[str] = "locks/index.lock"
 """Lock (under :data:`META_DIRNAME`) held only while discarding a corrupt index."""
 
-SCHEMA_VERSION: Final[int] = 4
+SCHEMA_VERSION: Final[int] = 5
 """Stored as ``PRAGMA user_version``; any other value triggers a rebuild.
 
-Version 4 added ``body_text_hash`` (#2206).
+Version 4 added ``body_text_hash`` (#2206). Version 5 added the labels a
+reflection finds past notes by (``phase`` to ``parent_id``) and ``own_links``.
 """
 
 INDEXED_SUBDIRS: Final[tuple[str, ...]] = CORPUS_SUBDIRS
 """The vault subtrees whose fragments are indexed: the whole corpus."""
+
+OWN_WRITING_SUBDIR: Final[str] = "01-Fragments"
+"""The one subtree that can hold the owner's own writing."""
 
 BUSY_TIMEOUT_MS: Final[int] = 10_000
 """How long one connection waits on another's write before giving up."""
@@ -195,7 +200,15 @@ CREATE TABLE fragments (
     threads TEXT NOT NULL,
     primary_frequency TEXT NOT NULL,
     declared_tier TEXT NOT NULL,
-    skeleton TEXT NOT NULL
+    skeleton TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    orientation TEXT NOT NULL,
+    dosage TEXT NOT NULL,
+    voice_register TEXT,
+    own_voice INTEGER NOT NULL,
+    written_at INTEGER NOT NULL,
+    parent_id TEXT
 );
 CREATE INDEX fragments_by_id ON fragments (id);
 CREATE INDEX fragments_by_tier ON fragments (privacy_tier);
@@ -203,6 +216,20 @@ CREATE INDEX fragments_by_platform ON fragments (platform);
 CREATE INDEX fragments_by_method ON fragments (classification_method);
 CREATE INDEX fragments_by_mtime ON fragments (mtime_ns);
 CREATE INDEX fragments_by_source ON fragments (source_id);
+CREATE INDEX own_by_cell ON fragments (
+    primary_frequency, phase, dosage, declared_tier, written_at
+) WHERE own_voice = 1;
+CREATE TABLE own_links (
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    declared_tier TEXT NOT NULL,
+    written_at INTEGER NOT NULL
+);
+CREATE INDEX own_links_by_target ON own_links (
+    kind, target, declared_tier, written_at
+);
+CREATE INDEX own_links_by_path ON own_links (path);
 CREATE TABLE index_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE non_fragments (
     path TEXT PRIMARY KEY,
@@ -219,15 +246,18 @@ _UPSERT: Final[str] = (
     "path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested, "
     "title, source_id, classification_method, classified_at, content_hash, "
     "body_text_hash, frequencies, eddies, threads, primary_frequency, "
-    "declared_tier, skeleton"
-    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "declared_tier, skeleton, phase, mode, orientation, dosage, voice_register, "
+    "own_voice, written_at, parent_id"
+    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+    "?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 _SELECT_PAGE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
 body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
-skeleton
+skeleton, phase, mode, orientation, dosage, voice_register, own_voice,
+written_at, parent_id
 FROM fragments
 WHERE (:tier IS NULL OR privacy_tier = :tier)
   AND (:platform IS NULL OR platform = :platform)
@@ -242,22 +272,57 @@ _SELECT_BY_ID: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
 body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
-skeleton
+skeleton, phase, mode, orientation, dosage, voice_register, own_voice,
+written_at, parent_id
 FROM fragments WHERE id = ? ORDER BY path"""
 
 _SELECT_BY_SOURCE: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
 body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
-skeleton
+skeleton, phase, mode, orientation, dosage, voice_register, own_voice,
+written_at, parent_id
 FROM fragments WHERE source_id = ? ORDER BY path"""
 
 _SELECT_BY_PATH: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
 title, source_id, classification_method, classified_at, content_hash,
 body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
-skeleton
+skeleton, phase, mode, orientation, dosage, voice_register, own_voice,
+written_at, parent_id
 FROM fragments WHERE path = ?"""
+
+
+_INSERT_LINK: Final[str] = (
+    "INSERT INTO own_links (path, kind, target, declared_tier, written_at) "
+    "VALUES (?, ?, ?, ?, ?)"
+)
+
+_DELETE_LINKS_OF_ID: Final[str] = (
+    "DELETE FROM own_links WHERE path IN (SELECT path FROM fragments WHERE id = ?)"
+)
+
+_SELECT_OWN_CELL: Final[str] = """SELECT
+path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
+title, source_id, classification_method, classified_at, content_hash,
+body_text_hash, frequencies, eddies, threads, primary_frequency, declared_tier,
+skeleton, phase, mode, orientation, dosage, voice_register, own_voice,
+written_at, parent_id
+FROM fragments INDEXED BY own_by_cell
+WHERE own_voice = 1 AND primary_frequency = ? AND phase = ? AND dosage = ?
+  AND declared_tier = ?
+ORDER BY written_at DESC LIMIT ?"""
+
+_SELECT_OWN_LINKED: Final[str] = """SELECT path FROM own_links
+WHERE kind = ? AND target = ? AND declared_tier = ?
+ORDER BY written_at DESC LIMIT ?"""
+
+
+class LinkKind(StrEnum):
+    """What an ``own_links`` record joins a note to."""
+
+    THREAD = "thread"
+    EDDY = "eddy"
 
 
 class _Unset(Enum):
@@ -318,6 +383,16 @@ class IndexedFragment:
             reads (#2201): what :meth:`as_fragment` validates back into a
             :class:`~creek.models.Fragment`, so the link stages build their
             working set without opening a file.
+        phase: ``wavelength.phase``, ``unclassified`` included.
+        mode: ``wavelength.mode``, ``unclassified`` included.
+        orientation: ``wavelength.orientation``, ``unclassified`` included.
+        dosage: ``wavelength.dosage``, ``unclassified`` included.
+        voice_register: ``voice.voice_register``, or ``None``.
+        own_voice: Whether the file holds the owner's own writing: filed under
+            ``01-Fragments``, authored by the owner, no borrowed author, and
+            a positive ``voice_weight``. Only such a note may be quoted back.
+        written_at: The authored date, else the ingest date, in epoch seconds.
+        parent_id: The fragment this one was split from, or ``None``.
     """
 
     id: str
@@ -340,6 +415,14 @@ class IndexedFragment:
     primary_frequency: str
     declared_tier: str
     skeleton: str
+    phase: str
+    mode: str
+    orientation: str
+    dosage: str
+    voice_register: str | None
+    own_voice: bool
+    written_at: int
+    parent_id: str | None
 
     @property
     def stamp(self) -> Stamp:
@@ -369,6 +452,14 @@ class IndexedFragment:
             self.primary_frequency,
             self.declared_tier,
             self.skeleton,
+            self.phase,
+            self.mode,
+            self.orientation,
+            self.dosage,
+            self.voice_register,
+            int(self.own_voice),
+            self.written_at,
+            self.parent_id,
         )
 
     def as_fragment(self) -> Fragment:
@@ -401,6 +492,8 @@ class IndexedFragment:
         (title, source_id, method, classified_at, content_hash) = record[8:13]
         body_text_hash = record[13]
         frequencies, eddies, threads, primary, declared, skeleton = record[14:20]
+        phase, mode, orientation, dosage, register = record[20:25]
+        own_voice, written_at, parent_id = record[25:28]
         return cls(
             id=str(fid),
             path=str(path),
@@ -422,6 +515,14 @@ class IndexedFragment:
             primary_frequency=str(primary),
             declared_tier=str(declared),
             skeleton=str(skeleton),
+            phase=str(phase),
+            mode=str(mode),
+            orientation=str(orientation),
+            dosage=str(dosage),
+            voice_register=_optional_text(register),
+            own_voice=bool(own_voice),
+            written_at=int(str(written_at)),
+            parent_id=_optional_text(parent_id),
         )
 
 
@@ -590,6 +691,20 @@ def _skeleton(fragment: Fragment) -> str:
     return json.dumps(fields, sort_keys=True, ensure_ascii=False)
 
 
+def _is_own_voice(fragment: Fragment, relpath: str) -> bool:
+    """Return whether the file at *relpath* holds the owner's own writing.
+
+    The rule the voice samples and fingerprint use: self-authored, no borrowed
+    author, and a positive ``voice_weight``, which an AI draft never has.
+    """
+    return (
+        relpath.startswith(f"{OWN_WRITING_SUBDIR}/")
+        and str(fragment.source.author) == Authorship.SELF.value
+        and fragment.source.author_slug is None
+        and fragment.voice_weight > 0
+    )
+
+
 def _build_row(relpath: str, stamp: Stamp, loaded: _Loaded) -> IndexedFragment:
     """Project one parsed fragment into its index row.
 
@@ -618,6 +733,14 @@ def _build_row(relpath: str, stamp: Stamp, loaded: _Loaded) -> IndexedFragment:
         primary_frequency=str(fragment.frequency.primary),
         declared_tier=_declared_tier(fragment, metadata),
         skeleton=_skeleton(fragment),
+        phase=str(fragment.wavelength.phase),
+        mode=str(fragment.wavelength.mode),
+        orientation=str(fragment.wavelength.orientation),
+        dosage=str(fragment.wavelength.dosage),
+        voice_register=_optional_text(fragment.voice.voice_register),
+        own_voice=_is_own_voice(fragment, relpath),
+        written_at=int(effective_authored_at(fragment).timestamp()),
+        parent_id=fragment.parent_id,
     )
 
 
@@ -699,6 +822,13 @@ def _load_contained(vault_path: Path, relpath: str) -> _Loaded | None:
     if escaping_child(path, root):
         return None
     return _load_fragment(path)
+
+
+class IndexedNote(NamedTuple):
+    """One opened note: its current row, and the body the index never stores."""
+
+    row: IndexedFragment
+    body: str
 
 
 class FragmentText(NamedTuple):
@@ -824,13 +954,29 @@ def _store(connection: sqlite3.Connection, read: _Read) -> None:
     """
     connection.execute("DELETE FROM fragments WHERE path = ?", (read.relpath,))
     connection.execute("DELETE FROM non_fragments WHERE path = ?", (read.relpath,))
+    connection.execute("DELETE FROM own_links WHERE path = ?", (read.relpath,))
     if read.row is not None:
         connection.execute(_UPSERT, read.row.as_params())
+        connection.executemany(_INSERT_LINK, _own_links(read.row))
     elif read.stamp is not None:
         connection.execute(
             "INSERT INTO non_fragments (path, mtime_ns, size) VALUES (?, ?, ?)",
             (read.relpath, *read.stamp),
         )
+
+
+def _own_links(row: IndexedFragment) -> list[tuple[object, ...]]:
+    """Return *row*'s ``own_links`` records: none unless it is the owner's own."""
+    if not row.own_voice:
+        return []
+    targets = [
+        *((LinkKind.THREAD, target) for target in dict.fromkeys(row.threads)),
+        *((LinkKind.EDDY, target) for target in dict.fromkeys(row.eddies)),
+    ]
+    return [
+        (row.path, kind.value, target, row.declared_tier, row.written_at)
+        for kind, target in targets
+    ]
 
 
 def _truncate_wal(connection: sqlite3.Connection) -> None:
@@ -915,6 +1061,7 @@ class VaultIndex:
         """
         self._connection.execute("BEGIN IMMEDIATE")
         try:
+            self._connection.execute(_DELETE_LINKS_OF_ID, (fragment_id,))
             cursor = self._connection.execute(
                 "DELETE FROM fragments WHERE id = ?", (fragment_id,)
             )
@@ -988,6 +1135,80 @@ class VaultIndex:
         if record is not None:
             return self._fresh(IndexedFragment.from_db(record))
         return self.upsert(self.vault_path / relpath)
+
+    def own_in_cell(
+        self, frequency: str, phase: str, dosage: str, tier: str, *, limit: int
+    ) -> list[IndexedFragment]:
+        """Return the newest own notes at one frequency, phase and dosage.
+
+        Read straight off the ``own_by_cell`` index, so the cost depends on
+        *limit* and not on the vault's size. **Not** checked against the
+        files: open the ones you mean to use with :meth:`read_note`.
+
+        Args:
+            frequency: The primary frequency.
+            phase: The wavelength phase.
+            dosage: The wavelength dosage.
+            tier: The one ``declared_tier`` to look in.
+            limit: Most rows to return.
+
+        Returns:
+            Matching rows, newest first.
+        """
+        records = self._connection.execute(
+            _SELECT_OWN_CELL, (frequency, phase, dosage, tier, limit)
+        )
+        return [IndexedFragment.from_db(record) for record in records]
+
+    def own_linked(
+        self, kind: LinkKind, target: str, tier: str, *, limit: int
+    ) -> list[IndexedFragment]:
+        """Return the newest own notes in one thread or eddy.
+
+        The same bounded, unchecked read as :meth:`own_in_cell`.
+
+        Args:
+            kind: Whether *target* is a thread or an eddy.
+            target: The thread or eddy id.
+            tier: The one ``declared_tier`` to look in.
+            limit: Most rows to return.
+
+        Returns:
+            Matching rows, newest first.
+        """
+        paths = self._connection.execute(
+            _SELECT_OWN_LINKED, (kind.value, target, tier, limit)
+        ).fetchall()
+        records = (
+            self._connection.execute(_SELECT_BY_PATH, path).fetchone() for path in paths
+        )
+        return [IndexedFragment.from_db(record) for record in records if record]
+
+    def read_note(self, relpath: str) -> IndexedNote | None:
+        """Open one note and return what its file says now, storing any change.
+
+        Exactly one file is opened, whether or not the row was stale.
+
+        Args:
+            relpath: A row's vault-relative POSIX path.
+
+        Returns:
+            The current row and body, or ``None`` when the path no longer
+            holds an indexable fragment.
+        """
+        stamp = _file_stamp(self.vault_path / relpath)
+        loaded = None if stamp is None else _load_contained(self.vault_path, relpath)
+        note = (
+            None
+            if stamp is None or loaded is None
+            else IndexedNote(_build_row(relpath, stamp, loaded), loaded.body)
+        )
+        record = self._connection.execute(_SELECT_BY_PATH, (relpath,)).fetchone()
+        stored = None if record is None else IndexedFragment.from_db(record).stamp
+        if stored != stamp:
+            read = _Read(relpath, stamp, None if note is None else note.row)
+            _commit_reads(self._connection, self.vault_path, (read,))
+        return note
 
     def non_fragment_paths(self, subtree: str) -> list[str]:
         """Return the known markdown files under *subtree* that are not fragments.
@@ -1146,6 +1367,7 @@ def _reset(connection: sqlite3.Connection) -> None:
             connection.execute("DROP TABLE IF EXISTS fragments")
             connection.execute("DROP TABLE IF EXISTS index_state")
             connection.execute("DROP TABLE IF EXISTS non_fragments")
+            connection.execute("DROP TABLE IF EXISTS own_links")
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     connection.execute(statement)

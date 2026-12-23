@@ -76,7 +76,8 @@ _STORED_SQL: Final[str] = (
     "SELECT path, id, mtime_ns, size, privacy_tier, platform, authored_at, "
     "ingested, title, source_id, classification_method, classified_at, "
     "content_hash, body_text_hash, frequencies, eddies, threads, primary_frequency, "
-    "declared_tier, skeleton FROM fragments ORDER BY path"
+    "declared_tier, skeleton, phase, mode, orientation, dosage, voice_register, "
+    "own_voice, written_at, parent_id FROM fragments ORDER BY path"
 )
 
 
@@ -303,7 +304,7 @@ def test_a_version_three_index_is_rebuilt_with_body_hashes(vault: Path) -> None:
     with open_index(vault) as index:
         row = index.get("frag-idx000014")
 
-    assert SCHEMA_VERSION == 4
+    assert SCHEMA_VERSION == 5
     assert row is not None
     assert row.body_text_hash == _hashes_of(path)[1]
 
@@ -748,6 +749,7 @@ def test_every_statement_names_the_same_columns() -> None:
     assert len(expected) == len(IndexedFragment.__slots__)
     assert columns(index_module._SELECT_PAGE) == expected
     assert columns(index_module._SELECT_BY_ID) == expected
+    assert columns(index_module._SELECT_OWN_CELL) == expected
 
 
 def test_a_refresh_of_an_unchanged_vault_opens_no_file(
