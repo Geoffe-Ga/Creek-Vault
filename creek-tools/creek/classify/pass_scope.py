@@ -13,8 +13,8 @@ a ``stat``-only walk, and opens:
 * every indexed file that holds no fragment, so an unreadable file is still
   reported on every pass, as before; those are notes, and rare.
 
-``force`` and ``retier`` widen the selection to every indexed fragment; they
-re-derive settled answers, so nothing can be skipped. A fragment left closed
+``force`` widens the selection to every indexed fragment; it
+re-derives settled answers, so nothing can be skipped. A fragment left closed
 is counted exactly as a full pass would have counted it: it is a fragment, and
 it is preserved under its stamp, which the index holds.
 
@@ -152,7 +152,7 @@ def corpus_scope(vault_path: Path, *, widen: bool) -> PassScope:
 
     Args:
         vault_path: Vault root.
-        widen: ``force`` or ``retier``: select every fragment.
+        widen: ``force``: select every fragment.
 
     Returns:
         The pass's scope.

@@ -9,11 +9,13 @@
 
 Privacy tiers come from spec §13.2. They are the first thing any agent checks before reading a fragment body, generating a derivative, or surfacing a summary.
 
-| Tier | Sources (examples) | Default handling |
+The human sets the tier. Creek and its agents never raise or lower one by judging what a note is about: a note nobody marked is `personal`.
+
+| Tier | What it holds | Default handling |
 |---|---|---|
-| **`open`** | Published essays, public Discord messages, openly publishable writing | Full body available to every flow. |
-| **`personal`** | Chatbot conversations, private Discord messages, ordinary journaling | Title + summary only by default. Body included only when the operator passes `--include-tier personal` (or higher) for that call, with an audit entry. |
-| **`intimate`** | Journal entries on recovery, trauma, sexuality, or anything the human flagged as intimate at ingest | Excluded entirely by default. Included only when the operator passes `--include-tier intimate` (or `all`) *and* explicit consent is on file. Never enters voice-proxy generation without explicit consent. |
+| **`open`** | What the human marked public | Full body available to every flow. |
+| **`personal`** | Everything the human hasn't marked, journals included | Title + summary only by default. Body included only when the operator passes `--include-tier personal` (or higher) for that call, with an audit entry. |
+| **`intimate`** | What the human marked intimate, one note or a whole import at a time | Excluded entirely by default. Included only when the operator passes `--include-tier intimate` (or `all`) *and* explicit consent is on file. Never enters voice-proxy generation without explicit consent. |
 
 Tier names use these spellings, no synonyms: **`open`**, **`personal`**, **`intimate`**. The legacy value `public` was renamed to `open` per INC-003; only `open` is canonical going forward.
 
@@ -23,13 +25,13 @@ The system fails closed: when in doubt, restrict.
 
 | Situation | Default tier |
 |---|---|
-| Source classifier returns ambiguous or low-confidence privacy signal | `personal` |
-| Source classifier raises, the file is unreadable, or the tier field is missing | `intimate` |
+| A fragment nobody marked, or whose tier field is missing | `personal` |
+| The tier can't be read (a typo, an unreadable file), or a compiled page has none | `intimate` |
 | Fragment touches an intimate-tier source even briefly during a conversation | `intimate` (the conversation inherits the most-restrictive contributing tier — a rule the *agent* applies when it picks the `--tier`/`tier` value for a derived save; `creek save` and `creek.save` never compute this themselves) |
 | Liminal note (Paradox / Unnamed / Synchronicity / Compost) | inherits the most-restrictive tier of its contributing fragments — the agent determines that tier and passes it explicitly; the tooling does not derive it |
 | Reflection or save generated during a session that touched intimate content | `intimate` until the human explicitly down-tiers, per `save.SKILL.md` |
 
-The rule, in one line: **ambiguous → `personal`; unknown → `intimate`.** Never `open`.
+The rule, in one line: **unmarked → `personal`; unreadable → `intimate`.** Never `open`.
 
 ## Per-tier inclusion behaviour for the four generation verbs
 
@@ -49,11 +51,11 @@ Two flow-level rules that override the table:
 
 ## What the agent must never do
 
-1. **Never write `tier: open` by default.** When the source classifier is silent, write `personal` (or `intimate`, per the fail-closed table).
+1. **Never write `tier: open` by default.** When the human hasn't said, write `personal` (or `intimate`, per the fail-closed table).
 2. **Never include a personal-tier body in a generation prompt without `--include-tier personal` (or higher).** Title + summary is the default contract.
 3. **Never include an intimate-tier fragment in any generation flow without explicit consent on file.** A `--include-tier intimate` flag without consent fails closed.
 4. **Never let a Liminal note bypass tier inheritance.** An Unnamed / Synchronicity / Compost note derived from a `personal` and an `intimate` fragment is saved with `--tier intimate`. **Paradox is not an exception**: `creek save --target paradox` honours the tier you pass, diverting an intimate body to the gitignored stub directory while the paradox note itself still lands in `10-Liminal/Paradoxes/` — see `paradox.SKILL.md` rule 5.
-5. **Never silently down-tier.** `creek save`, `creek.save`, `creek.journal` and `creek.upload` all refuse outright when `--tier`/`tier` is omitted — there is no default and no inheritance. If the source content touched intimate material, the calling agent must determine that and pass `--tier intimate` (or `tier: "intimate"` over MCP) itself; the tool never infers or downgrades a tier on its own. This matters most on `creek.journal`: ordinary journaling is `personal` by the table above and escalates to `intimate` for recovery, trauma or sexuality, so an omitted tier that defaulted to `open` filed exactly the material rule 1 exists to protect in the clear ([Creek-Vault#1494](https://github.com/Geoffe-Ga/Creek-Vault/issues/1494)).
+5. **Never silently down-tier.** `creek save`, `creek.save`, `creek.journal` and `creek.upload` all refuse outright when `--tier`/`tier` is omitted — there is no default and no inheritance. If a source fragment is marked `intimate`, the calling agent must pass `--tier intimate` (or `tier: "intimate"` over MCP) itself; the tool never infers a tier. A journal entry the human didn't mark is `personal`, whatever it is about: an omitted tier once defaulted to `open` and filed private writing in the clear ([Creek-Vault#1494](https://github.com/Geoffe-Ga/Creek-Vault/issues/1494)).
 
 ## Frontmatter
 

@@ -332,23 +332,16 @@ def test_unclassified_is_admitted_at_the_personal_ceiling() -> None:
     )
 
 
-def test_the_tier_pass_escalates_an_untiered_fragment_to_intimate(
+def test_the_tier_pass_files_an_untiered_fragment_as_personal(
     vault: Path,
 ) -> None:
-    """The privacy-tier pass moves recovery prose from untiered to ``intimate``.
-
-    The second premise: classification *tightens*. Refusing to run it under a
-    ``personal`` ceiling would leave this fragment sitting at ``unclassified``,
-    which the test above shows is served to that very consumer. The tier pass
-    is not a model judgment, so it runs even with no model; it was a
-    ``method=rules`` pass that exercised it here until #2157.
-    """
+    """The tier pass runs with no model, and never reads what a fragment is about."""
     target = _write_fragment(vault, "untiered", _RECOVERY_BODY, tier=None)
     assert _tier_of(target) == PrivacyTier.UNCLASSIFIED.value
 
     tier_without_classifying(vault_path=vault, force=False)
 
-    assert _tier_of(target) == PrivacyTier.INTIMATE.value
+    assert _tier_of(target) == PrivacyTier.PERSONAL.value
 
 
 def test_the_pipeline_minor_outranks_every_single_digit_minor() -> None:
@@ -457,15 +450,10 @@ def test_an_unreadable_fragment_makes_the_pass_incomplete_and_says_nothing_else(
 
 
 @pytest.mark.usefixtures("model")
-def test_classification_under_the_personal_ceiling_escalates_to_intimate(
+def test_classification_under_the_personal_ceiling_settles_a_missing_tier(
     api: TestClient, vault: Path
 ) -> None:
-    """Under the narrowest remote ceiling, a run may still raise a fragment to intimate.
-
-    The inverse of the naive reading, driven through the real route. A gate
-    that refused this would preserve an exposure rather than prevent one: the
-    fragment starts at ``unclassified``, which this caller is served.
-    """
+    """Under the narrowest remote ceiling, a run still fills in a missing tier."""
     target = _write_fragment(vault, "untiered", _RECOVERY_BODY, tier=None)
 
     terminal = classify_over_v1(
@@ -474,7 +462,7 @@ def test_classification_under_the_personal_ceiling_escalates_to_intimate(
 
     assert terminal["state"] == "succeeded"
     assert terminal["result"]["privacy_tiers_assigned"] == 1
-    assert _tier_of(target) == PrivacyTier.INTIMATE.value
+    assert _tier_of(target) == PrivacyTier.PERSONAL.value
 
 
 @pytest.mark.usefixtures("model")
@@ -502,28 +490,16 @@ def test_neither_response_names_a_fragment(api: TestClient, vault: Path) -> None
 
 
 @pytest.mark.usefixtures("model")
-def test_retier_corrects_a_tier_the_uploader_declared_wrongly(
-    api: TestClient, vault: Path
-) -> None:
-    """``retier`` is what fixes a consumer that filed intimate bytes as ``personal``.
+def test_retier_is_accepted_and_moves_nothing(api: TestClient, vault: Path) -> None:
+    """An older caller's ``retier`` still validates; the tier is the owner's."""
+    target = _write_fragment(vault, "declared", _RECOVERY_BODY, tier="personal")
 
-    The hole a plain classification cannot close. ``POST /v1/uploads`` requires
-    an explicit tier and the tier pass does not own an already-concrete one, so
-    a mis-declared upload survives every default run — ``privacy_tiers_assigned``
-    stays ``0`` and the fragment stays where the caller put it. Only ``retier``
-    re-derives it, and only upwards.
-    """
-    target = _write_fragment(vault, "misdeclared", _RECOVERY_BODY, tier="personal")
+    terminal = classify_over_v1(api, {"retier": True})
 
-    default_run = classify_over_v1(api)
-    assert default_run["result"]["privacy_tiers_assigned"] == 0
+    assert terminal["state"] == "succeeded"
+    assert terminal["result"]["privacy_tiers_assigned"] == 0
+    assert terminal["result"]["retiered"] == 0
     assert _tier_of(target) == PrivacyTier.PERSONAL.value
-
-    corrected = classify_over_v1(api, {"retier": True})
-
-    assert corrected["state"] == "succeeded"
-    assert corrected["result"]["retiered"] == 1
-    assert _tier_of(target) == PrivacyTier.INTIMATE.value
 
 
 @pytest.mark.usefixtures("model")

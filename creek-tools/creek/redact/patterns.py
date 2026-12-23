@@ -75,9 +75,9 @@ PATTERN_METADATA: dict[str, PatternInfo] = {
     ),
     "password": PatternInfo(
         pattern=re.compile(
-            r"(?i)(?:password|passwd)\s*=\s*\S+",
+            r"(?i)(?:password|passwd)(?:\s*=\s*|[^\S\n]*:[^\S\n]*)\S+",
         ),
-        description="Password assignments in configuration or code.",
+        description="Passwords written as `password = ...` or `password: ...`.",
         severity="critical",
         false_positive_notes=("Documentation examples with placeholder passwords."),
     ),

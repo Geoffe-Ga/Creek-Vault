@@ -38,8 +38,6 @@ from creek.classify import weighted as weighted_module
 from creek.classify.llm import LLMClassificationResult, LLMClassifier
 from creek.classify.llm.parsing import _MAX_TEXTURE_CHARS, _MAX_TEXTURES
 from creek.classify.llm.prompts import EMOTIONAL_TEXTURE_VOCABULARY
-from creek.classify.privacy import PrivacyClassifier
-from creek.classify.privacy_pass import reassess
 from creek.classify.weighted import (
     _ALLOWED_TOP_LEVEL_KEYS,
     _FREQUENCY_TO_COLOR,
@@ -71,7 +69,6 @@ from creek.models import (
     Mode,
     Orientation,
     Phase,
-    PrivacyTier,
     SourcePlatform,
     VoiceClassification,
     VoiceRegister,
@@ -646,13 +643,9 @@ class TestRoundTrip:
 
         DELIBERATELY INVERTED, not deleted. This test was previously named
         ``test_widen_drops_voice_confidence`` and asserted
-        ``voice_out.confidence is None`` — it pinned the defect in place. The
-        dropped confidence is the third INTIMATE trigger in
-        ``PrivacyClassifier.classify_tier`` (``confessional`` +
-        ``conviction``), so "confidence does not round-trip" was not a benign
-        documented limitation; it was a fail-open privacy hole with a test
-        holding it open. Confidence is now a real weighted axis, so the
-        round-trip is lossless and the assertion is reversed.
+        ``voice_out.confidence is None``, which pinned the defect in place.
+        Confidence is now a real weighted axis, so the round-trip is lossless
+        and the assertion is reversed.
         """
         original = _make_fragment(
             voice=VoiceClassification(
@@ -921,10 +914,8 @@ class TestBuildWeightedClassificationPrompt:
 
         ``overall_confidence`` is the model's self-rating of its own work;
         ``confidences`` is ontology axis 9, the author's stance toward their
-        own claim. Conflating them would manufacture INTIMATE escalations at
-        scale, and under the escalate-only ratchet those are permanent. The
-        disambiguation is therefore a privacy control and is asserted, not
-        left to the prompt author's memory.
+        own claim. Conflating them would write a stance the author never took, so
+        the disambiguation is asserted, not left to the prompt author's memory.
         """
         prompt = build_weighted_classification_prompt(
             body="A body",
@@ -1239,23 +1230,8 @@ class TestClassifyEngineWiring:
         assert "F3 / Red" in reasoning
 
 
-# ---- #1309: the weighted path must not void the INTIMATE escalation --------
-#
-# Framing, because it decides what these tests may assert. This is NOT a
-# ratchet violation in the "a stored tier gets lowered" sense: every writer
-# of ``privacy_tier`` is escalate-only (``privacy_pass.escalate``,
-# ``apply_tier``, ``reassess``, and ``vault/writer.py``'s re-ingest merge all
-# take the max). The defect is a MISSED escalation — fail-open — plus the
-# destruction of the on-disk evidence that escalation reads.
-#
-# Consequence: an assertion of the form "the tier did not go down" PASSES at
-# HEAD and proves nothing. Every test below asserts the tier goes UP, at
-# parity with the single-pick path.
+# ---- #1309: the weighted path must not lose the model's voice verdict -----
 
-# A body with no recovery keyword and no voice-register trigger, so the
-# privacy heuristic's baseline is OPEN and any escalation below is the
-# model's. The keyword rule pass it was once chosen to stay inert under was
-# deleted in #2157.
 _RULE_INERT_BODY = "A plain paragraph about gardening tools and afternoon light."
 
 # The single-pick wire format: top-level ``frequency:``/``wavelength:``/
@@ -1294,13 +1270,6 @@ class _WeightedOnlyLLM(LLMClassifier):
 
 def _essay_fragment(**overrides: Any) -> Fragment:
     """Build a self-authored ESSAY-platform fragment.
-
-    ESSAY (not JOURNAL) and ``author="self"`` is the combination that makes
-    the confessional+conviction trigger the *only* route to INTIMATE:
-    ``PrivacyClassifier.classify_tier`` checks a recovery keyword first, then
-    ``platform == JOURNAL``, and only then the high-confidence-confessional
-    rule. A journal fragment would reach INTIMATE regardless and the test
-    would prove nothing about voice evidence.
 
     Args:
         **overrides: Field values spliced onto the default fragment.
@@ -1392,33 +1361,20 @@ class TestWeightedPreservesEvidence:
         assert updated.wavelength.mode == Mode.EXPRESS
 
 
-class TestWeightedPrivacyParity:
-    """One model verdict reaches one privacy tier on both classifier paths."""
+class TestWeightedVoiceParity:
+    """One model verdict is recorded alike on both classifier paths."""
 
-    def test_weighted_verdict_reaches_intimate_like_single_pick(
+    def test_weighted_voice_verdict_matches_single_pick(
         self,
         llm_config: LLMConfig,
         fake_invoke: list[str],
     ) -> None:
-        """confessional+conviction reaches INTIMATE on both paths (#1309).
+        """confessional+conviction is recorded on both paths (#1309).
 
-        The primary red. Same model verdict, two code paths, one tier. At
-        HEAD the weighted arm yields OPEN for two independent reasons: the
-        schema validator rejects ``confidences:`` outright (so the call fails
-        soft and, post-#1358, hands the fragment back untouched), and even a
-        profile that carried it would be flattened by ``to_legacy``'s
-        hard-coded ``confidence=None``.
+        The weighted arm used to drop it twice over: the schema rejected
+        ``confidences:`` outright, and ``to_legacy`` hard-coded ``None``.
         """
         fragment = _essay_fragment()
-
-        # The test proves its own baseline: an essay fragment with no voice
-        # evidence is OPEN, so any INTIMATE below is a genuine escalation and
-        # not a pre-existing tier the run merely failed to lower.
-        baseline = PrivacyClassifier().classify_tier(
-            fragment,
-            content=_RULE_INERT_BODY,
-        )
-        assert baseline == PrivacyTier.OPEN
 
         # --- weighted arm -------------------------------------------------
         fake_invoke[0] = _weighted_yaml_payload(
@@ -1431,13 +1387,6 @@ class TestWeightedPrivacyParity:
             confidences="  - value: conviction\n    weight: 0.9",
         )
         weighted_out = _run_weighted(fragment, llm_config)
-        weighted_tier = reassess(
-            weighted_out,
-            _RULE_INERT_BODY,
-            baseline=baseline,
-            classifier=PrivacyClassifier(),
-        ).privacy_tier
-
         # --- single-pick arm, identical verdict ---------------------------
         # The legacy path dispatches through ``_invoke_llm``, not the
         # ``invoke_prompt`` seam the weighted path (and the ``fake_invoke``
@@ -1454,36 +1403,20 @@ class TestWeightedPrivacyParity:
                 llm=LLMClassifier(config=llm_config),
                 weighted_classification=False,
             )
-        single_tier = reassess(
-            single_out,
-            _RULE_INERT_BODY,
-            baseline=baseline,
-            classifier=PrivacyClassifier(),
-        ).privacy_tier
-
-        # The escalation actually happened — asserted UP from OPEN, not
-        # merely "not lowered" (which passes at HEAD and proves nothing).
-        assert single_tier == PrivacyTier.INTIMATE
-        assert weighted_tier == PrivacyTier.INTIMATE
-        assert weighted_tier == single_tier
+        assert weighted_out.voice == single_out.voice
         assert weighted_out.voice.confidence == Confidence.CONVICTION
 
     @pytest.mark.parametrize(
         "stance",
         [Confidence.MUSING, Confidence.EXPLORING],
     )
-    def test_tentative_confessional_does_not_reach_intimate(
+    def test_a_tentative_stance_round_trips(
         self,
         llm_config: LLMConfig,
         fake_invoke: list[str],
         stance: Confidence,
     ) -> None:
-        """A tentative confessional stance must NOT be buried (#1309).
-
-        The escalate-only ratchet makes over-burying as much a defect as
-        under-burying: nothing ever lowers a stored tier, so a manufactured
-        INTIMATE is permanent. Only ``conviction`` is the trigger.
-        """
+        """A tentative stance is recorded as tentative (#1309)."""
         fragment = _essay_fragment()
         fake_invoke[0] = _weighted_yaml_payload(
             frequencies="  - value: F6\n    weight: 0.8",
@@ -1496,14 +1429,7 @@ class TestWeightedPrivacyParity:
         )
         updated = _run_weighted(fragment, llm_config)
 
-        # The stance round-trips (so this is not vacuously passing because
-        # the axis was dropped)...
         assert updated.voice.confidence == stance
-        # ...and it does not trigger the burial.
-        assert (
-            PrivacyClassifier().classify_tier(updated, content=_RULE_INERT_BODY)
-            == PrivacyTier.OPEN
-        )
 
     def test_overall_confidence_is_not_a_confidence_axis(
         self,
@@ -1514,9 +1440,7 @@ class TestWeightedPrivacyParity:
 
         They are different quantities: ``overall_confidence`` is the model's
         self-rating of the whole classification; ``Confidence`` is ontology
-        axis 9, the *author's* stance. Conflating them would manufacture
-        intimate escalations at scale, and under the one-way ratchet that is
-        permanent burial.
+        axis 9, the *author's* stance.
         """
         fragment = _essay_fragment(
             voice=VoiceClassification(
@@ -1539,24 +1463,13 @@ class TestWeightedPrivacyParity:
         # A 0.99 self-rating with no ``confidences:`` section leaves the
         # author's stance exactly as it was — it never becomes CONVICTION.
         assert updated.voice.confidence == Confidence.MUSING
-        assert (
-            PrivacyClassifier().classify_tier(updated, content=_RULE_INERT_BODY)
-            == PrivacyTier.OPEN
-        )
 
-    def test_rerun_is_idempotent_over_an_intimate_fragment(
+    def test_a_second_weighted_run_keeps_the_voice_verdict(
         self,
         llm_config: LLMConfig,
         fake_invoke: list[str],
     ) -> None:
-        """A second weighted run preserves both the tier and its evidence.
-
-        ``classify_engine``'s stated invariant is that the escalation
-        "prevents every *future* egress" for a fragment. On the weighted path
-        at HEAD it prevents none of them: every re-run nulls the confidence
-        again, so the fragment routes to the cloud on every run rather than
-        once.
-        """
+        """A re-run over the same answer changes nothing (#1309)."""
         payload = _weighted_yaml_payload(
             frequencies="  - value: F6\n    weight: 0.8",
             phases="",
@@ -1568,27 +1481,11 @@ class TestWeightedPrivacyParity:
         )
         fake_invoke[0] = payload
         first = _run_weighted(_essay_fragment(), llm_config)
-        first = reassess(
-            first,
-            _RULE_INERT_BODY,
-            baseline=PrivacyTier.OPEN,
-            classifier=PrivacyClassifier(),
-        )
-        assert first.privacy_tier == PrivacyTier.INTIMATE
 
         fake_invoke[0] = payload
         second = _run_weighted(first, llm_config)
-        second = reassess(
-            second,
-            _RULE_INERT_BODY,
-            baseline=first.privacy_tier,
-            classifier=PrivacyClassifier(),
-        )
 
-        # Tier holds AND the evidence that justifies it is still on the
-        # fragment — a tier with its evidence erased is one re-ingest away
-        # from being unexplainable.
-        assert second.privacy_tier == PrivacyTier.INTIMATE
+        assert second.voice == first.voice
         assert second.voice.confidence == Confidence.CONVICTION
         assert second.voice.voice_register == VoiceRegister.CONFESSIONAL
 

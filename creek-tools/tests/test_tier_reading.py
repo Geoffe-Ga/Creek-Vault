@@ -4,7 +4,8 @@
 a value can reach one without validation (``model_construct``,
 ``model_copy(update=...)``). Every reader here must still answer with a
 :class:`PrivacyTier` member, and must treat a tier nobody recognises as
-``intimate``.
+``intimate``. A note with no tier at all is ``personal``; a page that is not a
+note has no such default, so it stays ``intimate``.
 """
 
 from __future__ import annotations
@@ -25,7 +26,12 @@ from creek.models import (
     VoiceRegister,
 )
 from creek.vault.index import _declared_tier
-from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier, parse_tier
+from creek.vault.tier_reading import (
+    DEFAULT_TIER,
+    UNREADABLE_TIER,
+    declares_tier,
+    parse_tier,
+)
 from creek_mcp.tier_ceiling import TierCeiling, frontmatter_tier, routing_tier
 
 _BODY = "a synthetic body no prompt should carry"
@@ -57,29 +63,43 @@ def _unvalidated(tier: str) -> Fragment:
 
 
 @pytest.mark.parametrize("raw", _UNDECLARED.values(), ids=_UNDECLARED.keys())
-def test_every_reader_answers_an_undeclared_tier_with_the_one_default(
+def test_every_reader_answers_an_unmarked_note_with_the_one_default(
     raw: dict[str, object],
 ) -> None:
-    """Fragment, raw-header, MCP and index readers share one fail-closed default."""
+    """Fragment, raw-header, MCP and index readers share one default."""
     fragment = _fragment()
+    note = raw | {"type": "fragment"}
 
-    assert not declares_tier(raw)
-    assert fragment_tier(fragment, raw) is UNDECLARED_TIER
-    assert raw_privacy_tier(raw) is UNDECLARED_TIER
-    assert frontmatter_tier(raw) is UNDECLARED_TIER
-    assert _declared_tier(fragment, raw) == UNDECLARED_TIER.value
-    assert UNDECLARED_TIER is PrivacyTier.INTIMATE
+    assert not declares_tier(note)
+    assert fragment_tier(fragment, note) is DEFAULT_TIER
+    assert raw_privacy_tier(note) is DEFAULT_TIER
+    assert frontmatter_tier(note) is DEFAULT_TIER
+    assert _declared_tier(fragment, note) == DEFAULT_TIER.value
+    assert DEFAULT_TIER is PrivacyTier.PERSONAL
+
+
+@pytest.mark.parametrize("raw", _UNDECLARED.values(), ids=_UNDECLARED.keys())
+@pytest.mark.parametrize("kind", [None, "thread", "eddy"])
+def test_an_unmarked_page_that_is_not_a_note_stays_intimate(
+    raw: dict[str, object], kind: str | None
+) -> None:
+    """A page Creek compiled may quote an intimate note, so it gets no default."""
+    page = raw | {"type": kind}
+
+    assert raw_privacy_tier(page) is UNREADABLE_TIER
+    assert frontmatter_tier(page) is UNREADABLE_TIER
+    assert UNREADABLE_TIER is PrivacyTier.INTIMATE
 
 
 @pytest.mark.parametrize("value", ["super-secret", ["open"], {"tier": "open"}, 3])
-def test_an_unrecognised_tier_reads_as_undeclared(value: object) -> None:
-    """A value outside the vocabulary, of any YAML type, fails closed."""
-    raw = {"privacy_tier": value}
+def test_an_unrecognised_tier_fails_closed(value: object) -> None:
+    """A value outside the vocabulary, of any YAML type, reads as ``intimate``."""
+    raw = {"type": "fragment", "privacy_tier": value}
 
     assert declares_tier(raw)
     assert parse_tier(value) is None
-    assert raw_privacy_tier(raw) is UNDECLARED_TIER
-    assert frontmatter_tier(raw) is UNDECLARED_TIER
+    assert raw_privacy_tier(raw) is UNREADABLE_TIER
+    assert frontmatter_tier(raw) is UNREADABLE_TIER
 
 
 @pytest.mark.parametrize("tier", list(PrivacyTier))

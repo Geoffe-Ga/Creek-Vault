@@ -20,13 +20,33 @@ from creek.models import PrivacyTier
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-UNDECLARED_TIER: Final[PrivacyTier] = PrivacyTier.INTIMATE
-"""What a file that names no tier, or none we recognise, reads as: fail closed.
+DEFAULT_TIER: Final[PrivacyTier] = PrivacyTier.PERSONAL
+"""The tier of the owner's own material when they have not marked it."""
 
-Not the model's ``unclassified`` default. That one ranks with ``personal``
-(#961), so reading a missing key through the model would admit a file nobody
-has vouched for at ``ceiling=personal``.
+UNREADABLE_TIER: Final[PrivacyTier] = PrivacyTier.INTIMATE
+"""The tier of a file whose mark cannot be read, or that nobody has vouched for.
+
+Two cases: a ``privacy_tier`` we do not recognise, which is a mark with a typo
+in it and may well have been meant as ``intimate``; and an unmarked page that is
+not a fragment, which was written *from* fragments and could be quoting an
+intimate one.
 """
+
+
+def undeclared_tier(raw: Mapping[str, object]) -> PrivacyTier:
+    """Return the tier a file with no ``privacy_tier`` reads as.
+
+    A fragment is something the owner brought in, so it is ``personal`` until
+    they mark it. Anything else fails closed.
+
+    Args:
+        raw: The file's front matter. An empty mapping, which is what an
+            unparseable header gives, fails closed.
+
+    Returns:
+        :data:`DEFAULT_TIER` for a fragment, else :data:`UNREADABLE_TIER`.
+    """
+    return DEFAULT_TIER if raw.get("type") == "fragment" else UNREADABLE_TIER
 
 
 def declares_tier(raw: Mapping[str, object]) -> bool:

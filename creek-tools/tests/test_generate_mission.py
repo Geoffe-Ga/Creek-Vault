@@ -227,13 +227,13 @@ def test_selection_keeps_intimate_out_below_an_intimate_override(
     assert admitted[0].tier is PrivacyTier.INTIMATE
 
 
-def test_selection_treats_a_missing_tier_as_intimate(tmp_path: Path) -> None:
-    """A fragment that never wrote its tier down fails closed to intimate."""
+def test_selection_treats_a_missing_tier_as_personal(tmp_path: Path) -> None:
+    """A fragment nobody marked needs the personal scope, and no more."""
     _write_fragment(tmp_path, "frag-untiered", tier=None)
 
-    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.PERSONAL) == []
-    admitted = select_mission_sources(tmp_path, override=PrivacyTierOverride.INTIMATE)
-    assert admitted[0].tier is PrivacyTier.INTIMATE
+    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.OPEN) == []
+    admitted = select_mission_sources(tmp_path, override=PrivacyTierOverride.PERSONAL)
+    assert admitted[0].tier is PrivacyTier.PERSONAL
 
 
 @pytest.mark.parametrize(

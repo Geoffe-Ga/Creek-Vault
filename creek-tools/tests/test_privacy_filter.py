@@ -518,15 +518,15 @@ def test_chain_tiers_leaves_a_breadcrumbless_root_alone() -> None:
     assert index.chain_tiers(["root"]) == [PrivacyTier.OPEN]
 
 
-def test_chain_tiers_reads_a_missing_privacy_tier_key_as_intimate() -> None:
-    """Per-entry tiers come from ``fragment_tier``, so a missing key fails closed."""
+def test_chain_tiers_reads_a_missing_privacy_tier_key_as_personal() -> None:
+    """Per-entry tiers come from ``fragment_tier``, so a missing key is personal."""
     index = build_ancestor_index(
         [
             _node("root", tier=PrivacyTier.UNCLASSIFIED, omit_tier_key=True),
             _node("leaf", tier=PrivacyTier.OPEN, parent_id="root"),
         ],
     )
-    assert PrivacyTier.INTIMATE in index.chain_tiers(["leaf"])
+    assert PrivacyTier.PERSONAL in index.chain_tiers(["leaf"])
 
 
 def test_chain_tiers_surveys_every_requested_id_before_answering() -> None:

@@ -379,6 +379,45 @@ class Redactor:
 
         return self._splice_markers(content, _merge_spans(spans))
 
+    def redact_tokens(self, content: str, pattern_types: list[str]) -> str:
+        """Redact only *pattern_types*, and never leave half a token behind.
+
+        :meth:`redact_content` widens a match to its whole token only when the
+        high-entropy detector is in scope, so narrowing it to a few patterns
+        can leave the tail of a secret in cleartext (#909). This widens
+        regardless.
+
+        Args:
+            content: The text to redact.
+            pattern_types: The pattern names to apply.
+
+        Returns:
+            A copy of *content* with those patterns' matches replaced.
+        """
+        chosen = {k: v for k, v in self._patterns.items() if k in pattern_types}
+        spans = self._snap_to_candidate_runs(
+            content, self._collect_spans(content, chosen)
+        )
+        return self._splice_markers(content, _merge_spans(spans))
+
+    def kinds_in(self, content: str) -> set[str]:
+        """Return the name of every pattern that matches in *content*.
+
+        Args:
+            content: The text to scan.
+
+        Returns:
+            Pattern names, never matched text. A high-entropy run is named
+            only where no other pattern already accounts for it.
+        """
+        spans = self._collect_spans(content, self._patterns)
+        unexplained = [
+            run
+            for run in self._collect_high_entropy_spans(content, len(spans))
+            if not any(s.start < run.end and run.start < s.end for s in spans)
+        ]
+        return {span.pattern_name for span in (*spans, *unexplained)}
+
     def _snap_to_candidate_runs(
         self,
         content: str,

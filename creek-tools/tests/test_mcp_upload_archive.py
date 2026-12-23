@@ -566,16 +566,9 @@ def test_every_fragment_carries_the_declared_tier_on_disk(
 ) -> None:
     """The archive path's tiers are compared against a real ``creek ingest``.
 
-    The comparison vault is ingested by :func:`creek.ingest.pipeline.run_ingest`
-    with **no** declared tier — which is exactly what the CLI does for these
-    four source types — so it holds the tier the ingestors themselves produce.
-    The archive path must never land *below* it, and must land at the tier the
-    caller declared, because
-    :func:`creek.ingest.pipeline.stamp_declared_tier` merges escalate-only.
-
-    Restating the expected tier as a literal would have been the wrong test:
-    it would pass a change that lowered both paths together, which is the one
-    direction ``privacy_tier`` is a one-way ratchet against.
+    The twin vault is ingested with **no** declared tier, as the CLI does, so
+    its fragments are filed as ``personal``: the declaration is the only thing
+    that moves the upload's.
 
     Args:
         tmp_path: pytest's per-test directory.
@@ -607,10 +600,8 @@ def test_every_fragment_carries_the_declared_tier_on_disk(
     baseline = _tiers(twin)
     assert written
     assert set(written) == set(baseline)
-    ranks = {"unclassified": 0, "open": 1, "personal": 2, "intimate": 3}
-    for name, tier in written.items():
-        assert tier == declared, (name, tier)
-        assert ranks[tier] >= ranks[baseline[name]], (name, tier, baseline[name])
+    assert set(written.values()) == {declared}
+    assert set(baseline.values()) == {"personal"}
 
 
 def test_an_archive_above_the_ceiling_never_reaches_extraction(

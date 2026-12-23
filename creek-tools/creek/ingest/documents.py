@@ -546,10 +546,9 @@ def _resolve_document_author(
     name. ``OTHER`` is both the convention this codebase already applies to an
     explicit author name
     (:meth:`creek.clean.authorship.AuthorshipTagger._tag_self_platform`) and the
-    fail-closed choice: ``SELF`` is what unlocks the INTIMATE privacy tier
-    (:mod:`creek.classify.privacy`) and voice/skill generation
+    fail-closed choice: ``SELF`` is what unlocks voice/skill generation
     (:mod:`creek.generate.skills`), so guessing ``SELF`` for a stranger's
-    document would feed both from material that is not the owner's, whereas
+    document would feed it from material that is not the owner's, whereas
     guessing ``OTHER`` for the owner's own document merely under-uses it — and
     the returned name is what makes that recoverable.
 

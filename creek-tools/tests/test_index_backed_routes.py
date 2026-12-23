@@ -487,7 +487,7 @@ def test_the_index_answers_exactly_what_the_walk_answers(
 
     assert indexed == walked
     withheld = {ceiling: _status(vault, ceiling)[1] for ceiling in _WIRE_CEILINGS}
-    assert withheld == {TierCeiling.OPEN: 4, TierCeiling.PERSONAL: 3}
+    assert withheld == {TierCeiling.OPEN: 4, TierCeiling.PERSONAL: 2}
 
 
 def test_a_row_whose_file_changed_underneath_is_re_read_never_served(

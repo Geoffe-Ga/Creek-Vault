@@ -217,17 +217,17 @@ def test_a_single_fragment_asks_nothing_and_refuses_nothing(
     assert model.prompts == []
 
 
-def test_an_untiered_body_never_reaches_a_cloud_route(
+def test_an_intimate_body_never_reaches_a_cloud_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The route gate reads the raw tier, which fails closed to intimate."""
+    """The route gate reads the raw tier, and an intimate one stays local."""
     for fid, body in (("frag-a", "YES go."), ("frag-b", "NO stay.")):
-        _write(tmp_path, fid, body, privacy_tier=None)
+        _write(tmp_path, fid, body, privacy_tier="intimate")
     seed_vector_cache(tmp_path, {"frag-a": [1.0, 0.0], "frag-b": [1.0, 0.0]})
     model = FakeVoiceModel()
     install_configured_model(monkeypatch, model, provider_name="anthropic")
 
-    analysis = _analysis(tmp_path, override=PrivacyTierOverride.PERSONAL)
+    analysis = _analysis(tmp_path, override=PrivacyTierOverride.INTIMATE)
 
     assert analysis.paradoxes == ()
     assert analysis.paradox_refusal == LIMINAL_MODEL_UNAVAILABLE_REASON

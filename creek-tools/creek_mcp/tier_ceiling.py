@@ -27,7 +27,12 @@ from typing import TYPE_CHECKING, Final
 
 from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.models import PrivacyTier
-from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier, parse_tier
+from creek.vault.tier_reading import (
+    UNREADABLE_TIER,
+    declares_tier,
+    parse_tier,
+    undeclared_tier,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -152,24 +157,16 @@ def tier_sensitivity(tier: PrivacyTier) -> int:
 
 
 def frontmatter_tier(metadata: Mapping[str, object]) -> PrivacyTier:
-    """Return a vault page's classified ``privacy_tier``, failing closed.
+    """Return a vault page's ``privacy_tier``, read off its raw front matter.
 
-    Mirrors :func:`creek.classify.privacy_filter.tier_of`: a recognised value
-    (including ``unclassified``) is honoured; anything unrecognised — or a
-    missing key — is treated as the most-restrictive tier, so a hand-edited or
-    legacy page nobody has vouched for is never admitted below ``intimate``
-    and never routed to a cloud provider.
-
-    It reads the **raw front-matter mapping** rather than a parsed
-    :class:`~creek.models.Fragment`, and that is the whole point of it living
-    here rather than being replaced by the model's field. ``Fragment``'s
-    ``privacy_tier`` defaults to ``unclassified``, which ranks with
-    ``personal`` (#961) and is therefore *admitted* from ``ceiling=personal``;
-    a file with the key missing entirely is a different thing from one that
-    explicitly declares ``unclassified``, and this reader is what keeps the
-    two distinguishable at the MCP boundary. The asymmetry with the
-    model-default view taken by ``creek.author.agents._load_corpus`` is
-    deliberate and tracked by #1033.
+    The raw mapping rather than a parsed :class:`~creek.models.Fragment`,
+    whose ``unclassified`` default hides whether the file named a tier at all.
+    A file that names none is read by
+    :func:`creek.vault.tier_reading.undeclared_tier`: an unmarked fragment is
+    ``personal``, and any other unmarked page is ``intimate``, so a page
+    compiled from sources nobody has vouched for is never admitted below that
+    and never routed to a cloud provider. The asymmetry with the model-default
+    view taken by ``creek.author.agents._load_corpus`` is tracked by #1033.
 
     Args:
         metadata: A page's front-matter mapping, as returned by
@@ -177,13 +174,13 @@ def frontmatter_tier(metadata: Mapping[str, object]) -> PrivacyTier:
             element of :func:`creek.vault.reader.iter_vault_fragments`.
 
     Returns:
-        The declared :class:`~creek.models.PrivacyTier`, or
-        :attr:`~creek.models.PrivacyTier.INTIMATE` when the declaration is
-        missing or unrecognised.
+        The declared :class:`~creek.models.PrivacyTier`, the undeclared rule's
+        answer, or :attr:`~creek.models.PrivacyTier.INTIMATE` for a value that
+        is not a tier.
     """
     if not declares_tier(metadata):
-        return UNDECLARED_TIER
-    return parse_tier(metadata.get("privacy_tier")) or UNDECLARED_TIER
+        return undeclared_tier(metadata)
+    return parse_tier(metadata.get("privacy_tier")) or UNREADABLE_TIER
 
 
 def _routable_tier(content_tier: PrivacyTier) -> PrivacyTier:

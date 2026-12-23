@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A note's privacy level is yours, and every import is scanned (#1228,
+  ADR-0021).** What you bring in is `personal` unless you mark it: with
+  `privacy_tier` in the file's own front matter, or for a whole import with the
+  new `creek ingest --tier`. Creek no longer raises a note to `intimate` for
+  being a journal, holding a recovery word or sounding confessional, nor lowers
+  an essay to `open`, and neither an edit nor `--force` changes a level on
+  record. A note with no level reads as `personal`; a compiled page with none,
+  or a level nobody can read, still reads as `intimate`. `creek classify
+  --retier` is gone, and `retier` over MCP and `/v1` is accepted and ignored.
+  Every import also masks keys, passwords, card and Social Security numbers in
+  the note (`masked:`) and names the emails, phone numbers and IP addresses it
+  leaves (`contains:`). The imported file is unchanged.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept

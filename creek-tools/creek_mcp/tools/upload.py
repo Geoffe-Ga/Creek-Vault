@@ -11,13 +11,11 @@ coverage all come from the shared pipeline rather than a parallel one.
 
 Three limits are stated here rather than left for a reader to discover:
 
-1. **Staged upload bytes are NOT redacted before ingest.** The ingest
-   pipeline offers no redaction hook — ``creek.redact`` is a separate,
-   scan-only surface, and ``creek redact --apply`` would corrupt a ``.docx``
-   or ``.xlsx`` ZIP container outright — so a document's plaintext sits under
-   the staging dir until it is purged. Issue #1228 tracks the hook; until it
-   lands, the mitigation is the privacy tier plus the RTBF sweep, not
-   redaction.
+1. **The staged bytes are not redacted; the fragment made from them is.** The
+   text is scanned after it is parsed (:mod:`creek.ingest.intake`, #1228),
+   because rewriting a ``.docx`` or ``.xlsx`` ZIP container in place would
+   corrupt it. The original keeps its plaintext under the staging dir until it
+   is purged.
 2. **A binary fragment's tier arrives only through**
    ``run_ingest(privacy_tier=...)``. No ingestor emits ``privacy_tier`` and a
    ``.docx`` / ``.pdf`` / ``.xlsx`` has no frontmatter to carry one, so the
@@ -25,9 +23,8 @@ Three limits are stated here rather than left for a reader to discover:
    an uploaded ``.md`` that declares ``intimate`` in its own frontmatter is
    never lowered to the caller's ``open``. It is also effectively a
    **create-time** channel: :meth:`creek.vault.writer.VaultWriter.update_fragment`
-   preserves the on-disk frontmatter by design and re-derives the tier
-   escalate-only, so re-uploading at a *higher* tier does not rewrite the
-   persisted tier through this path.
+   preserves the on-disk frontmatter by design, so re-uploading at another
+   tier does not rewrite the persisted one through this path.
 3. **Image uploads run OCR on whatever this host has.** ``.png`` and friends
    route to the ``image`` ingestor. This surface passes no ``ocr`` block to
    ``run_ingest``, so the ingestor stays on its own defaults — the
@@ -1076,7 +1073,7 @@ def _archive_run(
         ingest_root: The directory :func:`detect_export_type` chose.
         source_type: The detected :data:`creek.ingest.INGESTOR_REGISTRY` key.
         upload_tier: The caller's declared tier, merged escalate-only onto
-            every fragment by :func:`creek.ingest.pipeline.stamp_declared_tier`
+            every fragment by :func:`creek.ingest.intake.take_in`
             exactly as on the single-file path.
         run: Ingest-runner seam; ``None`` selects
             :func:`creek.ingest.pipeline.run_ingest`.

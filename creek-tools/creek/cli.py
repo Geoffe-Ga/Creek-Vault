@@ -623,6 +623,7 @@ def _run_ingest(
     since: datetime | None = None,
     incremental: bool = False,
     ocr: OCRConfig | None = None,
+    privacy_tier: PrivacyTier | None = None,
 ) -> tuple[int, list[str], int]:
     """Run a single ingestor and persist its output to the vault.
 
@@ -645,6 +646,7 @@ def _run_ingest(
             ``ocr.engine``, ``ocr.languages`` and ``ocr.min_confidence``
             reach the OCR that actually runs. ``None`` keeps an ingestor on
             its own defaults.
+        privacy_tier: The tier the whole import is marked as, or ``None``.
 
     Returns:
         Tuple of ``(written_count, errors, discovered)`` where ``errors`` is a
@@ -687,6 +689,7 @@ def _run_ingest(
                 since=since,
                 incremental=incremental,
                 ocr=ocr,
+                privacy_tier=privacy_tier,
                 on_warning=_print_ingest_warning,
             )
     except FileNotFoundError as exc:
@@ -2420,6 +2423,15 @@ def ingest(
             "(ledger-driven; overridden by --since)."
         ),
     ),
+    tier: str | None = typer.Option(
+        None,
+        "--tier",
+        help=(
+            "Mark every note this import adds as open, personal or intimate. "
+            "Without it they are personal. A file whose own front matter is "
+            "more private keeps its mark."
+        ),
+    ),
 ) -> None:
     """Ingest a specific source type into the vault.
 
@@ -2455,6 +2467,7 @@ def ingest(
         console.print("[red]--type and --input are required.[/red]")
         raise typer.Exit(code=2)
 
+    declared_tier = _parse_save_tier(tier)
     config = _load_config_for_vault(vault)
     vault_path = vault or config.vault_path
     ingestor_cls = _resolve_ingestor(type)
@@ -2487,6 +2500,7 @@ def ingest(
             since=since_dt,
             incremental=incremental,
             ocr=config.ocr,
+            privacy_tier=declared_tier,
         )
 
     console.print(f"[bold green]Ingested {written} fragment(s).[/bold green]")
@@ -2976,16 +2990,6 @@ def classify(
         "--force",
         help="Overwrite fragments classified as method: manual.",
     ),
-    retier: bool = typer.Option(
-        False,
-        "--retier",
-        help=(
-            "Re-derive the privacy tier of fragments that already carry one, "
-            "and keep the result only when it is MORE restrictive. Free (no "
-            "provider call) and raise-only; classification provenance and "
-            "manual curation are left untouched."
-        ),
-    ),
     calibrate: bool = typer.Option(
         False,
         "--calibrate",
@@ -3039,17 +3043,6 @@ def classify(
     was deleted in #2157); a call that fails writes no verdict (#2156). Fragments with
     ``classification.method: manual`` are preserved unless ``--force``
     is supplied.
-
-    ``--retier`` re-opens a case neither of the above covers (#1106): a
-    fragment stamped with a *concrete but too weak* tier by a pre-#974
-    pipeline. Nothing revisits such a tier — ``privacy_tier`` is a one-way
-    ratchet — so it stays admissible to a PERSONAL-ceiling caller and keeps
-    feeding voice-proxy generation. ``--retier`` re-runs the free local
-    heuristic over every already-tiered fragment and persists the verdict
-    only where it is *stricter*, through the same narrow tier-only writer
-    the resume short-circuit uses. Unlike ``--force`` it costs no tokens,
-    re-stamps no ``classification_method``, and overrides no manual
-    curation beyond the tier itself.
 
     ``--calibrate`` flips this into calibration mode: instead of touching
     the vault, the classifier runs against the calibration fixture and
@@ -3119,7 +3112,6 @@ def classify(
                 config=config,
                 method=method,
                 force=force,
-                retier=retier,
             )
     except LLMProviderUnavailableError as exc:
         # The engine refused to iterate because the configured LLM
@@ -3158,11 +3150,6 @@ def classify(
         # not tags written, so a second run over an unchanged vault reports
         # zero rather than re-reporting the whole vault.
         f"{summary.tags_extracted} tagged, "
-        # Issue #1106: reported even at zero, and separately from the
-        # tier-assignment count above, so "my vault has no pre-#974
-        # mis-stamps" is an answer the operator can actually read rather
-        # than an absence they have to infer.
-        f"{summary.retiered} re-tiered, "
         # Issue #1357: also reported at zero. A non-zero value is the only
         # place an operator learns their vault held fragments claiming an
         # LLM classification that never ran — every other count reads them
@@ -3641,25 +3628,16 @@ class _FillGapCounts:
         untiered: Fragments still carrying no privacy tier (#876).
         tags_backfillable: Fragments whose body carries a hashtag the
             frontmatter does not record (#878).
-        retierable: Fragments carrying a *concrete* privacy tier that the
-            free heuristic would now derive **more restrictively** — the
-            pre-#974 mis-stamp (#1106). Deliberately disjoint from
-            :attr:`untiered`: an untiered fragment satisfies the bare
-            escalate predicate too, and since ``needs_tier`` is ``True``
-            for an explicit ``unclassified``, ``untiered`` already reads
-            35,330 on the 35k-fragment demo vault. A retier count folded
-            into that number could not be seen at all.
         unearned_llm: Fragments carrying a ``classification_method: llm``
             that the pre-#1358 weighted soft-failure path wrote without any
-            LLM having run (#1357). Its own count for the same reason as
-            :attr:`retierable`: these are a *subset* of the fragments an
-            operator would call classified, and folding them into any other
-            number hides the one population that is stranded.
+            LLM having run (#1357). Its own count because these are a *subset*
+            of the fragments an operator would call classified, and folding
+            them into any other number hides the one population that is
+            stranded.
     """
 
     untiered: int
     tags_backfillable: int
-    retierable: int
     unearned_llm: int
 
 
@@ -3680,19 +3658,7 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
     what keeps it free — it rides the walk the others already pay for,
     and must never become a second pass over 35k files.
 
-    The retier detector (#1106) is the fourth of the same shape and the
-    one with the sharpest edge. Its proof is "the heuristic would derive a
-    *stricter* tier than the one on disk", which
-    :func:`~creek.classify.privacy_pass.needs_retier` answers through the
-    two tier readers that already exist — no sixth opinion about what a
-    fragment's tier is (#1079) — and which, because
-    :func:`~creek.classify.privacy_pass.escalate` ranks by restrictiveness,
-    can only ever fire upwards. It excludes untiered fragments on purpose:
-    they satisfy the same predicate, they are ``untiered``'s population,
-    and merging the two would bury this count inside a number that already
-    reads 35,330 on the demo vault.
-
-    The unearned-``llm`` detector (#1357) is the fifth, and the only one
+    The unearned-``llm`` detector (#1357) is the only one
     whose population is *invisible* to every other count: a poisoned
     fragment reads as classified everywhere else. Its proof is the
     three-fact conjunction
@@ -3711,18 +3677,13 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
         The :class:`_FillGapCounts` for this vault; all zeroes when there
         is no ``01-Fragments`` directory at all.
     """
-    from creek.classify.privacy import PrivacyClassifier
-    from creek.classify.privacy_pass import needs_retier, needs_tier
+    from creek.classify.privacy_pass import needs_tier
     from creek.classify.provenance_pass import has_unearned_llm_stamp
     from creek.classify.tags_pass import has_unrecorded_tags
     from creek.vault.reader import iter_vault_fragments
 
-    # Stateless and read-only, so one instance serves the whole walk rather
-    # than 35k constructions.
-    privacy = PrivacyClassifier()
     untiered = 0
     untagged = 0
-    retierable = 0
     unearned_llm = 0
     for _path, fragment, body, raw in iter_vault_fragments(
         vault_path / "01-Fragments",
@@ -3731,14 +3692,11 @@ def _scan_fill_gaps(vault_path: Path) -> _FillGapCounts:
             untiered += 1
         if has_unrecorded_tags(fragment.tags, body):
             untagged += 1
-        if needs_retier(fragment, body, raw=raw, classifier=privacy):
-            retierable += 1
         if has_unearned_llm_stamp(fragment, raw):
             unearned_llm += 1
     return _FillGapCounts(
         untiered=untiered,
         tags_backfillable=untagged,
-        retierable=retierable,
         unearned_llm=unearned_llm,
     )
 
@@ -3813,33 +3771,6 @@ def _count_tags_backfillable_fragments(
     if scan is None:
         scan = _scan_fill_gaps(vault_path)
     return scan.tags_backfillable
-
-
-def _count_retierable_fragments(
-    vault_path: Path,
-    scan: _FillGapCounts | None = None,
-) -> int:
-    """Count fragments whose recorded tier is weaker than today's verdict.
-
-    The #1106 population: fragments a pre-#974 ``creek process`` stamped
-    ``privacy_tier: personal`` (with ``voice_proxy_eligible: true``) that
-    the current heuristic reads as ``intimate``. See
-    :func:`_scan_fill_gaps` for why untiered fragments are excluded, and
-    :func:`~creek.classify.privacy_pass.needs_retier` for why the
-    predicate can only ever fire upwards.
-
-    Args:
-        vault_path: Vault root.
-        scan: An already-completed :func:`_scan_fill_gaps` result to read
-            the answer out of. Omit it to walk the vault here.
-
-    Returns:
-        The number of re-tierable fragments; ``0`` when the vault has no
-        ``01-Fragments`` directory at all.
-    """
-    if scan is None:
-        scan = _scan_fill_gaps(vault_path)
-    return scan.retierable
 
 
 def _count_unearned_llm_fragments(
@@ -3943,56 +3874,6 @@ def _hint_tags_backfill(
     )
 
 
-def _hint_retier(
-    vault_path: Path,
-    scan: _FillGapCounts | None = None,
-) -> None:
-    """Print the ``creek classify --retier`` nudge for mis-stamped tiers.
-
-    Its **own** line and its own guard, not a clause bolted onto the
-    untiered hint. ``needs_tier`` counts an explicit ``unclassified`` as
-    untiered, so that hint already reports 35,330 on the demo vault; a
-    handful of mis-stamped fragments folded into it would be invisible,
-    which is precisely the visibility failure #1106 was filed about. The
-    separate ``try`` is the same reasoning the untiered and tags hints
-    already follow — one failing scan must not silence a sibling.
-
-    Silent at zero, so a vault the operator has already re-tiered never
-    nags, and the pass is escalate-only so it goes quiet after one run.
-
-    Reports a **count only** — never a fragment id or a body excerpt.
-    Naming either would turn an advisory line into an unaudited
-    disclosure of vault content through stdout (the config-oracle rule,
-    #846 / #848), and these are by definition the vault's most sensitive
-    fragments.
-
-    The named remedy is ``creek classify --retier`` rather than
-    ``--force``. Both would move the tier; only ``--retier`` leaves
-    ``classification_method`` — and therefore manual operator curation —
-    intact, and only ``--retier`` touches nothing but the fragments whose
-    tier actually moves.
-
-    Args:
-        vault_path: Vault root.
-        scan: The shared vault walk, when one already succeeded.
-    """
-    try:
-        retierable = _count_retierable_fragments(vault_path, scan)
-    except Exception as exc:
-        logger.warning("fill: skipping retier hint: %s", type(exc).__name__)
-        return
-    if retierable == 0:
-        return
-    console.print(
-        f"[dim][fill] {retierable} fragment(s) carry a privacy tier that is "
-        "looser than Creek would give them today (your own confessional "
-        "writing is now treated as more private). Run `creek classify "
-        "--retier` to raise just those. It's free, it only ever raises a "
-        "tier, and it leaves your classifications and manual edits "
-        "alone.[/dim]",
-    )
-
-
 def _hint_unearned_llm(
     vault_path: Path,
     scan: _FillGapCounts | None = None,
@@ -4038,8 +3919,8 @@ def _hint_unearned_llm(
 def _print_fill_hints(vault_path: Path) -> None:
     """Print ``creek fill``'s advisory hints before the steps run.
 
-    The #876 untiered-fragment hint, the #878 tags-backfill hint, the #1106
-    retier hint and the #1357 unearned-``llm`` hint, all from one shared vault
+    The #876 untiered-fragment hint, the #878 tags-backfill hint and the
+    #1357 unearned-``llm`` hint, all from one shared vault
     walk so ``creek fill`` parses every fragment once, not once per hint. The
     ``--upgrade`` offer that used to follow them re-classified keyword
     (``rules``) verdicts; the keyword classifier was deleted in #2157, and a
@@ -4051,7 +3932,6 @@ def _print_fill_hints(vault_path: Path) -> None:
     gaps = _scan_fill_gaps_quietly(vault_path)
     _hint_untiered_fragments(vault_path, gaps)
     _hint_tags_backfill(vault_path, gaps)
-    _hint_retier(vault_path, gaps)
     _hint_unearned_llm(vault_path, gaps)
 
 

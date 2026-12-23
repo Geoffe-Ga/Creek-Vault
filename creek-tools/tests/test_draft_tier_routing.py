@@ -988,10 +988,10 @@ _DEFAULT_FILTER_ROWS: list[
         PrivacyTier.PERSONAL,
     ),
     (
-        "admitted-untiered-fails-closed",
+        "admitted-untiered-is-personal",
         (("frag-untiered", None),),
         ("frag-untiered",),
-        PrivacyTier.INTIMATE,
+        PrivacyTier.PERSONAL,
     ),
 ]
 """``(id, seeded fragments, ids the seed names, expected tier)`` per row."""
