@@ -9,6 +9,14 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A reflection that cannot be grounded no longer reads the whole vault.**
+  The managed vault image has no local embedding model, and a reflection paid
+  by the writer's own key takes the local route. Every such reflection, and
+  the related pages of every such letter, parsed every fragment, failed to
+  embed the query and dropped the result, so a large vault could pass the 30 s
+  request deadline for nothing. The route is now asked for its model first.
+  The answer is the same: ungrounded. Bounding the read when grounding does
+  work stays with #2288.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept
