@@ -1,0 +1,134 @@
+"""One fail-closed reading of a file's privacy tier (#2291, #1752, #1742, #1743).
+
+``Fragment`` keeps ``privacy_tier`` as a bare ``str`` (``use_enum_values``), and
+a value can reach one without validation (``model_construct``,
+``model_copy(update=...)``). Every reader here must still answer with a
+:class:`PrivacyTier` member, and must treat a tier nobody recognises as
+``intimate``.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from creek.classify.privacy_filter import fragment_tier, raw_privacy_tier
+from creek.compile.engine import _fragment_excerpt_for_prompt
+from creek.generate.voice import _eligible_register
+from creek.models import (
+    Authorship,
+    Confidence,
+    Fragment,
+    FragmentSource,
+    PrivacyTier,
+    SourcePlatform,
+    VoiceClassification,
+    VoiceRegister,
+)
+from creek.vault.index import _declared_tier
+from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier, parse_tier
+from creek_mcp.tier_ceiling import TierCeiling, frontmatter_tier, routing_tier
+
+_BODY = "a synthetic body no prompt should carry"
+
+_UNDECLARED: dict[str, dict[str, object]] = {
+    "absent": {},
+    "null": {"privacy_tier": None},
+    "empty": {"privacy_tier": ""},
+}
+"""Three ways a header can name no tier."""
+
+
+def _fragment(tier: PrivacyTier = PrivacyTier.OPEN) -> Fragment:
+    """Build a voice-eligible fragment at *tier*."""
+    return Fragment(
+        id="frag-tier-2291",
+        title="Synthetic title",
+        privacy_tier=tier,
+        source=FragmentSource(platform=SourcePlatform.JOURNAL, author=Authorship.SELF),
+        voice=VoiceClassification(
+            voice_register=VoiceRegister.ANALYTICAL, confidence=Confidence.SETTLED
+        ),
+    )
+
+
+def _unvalidated(tier: str) -> Fragment:
+    """Return a fragment holding *tier* past validation, as ``model_copy`` allows."""
+    return _fragment().model_copy(update={"privacy_tier": tier})
+
+
+@pytest.mark.parametrize("raw", _UNDECLARED.values(), ids=_UNDECLARED.keys())
+def test_every_reader_answers_an_undeclared_tier_with_the_one_default(
+    raw: dict[str, object],
+) -> None:
+    """Fragment, raw-header, MCP and index readers share one fail-closed default."""
+    fragment = _fragment()
+
+    assert not declares_tier(raw)
+    assert fragment_tier(fragment, raw) is UNDECLARED_TIER
+    assert raw_privacy_tier(raw) is UNDECLARED_TIER
+    assert frontmatter_tier(raw) is UNDECLARED_TIER
+    assert _declared_tier(fragment, raw) == UNDECLARED_TIER.value
+    assert UNDECLARED_TIER is PrivacyTier.INTIMATE
+
+
+@pytest.mark.parametrize("value", ["super-secret", ["open"], {"tier": "open"}, 3])
+def test_an_unrecognised_tier_reads_as_undeclared(value: object) -> None:
+    """A value outside the vocabulary, of any YAML type, fails closed."""
+    raw = {"privacy_tier": value}
+
+    assert declares_tier(raw)
+    assert parse_tier(value) is None
+    assert raw_privacy_tier(raw) is UNDECLARED_TIER
+    assert frontmatter_tier(raw) is UNDECLARED_TIER
+
+
+@pytest.mark.parametrize("tier", list(PrivacyTier))
+def test_fragment_tier_answers_an_enum_member(tier: PrivacyTier) -> None:
+    """An identity comparison against its answer is safe (#1752)."""
+    answer = fragment_tier(_fragment(tier), {"privacy_tier": tier.value})
+
+    assert type(answer) is PrivacyTier
+    assert answer is tier
+
+
+def test_fragment_tier_fails_closed_on_an_unvalidated_value() -> None:
+    """A tier that skipped validation reads as ``intimate``, not as itself."""
+    raw = {"privacy_tier": "super-secret"}
+
+    assert fragment_tier(_unvalidated("super-secret"), raw) is PrivacyTier.INTIMATE
+
+
+def test_a_bare_string_unclassified_is_routed_as_personal() -> None:
+    """``routing_tier`` never answers ``unclassified``, whatever type came in."""
+    bare = _fragment(PrivacyTier.UNCLASSIFIED).privacy_tier
+    assert type(bare) is str
+
+    assert routing_tier(TierCeiling.OPEN, bare) is PrivacyTier.PERSONAL
+
+
+@pytest.mark.parametrize(
+    ("tier", "marker"),
+    [("super-secret", "Intimate"), ("intimate", "Intimate"), ("personal", "Personal")],
+)
+def test_the_compile_prompt_summarises_a_tier_it_cannot_vouch_for(
+    tier: str, marker: str
+) -> None:
+    """An unrecognised tier contributes its title only, as ``intimate`` does (#1742)."""
+    excerpt = _fragment_excerpt_for_prompt(_unvalidated(tier), _BODY)
+
+    assert _BODY not in excerpt
+    assert excerpt.startswith(f"[{marker}-tier summary: ")
+
+
+def test_the_compile_prompt_still_carries_an_open_body() -> None:
+    """The guard is not a blanket refusal."""
+    assert _fragment_excerpt_for_prompt(_fragment(), _BODY) == _BODY
+
+
+def test_the_voice_corpus_refuses_a_tier_it_does_not_recognise() -> None:
+    """Without the opt-in, an unrecognised tier is kept out as ``intimate`` (#1743)."""
+    fragment = _unvalidated("super-secret")
+
+    assert _eligible_register(_fragment(), allow_intimate=False) == "analytical"
+    assert _eligible_register(fragment, allow_intimate=False) is None
+    assert _eligible_register(fragment, allow_intimate=True) == "analytical"

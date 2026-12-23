@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Final
 
 from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.models import PrivacyTier
+from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier, parse_tier
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -180,13 +181,9 @@ def frontmatter_tier(metadata: Mapping[str, object]) -> PrivacyTier:
         :attr:`~creek.models.PrivacyTier.INTIMATE` when the declaration is
         missing or unrecognised.
     """
-    raw = metadata.get("privacy_tier")
-    if raw is None:
-        return PrivacyTier.INTIMATE
-    try:
-        return PrivacyTier(str(raw))
-    except ValueError:
-        return PrivacyTier.INTIMATE
+    if not declares_tier(metadata):
+        return UNDECLARED_TIER
+    return parse_tier(metadata.get("privacy_tier")) or UNDECLARED_TIER
 
 
 def _routable_tier(content_tier: PrivacyTier) -> PrivacyTier:
@@ -218,7 +215,9 @@ def _routable_tier(content_tier: PrivacyTier) -> PrivacyTier:
         ``PERSONAL`` when *content_tier* is ``unclassified``; *content_tier*
         unchanged otherwise.
     """
-    if content_tier is PrivacyTier.UNCLASSIFIED:
+    # By value: a tier read off a ``Fragment`` attribute is a bare ``str``
+    # (``use_enum_values``), and an identity test would let it past (#1752).
+    if content_tier == PrivacyTier.UNCLASSIFIED:
         return PrivacyTier.PERSONAL
     return content_tier
 
