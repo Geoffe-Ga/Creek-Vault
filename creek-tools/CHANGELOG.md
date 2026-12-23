@@ -84,6 +84,32 @@ to locate the originating commit for any reference below.
   is 86400. A policy file that set 14400, the earlier example, no longer
   loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
+- **A Voice Draft's deletion can be retried until it is confirmed (contract
+  0.62, #1854).** `DELETE /v1/voice-drafts/{external_id}` of a draft already
+  gone answered `privacy_refused`, so a caller that lost the acknowledgement
+  could never confirm the withdrawal. It now answers `deleted` again. Either
+  way the draft's index row, cached vectors and ledger rows are removed and
+  read back as absent first; if one cannot be, the answer is `503` and the same
+  request finishes the work. A caller below 0.62 is answered as before.
+- **Pipeline status lists voice jobs (contract 0.62, #2359).** `jobs` on `GET
+  /v1/pipeline/status` left them out, so a failed voice pass showed nowhere.
+  They now appear with `kind` and `method` `voice`. A caller below 0.62 is not
+  sent them, and they do not use up its ten rows.
+- **Erasing a fragment also deletes the link pass's similarity memo (#2280).**
+  The memo beside the embeddings cache holds a fingerprint taken over every
+  fragment, the erased one included, and stayed until the next link pass. A
+  purge now deletes it with the cached vectors, and the next pass rebuilds it.
+- **A letter in the owner's voice is written when the voice makes the prompt too
+  long (#2143).** The voice instructions could push a prompt past the shared
+  model's size limit, and the letter failed. It is now written in the default
+  voice, and the response's `voice` says so. The entry is never shortened.
+- **crawdad files the paradoxes it finds (#1493).** Its automatic `creek.save`
+  sent no body and no tier, so every one was refused. It now sends the text that
+  named the paradox, at the strictest tier read in that turn.
+- **Two upload behaviors are settled and written down (#2324, #2325).** After a
+  whole-vault purge a staged upload's job is unknown, because an erased account
+  keeps no record of it; a one-document purge still answers `purged`. Over MCP,
+  `creek.upload` keeps waiting for a busy vault and then refusing.
 - **A classification pass says when it used two models (contract 0.61,
   #1921).** On a vault whose classification stage is the shared pool, a cloud
   key or a writer's key, `intimate` fragments go to the vault's own model, but

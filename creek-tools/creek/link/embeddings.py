@@ -609,6 +609,23 @@ def _discard_checkpoints_locked(cache_path: Path) -> None:
         cache_checkpoint_dir(cache_path).rmdir()
 
 
+def _delete_edge_memo(cache_path: Path) -> None:
+    """Delete the similarity-edge memo beside *cache_path* (#2280).
+
+    The memo holds no id, title or vector, but its digest was taken over the
+    ids, text hashes and tiers of every fragment in the vault, so someone
+    holding an exact copy of the erased state could confirm it. The next link
+    pass recomputes it.
+
+    Raises:
+        OSError: When the memo exists and cannot be deleted.
+    """
+    # Lazy: ``edge_memo`` imports this module.
+    from creek.link.edge_memo import edge_memo_path
+
+    edge_memo_path(cache_path).unlink(missing_ok=True)
+
+
 def _cache_files(cache_path: Path) -> list[Path]:
     """Return the cache and its unfolded checkpoints: every file holding rows."""
     return [cache_path, *cache_checkpoint_files(cache_path)]
@@ -715,6 +732,9 @@ def purge_fragment_ids_from_cache(
     ``os.replace``, so a scrub that fails part-way leaves the cache it
     was scrubbing byte-intact (#1441).
 
+    The similarity-edge memo is deleted too, whether or not a row matched
+    (#2280): its digest also covers fragments that have no vector.
+
     Args:
         cache_path: Embeddings parquet path (typically the result of
             :func:`embeddings_cache_path`).
@@ -725,6 +745,10 @@ def purge_fragment_ids_from_cache(
         Number of rows actually removed (or that would be removed in a
         dry run). Zero when the file is missing, the id set is empty,
         or no rows match.
+
+    Raises:
+        OSError: When a cache file cannot be rewritten or the memo cannot be
+            deleted, so the purge is recorded as partial.
     """
     ids_set = set(fragment_ids)
     if not ids_set:
@@ -732,10 +756,13 @@ def purge_fragment_ids_from_cache(
 
     with _cache_lock(cache_path):
         # Each unfolded checkpoint is scrubbed exactly like the cache (#2193).
-        return sum(
+        removed = sum(
             _purge_fragment_ids_from_cache_locked(path, ids_set, dry_run=dry_run)
             for path in _cache_files(cache_path)
         )
+        if not dry_run:
+            _delete_edge_memo(cache_path)
+        return removed
 
 
 def _purge_fragment_ids_from_cache_locked(
@@ -802,6 +829,9 @@ def delete_embeddings_cache(cache_path: Path, *, dry_run: bool = False) -> int:
     answer and the ``WARNING`` is what tells the operator it is a floor
     rather than a fact.
 
+    The similarity-edge memo beside the cache goes with it (#2280), under
+    the same rule: one that cannot be deleted is a ``WARNING``, not a veto.
+
     Args:
         cache_path: Embeddings parquet path.
         dry_run: When ``True``, count rows but leave the file alone.
@@ -820,6 +850,15 @@ def delete_embeddings_cache(cache_path: Path, *, dry_run: bool = False) -> int:
         if not dry_run:
             with suppress(OSError):
                 cache_checkpoint_dir(cache_path).rmdir()
+            try:
+                _delete_edge_memo(cache_path)
+            except OSError as exc:
+                logger.warning(
+                    "The edge memo beside %s could NOT be deleted (%s). It holds "
+                    "only a digest and a count. Remove it by hand.",
+                    cache_path,
+                    type(exc).__name__,
+                )
         return removed
 
 

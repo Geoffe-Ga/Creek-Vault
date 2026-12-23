@@ -33,6 +33,7 @@ from creek_mcp.access_log import ACCESS_LOG_RELPATH
 from creek_mcp.api.models import (
     CAPABILITY_SINCE_MINOR,
     CONTRACT_MINOR,
+    PIPELINE_VOICE_JOBS_SINCE_MINOR,
     Capability,
     minor_at_least,
 )
@@ -447,15 +448,20 @@ def test_a_caller_below_the_minor_is_neither_told_nor_served(
     assert "voice-profiles" in new["capabilities"]
 
 
-def test_a_voice_job_is_not_a_pipeline_status_row(api: TestClient, vault: Path) -> None:
-    """Its kind is not one ``PipelineJobSummary`` can name, so it is not listed."""
+def test_a_finished_voice_job_is_a_pipeline_status_row(
+    api: TestClient, vault: Path
+) -> None:
+    """Its owner sees it listed, unless their minor cannot name it (#2359)."""
     _fragment(vault, "listed")
     _terminal(api, ceiling="personal")
 
-    status = api.get(PIPELINE_STATUS_PATH, headers=headers())
+    def _listed(minor: str) -> list[tuple[str, str, str]]:
+        status = api.get(PIPELINE_STATUS_PATH, headers=headers(minor=minor))
+        assert status.status_code == _HTTP_OK, status.text
+        return [(j["kind"], j["method"], j["state"]) for j in status.json()["jobs"]]
 
-    assert status.status_code == _HTTP_OK, status.text
-    assert status.json()["jobs"] == []
+    assert _listed(PIPELINE_VOICE_JOBS_SINCE_MINOR) == [("voice", "voice", "succeeded")]
+    assert _listed("0.61") == []
 
 
 # --------------------------------------------------------------------------- #

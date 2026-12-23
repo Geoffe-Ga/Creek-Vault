@@ -1,16 +1,25 @@
 """``/v1/voice-drafts/{external_id}`` — durable AI draft resource (#1727).
 
-The three verbs share one identity and one privacy posture.  A missing,
-corrupt, deleted, or above-ceiling object always becomes the same
-``privacy_refused`` envelope; no route turns caller-owned ids into a corpus
-enumeration oracle.  Upserts additionally admit the *existing* tier while the
-storage lock is held, so an ``open`` caller cannot overwrite a ``personal``
+The three verbs share one identity and one privacy posture.  On a read, a
+missing, corrupt, deleted, or above-ceiling object always becomes the same
+``privacy_refused`` envelope, so the route does not turn caller-owned ids into a
+corpus enumeration oracle.  Upserts additionally admit the *existing* tier while
+the storage lock is held, so an ``open`` caller cannot overwrite a ``personal``
 draft by presenting a lower incoming tier.
+
+**A delete is idempotent from contract 0.62 (#1854).** An empty slot answers the
+same ``deleted`` body a delete does, once the draft's index row, cached vectors
+and ledger rows are verified gone, so a consumer that owes a withdrawal can
+retry until it is confirmed. An above-ceiling draft is still ``privacy_refused``
+and untouched, so on this one verb a caller can tell "above your ceiling" from
+"absent" for an id it already holds. That is the price of a confirmation that
+means something: answering ``deleted`` for a draft that is still there would be
+false. A caller declaring an earlier minor is refused an empty slot as before.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, TypeAlias
+from typing import TYPE_CHECKING, Final, Literal, TypeAlias
 
 from pydantic import ValidationError
 
@@ -21,6 +30,7 @@ from creek.voice_drafts import (
     VoiceDraftDocument,
     VoiceDraftRecord,
     VoiceDraftStorageError,
+    VoiceDraftTracesRemainError,
     VoiceDraftWriteResult,
     delete_voice_draft,
     read_voice_draft,
@@ -28,6 +38,7 @@ from creek.voice_drafts import (
 )
 from creek_mcp.api.models import (
     OK_STATUS,
+    VOICE_DRAFT_ABSENT_DELETE_SINCE_MINOR,
     ErrorCode,
     JournalAction,
     VoiceDraftAttribution,
@@ -41,6 +52,7 @@ from creek_mcp.audit import MCPAuditLog
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.deadline import read_off_loop, write_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
+from creek_mcp.httpapi.generation import declared_minor_at_least
 from creek_mcp.httpapi.journal import admissible_external_id
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.tier_ceiling import tier_allowed, write_tier_allowed
@@ -59,7 +71,8 @@ _DELETE_AUDIT_TOOL: Final[str] = "creek.voice-draft.delete"
 
 _WriteOutcome: TypeAlias = VoiceDraftWriteResult | ErrorCode | None
 _ReadOutcome: TypeAlias = VoiceDraftRecord | ErrorCode | None
-_DeleteOutcome: TypeAlias = VoiceDraftRecord | ErrorCode | None
+_DeleteOutcome: TypeAlias = Literal[True] | ErrorCode | None
+"""``True`` when the draft is verified absent, a refusal, or no vault."""
 
 
 async def _parsed_body(request: Request) -> VoiceDraftUpsertRequest | None:
@@ -167,7 +180,11 @@ def _delete(
     external_id: str,
     context: RequestContext,
 ) -> _DeleteOutcome:
-    """Resolve, audit, and retract one admitted draft off-loop."""
+    """Resolve, audit, and retract one admitted draft off-loop.
+
+    What the draft left in the derived stores is cleared for every caller, an
+    empty slot included; only the answer for an empty slot depends on the minor.
+    """
     vault = configured_vault(request)
     if vault is None:
         return None
@@ -187,11 +204,15 @@ def _delete(
         )
     except VoiceDraftAccessDeniedError:
         return ErrorCode.PRIVACY_REFUSED
-    except VaultLockTimeoutError:
+    except (VaultLockTimeoutError, VoiceDraftTracesRemainError):
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     except (OSError, VoiceDraftStorageError):
         return ErrorCode.INTERNAL_ERROR
-    return ErrorCode.PRIVACY_REFUSED if deleted is None else deleted
+    if deleted is None and not declared_minor_at_least(
+        request, VOICE_DRAFT_ABSENT_DELETE_SINCE_MINOR
+    ):
+        return ErrorCode.PRIVACY_REFUSED
+    return True
 
 
 def _upsert_response(
@@ -271,7 +292,7 @@ async def handle_voice_draft_delete(request: Request) -> Response:
     payload = VoiceDraftDeleteResponse(
         status=OK_STATUS,
         tier_ceiling=WireTierCeiling(context.ceiling.value),
-        external_id=result.external_id,
+        external_id=external_id,
         action="deleted",
     )
     return json_response(payload.model_dump(mode="json"), HTTP_OK)

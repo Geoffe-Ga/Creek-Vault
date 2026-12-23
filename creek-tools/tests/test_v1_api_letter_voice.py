@@ -17,6 +17,11 @@ import frontmatter
 from starlette.testclient import TestClient
 
 from creek.care.guardrail import CARE_POLICY
+from creek.classify.llm.pool_boundary import (
+    POOL_PROMPT_CHARS_PER_TOKEN,
+    POOL_PROMPT_TOKEN_CAP,
+    pool_prompt_within_cap,
+)
 from creek.models import PrivacyTier
 from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
 from creek.voice_drafts import (
@@ -87,19 +92,24 @@ def _source() -> LetterSource:
     )
 
 
-def _owner_skill(vault: Path) -> None:
+def _owner_skill(vault: Path, extra: str = "") -> None:
     """Install the owner-authored voice-core skill the issue names."""
     path = vault / "creek-skills" / "meta" / "voice-core.SKILL.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(OWNER_STYLE, encoding="utf-8")
+    path.write_text(OWNER_STYLE + extra, encoding="utf-8")
 
 
 def _post(
-    vault: Path, spy: _Spy, *, minor: str = CONTRACT_MINOR, ceiling: str = "personal"
+    vault: Path,
+    spy: _Spy,
+    *,
+    minor: str = CONTRACT_MINOR,
+    ceiling: str = "personal",
+    content: str = _ENTRY,
 ) -> httpx.Response:
     """POST one letter through the real adapter."""
     body: dict[str, Any] = {
-        "content": _ENTRY,
+        "content": content,
         "note": {"kind": "pattern", "anchor_text": _ANCHOR, "note": _NOTE},
         "tier": "personal",
     }
@@ -335,3 +345,46 @@ def test_a_higher_self_letter_is_not_rated(tmp_path: Path) -> None:
 
     assert envelope(response)["voice"] == "higher_self"
     assert not (vault / VOICE_RATINGS_RELPATH).exists()
+
+
+def test_an_owner_style_too_large_for_the_cap_falls_back_to_the_higher_self(
+    tmp_path: Path,
+) -> None:
+    """The letter is written in the generic voice, not refused (#2143).
+
+    The pool refuses a prompt over its cap, so sending the oversize style cost
+    the writer the whole letter. The stored draft names the voice that was
+    used, so a repeat answers the same one.
+    """
+    vault = seed_vault(tmp_path / "vault")
+    _owner_skill(vault, "x " * (POOL_PROMPT_TOKEN_CAP * POOL_PROMPT_CHARS_PER_TOKEN))
+    spy = _Spy()
+
+    response = _post(vault, spy)
+    repeat = _post(vault, spy)
+
+    assert response.status_code == 200, response.text
+    assert envelope(response)["voice"] == "higher_self"
+    assert envelope(repeat)["voice"] == "higher_self"
+    assert spy.prompts == [build_letter_prompt(_source())]
+    assert pool_prompt_within_cap(spy.prompts[0])
+
+
+def test_an_entry_too_large_for_the_cap_still_reaches_the_configured_model(
+    tmp_path: Path,
+) -> None:
+    """The fallback drops the style only: a long entry is never trimmed here.
+
+    The cap is the pool's, and a vault's own model has none, so the provider
+    decides whether the generic prompt is too long for it.
+    """
+    vault = seed_vault(tmp_path / "vault")
+    _owner_skill(vault)
+    spy = _Spy()
+    entry = "y " * (POOL_PROMPT_TOKEN_CAP * POOL_PROMPT_CHARS_PER_TOKEN)
+
+    response = _post(vault, spy, content=entry)
+
+    assert response.status_code == 200, response.text
+    assert envelope(response)["voice"] == "higher_self"
+    assert entry.strip() in spy.prompts[0]

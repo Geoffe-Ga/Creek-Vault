@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.61.0",
+    "version": "0.62.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -5591,7 +5591,7 @@
       },
       "PipelineJobSummary": {
         "additionalProperties": false,
-        "description": "One of this caller's durable pipeline jobs, counts-free.\n\nAttributes:\n    job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.\n    kind: ``classification`` or ``link``.\n    method: The method the job runs.\n    state: Its lifecycle state, read without side effects: a queued or\n        running job no live worker owns reads ``failed``, as\n        ``GET /v1/jobs/{job_id}`` would record it.\n    failure_code: Why a failed job failed, when the code changes what the\n        caller should do or say; the same closed vocabulary, served by\n        the same per-minor rule, as ``GET /v1/jobs/{job_id}``.\n    updated_at: When the job record last changed.",
+        "description": "One of this caller's durable pipeline jobs, counts-free.\n\nAttributes:\n    job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.\n    kind: ``classification``, ``link`` or, since contract 0.62 (#2359),\n        ``voice``.\n    method: The method the job runs; a voice job's is ``voice``.\n    state: Its lifecycle state, read without side effects: a queued or\n        running job no live worker owns reads ``failed``, as\n        ``GET /v1/jobs/{job_id}`` would record it.\n    failure_code: Why a failed job failed, when the code changes what the\n        caller should do or say; the same closed vocabulary, served by\n        the same per-minor rule, as ``GET /v1/jobs/{job_id}``.\n    updated_at: When the job record last changed.",
         "properties": {
           "job_id": {
             "description": "Opaque server-generated job identifier.",
@@ -5600,10 +5600,11 @@
             "type": "string"
           },
           "kind": {
-            "description": "What the job runs.",
+            "description": "What the job runs; voice since contract 0.62.",
             "enum": [
               "classification",
-              "link"
+              "link",
+              "voice"
             ],
             "title": "Kind",
             "type": "string"
@@ -5615,9 +5616,13 @@
               },
               {
                 "$ref": "#/components/schemas/LinkMethod"
+              },
+              {
+                "const": "voice",
+                "type": "string"
               }
             ],
-            "description": "The job's method.",
+            "description": "The job's method; voice for a voice job.",
             "title": "Method"
           },
           "state": {
@@ -7413,7 +7418,7 @@
       },
       "PipelineStatusResponse": {
         "additionalProperties": false,
-        "description": "What the pipeline has done: per folder, per document, per job.\n\nRead-only: computing it triggers no stage and writes nothing.\n\nAttributes:\n    status: Always ``\"ok\"``.\n    tier_ceiling: The caller's declared ceiling.\n    folders: Every scaffolded ontology folder, in path order, including\n        empty and writerless ones.\n    documents: This caller's most recently landed uploads, newest first,\n        at most the requested ``limit``. A document with any fragment above\n        the ceiling is withheld, never named.\n    documents_withheld: How many of the requested documents were withheld\n        for the ceiling. Counted so a short page is not read as complete.\n    jobs: This caller's most recent durable pipeline jobs, newest first.\n    totals: Stage counts over every document of this caller, not only the\n        listed page. Always present for a caller declaring\n        :data:`PIPELINE_TOTALS_SINCE_MINOR` or later; omitted, never sent\n        ``null``, for an earlier one.",
+        "description": "What the pipeline has done: per folder, per document, per job.\n\nRead-only: computing it triggers no stage and writes nothing.\n\nAttributes:\n    status: Always ``\"ok\"``.\n    tier_ceiling: The caller's declared ceiling.\n    folders: Every scaffolded ontology folder, in path order, including\n        empty and writerless ones.\n    documents: This caller's most recently landed uploads, newest first,\n        at most the requested ``limit``. A document with any fragment above\n        the ceiling is withheld, never named.\n    documents_withheld: How many of the requested documents were withheld\n        for the ceiling. Counted so a short page is not read as complete.\n    jobs: This caller's most recent durable pipeline jobs, newest first.\n        Voice jobs are among them for a caller declaring\n        :data:`PIPELINE_VOICE_JOBS_SINCE_MINOR` or later.\n    totals: Stage counts over every document of this caller, not only the\n        listed page. Always present for a caller declaring\n        :data:`PIPELINE_TOTALS_SINCE_MINOR` or later; omitted, never sent\n        ``null``, for an earlier one.",
         "properties": {
           "status": {
             "const": "ok",
@@ -7937,7 +7942,7 @@
       },
       "VoiceDraftDeleteResponse": {
         "additionalProperties": false,
-        "description": "Confirmation that one addressed Voice Draft was retracted.",
+        "description": "Confirmation that one addressed Voice Draft is absent from the vault.\n\nIts note, index row, cached vectors and ledger rows have been removed and\nread back as gone. From contract 0.62 (#1854) the same body answers a delete\nof a draft that was already absent.",
         "properties": {
           "status": {
             "const": "ok",
@@ -7956,7 +7961,7 @@
           },
           "action": {
             "const": "deleted",
-            "description": "Always deleted.",
+            "description": "Always deleted: the draft is absent, now or already.",
             "title": "Action",
             "type": "string"
           }

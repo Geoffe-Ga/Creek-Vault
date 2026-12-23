@@ -35,9 +35,11 @@ the wire.
 owner-authored skills, register samples admitted at the caller's ceiling, and
 the voice fingerprint when that ceiling admits ``personal`` — and the prompt
 carries it after the care policy and the Higher Self framing. With none the
-prompt is unchanged. The voice applied is stored in the Voice Draft, so a
-repeat reports it without a model call. Earlier letters are AI-authored,
-zero-weight Voice Drafts under ``11-Other-Authors`` and never become style.
+prompt is unchanged, and so it is when the style would push the prompt past the
+shared pool's cap (:func:`_style_within_cap`, #2143). The voice applied is
+stored in the Voice Draft, so a repeat reports it without a model call. Earlier
+letters are AI-authored, zero-weight Voice Drafts under ``11-Other-Authors`` and
+never become style.
 
 **Disclosure.** The audit row and the log records carry lengths, the declared
 tier and a closed-vocabulary outcome only — never the entry, the note, the
@@ -53,6 +55,7 @@ from typing import TYPE_CHECKING, Final, Protocol, TypeAlias
 
 from creek._fslock import VaultLockTimeoutError
 from creek.care.guardrail import CARE_POLICY
+from creek.classify.llm.pool_boundary import pool_prompt_within_cap
 from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     ProviderRateLimitError,
@@ -450,6 +453,21 @@ def _letter_style(call: LetterCall) -> ReplyStyle:
     return reply_style(call.vault_path, override=to_privacy_override(call.ceiling))
 
 
+def _style_within_cap(source: LetterSource, style: ReplyStyle) -> ReplyStyle:
+    """Return *style*, or the generic one when its prompt exceeds the pool's cap.
+
+    The pool refuses a prompt over its cap, and a letter in the Higher Self
+    voice is worth more than none (#2143). The rule is the one a reflection
+    follows (:func:`creek_mcp.tools.reflect._capped_prompt`): the style is given
+    up on every route, a local one included, so the voice does not depend on
+    which provider is configured, and the entry is never trimmed. An entry too
+    long on its own is still sent, and the provider decides.
+    """
+    if pool_prompt_within_cap(build_letter_prompt(source, style)):
+        return style
+    return HIGHER_SELF_STYLE
+
+
 def _admitted_outcome(call: LetterCall, source: LetterSource) -> LetterOutcome:
     """Run the gates after the ceiling check, in source order."""
     reason = _care_reason(call, source)
@@ -460,7 +478,7 @@ def _admitted_outcome(call: LetterCall, source: LetterSource) -> LetterOutcome:
         return existing
     if existing is not None:
         return VoiceDraftWriteResult(VoiceDraftAction.UNCHANGED, existing)
-    style = _letter_style(call)
+    style = _style_within_cap(source, _letter_style(call))
     letter = _generate(call, source, style)
     if isinstance(letter, LetterRefusal):
         return letter

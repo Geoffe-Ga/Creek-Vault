@@ -16,6 +16,11 @@ caller declaring :data:`~creek_mcp.api.models.PIPELINE_TOTALS_SINCE_MINOR` or
 later. An earlier minor vendored a closed schema without the key, so its body
 is the one its minor published, byte for byte.
 
+**Voice jobs are 0.62 rows (#2359).** ``jobs`` lists a voice job only for a
+caller declaring :data:`~creek_mcp.api.models.PIPELINE_VOICE_JOBS_SINCE_MINOR`
+or later. An earlier minor's closed ``kind`` cannot name one, so its voice jobs
+are left out before the list is capped, never relabelled.
+
 **A job's ``failure_code`` follows the caller's minor (#2152).** A ``jobs``
 row is served a code only when the caller's declared minor published it; an
 earlier minor's closed vocabulary lacks ``inference_unavailable``, so it reads
@@ -28,7 +33,7 @@ never a short ``200`` a dashboard would draw as "empty".
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import ValidationError
 
@@ -36,6 +41,7 @@ from creek_mcp import pipeline_status
 from creek_mcp.api.models import (
     PIPELINE_STATUS_MAX_LIMIT,
     PIPELINE_TOTALS_SINCE_MINOR,
+    PIPELINE_VOICE_JOBS_SINCE_MINOR,
     ErrorCode,
     JobFailureCode,
     PipelineStatusQuery,
@@ -57,6 +63,26 @@ if TYPE_CHECKING:
     from creek_mcp.api.models import PipelineStatusResponse
     from creek_mcp.httpapi.context import RequestContext
     from creek_mcp.httpapi.job_runtime import JobRuntime
+
+
+class _DeclaredShape(NamedTuple):
+    """Which later additions to the body this caller's declared minor published.
+
+    Attributes:
+        totals: The ``totals`` block (contract 0.37).
+        voice_jobs: Voice jobs among ``jobs`` (contract 0.62).
+    """
+
+    totals: bool
+    voice_jobs: bool
+
+
+def _declared_shape(request: Request) -> _DeclaredShape:
+    """Read *request*'s declared minor into the additions it may be served."""
+    return _DeclaredShape(
+        totals=declared_minor_at_least(request, PIPELINE_TOTALS_SINCE_MINOR),
+        voice_jobs=declared_minor_at_least(request, PIPELINE_VOICE_JOBS_SINCE_MINOR),
+    )
 
 
 def _parsed_query(request: Request) -> PipelineStatusQuery | None:
@@ -86,7 +112,7 @@ def _read(
     context: RequestContext,
     limit: int,
     active_job_ids: frozenset[str],
-    with_totals: bool,
+    declared: _DeclaredShape,
     resume_pending: bool,
 ) -> PipelineStatusResponse | None:
     """Resolve the vault and build the body, off the event loop.
@@ -97,7 +123,7 @@ def _read(
         limit: The clamped document limit.
         active_job_ids: The job ids this process is executing, snapshotted on
             the event loop.
-        with_totals: Whether the caller's minor can describe ``totals``.
+        declared: What the caller's minor can describe.
         resume_pending: Whether the start-up job resume (#2203) is still to
             run, snapshotted on the event loop with *active_job_ids*.
 
@@ -116,7 +142,8 @@ def _read(
             limit=limit,
             worker_id=runtime.worker_id,
             active_job_ids=active_job_ids,
-            with_totals=with_totals,
+            with_totals=declared.totals,
+            with_voice_jobs=declared.voice_jobs,
             resume_pending=resume_pending,
         )
     except OSError:
@@ -161,8 +188,8 @@ async def handle_pipeline_status(request: Request) -> Response:
         request: The request in flight.
 
     Returns:
-        The published body, with ``totals`` only for a caller declaring
-        :data:`~creek_mcp.api.models.PIPELINE_TOTALS_SINCE_MINOR` or later;
+        The published body, with ``totals`` and voice jobs only for a caller
+        whose minor published them;
         ``invalid_request`` for a query the schema does not admit;
         ``unavailable`` when the vault cannot be read.
     """
@@ -174,9 +201,14 @@ async def handle_pipeline_status(request: Request) -> Response:
     active_job_ids = frozenset(runtime.active_job_ids)
     resume_pending = runtime.resume_pending
     limit = min(query.limit, PIPELINE_STATUS_MAX_LIMIT)
-    with_totals = declared_minor_at_least(request, PIPELINE_TOTALS_SINCE_MINOR)
     body = await read_off_loop(
-        _read, request, context, limit, active_job_ids, with_totals, resume_pending
+        _read,
+        request,
+        context,
+        limit,
+        active_job_ids,
+        _declared_shape(request),
+        resume_pending,
     )
     if body is None:
         return error_response(ErrorCode.UNAVAILABLE, context)

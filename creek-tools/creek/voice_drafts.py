@@ -33,6 +33,7 @@ from creek.models import (
 )
 from creek.save.router import SaveTarget, target_directory
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
+from creek.voice_draft_erasure import erase_draft_traces
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -66,6 +67,13 @@ class VoiceDraftAccessDeniedError(PermissionError):
 
 class VoiceDraftStorageError(RuntimeError):
     """The deterministic draft slot exists but cannot be trusted as a draft."""
+
+
+class VoiceDraftTracesRemainError(RuntimeError):
+    """The draft's note is gone but a derived store could not be cleared.
+
+    Repeating the delete finishes the work (#1854).
+    """
 
 
 class _VoiceDraftFailure(StrEnum):
@@ -127,6 +135,11 @@ def _identity_digest(external_id: str) -> str:
     return hashlib.sha256(external_id.encode("utf-8")).hexdigest()
 
 
+def _fragment_id(external_id: str) -> str:
+    """Return the fragment id a draft is stored under, whether or not it exists."""
+    return f"voice-draft-{_identity_digest(external_id)[:24]}"
+
+
 def _draft_path(vault_path: Path, external_id: str) -> Path:
     """Return the deterministic, content-free path for *external_id*."""
     digest = _identity_digest(external_id)
@@ -174,9 +187,8 @@ def _render_record(
     voice: str | None = None,
 ) -> str:
     """Render one AI-attributed fragment without deriving public text from body."""
-    digest = _identity_digest(external_id)
     fragment = Fragment(
-        id=f"voice-draft-{digest[:24]}",
+        id=_fragment_id(external_id),
         title=title,
         source=FragmentSource(
             platform=SourcePlatform.OTHER,
@@ -374,13 +386,38 @@ def delete_voice_draft(
     external_id: str,
     existing_is_admitted: ReadAdmission,
 ) -> VoiceDraftRecord | None:
-    """Delete one admitted draft and return its prior record, if present."""
+    """Delete one admitted draft with what was derived from it (#1854).
+
+    An empty slot is not an error, and its derived stores are cleared too: the
+    call that emptied it may have failed before it could clear them.
+
+    Args:
+        vault_path: The vault root.
+        external_id: The caller-owned identity of the draft.
+        existing_is_admitted: Read admission for a draft in the slot, evaluated
+            under the lock.
+
+    Returns:
+        The deleted record, or ``None`` when the slot was already empty. Either
+        way the draft is verifiably absent from the slot and from every store
+        :func:`~creek.voice_draft_erasure.erase_draft_traces` names.
+
+    Raises:
+        VoiceDraftAccessDeniedError: When the slot holds a draft above the
+            caller's admitted ceiling; nothing is deleted.
+        VoiceDraftStorageError: When the slot exists but is not a valid draft.
+        VoiceDraftTracesRemainError: When the note is gone but a derived store
+            could not be cleared or read back.
+    """
     path = _draft_path(vault_path, external_id)
     with vault_lock(_lock_path(vault_path)):
         existing = _load_path(path, external_id)
-        if existing is None:
-            return None
-        if not existing_is_admitted(existing.tier):
-            raise VoiceDraftAccessDeniedError
-        path.unlink()
+        if existing is not None:
+            if not existing_is_admitted(existing.tier):
+                raise VoiceDraftAccessDeniedError
+            path.unlink()
+        # The slot's path is under the resolved vault; so must the root be.
+        root = vault_path.resolve(strict=False)
+        if not erase_draft_traces(root, path, _fragment_id(external_id)):
+            raise VoiceDraftTracesRemainError
         return existing

@@ -992,11 +992,21 @@ _PIPELINE_STATUS_SUCCESS: Final[dict[str, Any]] = {
             "state": "running",
             "failure_code": None,
             "updated_at": "2026-11-20T17:05:30Z",
-        }
+        },
+        {
+            "job_id": "00000000-0000-4000-8000-000000000002",
+            "kind": "voice",
+            "method": "voice",
+            "state": "succeeded",
+            "failure_code": None,
+            "updated_at": "2026-11-19T09:12:44Z",
+        },
     ],
     "totals": _pipeline_totals(_PIPELINE_STATUS_CORPUS, _PIPELINE_STATUS_STAGE_TOTALS),
 }
 """A landed upload part-way through linking, one withheld, one job running.
+
+The older job is a finished voice pass, listed since contract 0.62 (#2359).
 
 ``totals`` counts the whole corpus behind the one listed row.
 """

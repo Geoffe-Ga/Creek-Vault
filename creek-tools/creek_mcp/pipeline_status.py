@@ -79,7 +79,7 @@ from creek_mcp.api.models import (
     PipelineTotals,
     WireTierCeiling,
 )
-from creek_mcp.httpapi.jobs import recent_pipeline_jobs
+from creek_mcp.httpapi.jobs import PASS_KINDS, PIPELINE_KINDS, recent_pipeline_jobs
 from creek_mcp.path_confinement import resolve_within_vault
 from creek_mcp.tier_ceiling import frontmatter_tier, tier_allowed, tier_sensitivity
 from creek_mcp.vault_index import read_through_index
@@ -552,6 +552,7 @@ def build_status(
     worker_id: str,
     active_job_ids: AbstractSet[str],
     with_totals: bool,
+    with_voice_jobs: bool = False,
     resume_pending: bool = False,
 ) -> PipelineStatusResponse:
     """Return the whole status body for one caller.
@@ -567,6 +568,9 @@ def build_status(
             for a caller whose minor predates
             :data:`~creek_mcp.api.models.PIPELINE_TOTALS_SINCE_MINOR`, which
             leaves the field ``None`` and the work undone.
+        with_voice_jobs: Whether ``jobs`` may list voice jobs. ``False`` for a
+            caller whose minor predates
+            :data:`~creek_mcp.api.models.PIPELINE_VOICE_JOBS_SINCE_MINOR`.
         resume_pending: Whether the start-up job resume (#2203) has yet to
             re-queue what a dead worker left; such a job then reads
             ``queued``.
@@ -592,6 +596,7 @@ def build_status(
             worker_id=worker_id,
             active_job_ids=active_job_ids,
             limit=PIPELINE_STATUS_MAX_JOBS,
+            kinds=PASS_KINDS if with_voice_jobs else PIPELINE_KINDS,
             resume_pending=resume_pending,
         ),
         totals=_totals(everything, runs) if with_totals else None,
