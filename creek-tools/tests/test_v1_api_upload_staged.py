@@ -25,6 +25,7 @@ from creek.ingest.staged_uploads import (
     staged_uploads,
 )
 from creek.purge import PurgeEngine
+from creek.purge.engine import VAULT_MARKER_RELPATH, VAULT_PURGE_CONFIRMATION
 from creek.vault.mutations import hold_content_mutation
 from creek_mcp.api.models import (
     ERROR_STATUS,
@@ -318,6 +319,36 @@ def test_a_staged_copy_of_a_purged_document_ends_failed_purged(vault: Path) -> N
     assert job.result is None
     assert _fragment_bodies(vault) == []
     assert staged_uploads(vault) == []
+
+
+def test_a_whole_vault_purge_leaves_the_staged_job_unknown(vault: Path) -> None:
+    """Erasing the whole vault erases the job too, so its poll reads as unknown.
+
+    The other half of the choice #2324 records. A one-document purge keeps the
+    job's content-free record and answers ``purged`` (the test above); a
+    whole-vault purge is an account erasure and keeps no record that the
+    upload was ever sent, so the poll is answered exactly as an id this vault
+    never issued.
+    """
+    vault.joinpath(*VAULT_MARKER_RELPATH).write_text("{}\n", encoding="utf-8")
+    with client(vault_path=vault) as api:
+        with hold_content_mutation(vault):
+            staged = _staged(
+                api.post(UPLOAD_PATH, json=_body(content=_NEWER), headers=headers())
+            )
+            purged = PurgeEngine(vault).purge_vault(VAULT_PURGE_CONFIRMATION)
+        settle_jobs(api)
+        erased, unknown = (
+            api.get(JOB_TEMPLATE.format(job_id=job_id), headers=headers())
+            for job_id in (staged.job_id, uuid4())
+        )
+
+    assert purged.outcome_status == "complete"
+    for response in (erased, unknown):
+        assert response.status_code == ERROR_STATUS[ErrorCode.UNAVAILABLE]
+        assert envelope(response)["code"] == ErrorCode.UNAVAILABLE.value
+    assert staged_uploads(vault) == []
+    assert _fragment_bodies(vault) == []
 
 
 def test_an_overwrite_above_the_ceiling_fails_the_job_privacy_refused(

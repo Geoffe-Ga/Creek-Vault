@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.61.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.62.0.json"
 )
-"""The published document at contract 0.61.0.
+"""The published document at contract 0.62.0.
+
+0.62.0 (#1854, #2359) moves the version and the served minors,
+``PipelineJobSummary`` can name a ``voice`` job, and the Voice Draft delete
+says that it also answers for a draft already absent.
 
 0.61.0 (#1921) moves the version and the served minors, and
 ``ClassificationResponse`` gains the optional ``split_route``.

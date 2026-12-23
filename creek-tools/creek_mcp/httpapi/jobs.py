@@ -89,18 +89,19 @@ UPLOAD_JOB_KIND: Final[Literal["upload"]] = "upload"
 """The kind of a job that ingests one staged upload (#2129)."""
 
 PIPELINE_KINDS: Final[frozenset[str]] = frozenset({"classification", "link"})
-"""The kinds ``GET /v1/pipeline/status`` lists as its ``jobs`` rows.
+"""The kinds ``GET /v1/pipeline/status`` lists for every caller it serves.
 
-A ``voice`` job is not one of them: :class:`PipelineJobSummary` publishes a
-closed ``kind`` and ``method`` that cannot name it, and every caller below
-contract 0.45 vendored that closed shape. Its outcome is read on
-``GET /v1/jobs/{job_id}``.
+A ``voice`` job is listed too for a caller declaring contract 0.62 (#2359),
+which asks for :data:`PASS_KINDS`. An earlier minor vendored a closed ``kind``
+that cannot name it, so its caller reads the outcome on
+``GET /v1/jobs/{job_id}`` alone.
 """
 
 PASS_KINDS: Final[frozenset[str]] = PIPELINE_KINDS | {"voice"}
 """The kinds of a whole-vault ``/v1`` pass.
 
-They are the kinds the pipeline's start-up resume re-queues (#2203): a
+They are the kinds ``GET /v1/pipeline/status`` lists from contract 0.62, and
+the kinds the pipeline's start-up resume re-queues (#2203): a
 composition job's draft lives only in its worker's memory, so a restart still
 loses it, and its record is still recovered as :data:`WORKER_LOST`. An upload
 job is resumed by its own drain, never run as a pass.
@@ -649,6 +650,7 @@ def recent_pipeline_jobs(
     worker_id: str,
     active_job_ids: AbstractSet[str],
     limit: int,
+    kinds: AbstractSet[str] = PIPELINE_KINDS,
     resume_pending: bool = False,
 ) -> list[PipelineJobSummary]:
     """Return one consumer's newest pipeline jobs, read without side effects (#2124).
@@ -665,6 +667,8 @@ def recent_pipeline_jobs(
         worker_id: This process's worker id.
         active_job_ids: The ids this process is executing right now.
         limit: The most summaries to return.
+        kinds: The kinds this caller's minor can name: :data:`PIPELINE_KINDS`,
+            or :data:`PASS_KINDS` from contract 0.62 (#2359).
         resume_pending: Whether the start-up resume (#2203) has yet to
             re-queue what a dead worker left; such a record then reads
             ``queued``.
@@ -677,11 +681,7 @@ def recent_pipeline_jobs(
         if len(summaries) >= limit:
             break
         record = _read(path)
-        if (
-            record is None
-            or record.consumer != consumer
-            or record.kind not in PIPELINE_KINDS
-        ):
+        if record is None or record.consumer != consumer or record.kind not in kinds:
             continue
         summary = _summary(
             record,
