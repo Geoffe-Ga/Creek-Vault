@@ -10,7 +10,7 @@ from typing import Final, get_args
 
 import pytest
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from creek.clean.filters.chatbot import ChatbotFilterConfig
 from creek.clean.filters.discord import DiscordFilterConfig
@@ -42,6 +42,7 @@ from creek.config import (
     _default_authorship_weights,
     generate_default_config,
     load_config,
+    selected_config_file,
 )
 from creek.models import PrivacyTier
 
@@ -1914,3 +1915,189 @@ class TestAIStyleWeightsAtLoad:
             "right after all and this pin should become a real assertion"
         )
         assert config.ai_style.authorship_weights == _default_authorship_weights()
+
+
+# ---------------------------------------------------------------------------
+# Issue #1949: a partial weight map silently discarded every shipped default
+# ---------------------------------------------------------------------------
+
+_WEIGHT_MAPS: Final[tuple[tuple[str, str], ...]] = (
+    ("ai_style", "category_weights"),
+    ("ai_style", "feature_weights"),
+    ("ai_style", "authorship_weights"),
+    ("voice_audience_weighting", "privacy_tier_authority"),
+    ("voice_audience_weighting", "representativeness_authority"),
+    ("voice_audience_weighting", "platform_authority"),
+    ("voice_audience_weighting", "audience_authority"),
+)
+"""Every weight map an operator can set, as ``(section, field)``."""
+
+_WEIGHT_MAPS_WITH_DEFAULTS: Final[tuple[tuple[str, str], ...]] = tuple(
+    entry for entry in _WEIGHT_MAPS if entry[1] != "feature_weights"
+)
+"""The maps that ship entries. ``feature_weights`` is empty since #1945."""
+
+
+def _load_yaml(tmp_path: Path, data: dict[str, object]) -> CreekConfig:
+    """Write *data* as a config file and load it as a vault's would be."""
+    path = tmp_path / "creek_config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return load_config(path)
+
+
+def _weights(config: CreekConfig, section: str, field: str) -> dict[str, float]:
+    """Return one effective weight map."""
+    weights: dict[str, float] = getattr(getattr(config, section), field)
+    return weights
+
+
+class TestWeightMapsMergeOverDefaults:
+    """Setting one weight changes one weight (#1949)."""
+
+    def test_the_audit_covers_every_weight_map(self) -> None:
+        """A new map in either section must join the list, and so the merge."""
+        found = {
+            (section, name)
+            for section, block in (
+                ("ai_style", AIStyleConfig()),
+                ("voice_audience_weighting", VoiceAudienceWeightingConfig()),
+            )
+            for name, value in block.model_dump().items()
+            if isinstance(value, dict)
+        }
+
+        assert found == set(_WEIGHT_MAPS)
+
+    @pytest.mark.parametrize(("section", "field"), _WEIGHT_MAPS_WITH_DEFAULTS)
+    def test_one_entry_keeps_every_other_default(
+        self, tmp_path: Path, section: str, field: str
+    ) -> None:
+        """Key by key: the set entry moves and its siblings do not."""
+        defaults = _weights(CreekConfig(), section, field)
+        changed = next(iter(defaults))
+
+        config = _load_yaml(tmp_path, {section: {field: {changed: 7.5}}})
+
+        assert _weights(config, section, field) == {**defaults, changed: 7.5}
+
+    @pytest.mark.parametrize(("section", "field"), _WEIGHT_MAPS_WITH_DEFAULTS)
+    def test_an_empty_map_keeps_the_defaults(
+        self, tmp_path: Path, section: str, field: str
+    ) -> None:
+        """An empty map sets nothing, so it changes nothing."""
+        config = _load_yaml(tmp_path, {section: {field: {}}})
+
+        assert _weights(config, section, field) == _weights(
+            CreekConfig(), section, field
+        )
+
+    @pytest.mark.parametrize(("section", "field"), _WEIGHT_MAPS)
+    def test_replace_true_drops_every_default(
+        self, tmp_path: Path, section: str, field: str
+    ) -> None:
+        """The explicit way to start from nothing, and its key is not a weight."""
+        key = next(iter(_weights(CreekConfig(), section, field)), "ai_vocab_density")
+
+        config = _load_yaml(tmp_path, {section: {field: {"replace": True, key: 2.0}}})
+
+        assert _weights(config, section, field) == {key: 2.0}
+
+    def test_replace_false_merges(self, tmp_path: Path) -> None:
+        """Spelling out the default behaviour is allowed."""
+        config = _load_yaml(
+            tmp_path,
+            {"ai_style": {"category_weights": {"replace": False, "lexical": 2.0}}},
+        )
+
+        assert config.ai_style.category_weights == {
+            **AIStyleConfig().category_weights,
+            "lexical": 2.0,
+        }
+
+    @pytest.mark.parametrize("flag", [1, 0.5, "yes", None])
+    def test_a_replace_that_is_not_a_boolean_is_refused(
+        self, tmp_path: Path, flag: object
+    ) -> None:
+        """A number there would read as a weight, so it is refused by name."""
+        with pytest.raises(ValidationError, match="must be true or false"):
+            _load_yaml(
+                tmp_path, {"ai_style": {"authorship_weights": {"replace": flag}}}
+            )
+
+    @pytest.mark.parametrize(("section", "field"), _WEIGHT_MAPS)
+    def test_a_bad_entry_is_refused_on_the_merged_map(
+        self, tmp_path: Path, section: str, field: str
+    ) -> None:
+        """Merging does not let a partial map skip the range rules."""
+        key = next(iter(_weights(CreekConfig(), section, field)), "ai_vocab_density")
+
+        with pytest.raises(ValidationError, match=key):
+            _load_yaml(tmp_path, {section: {field: {key: -1.0}}})
+
+    def test_a_value_that_is_not_a_map_is_still_a_type_error(
+        self, tmp_path: Path
+    ) -> None:
+        """The merge leaves a wrong shape for pydantic to name."""
+        with pytest.raises(ValidationError, match="valid dictionary"):
+            _load_yaml(tmp_path, {"ai_style": {"category_weights": 3}})
+
+    def test_a_default_added_later_reaches_a_vault_with_a_partial_map(self) -> None:
+        """The upgrade case: an old partial map must not suppress a new default.
+
+        ``feature_weights`` shipped empty, then gained an entry in #1944, and a
+        vault that had tuned an unrelated family lost it on upgrade having
+        changed nothing. That entry is gone again (#1945), so the later release
+        is played by a subclass whose default has one.
+        """
+
+        class LaterRelease(AIStyleConfig):
+            """The same settings with a new shipped feature weight."""
+
+            feature_weights: dict[str, float] = Field(
+                default_factory=lambda: {"one_line_fragment_density": 0.25}
+            )
+
+        upgraded = LaterRelease(feature_weights={"ai_vocab_density": 2.0})
+
+        assert upgraded.feature_weights == {
+            "one_line_fragment_density": 0.25,
+            "ai_vocab_density": 2.0,
+        }
+
+    def test_a_config_written_by_creek_init_loads_to_the_same_weights(
+        self, tmp_path: Path
+    ) -> None:
+        """The file every vault already has lists every entry, so nothing moves."""
+        path = tmp_path / "creek_config.yaml"
+        generate_default_config(path)
+
+        loaded = load_config(path)
+
+        assert loaded.ai_style == AIStyleConfig()
+        assert loaded.voice_audience_weighting == VoiceAudienceWeightingConfig()
+
+
+class TestSelectedConfigFile:
+    """``selected_config_file`` names the file ``load_vault_config`` reads (#1992)."""
+
+    @pytest.fixture
+    def vault(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Return a vault with no config, from a working directory with none."""
+        monkeypatch.delenv("CREEK_CONFIG", raising=False)
+        monkeypatch.chdir(tmp_path)
+        vault = tmp_path / "vault"
+        (vault / "00-Creek-Meta").mkdir(parents=True)
+        return vault
+
+    def test_nothing_anywhere_selects_nothing(self, vault: Path) -> None:
+        """Built-in defaults come from no file."""
+        assert selected_config_file(vault) is None
+
+    def test_the_working_directory_is_the_last_resort(self, vault: Path) -> None:
+        """Its file is chosen alone, and gives way to the vault's own."""
+        Path("creek_config.yaml").write_text("{}\n")
+        assert selected_config_file(vault) == Path("creek_config.yaml")
+
+        own = vault / "00-Creek-Meta" / "creek_config.yaml"
+        own.write_text("{}\n")
+        assert selected_config_file(vault) == own

@@ -33,10 +33,16 @@ Every production module under ``creek/`` and ``creek_mcp/`` is parsed with
   is a *carrier*, so ``classifier.config.max_concurrent`` at a distant call site
   resolves;
 * ``getattr(config.sources, name)`` with a non-literal name marks the whole
-  sub-tree read, because a dynamic lookup really can reach any of its fields.
+  sub-tree read, because a dynamic lookup really can reach any of its fields;
+* calling a config model's own accessor counts as reading what the accessor
+  reads (#1950): ``config.weight_for(...)`` reads ``ai_style.feature_weights``
+  and ``ai_style.category_weights``, because that is what ``weight_for`` returns.
 
 ``creek/config.py`` itself is excluded: it is where the fields are *defined*,
-so counting it would let a field's own declaration vouch for it.
+so counting it would let a field's own declaration vouch for it. It is parsed
+only to learn what each accessor reads, and an accessor vouches for a field
+only when production code outside the file uses that accessor. Validators are
+not accessors: they take ``cls``, so they never read ``self``.
 
 Two deliberate over-approximations keep the gate from crying wolf, at the cost
 of letting a genuinely dead field hide: a read is attributed to *every* path at
@@ -131,12 +137,6 @@ DORMANT_CONFIG_FIELDS: Final[dict[str, str]] = {
     "ai_style.citation_network_checks": (
         "declared dormant: citation-network checking is unimplemented; tracked by #1041"
     ),
-    "ai_style.category_weights": (
-        "declared dormant: the scorer uses its own weights; tracked by #1041"
-    ),
-    "ai_style.feature_weights": (
-        "declared dormant: the scorer uses its own weights; tracked by #1041"
-    ),
     "author.synthesis_model": "reserved: #642 per-stage routing supersedes it",
     "author.reflection_model": "reserved: #642 per-stage routing supersedes it",
 }
@@ -154,9 +154,8 @@ _PRODUCTION_ROOTS: Final[tuple[Path, ...]] = (
     _CREEK_TOOLS_ROOT / "creek",
     _CREEK_TOOLS_ROOT / "creek_mcp",
 )
-_EXCLUDED_SOURCES: Final[frozenset[Path]] = frozenset(
-    {_CREEK_TOOLS_ROOT / "creek" / "config.py"},
-)
+_CONFIG_SOURCE: Final[Path] = _CREEK_TOOLS_ROOT / "creek" / "config.py"
+_EXCLUDED_SOURCES: Final[frozenset[Path]] = frozenset({_CONFIG_SOURCE})
 _CONFIG_LOADERS: Final[frozenset[str]] = frozenset(
     {
         "load_config",
@@ -594,6 +593,55 @@ def _return_annotation_models(
     return returns
 
 
+_AccessorReads = dict[type[BaseModel], dict[str, frozenset[tuple[str, ...]]]]
+"""Model class -> accessor name -> the attribute chains it reads on ``self``."""
+
+
+def _self_reads(node: ast.FunctionDef) -> frozenset[tuple[str, ...]]:
+    """Return every attribute chain a method reads on ``self``.
+
+    Args:
+        node: The method definition.
+
+    Returns:
+        The chains without their leading ``self``. A validator or class method
+        names no ``self``, so it yields nothing.
+    """
+    chains = (
+        _attribute_chain(sub)
+        for sub in ast.walk(node)
+        if isinstance(sub, ast.Attribute)
+    )
+    return frozenset(
+        chain[1:] for chain in chains if chain is not None and chain[0] == "self"
+    )
+
+
+def _accessor_reads(
+    trees: Iterable[ast.Module],
+    classes: dict[str, type[BaseModel]],
+) -> _AccessorReads:
+    """Map each config model's own methods to the fields they read (#1950).
+
+    Args:
+        trees: Parsed modules that define the config models.
+        classes: Config model classes keyed by class name.
+
+    Returns:
+        The accessor map, for models with at least one method reading ``self``.
+    """
+    return {
+        classes[node.name]: {
+            member.name: _self_reads(member)
+            for member in node.body
+            if isinstance(member, ast.FunctionDef)
+        }
+        for tree in trees
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and node.name in classes
+    }
+
+
 class _ReadScanner(ast.NodeVisitor):
     """Collect the config-field paths a single module reads.
 
@@ -609,6 +657,7 @@ class _ReadScanner(ast.NodeVisitor):
         occurrences: dict[type[BaseModel], frozenset[tuple[str, ...]]],
         returns: dict[str, type[BaseModel]],
         carriers: dict[str, dict[str, type[BaseModel]]],
+        accessors: _AccessorReads,
     ) -> None:
         """Initialise the scanner.
 
@@ -618,7 +667,9 @@ class _ReadScanner(ast.NodeVisitor):
             returns: Function name -> the config model it is annotated to
                 return, so ``config = _load_config_for_vault(v)`` roots a chain.
             carriers: Class name -> the config blocks it stores on ``self``.
+            accessors: Model class -> what each of its methods reads.
         """
+        self._accessors = accessors
         self._classes = classes
         self._occurrences = occurrences
         self._returns = returns
@@ -683,15 +734,42 @@ class _ReadScanner(ast.NodeVisitor):
     def _record(self, model: type[BaseModel], attrs: tuple[str, ...]) -> None:
         """Record a static read of *attrs* relative to *model*.
 
+        A chain that ends in one of the reached model's own accessors reads
+        whatever that accessor reads, one accessor calling another included.
+
         Args:
             model: The model the chain is rooted at.
             attrs: The attribute names accessed on it.
         """
-        _, consumed = _resolve(model, attrs)
+        reached, consumed = _resolve(model, attrs)
+        rest = attrs[len(consumed) :]
+        if reached is not None and rest:
+            self._record_accessor(reached, rest[0], frozenset())
         if not consumed:
             return
         for base in self._occurrences.get(model, frozenset()):
             self.reads.add(base + consumed)
+
+    def _record_accessor(
+        self,
+        model: type[BaseModel],
+        name: str,
+        seen: frozenset[str],
+    ) -> None:
+        """Record what *model*'s accessor *name* reads, if it has one.
+
+        Args:
+            model: The model the accessor belongs to.
+            name: The attribute used on it.
+            seen: Accessors already being followed on *model* (cycle guard).
+        """
+        if name in seen:
+            return
+        for chain in self._accessors.get(model, {}).get(name, frozenset()):
+            if chain[0] in model.model_fields:
+                self._record(model, chain)
+            else:
+                self._record_accessor(model, chain[0], seen | {name})
 
     def _record_dynamic(self, model: type[BaseModel]) -> None:
         """Record that every field of *model* is reachable by dynamic lookup.
@@ -941,12 +1019,16 @@ class _ReadScanner(ast.NodeVisitor):
 def read_field_paths(
     model: type[BaseModel],
     sources: Iterable[str],
+    *,
+    definitions: Iterable[str] = (),
 ) -> frozenset[str]:
     """Return the dotted leaf paths of *model* that *sources* read.
 
     Args:
         model: The root config model.
         sources: Python source texts to analyse.
+        definitions: Source texts defining the config models. Read only to
+            learn what each accessor returns; nothing in them counts as a use.
 
     Returns:
         The dotted paths of every leaf field reached by the sources.
@@ -957,10 +1039,11 @@ def read_field_paths(
     classes |= _protocol_models(trees, classes)
     returns = _return_annotation_models(trees, classes)
     carriers = _carrier_attributes(trees, classes)
+    accessors = _accessor_reads([ast.parse(text) for text in definitions], classes)
     reads: set[tuple[str, ...]] = set()
     dynamic: set[tuple[str, ...]] = set()
     for tree in trees:
-        scanner = _ReadScanner(classes, occurrences, returns, carriers)
+        scanner = _ReadScanner(classes, occurrences, returns, carriers, accessors)
         scanner.visit(tree)
         reads |= scanner.reads
         dynamic |= scanner.dynamic_roots
@@ -991,7 +1074,8 @@ def _consumed_config_fields() -> frozenset[str]:
         Dotted paths read somewhere under ``creek/`` or ``creek_mcp/``.
     """
     sources = [path.read_text(encoding="utf-8") for path in _production_files()]
-    return read_field_paths(CreekConfig, sources)
+    definitions = [_CONFIG_SOURCE.read_text(encoding="utf-8")]
+    return read_field_paths(CreekConfig, sources, definitions=definitions)
 
 
 # --------------------------------------------------------------------------
@@ -1196,6 +1280,12 @@ class _Probe(BaseModel):
     read_dynamically: int = 0
     """A field the probe sources reach only through ``getattr``."""
 
+    read_by_accessor: int = 0
+    """A field the probe sources reach only through :meth:`_Probe.accessor`."""
+
+    read_by_nested_accessor: int = 0
+    """A field reached through an accessor that calls another one."""
+
     never_read: int = 0
     """A field no probe source touches."""
 
@@ -1231,6 +1321,57 @@ def test_detector_treats_dynamic_getattr_as_reading_the_subtree() -> None:
 
     assert "read_dynamically" in consumed
     assert "never_read" in consumed
+
+
+_PROBE_DEFINITION: Final[str] = """
+class _Probe:
+    def accessor(self) -> int:
+        return self.read_by_accessor
+
+    def outer(self) -> int:
+        return self._inner()
+
+    def _inner(self) -> int:
+        return self.read_by_nested_accessor + self.outer()
+
+    def unused(self) -> int:
+        return self.never_read
+
+    @classmethod
+    def validator(cls, value: int) -> int:
+        return value
+"""
+"""How the probe model's accessors read their own fields."""
+
+
+def test_a_field_read_only_through_an_accessor_is_not_dormant() -> None:
+    """#1950: an accessor the code uses reads what the accessor returns."""
+    uses = [
+        "def f(probe: _Probe) -> int:\n    return probe.accessor()\n",
+        "def g(probe: _Probe) -> int:\n    return probe.outer()\n",
+    ]
+
+    consumed = read_field_paths(_Probe, uses, definitions=[_PROBE_DEFINITION])
+
+    assert consumed == {"read_by_accessor", "read_by_nested_accessor"}
+
+
+def test_defining_an_accessor_does_not_vouch_for_the_field_it_reads() -> None:
+    """An accessor nobody calls is as dormant as a field nobody reads."""
+    consumed = read_field_paths(
+        _Probe, _PROBE_SOURCES[:2], definitions=[_PROBE_DEFINITION]
+    )
+
+    assert "read_by_accessor" not in consumed
+    assert "never_read" not in consumed
+
+
+def test_the_scorer_weights_are_consumed_through_weight_for() -> None:
+    """The live instance: the scanner reads both maps through ``weight_for``."""
+    assert {
+        "ai_style.category_weights",
+        "ai_style.feature_weights",
+    } <= _consumed_config_fields()
 
 
 def test_detector_finds_nested_reads_in_the_real_model() -> None:
