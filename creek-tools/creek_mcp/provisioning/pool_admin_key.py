@@ -128,7 +128,10 @@ to not-in-use so declaring custody cannot brick a pilot that has no key yet.
 Any other value is a garbled declaration and refuses
 (:attr:`PoolAdminKeyStatus.UNDECLARED`).  An absent flag is **not** garbled:
 it takes the permissive path, which is what makes declaring custody safe
-before a key exists, and is also the one case no refusal catches.
+before a key exists. It takes that path only while nothing contradicts it: a
+declared expiry, or a file at :data:`POOL_ADMIN_KEY_GUEST_PATH`, means a key is
+plainly there, so an absent or ``"0"`` flag beside either one refuses as
+:attr:`PoolAdminKeyStatus.UNDECLARED` (#1946).
 """
 
 POOL_ADMIN_KEY_EXPIRES_AT_ENV: Final[str] = "CREEK_POOL_ADMIN_KEY_EXPIRES_AT"
@@ -190,7 +193,9 @@ class PoolAdminKeyStatus(StrEnum):
         UNDECLARED: A **garbled** in-use flag — one outside
             :data:`POOL_ADMIN_KEY_IN_USE` / :data:`POOL_ADMIN_KEY_NOT_IN_USE`
             — or, while in use, a missing, unparseable or timezone-naive
-            expiry.  An *absent* or empty in-use flag is **not** this: it is
+            expiry.  Also a not-in-use declaration the Machine contradicts,
+            by carrying an expiry or the key file itself (#1946).  An *absent*
+            or empty in-use flag with neither is **not** this: it is
             ``NOT_IN_USE``, which proceeds.  The distinction matters to an
             operator, so it is spelled out rather than summarised as "the
             declaration is absent or invalid".
@@ -514,7 +519,12 @@ def _classify(
     if in_use is None:
         return (PoolAdminKeyCheck(PoolAdminKeyStatus.UNDECLARED), None)
     if not in_use:
-        return (PoolAdminKeyCheck(PoolAdminKeyStatus.NOT_IN_USE), None)
+        status = (
+            PoolAdminKeyStatus.UNDECLARED
+            if _contradicts_not_in_use(path, environ)
+            else PoolAdminKeyStatus.NOT_IN_USE
+        )
+        return (PoolAdminKeyCheck(status), None)
     stored, value = _stored_status(path)
     if stored is not PoolAdminKeyStatus.READY or value is None:
         return (PoolAdminKeyCheck(stored), None)
@@ -532,6 +542,24 @@ def _classify(
             value,
         )
     return (PoolAdminKeyCheck(PoolAdminKeyStatus.READY), value)
+
+
+def _contradicts_not_in_use(path: Path, environ: Mapping[str, str]) -> bool:
+    """Return whether the Machine plainly carries a key it declares unused.
+
+    Either sign is enough: a declared expiry, or anything at all at the
+    secret's path (a dangling link included). The file is never opened, so this
+    says nothing about its contents and costs the default regime no import.
+
+    Args:
+        path: The declared secret file.
+        environ: The environment carrying the custody declaration.
+
+    Returns:
+        ``True`` when the not-in-use declaration is contradicted.
+    """
+    dated = bool(environ.get(POOL_ADMIN_KEY_EXPIRES_AT_ENV, "").strip())
+    return dated or os.path.lexists(path)
 
 
 def _stored_status(path: Path) -> tuple[PoolAdminKeyStatus, str | None]:

@@ -60,6 +60,21 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## Deleting a draft that is already gone (contract `0.62`)
+
+`DELETE /v1/voice-drafts/{external_id}` is idempotent from `0.62` (#1854). An
+absent draft answers the same `200` body a delete does, `action: "deleted"`, so
+a withdrawal whose acknowledgement was lost is retried until it is confirmed.
+`deleted` is a statement about the vault, not about the call: the draft's note,
+index row, cached vectors and ledger rows were read back as absent before the
+answer was sent. Two answers are not a confirmation. `503
+temporarily_unavailable` means part of that could not be cleared or checked;
+send the same request again. `403 privacy_refused` means a draft is there and is
+above your ceiling; it was not touched, so raise the ceiling you declare. Notes
+that already quote the draft are not rewritten. A caller below `0.62` is
+answered `privacy_refused` for an absent draft and cannot tell the two apart, so
+declare `0.62` on this route before relying on a retry.
+
 ## An upload during a pipeline pass is staged (contract `0.59`)
 
 While a classify or link pass holds the vault, `POST /v1/uploads` answers
@@ -72,7 +87,10 @@ for a Substack `posts.csv`). On `failed`, `failure_code` says why:
 upload met a different document), `unsupported_source` (count it skipped),
 `invalid_request` (do not resend it unchanged), `purged` (the owner erased
 the document before it ran; do not resend, and drop any copy kept for the
-retry), or `null` for a server fault.
+retry), or `null` for a server fault. After a purge of the **whole vault** the
+job itself is gone and the poll answers `503 unavailable`, as for an id this
+vault never issued: an erased account keeps no mark that an upload was sent
+(#2324). A caller that erased the vault should stop polling its jobs.
 Everything that can be decided before the vault is free — a malformed body, a
 tier above your ceiling, an oversize document — is still answered at once and
 never staged. Uploads of one `external_id` land in the order you sent them.
@@ -172,8 +190,9 @@ caller's own most recent uploads (`limit` default 50, clamped to 200), each
 with a `stages` trail (`ingested`, then `classified`, `praxis_scanned`,
 `linked:<method>`, each `ok` / `partial` / `failed`). A document above the
 caller's ceiling is never named; it is counted in `documents_withheld`.
-`jobs` lists the caller's newest durable pipeline jobs. The route is served
-only to a caller declaring `0.34` or later.
+`jobs` lists the caller's newest durable pipeline jobs; from `0.62` (#2359)
+voice jobs are among them, with `kind` and `method` `"voice"`. The route is
+served only to a caller declaring `0.34` or later.
 
 `totals` (contract `0.37`) counts the caller's **whole** corpus, whatever
 `limit` and the ceiling say: `documents`, and one `stages` row per stage, in
@@ -298,8 +317,8 @@ and the route accepts the writer's relayed key (`X-Creek-Provider` /
 never reaches it. A pass no model could judge still writes each profile's
 measurements and fails `inference_unavailable`; a failed model call fails with
 `failure_code: null` (resubmit); a refused key fails `request_key_rejected`.
-A caller below `0.50` has the headers ignored. A voice job is not a `jobs` row
-of `GET /v1/pipeline/status`. A caller below `0.45` cannot reach the route.
+A caller below `0.50` has the headers ignored. From `0.62` a voice job is a `jobs`
+row of `GET /v1/pipeline/status`. A caller below `0.45` cannot reach the route.
 
 ## A praxis page's folder is the model's (contract `0.44`)
 

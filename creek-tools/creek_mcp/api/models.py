@@ -106,6 +106,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.61",
     "0.60",
     "0.59",
     "0.58",
@@ -730,6 +731,16 @@ SPLIT_ROUTE_SINCE_MINOR: Final[str] = "0.61"
 
 A caller declaring an earlier minor vendored a closed body without the key, so
 it is withheld from that caller. It is a literal for the reason
+:data:`_UPLOAD_MINOR` is.
+"""
+
+VOICE_DRAFT_ABSENT_DELETE_SINCE_MINOR: Final[str] = "0.62"
+"""First minor that is told ``deleted`` for a Voice Draft that is absent (#1854).
+
+``DELETE /v1/voice-drafts/{external_id}`` of an empty slot confirms the absence
+to a caller declaring this minor or later, so a retry after a lost
+acknowledgement converges. An earlier caller is still answered
+``privacy_refused``, as its contract published. It is a literal for the reason
 :data:`_UPLOAD_MINOR` is.
 """
 
@@ -2201,12 +2212,19 @@ class VoiceDraftReadResponse(_WireModel):
 
 
 class VoiceDraftDeleteResponse(_WireModel):
-    """Confirmation that one addressed Voice Draft was retracted."""
+    """Confirmation that one addressed Voice Draft is absent from the vault.
+
+    Its note, index row, cached vectors and ledger rows have been removed and
+    read back as gone. From contract 0.62 (#1854) the same body answers a delete
+    of a draft that was already absent.
+    """
 
     status: Literal["ok"] = Field(description="Always ok; failure is an error.")
     tier_ceiling: WireTierCeiling = Field(description="Ceiling the call ran at.")
     external_id: str = Field(description="Consumer-owned identity that was retracted.")
-    action: Literal["deleted"] = Field(description="Always deleted.")
+    action: Literal["deleted"] = Field(
+        description="Always deleted: the draft is absent, now or already."
+    )
 
 
 class LetterNote(_WireModel):
@@ -4846,6 +4864,14 @@ and the totals are not computed for it. It is a literal for the reason
 :data:`_UPLOAD_MINOR` is.
 """
 
+PIPELINE_VOICE_JOBS_SINCE_MINOR: Final[str] = "0.62"
+"""First minor whose ``GET /v1/pipeline/status`` lists voice jobs (#2359).
+
+A caller declaring an earlier minor vendored a closed ``kind`` that cannot name
+one, so its voice jobs are left out of ``jobs`` before the list is capped. It is
+a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
 PIPELINE_STATUS_DEFAULT_LIMIT: Final[int] = 50
 """How many documents ``GET /v1/pipeline/status`` returns when ``limit`` is absent."""
 
@@ -5041,8 +5067,9 @@ class PipelineJobSummary(_WireModel):
 
     Attributes:
         job_id: The job's opaque id, as ``GET /v1/jobs/{job_id}`` takes it.
-        kind: ``classification`` or ``link``.
-        method: The method the job runs.
+        kind: ``classification``, ``link`` or, since contract 0.62 (#2359),
+            ``voice``.
+        method: The method the job runs; a voice job's is ``voice``.
         state: Its lifecycle state, read without side effects: a queued or
             running job no live worker owns reads ``failed``, as
             ``GET /v1/jobs/{job_id}`` would record it.
@@ -5053,8 +5080,12 @@ class PipelineJobSummary(_WireModel):
     """
 
     job_id: JobId = Field(description="Opaque server-generated job identifier.")
-    kind: Literal["classification", "link"] = Field(description="What the job runs.")
-    method: ClassificationMethod | LinkMethod = Field(description="The job's method.")
+    kind: Literal["classification", "link", "voice"] = Field(
+        description="What the job runs; voice since contract 0.62."
+    )
+    method: ClassificationMethod | LinkMethod | Literal["voice"] = Field(
+        description="The job's method; voice for a voice job."
+    )
     state: JobState = Field(description="Current lifecycle state.")
     failure_code: JobFailureCode | None = Field(
         description=(
@@ -5135,6 +5166,8 @@ class PipelineStatusResponse(_WireModel):
         documents_withheld: How many of the requested documents were withheld
             for the ceiling. Counted so a short page is not read as complete.
         jobs: This caller's most recent durable pipeline jobs, newest first.
+            Voice jobs are among them for a caller declaring
+            :data:`PIPELINE_VOICE_JOBS_SINCE_MINOR` or later.
         totals: Stage counts over every document of this caller, not only the
             listed page. Always present for a caller declaring
             :data:`PIPELINE_TOTALS_SINCE_MINOR` or later; omitted, never sent

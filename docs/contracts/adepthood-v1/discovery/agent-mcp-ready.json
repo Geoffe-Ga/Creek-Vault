@@ -23,8 +23,8 @@
     "access-log",
     "upload-bundle"
   ],
-  "contract_minor": "0.61",
-  "contract_version": "0.61.0",
+  "contract_minor": "0.62",
+  "contract_version": "0.62.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -38,6 +38,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.62",
     "0.61",
     "0.60",
     "0.59",

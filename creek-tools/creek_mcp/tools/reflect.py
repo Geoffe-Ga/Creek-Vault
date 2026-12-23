@@ -502,6 +502,20 @@ class GroundingSession:
             self._live_vectors.clear()
             return built
 
+    def can_embed(self, vault: Path, embedder: TextEmbedder | None = None) -> bool:
+        """Return whether this route can embed a query, before any corpus is read.
+
+        Args:
+            vault: The vault the grounding pass would read.
+            embedder: The non-local embedding route, or ``None`` for local.
+
+        Returns:
+            :meth:`~creek.author.agents.RetrievalSpecialist.can_embed`'s answer
+            for this session's specialist.
+        """
+        with self._lock:
+            return self.specialist(vault, embedder).can_embed(vault)
+
     def gather(
         self,
         query: str,
@@ -1814,6 +1828,12 @@ def _default_retrieve(
         from — both empty when retrieval fails.
     """
     try:
+        if session is not None and not session.can_embed(vault_path, embedder):
+            # Ranking needs the query's vector, so a route with no model grounds
+            # nothing. Asked first: the parse below grows with the vault, and on
+            # a managed Machine's shared core it can outlast the request deadline.
+            logger.info("Grounding withheld: no embedding model on this route")
+            return _Grounding([], [], [])
         records = corpus.retrieval_records() if corpus is not None else None
         if session is not None:
             bundle = session.gather(

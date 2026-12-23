@@ -416,7 +416,10 @@ snapshot settings with policy (`plan_vault_volume`) and, when applying,
 updates a drifted volume and verifies Fly's answer (`converge_vault_volume`).
 The drift is reported as `volume.snapshot_retention` and
 `volume.auto_backup_enabled`. A volume-only change reports the allocation as
-`would-converge`, then `converged`. The update changes nothing else on the
+`would-converge`, then `converged`. Whenever the volume drifted, the entry also
+carries a `volume` line with the volume's own outcome, so a `skipped-running`
+Machine whose volume was updated reads `"outcome": "skipped-running"` beside
+`"volume": "converged"` (#2321). The update changes nothing else on the
 volume, needs no stopped Machine (so it also runs for a `skipped-running`
 allocation), and does not count against `--converge-limit`. The journal's
 `volumes` section records each such volume before and after the update: its
@@ -426,8 +429,8 @@ snapshot settings alone. See
 
 The run prints one JSON document — mode, whether it applied, whether it hit
 its bound, outcome counts, and one entry per allocation with its provider
-allocation id, outcome, and for a failure the public reason. Drifted field
-names are listed too. It never names an identity, image, address or secret.
+allocation id, outcome, the volume's outcome when it drifted, and for a failure
+the public reason. Drifted field names are listed too. It never names an identity, image, address or secret.
 
 | Outcome | Meaning | Exit |
 |---|---|---|
@@ -435,7 +438,7 @@ names are listed too. It never names an identity, image, address or secret.
 | `converged` | Updated, re-verified, and proven ready. | `0` |
 | `restored` | Rolled back to its exact prior config. | `0` |
 | `would-converge` / `would-restore` | Dry run: an apply would update it. | `3` |
-| `skipped-running` | Not stopped; untouched. Re-run after it scales to zero. | `75` |
+| `skipped-running` | The Machine is not stopped and is untouched. Its volume may still change; see the `volume` line. Re-run after it scales to zero. | `75` |
 | `failed-retryable` | A retryable provider failure; the run carried on. Re-run. | `75` |
 | `refused-identity` | Identity mismatch, or (rollback) changed since its converge; untouched. | `2` |
 | `failed` | A non-retryable failure, or `journal`: its entry belongs to another Machine or upgrade, or (rollback) its converge never finished. | `2` |

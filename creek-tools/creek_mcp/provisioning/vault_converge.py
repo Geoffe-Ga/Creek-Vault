@@ -170,12 +170,16 @@ class AllocationReport:
         outcome: What happened.
         reason: For a failure, the provider reason value or ``journal``.
         drift: The drifted field names the plan found.
+        volume: What happened to the volume's snapshot settings when they
+            drifted.  Separate from *outcome*, because a volume is updated
+            even while its Machine is ``skipped-running`` (#2321).
     """
 
     allocation_id: str
     outcome: ConvergeOutcome
     reason: str | None = None
     drift: tuple[str, ...] = ()
+    volume: ConvergeOutcome | None = None
 
     def document(self) -> dict[str, object]:
         """Return the JSON-ready form."""
@@ -187,6 +191,8 @@ class AllocationReport:
             entry["reason"] = self.reason
         if self.drift:
             entry["drift"] = list(self.drift)
+        if self.volume is not None:
+            entry["volume"] = self.volume.value
         return entry
 
 
@@ -701,18 +707,19 @@ def _converge_volume(
         except ProviderError as exc:
             failure = _failure(allocation_id, exc)
             return AllocationReport(
-                allocation_id, failure.outcome, failure.reason, drift
+                allocation_id, failure.outcome, failure.reason, drift, failure.outcome
             )
         journal.record_volume(
             allocation_id,
             VolumeJournalEntry(plan.volume_id, plan.drift, converged=True),
         )
+    volume = (
+        ConvergeOutcome.CONVERGED if batch.apply else ConvergeOutcome.WOULD_CONVERGE
+    )
     outcome = report.outcome
     if outcome is ConvergeOutcome.ALREADY_CURRENT:
-        outcome = (
-            ConvergeOutcome.CONVERGED if batch.apply else ConvergeOutcome.WOULD_CONVERGE
-        )
-    return AllocationReport(allocation_id, outcome, report.reason, drift)
+        outcome = volume
+    return AllocationReport(allocation_id, outcome, report.reason, drift, volume)
 
 
 def _settle_volume(batch: _Batch, allocation_id: str) -> None:

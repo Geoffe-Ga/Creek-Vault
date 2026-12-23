@@ -804,6 +804,30 @@ class RetrievalSpecialist:
         """
         self._get_cache(self._get_linker(_load_config(vault)), vault)
 
+    def can_embed(self, vault: Path) -> bool:
+        """Return whether this instance's route can embed a query for *vault*.
+
+        Asked before the corpus is read, because ranking needs the query's
+        vector and a route that cannot make one ranks nothing. The managed
+        vault image ships no local model, so without this question every
+        key-powered reflection parsed the whole corpus and then discarded it.
+        The model it loads is the one :meth:`gather` reuses.
+
+        Args:
+            vault: The vault whose config names the local model.
+
+        Returns:
+            ``True`` for a non-local route, whose own gates decide per item,
+            and for a local model that loads; ``False`` when it cannot load.
+        """
+        if self._embedder is not None:
+            return True
+        try:
+            self._get_linker(_load_config(vault)).load_model()
+        except EmbeddingModelUnavailableError:
+            return False
+        return True
+
     def _bounded_route_cache(
         self,
         live_cache: dict[str, tuple[str, list[float]]] | None,

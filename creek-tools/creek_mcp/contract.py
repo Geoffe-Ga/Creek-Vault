@@ -20,8 +20,20 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.61.0"
+CONTRACT_VERSION: Final[str] = "0.62.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.62.0 (#1854, #2359), additive: two ``/v1`` answers stop leaving a caller
+guessing. ``DELETE /v1/voice-drafts/{external_id}`` is idempotent: an empty slot
+answers the same ``200`` body with ``action: "deleted"`` that a delete does, once
+the draft's index row, cached vectors and ledger rows are read back as gone, so
+a withdrawal whose acknowledgement was lost can be retried until it is
+confirmed. An above-ceiling draft is still ``privacy_refused`` and untouched, and
+a purge that cannot be verified is ``503 temporarily_unavailable``. ``GET
+/v1/pipeline/status`` lists the caller's voice jobs in ``jobs`` with ``kind`` and
+``method`` ``"voice"``. A caller below ``0.62`` is refused an empty slot and is
+not sent voice jobs, as before. No route, status or error code is added, and
+``0.61`` stays served.
 
 0.61.0 (#1921), additive: ``ClassificationResponse``, read inside
 ``JobStatusResponse.result``, gains ``split_route``: ``true`` when the pass sent

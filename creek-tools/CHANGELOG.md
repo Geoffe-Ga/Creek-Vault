@@ -9,6 +9,14 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A reflection that cannot be grounded no longer reads the whole vault.**
+  The managed vault image has no local embedding model, and a reflection paid
+  by the writer's own key takes the local route. Every such reflection, and
+  the related pages of every such letter, parsed every fragment, failed to
+  embed the query and dropped the result, so a large vault could pass the 30 s
+  request deadline for nothing. The route is now asked for its model first.
+  The answer is the same: ungrounded. Bounding the read when grounding does
+  work stays with #2288.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept
@@ -70,6 +78,28 @@ to locate the originating commit for any reference below.
 - **The Unnamed digest compares only runs taken at the same tier ceiling
   (#2264).** `unnamed-history.json` records each run's `tier_ceiling` and keeps
   one row per week and ceiling. A row without one reads as `all`.
+- **Setting one weight no longer discards the other defaults (#1949).** The
+  three weight maps under `ai_style` and the four authority maps under
+  `voice_audience_weighting` are laid over their defaults, so a config that sets
+  one entry keeps the rest, including any a later release adds. The range rules
+  run on the merged map. `replace: true` inside a map uses only the entries
+  listed. **On upgrade,** a vault that sets part of a map gets the defaults for
+  the entries it left out; a file written by `creek init` lists them all and
+  does not change. `python -m creek.effective_weights --vault <path>` prints the
+  weights in force.
+- **The pool admin key's custody cannot be dropped by accident (#1946).** A
+  control plane that declares no admin key in use, but carries an expiry or the
+  key file, refuses to start with `pool-admin-key-undeclared` (43). The deploy
+  authorization is now `creek_fly_pilot_deploy_authorization_v2` and must
+  answer `pool_admin_key_in_use`, so a redeploy that forgets
+  `--pool-admin-key-expires-at` is refused. `render` and `deploy` print the
+  regime.
+- **A converge run shows a volume it changed behind a running Machine
+  (#2321).** Each printed allocation whose volume drifted has a `volume` line
+  with that volume's outcome. Its Machine may still read `skipped-running`.
+- **A reading recommendation follows the working directory's config (#1992).**
+  With no other config found, a change to `./creek_config.yaml` now starts a new
+  cache revision instead of reusing an answer for up to ten minutes.
 - **Vault Machines run with proxy autostop off (#2310).** A managed vault
   Machine is created and converged with `autostart: true` and
   `autostop: "off"`, so the Fly proxy no longer stops a Machine whose job has
@@ -84,6 +114,32 @@ to locate the originating commit for any reference below.
   is 86400. A policy file that set 14400, the earlier example, no longer
   loads. The unused `FlyProviderDriver.run_background_job` is removed.
 
+- **A Voice Draft's deletion can be retried until it is confirmed (contract
+  0.62, #1854).** `DELETE /v1/voice-drafts/{external_id}` of a draft already
+  gone answered `privacy_refused`, so a caller that lost the acknowledgement
+  could never confirm the withdrawal. It now answers `deleted` again. Either
+  way the draft's index row, cached vectors and ledger rows are removed and
+  read back as absent first; if one cannot be, the answer is `503` and the same
+  request finishes the work. A caller below 0.62 is answered as before.
+- **Pipeline status lists voice jobs (contract 0.62, #2359).** `jobs` on `GET
+  /v1/pipeline/status` left them out, so a failed voice pass showed nowhere.
+  They now appear with `kind` and `method` `voice`. A caller below 0.62 is not
+  sent them, and they do not use up its ten rows.
+- **Erasing a fragment also deletes the link pass's similarity memo (#2280).**
+  The memo beside the embeddings cache holds a fingerprint taken over every
+  fragment, the erased one included, and stayed until the next link pass. A
+  purge now deletes it with the cached vectors, and the next pass rebuilds it.
+- **A letter in the owner's voice is written when the voice makes the prompt too
+  long (#2143).** The voice instructions could push a prompt past the shared
+  model's size limit, and the letter failed. It is now written in the default
+  voice, and the response's `voice` says so. The entry is never shortened.
+- **crawdad files the paradoxes it finds (#1493).** Its automatic `creek.save`
+  sent no body and no tier, so every one was refused. It now sends the text that
+  named the paradox, at the strictest tier read in that turn.
+- **Two upload behaviors are settled and written down (#2324, #2325).** After a
+  whole-vault purge a staged upload's job is unknown, because an erased account
+  keeps no record of it; a one-document purge still answers `purged`. Over MCP,
+  `creek.upload` keeps waiting for a busy vault and then refusing.
 - **A classification pass says when it used two models (contract 0.61,
   #1921).** On a vault whose classification stage is the shared pool, a cloud
   key or a writer's key, `intimate` fragments go to the vault's own model, but

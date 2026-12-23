@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from creek.classify.llm.providers import ProviderRateLimitError
-from creek.config import resolve_config_path
+from creek.config import selected_config_file
 from creek.models import PrivacyTier
 from creek_mcp.api.models import ErrorCode
 from creek_mcp.api.reading_recommendations import (
@@ -50,9 +50,13 @@ def _factory(vault: Path, provenance: InferenceProvenance) -> LetterLLMFactory:
 
 
 def _model_revision(vault: Path) -> str:
-    """Invalidate results when the configured model or instructions change."""
+    """Invalidate results when the configured model or instructions change.
+
+    Hashes the config file the generation factory loads, the working
+    directory's own ``creek_config.yaml`` included (#1992).
+    """
     digest = hashlib.sha256()
-    path = resolve_config_path(vault=vault, explicit=None)
+    path = selected_config_file(vault)
     if path is not None:
         digest.update(path.read_bytes())
     manifest = os.environ.get(MODEL_PACKAGE_FILE_ENV, "").strip()

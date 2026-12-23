@@ -53,7 +53,7 @@ import pytest
 from creek.author.agents import RetrievalSpecialist
 from creek.care.guardrail import CARE_SIGNAL
 from creek.classify.llm.router import IntimateRoutingError
-from creek.link.embeddings import EmbeddingLinker
+from creek.link.embeddings import EmbeddingLinker, EmbeddingModelUnavailableError
 from creek.models import PrivacyTier
 from creek.vault.index import open_index
 from creek_mcp import tier_ceiling
@@ -61,6 +61,7 @@ from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.compiled_pages import RelatedCompiled
 from creek_mcp.server import Transport, build_server
 from creek_mcp.tier_ceiling import TierCeiling, to_privacy_override
+from creek_mcp.tools import reflect as reflect_module
 from creek_mcp.tools.reflect import (
     _MAX_LIVE_EMBEDS,
     TOOL_NAME,
@@ -3101,6 +3102,55 @@ def test_a_warmed_specialist_mutates_nothing_across_calls_at_any_ceiling(
     assert after["_cache"] is before["_cache"], "the parquet map was rebuilt"
     assert after["_cache_vault"] == before["_cache_vault"]
     assert after["_max_live_embeds"] == before["_max_live_embeds"]
+
+
+@pytest.mark.parametrize("model_loads", [False, True])
+def test_a_route_with_no_embedding_model_reads_no_corpus_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, model_loads: bool
+) -> None:
+    """A reflection that cannot be grounded does not read the corpus first.
+
+    The managed vault image installs no local embedding model, and a reflection
+    powered by the writer's key takes the local route. Every such reflection
+    parsed every fragment, failed to embed the query and dropped the lot, so
+    its cost grew with the vault until it outlasted the 30 s request deadline.
+    The answer is the same either way: notes, ungrounded.
+
+    The second case is the control: with a model that loads, the same call does
+    read the corpus, so a zero count cannot come from a counter that is blind.
+    """
+    vault = _vault(tmp_path)
+    _write_tiered_corpus(vault)
+    reads: list[Path] = []
+    real_read = reflect_module._read_document
+
+    def _counting_read(path: Path, root: Path) -> Any:
+        """Record the corpus file, then read it for real."""
+        reads.append(path)
+        return real_read(path, root)
+
+    monkeypatch.setattr(reflect_module, "_read_document", _counting_read)
+    if not model_loads:
+
+        def _no_model(_self: EmbeddingLinker) -> Any:
+            """Fail as the managed image does."""
+            raise EmbeddingModelUnavailableError("no local model in this image")
+
+        monkeypatch.setattr(EmbeddingLinker, "load_model", _no_model)
+    factory = _session_factory()
+
+    result = reflect_tool(
+        vault_path=vault,
+        llm_factory=factory,
+        content=_ENTRY,
+        session=GroundingSession(),
+        privacy_tier_ceiling=TierCeiling.PERSONAL,
+    )
+
+    assert result["status"] == "ok"
+    assert bool(reads) is model_loads
+    assert factory.prompt is not None
+    assert (_source_section(factory.prompt) == _NO_GROUNDING) is not model_loads
 
 
 def test_a_shared_session_never_carries_an_above_ceiling_title_into_a_lower_call(

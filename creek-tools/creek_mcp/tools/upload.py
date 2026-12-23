@@ -58,7 +58,9 @@ Gate ordering, all of it load-bearing and asserted from outside:
    vault over bytes that were already staged. The same unaudited refusal
    answers, under the lock, a write of an ``external_id`` whose earlier
    upload was staged by ``POST /v1/uploads`` and has not yet run (#2129):
-   written now, it would be overwritten by the older copy —
+   written now, it would be overwritten by the older copy. ``creek.upload``
+   keeps this wait-and-refuse where ``/v1`` stages (#2325): an MCP call ends
+   with its answer, and no tool reads an upload job back —
 
 4. the #970 overwrite gate on the tier of the *resolved existing* fragment —
    audited, then refused;
