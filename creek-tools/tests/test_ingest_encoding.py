@@ -749,8 +749,9 @@ class TestWhatTheRuleStillGetsWrong:
     wrong: provenance refuses it, because admitting it would mean
     admitting cp850-for-``5µg`` and corrupting Western files that
     are correct today. Czech and Turkish are the two measured cases.
-    Tracked in #1610; the route out is a better detector or an
-    operator-pinned per-source encoding, not a change to this rule.
+    The way out is the ``sources.encoding`` setting, not a change to this
+    rule (#1610): the owner names the encoding and detection is skipped.
+    ``test_ingest_pinned_encoding.py`` shows both corpora whole under it.
 
     These tests pin the *loudness* rather than the mojibake: the
     operator is warned (``degraded=True``), which is the difference
@@ -779,9 +780,10 @@ class TestWhatTheRuleStillGetsWrong:
     ) -> None:
         """The file is mis-decoded, but the warning fires.
 
+        Detection alone is under test here, with no ``sources.encoding``.
         If one of these starts round-tripping, the rule got stronger —
-        delete the row and say so in #1610 rather than leaving a stale
-        limitation in the module docstring.
+        delete the row rather than leaving a stale limitation in the module
+        docstring.
 
         Args:
             codec: Codec the corpus is written in.

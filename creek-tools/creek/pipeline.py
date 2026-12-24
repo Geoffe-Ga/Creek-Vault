@@ -852,7 +852,12 @@ class Pipeline:
             # un-threaded would honour ``ocr.enabled`` on ``creek ingest``
             # and ignore it here — half a fix, and the half that is silent
             # (#1517).
-            ingest_result = run_ingestor(ingestor_cls, source_path, ocr=self.config.ocr)
+            ingest_result = run_ingestor(
+                ingestor_cls,
+                source_path,
+                ocr=self.config.ocr,
+                encodings=self.config.pinned_encodings(),
+            )
             for err in ingest_result.errors:
                 result.errors.append(f"[{name}] {err}")
             claims[name] = ingest_result.fragments.copy()

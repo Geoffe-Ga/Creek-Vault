@@ -37,12 +37,17 @@ from creek.ingest.base import (
     file_modified_time,
     safe_parse_authored_at,
 )
-from creek.ingest.encoding import DEFAULT_CONFIDENCE_THRESHOLD, decode_bytes
+from creek.ingest.encoding import (
+    DEFAULT_CONFIDENCE_THRESHOLD,
+    decode_as,
+    decode_bytes,
+    pinned_codec,
+)
 from creek.ingest.source_unit import sanitize_unit
 from creek.models import SourcePlatform
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +260,15 @@ class OpenpyxlBackend:
     XLSX path.
     """
 
+    def __init__(self, *, encodings: Mapping[Path, str] | None = None) -> None:
+        """Initialise the backend.
+
+        Args:
+            encodings: The encodings the owner named for some CSV sources
+                (#1610). ``None`` detects every CSV's encoding.
+        """
+        self._encodings = encodings or {}
+
     def is_available(self) -> bool:
         """Return ``True`` when ``openpyxl`` imports cleanly."""
         try:
@@ -288,7 +302,8 @@ class OpenpyxlBackend:
         """
         suffix = path.suffix.lower()
         if suffix == ".csv":
-            return _read_csv(path, has_header=has_header)
+            codec = pinned_codec(path, self._encodings)
+            return _read_csv(path, has_header=has_header, codec=codec)
         return self._read_xlsx(path, has_header=has_header)
 
     @staticmethod
@@ -395,10 +410,16 @@ test pins one.
 """
 
 
-def _read_csv(path: Path, *, has_header: bool | None = None) -> WorkbookData:
+def _read_csv(
+    path: Path,
+    *,
+    has_header: bool | None = None,
+    codec: str | None = None,
+) -> WorkbookData:
     """Read a CSV file as a single-sheet workbook.
 
-    Decoding is delegated whole to
+    With *codec*, the file is decoded with that and nothing else (#1610).
+    Otherwise decoding is delegated whole to
     :func:`creek.ingest.encoding.decode_bytes`, which owns the probe
     order and the accept/reject rule. When it reports a degraded
     result — no codec positively identified, so a fallback was used —
@@ -412,18 +433,23 @@ def _read_csv(path: Path, *, has_header: bool | None = None) -> WorkbookData:
     Args:
         path: The CSV file to read.
         has_header: Optional override for header auto-detection.
+        codec: The encoding the owner named for this file, or ``None`` to
+            detect it.
 
     Returns:
         A single-sheet :class:`WorkbookData`.
 
     Raises:
         UndecodableBytesError: When the file is binary rather than
-            text. It propagates to ``Ingestor._parse_safe``, which
-            records the failure and skips the file — the loud outcome
-            #1591 asked for. Returning garbage instead would write a
-            fragment nothing downstream could tell from real text.
+            text, or is not valid in *codec*. It propagates to ``Ingestor._parse_safe``,
+            which records the failure and skips the file — the loud outcome #1591 asked
+            for. Returning garbage instead would write a fragment nothing downstream
+            could tell from real text.
     """
     raw = path.read_bytes()
+    if codec is not None:
+        text = decode_as(raw, codec)
+        return _csv_text_to_workbook(path, text, codec=codec, has_header=has_header)
     decoded = decode_bytes(
         raw,
         confidence_threshold=CSV_CHARDET_CONFIDENCE_THRESHOLD,

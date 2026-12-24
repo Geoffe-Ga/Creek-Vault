@@ -25,6 +25,23 @@ to locate the originating commit for any reference below.
   is deleted. Creek now records a digest in each page it writes
   (`generated_sha256`), so a page you edited, or one with no digest, is left
   where it is and listed. No schedule and no other command runs it.
+- **You can name the encoding of a CSV source (#1610).** Creek cannot tell a
+  Czech or Turkish CSV in an older encoding from a Western one, so it garbled
+  some letters and logged a warning. The new `sources.encoding` setting maps a
+  folder or file to its encoding, such as `iso8859-2` or `cp1254`, and the CSV
+  files there skip detection. A file that does not decode that way is reported
+  and skipped. A name Python does not know stops the config from loading.
+  Without the setting nothing changes. Covers `creek ingest`, `creek process`
+  and the Drive sync.
+- **Redacting a large file no longer slows with the square of its size
+  (#946).** Masking compared every match with every long token in the file, so
+  a 20 MB export full of ids could take most of an hour. It now looks each
+  match up directly, reads the tokens once, and does the same for the scan on
+  every import. What is masked is unchanged, byte for byte: text joined to a
+  match by `-`, `_`, `/`, `+` or `=` is still masked with it, for every
+  pattern. The docs now say so, and warn that a `false_positive_allowlist`
+  entry naming a token with a real secret in it leaves part of that secret
+  readable.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the
