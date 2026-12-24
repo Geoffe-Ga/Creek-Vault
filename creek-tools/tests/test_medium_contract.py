@@ -15,7 +15,7 @@ import pytest
 
 from creek.author.agents import GraphSpecialist
 from creek.author.conductor import Conductor
-from creek.author.contracts import load_medium_contract
+from creek.author.contracts import MEDIUMS_TEMPLATE_DIR, load_medium_contract
 from creek.author.models import ReflectionResult
 from creek.author.voice import VoiceAgent
 from creek.lint.checks import skill_size_budget
@@ -58,10 +58,10 @@ def test_deployed_contract_takes_precedence(tmp_path: Path) -> None:
     """A vault-deployed contract is preferred over the canonical template."""
     folder = tmp_path.joinpath(*_MEDIUMS_SUBDIR)
     folder.mkdir(parents=True)
-    (folder / "research.MEDIUM.md").write_text(
-        "---\nmedium: research\ncitation_norm: none\n---\n# override\n",
-        encoding="utf-8",
-    )
+    packaged = (MEDIUMS_TEMPLATE_DIR / "research.MEDIUM.md").read_text(encoding="utf-8")
+    override = packaged.replace("citation_norm: every-claim", "citation_norm: none")
+    assert override != packaged
+    (folder / "research.MEDIUM.md").write_text(override, encoding="utf-8")
 
     contract = load_medium_contract("research", tmp_path)
 

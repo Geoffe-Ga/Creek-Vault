@@ -500,7 +500,8 @@ class SectionComposition:
             matched no source material.
         target_profile: Ontology profile asked for by the section's
             detected :class:`~creek.classify.prompt.PromptOntology`.
-            Always populated — the detector runs on every section.
+            Always a model's verdict: a section whose detection did not
+            run stops the draft instead of recording zeros (#1401).
         twist_dimensions: Ordered dimension names where the section's
             source profile diverges from its target profile. Empty when
             the profiles match or no source material was found.
@@ -2338,7 +2339,8 @@ class DraftGenerator:
             OutlineParseError: When *outline_text* has no markdown
                 headers (surfaced unchanged from
                 :func:`creek.generate.outline.parse_outline`).
-            RuntimeError: When the stitch pass returns an empty body.
+            RuntimeError: When the stitch pass returns an empty body, or a
+                section's ontology detection did not produce a verdict.
         """
         parsed = parse_outline(outline_text)
         fragments = _load_fragments_by_id(
@@ -2404,8 +2406,19 @@ class DraftGenerator:
         seeded-draft pipeline; otherwise it falls back to a bare
         skill-stack compose so the section still appears in the draft.
         The target profile is always recorded from the detected ontology.
+
+        Raises:
+            RuntimeError: When detection did not run. Going on would choose
+                the section's sources, and save its ``target_profile``, from
+                a profile no model gave (#1401).
         """
         ontology = detect_ontology(section.seed_text)
+        if ontology.failed_because is not None:
+            msg = (
+                f"Could not work out what the section {section.heading!r} is "
+                f"about: {ontology.failed_because}. No draft was saved."
+            )
+            raise RuntimeError(msg)
         spec = _section_seed_spec(section, ontology)
         target_profile = target_profile_from_spec(spec)
         try:

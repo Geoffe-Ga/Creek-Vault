@@ -895,8 +895,9 @@ Three things to take from that:
    for a source under your vault root, and `external/<digest>/<filename>` for
    one outside it. Your account name and your directory chain do not travel
    with the fragment; the filename still does. Before #1575 this field held
-   the full host path, and a vault seeded earlier still does — nothing
-   rewrites existing frontmatter. `creek purge source --source-path` accepts
+   the full host path, and a vault seeded earlier still does until you run
+   `creek ingest --rewrite-source-paths` once (see
+   [Idempotent ingest](idempotent-ingest.md)). `creek purge source --source-path` accepts
    either spelling, so a right-to-be-forgotten request keyed to your real
    path keeps working across both.
 

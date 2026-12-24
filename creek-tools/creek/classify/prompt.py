@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 # Import the shared dimension blocks via the ``creek.classify.llm``
 # package surface rather than the underlying submodules. The package's
@@ -119,6 +119,10 @@ class PromptOntology:
         reasoning: The reasoning preamble emitted by the LLM ahead of
             the YAML payload. Empty when the call short-circuited or
             the model returned pure YAML.
+        failed_because: Why no model answer stands behind this profile, in
+            fixed words that quote nothing. ``None`` when a model answered,
+            even if it detected nothing: that empty profile is a verdict,
+            and one with a reason here is not (#1401).
     """
 
     prompt: str
@@ -130,6 +134,17 @@ class PromptOntology:
     voice_registers: tuple[WeightedDimension[VoiceRegister], ...] = field(default=())
     overall_confidence: float = 0.0
     reasoning: str = ""
+    failed_because: str | None = None
+
+
+DETECTION_EMPTY_PROMPT: Final[str] = "there was no text to read"
+DETECTION_PROVIDER_UNAVAILABLE: Final[str] = "the language model is not available"
+DETECTION_CALL_FAILED: Final[str] = "the call to the language model failed"
+DETECTION_ANSWER_UNREADABLE: Final[str] = (
+    "the language model's answer could not be read"
+)
+"""The values :attr:`PromptOntology.failed_because` takes, one per way
+:func:`detect_ontology` ends without a verdict."""
 
 
 PROMPT_ONTOLOGY_TEMPLATE: str = (
@@ -316,17 +331,44 @@ def parse_prompt_ontology_response(
     )
 
 
+_DETECTION_FAILURES: Final[tuple[type[Exception], ...]] = (
+    RuntimeError,
+    OSError,
+    ValueError,
+)
+"""What a provider call or a malformed answer raises. Anything else is a bug."""
+
+
+def _failed_detection(prompt: str, reason: str, exc: Exception) -> PromptOntology:
+    """Log *exc* by type and return the empty profile that says why.
+
+    Args:
+        prompt: The prompt detection was asked about.
+        reason: One of the ``DETECTION_*`` reasons.
+        exc: What was raised. Only its type is logged, because a provider's
+            message can quote the prompt.
+
+    Returns:
+        An empty :class:`PromptOntology` carrying *reason*.
+    """
+    logger.warning(
+        "Prompt ontology detection failed (%s); returning empty result",
+        type(exc).__name__,
+    )
+    return PromptOntology(prompt=prompt, failed_because=reason)
+
+
 def detect_ontology(prompt: str, config: LLMConfig) -> PromptOntology:
     """Infer the weighted ontology profile of a free-form essay prompt.
 
     Builds the prompt template, dispatches it through an
     :class:`~creek.classify.llm.LLMClassifier` (which picks Ollama or
     Anthropic per ``config.provider``), and parses the YAML response
-    into a :class:`PromptOntology`. Short-circuits to an empty
+    into a :class:`PromptOntology`. Returns an empty
     :class:`PromptOntology` when the prompt is whitespace-only, when
-    the provider is unavailable, or when the call raises — the caller
-    can then decide whether to abort or to proceed without ontology
-    guidance.
+    the provider is unavailable, when the call raises or when its answer
+    does not parse. Each sets ``failed_because``, so the caller can tell
+    "nothing detected" from "nothing ran" and refuse the second (#1401).
 
     Args:
         prompt: Free-form operator-supplied seed (sentence, paragraph,
@@ -334,11 +376,11 @@ def detect_ontology(prompt: str, config: LLMConfig) -> PromptOntology:
         config: LLM provider configuration (provider, model, threshold).
 
     Returns:
-        The detected :class:`PromptOntology`; empty (all-zeros) when
-        detection could not run.
+        The detected :class:`PromptOntology`; empty (all-zeros) with
+        ``failed_because`` set when detection did not produce a verdict.
     """
     if not prompt.strip():
-        return PromptOntology(prompt=prompt)
+        return PromptOntology(prompt=prompt, failed_because=DETECTION_EMPTY_PROMPT)
 
     from creek.classify.llm import LLMClassifier
 
@@ -348,26 +390,25 @@ def detect_ontology(prompt: str, config: LLMConfig) -> PromptOntology:
             "LLM provider %r unavailable — returning empty PromptOntology",
             config.provider,
         )
-        return PromptOntology(prompt=prompt)
+        return PromptOntology(
+            prompt=prompt, failed_because=DETECTION_PROVIDER_UNAVAILABLE
+        )
 
     built = build_prompt_ontology_prompt(
         prompt,
         unclassified_threshold=config.unclassified_threshold,
     )
+    # ``reason`` moves on as the steps do, so a dead transport and an answer
+    # that does not parse are told apart. Either step may raise any of these: a
+    # provider ``ValueError``, the parser ``RecursionError``.
+    reason = DETECTION_CALL_FAILED
     try:
         response = classifier.invoke_prompt(built)
-        parsed = parse_prompt_ontology_response(response, prompt=prompt)
-    except (RuntimeError, OSError, ValueError) as exc:
-        # ValueError covers malformed YAML and schema violations from
-        # the parser; RuntimeError/OSError cover provider transport
-        # failures. Both collapse to "no signal" so the caller can
-        # decide whether to proceed without ontology guidance.
-        logger.warning(
-            "Prompt ontology detection failed (%s); returning empty result",
-            type(exc).__name__,
-        )
-        return PromptOntology(prompt=prompt)
-    return parsed
+        reason = DETECTION_ANSWER_UNREADABLE
+        detected = parse_prompt_ontology_response(response, prompt=prompt)
+    except _DETECTION_FAILURES as exc:
+        return _failed_detection(prompt, reason, exc)
+    return detected
 
 
 __all__ = [

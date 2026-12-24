@@ -56,16 +56,16 @@ A manifest is only worth having if it cannot lie. Eight layers keep it honest:
     was captured, and the *admitted* canary is in it. A probe that reached
     no model, or built a prompt with no corpus in it, would satisfy every
     exclusion while proving nothing. The subject set is **derived** rather
-    than listed (:data:`_LLM_BACKED_GATED_TOOLS` — every
-    ``GATED`` tool whose own module defines a function taking both
-    ``llm_factory`` and ``privacy_tier_ceiling``; four of them today), so a
-    tool cannot *become* LLM-backed without being asked for a probe. Forced
+    than listed (:func:`_llm_backed_gated_tools` — every ``GATED`` tool whose
+    registered handler can reach a provider constructor, by the call graph in
+    :mod:`tests.provider_reachability`), so a tool cannot *become* LLM-backed
+    without being asked for a probe. Tools of every other posture are held to
+    the same list in ``tests/test_prompt_channel_manifest.py`` (#1749). Forced
     by a manifest pair of its own (:data:`_PROMPT_PROBES` /
     :data:`_PROMPT_PROBE_EXEMPT`) exactly as (f) is, plus one assertion (f)
     does not need: the derived set must be **non-empty**. A posture somebody
-    declared cannot quietly empty itself; a set computed by signature
-    introspection can, on nothing worse than a parameter rename, and would
-    take the whole layer green with it.
+    declared cannot quietly empty itself; a computed set can, on nothing
+    worse than a rename, and would take the whole layer green with it.
 (h) **Disk-artifact canary probe** — layer (f) at the third channel, the one
     neither of the others can reach. Every ``GATED`` tool is called at an
     **admitting** ceiling against a throwaway vault, with the vault
@@ -225,6 +225,7 @@ from creek.config import CreekConfig, LLMConfig
 from creek.generate.ai_style.rating import VOICE_RATINGS_RELPATH
 from creek.generate.compile_routing import COMPILE_GAPS_RELPATH
 from creek.generate.mining import MiningStrategy
+from creek.link.cluster_names import NamingRoute
 from creek.models import Fragment, PrivacyTier
 from creek.vault.index import INDEX_FILENAME as FRAGMENT_INDEX_FILENAME
 from creek.vault.mutations import CONTENT_MUTATION_LOCK_RELPATH
@@ -261,6 +262,7 @@ from creek_mcp.tools.state import state_render_tool
 from creek_mcp.tools.state_read import state_read_tool
 from creek_mcp.tools.upload import upload_tool
 from creek_mcp.tools.wheel import wheel_tool
+from tests.provider_reachability import prompt_channel_routes
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -4474,60 +4476,27 @@ def test_the_draft_response_exemption_is_still_true(
 # follows watches the prompt.
 # ---------------------------------------------------------------------------
 
-# The pair of parameters that together mark a function as the place where the
-# corpus meets a model: it takes a caller ceiling (so it reads gated content)
-# and an LLM factory (so it has somewhere to send what it read).
-_LLM_PROMPT_SIGNATURE_PARAMS = frozenset({"llm_factory", "privacy_tier_ceiling"})
 
+def _llm_backed_gated_tools() -> list[str]:
+    """Return the ``GATED`` tools that can reach a model provider.
 
-def _defines_llm_backed_entrypoint(module: ModuleType) -> bool:
-    """Return whether *module* itself defines a ceiling-taking, LLM-taking function.
+    Derived rather than hand-listed, and that choice is the layer. A hand-list
+    is a snapshot of the day it was written: the next LLM-backed tool to be
+    registered would be triaged into ``TOOL_POSTURES`` by layer (a), given a
+    probe or an exemption by layer (f), and then inherit "response-probed,
+    prompt-unchecked" in silence — because a list nobody recomputes cannot ask
+    a new tool for anything.
 
-    Membership is judged on ``fn.__module__`` rather than on the attribute
-    merely being present: a tool module that imports a sibling's ``*_tool`` in
-    order to call it would otherwise enrol itself on the strength of somebody
-    else's signature, and the derived set would name the wrong tools while
-    still looking derived.
-
-    Args:
-        module: An imported tool module.
+    Derived from *reachability*, too (#1749). It used to be read off a
+    signature carrying both ``llm_factory`` and ``privacy_tier_ceiling``, which
+    ``creek.report`` never had: it builds its judge from the vault's config, so
+    it sent the corpus to a model with this layer reporting nothing to check.
 
     Returns:
-        ``True`` when at least one function *defined in* this module accepts
-        both ``llm_factory`` and ``privacy_tier_ceiling``.
+        Sorted tool names.
     """
-    return any(
-        _LLM_PROMPT_SIGNATURE_PARAMS.issubset(inspect.signature(fn).parameters)
-        for _name, fn in inspect.getmembers(module, inspect.isfunction)
-        if fn.__module__ == module.__name__
-    )
+    return sorted(prompt_channel_routes().keys() & set(_GATED_TOOLS))
 
-
-def _derive_llm_backed_gated_tools() -> list[str]:
-    """Return the ``GATED`` tools whose own module can put corpus text in a prompt.
-
-    Derived by introspection rather than hand-listed, and that choice is the
-    layer. A hand-list is a snapshot of the day it was written: the next
-    LLM-backed tool to be registered would be triaged into ``TOOL_POSTURES`` by
-    layer (a), given a probe or an exemption by layer (f), and then inherit
-    "response-probed, prompt-unchecked" in silence — because a list nobody
-    recomputes cannot ask a new tool for anything. Computing the set from the
-    tools' own signatures means a tool cannot *become* LLM-backed without the
-    forcing function below demanding a prompt probe for it.
-
-    Returns:
-        Sorted tool names: every entry of :data:`_GATED_TOOLS` whose
-        implementing module defines a function taking both ``llm_factory`` and
-        ``privacy_tier_ceiling``.
-    """
-    return sorted(
-        tool
-        for tool in _GATED_TOOLS
-        if _defines_llm_backed_entrypoint(_import_tool_module(tool))
-    )
-
-
-_LLM_BACKED_GATED_TOOLS = _derive_llm_backed_gated_tools()
 
 # Pinned in the _EXPECTED_TOOL_COUNT idiom. The derivation above answers "which
 # GATED tools talk to a model today"; this answers "which ones did when layer
@@ -4538,6 +4507,7 @@ _PINNED_LLM_BACKED_GATED_TOOLS = (
     "creek.draft",
     "creek.mission",
     "creek.reflect",
+    "creek.report",
 )
 
 
@@ -4567,18 +4537,19 @@ class _PromptCapture:
 
 
 def test_the_llm_backed_gated_set_is_pinned() -> None:
-    """The derived LLM-backed set is the four tools layer (g) was written against.
+    """The derived LLM-backed set is the tools layer (g) has a probe for.
 
     The derivation is the load-bearing half of this layer, so it gets a pin of
-    its own. Without one, a fifth LLM-backed tool would be enrolled silently
+    its own. Without one, another LLM-backed tool would be enrolled silently
     and surface only as an "unchecked" name in the forcing function below —
     correct, but arriving as a puzzle in somebody else's PR. Failing here first
     says what changed before saying what is missing.
     """
-    assert tuple(_LLM_BACKED_GATED_TOOLS) == _PINNED_LLM_BACKED_GATED_TOOLS, (
+    derived = _llm_backed_gated_tools()
+    assert tuple(derived) == _PINNED_LLM_BACKED_GATED_TOOLS, (
         "a new LLM-backed GATED tool appeared: add it to the pin AND give it a "
         "prompt probe or a prompt-channel exemption. Derived "
-        f"{_LLM_BACKED_GATED_TOOLS}, pinned "
+        f"{derived}, pinned "
         f"{list(_PINNED_LLM_BACKED_GATED_TOOLS)}."
     )
 
@@ -4614,7 +4585,7 @@ def test_every_llm_backed_gated_tool_is_prompt_probed_or_exempt() -> None:
     Layer (f)'s forcing function, moved one channel over — with one difference
     that has to be asserted rather than assumed. Layer (f) is driven off a
     posture a human *declared* in the manifest, so its set cannot quietly empty
-    itself. This set is computed from the tools' own signatures, so it can: the
+    itself. This set is computed from the call graph, so it can: the
     non-emptiness check comes first because an empty derivation would turn
     every remaining assertion here into a green statement about nothing.
 
@@ -4625,14 +4596,13 @@ def test_every_llm_backed_gated_tool_is_prompt_probed_or_exempt() -> None:
     """
     probed = set(_PROMPT_PROBES)
     exempt = set(_PROMPT_PROBE_EXEMPT)
-    backed = set(_LLM_BACKED_GATED_TOOLS)
+    backed = set(_llm_backed_gated_tools())
     assert backed, (
         "the LLM-backed GATED set derived EMPTY, so layer (g) is guarding "
-        "nothing while reporting green. The set is computed by signature "
-        "introspection over _GATED_TOOLS, which means it silently shrinks to "
-        "[] if _import_tool_module stops resolving these modules or a tool "
-        "renames its llm_factory / privacy_tier_ceiling parameter. Repair the "
-        "derivation; never pin around it."
+        "nothing while reporting green. The set is computed by walking the "
+        "call graph, so it silently shrinks to [] if a provider constructor "
+        "in tests/provider_reachability.py is renamed or the handlers stop "
+        "being found. Repair the derivation; never pin around it."
     )
     both = probed & exempt
     assert not both, (
@@ -5221,11 +5191,42 @@ def _prompt_probe_mission(vault: Path) -> _PromptCapture:
     return _PromptCapture(response=response, prompts=tuple(factory.prompts))
 
 
+def _prompt_probe_report(vault: Path) -> _PromptCapture:
+    """Render the decisions report at the open ceiling over the three-tier vault.
+
+    The report builds its judge from the vault's own config rather than taking
+    a factory, so the recorder stands in where that judge builds its route.
+    ``decisions`` is the type probed because it asks the model about every
+    fragment the ceiling admits; the canned answer is not the JSON it asks
+    for, so the report refuses *after* the prompt has gone, which is all this
+    layer reads.
+
+    Args:
+        vault: The seeded three-tier canary vault.
+
+    Returns:
+        The tool's response paired with every prompt it sent.
+    """
+    recorder = _RecordingAuthorFactory()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            "creek.link.cluster_names._configured_route",
+            lambda config, _admit: NamingRoute(recorder, config.provider),
+        )
+        response = report_tool(
+            vault_path=vault,
+            report_type="decisions",
+            privacy_tier_ceiling=TierCeiling.OPEN,
+        )
+    return _PromptCapture(response=response, prompts=tuple(recorder.prompts))
+
+
 _PROMPT_PROBES: dict[str, Callable[[Path], _PromptCapture]] = {
     "creek.author": _prompt_probe_author,
     "creek.compile": _prompt_probe_compile,
     "creek.mission": _prompt_probe_mission,
     "creek.reflect": _prompt_probe_reflect,
+    "creek.report": _prompt_probe_report,
 }
 """LLM-backed ``GATED`` tool → a callable that invokes it and captures its prompts.
 
@@ -5389,12 +5390,11 @@ def test_the_draft_prompt_exemption_is_still_true(
 
 # ---------------------------------------------------------------------------
 # Layer (g), fourth probe: creek.classify — a prompt-channel egress that the
-# derivation above cannot reach.
+# layer above does not cover.
 #
-# The three probes above are parametrised off _PROMPT_PROBES, which is derived
-# from _GATED_TOOLS ∩ has-both-params. ``creek.classify`` fails that derivation
-# twice over (METADATA_ONLY posture, no llm_factory), and both exclusions are
-# correct: there is no gate to name, and there is no factory to inject. What
+# The probes above are parametrised off _PROMPT_PROBES, which covers the GATED
+# tools that reach a model. ``creek.classify`` reaches one and is METADATA_ONLY,
+# and leaving it out is correct: there is no gate to name. What
 # was missing was not enrolment but a *statement* — nothing in this file said
 # the exclusion was deliberate, and nothing anywhere executed the claim that
 # the ceiling is not a control on this tool's prompt channel (#1274).
@@ -5756,13 +5756,15 @@ def test_classify_hands_every_tier_to_the_provider_its_router_resolves(
 def test_creek_classify_is_deliberately_outside_the_layer_g_derivation() -> None:
     """``creek.classify``'s absence from the prompt manifest is asserted, not assumed.
 
-    Asserting the two *reasons* rather than the bare absence is the point. A
-    future change that flips either one — a posture change, or an
-    ``llm_factory`` parameter added to ``classify_tool`` — fails here with a
-    message saying what to do, instead of silently enrolling the tool into a
-    derivation whose shared assertion is the opposite of this tool's contract.
+    Asserting the *reason* rather than the bare absence is the point. It does
+    reach a model, and the derivation says so; its posture is what keeps it out
+    of this layer. A posture change fails here with a message saying what to
+    do, instead of silently enrolling the tool into a layer whose shared
+    assertion is the opposite of this tool's contract. The check it answers to
+    instead is in ``tests/test_prompt_channel_manifest.py`` (#1749).
     """
-    assert "creek.classify" not in _LLM_BACKED_GATED_TOOLS, (
+    assert "creek.classify" in prompt_channel_routes()
+    assert "creek.classify" not in _llm_backed_gated_tools(), (
         "creek.classify has entered the layer-(g) derivation. It must NOT "
         "inherit _assert_prompt_channel_clean: that helper asserts the "
         "intimate canary reaches no prompt, and for classify the intimate "
@@ -5771,20 +5773,11 @@ def test_creek_classify_is_deliberately_outside_the_layer_g_derivation() -> None
         "resolves) and reconcile the two contracts deliberately (#1274)."
     )
     assert TOOL_POSTURES["creek.classify"].posture is ReadPosture.METADATA_ONLY, (
-        "reason 1 for the exclusion has changed: _GATED_TOOLS is derived from "
+        "the reason for the exclusion has changed: _GATED_TOOLS is derived from "
         "posture is GATED, so a METADATA_ONLY tool never enters the candidate "
         "set. If classify is now GATED it needs a real gate call site (which "
         "it has not got) and a prompt probe of its own -- it must not inherit "
         "'response-probed, prompt-unchecked' (#1274)."
-    )
-    assert not _LLM_PROMPT_SIGNATURE_PARAMS.issubset(
-        inspect.signature(classify_tool).parameters
-    ), (
-        "reason 2 for the exclusion has changed: classify_tool now takes both "
-        "llm_factory and privacy_tier_ceiling. Note that adding the factory "
-        "ALONE would still enrol nothing, because the derivation runs over "
-        "_GATED_TOOLS first -- so if this fires, check which of the two "
-        "reasons is still standing before assuming the tool is covered."
     )
 
 
@@ -6584,7 +6577,7 @@ def _artifact_writes_by_tool() -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Return every ``GATED`` tool paired with the paths its observation changed.
 
     Cached, and deliberately **not** bound at module level the way
-    :data:`_LLM_BACKED_GATED_TOOLS` is. That derivation reads signatures; this
+    :data:`_GATED_TOOLS` is. That derivation reads a table; this
     one calls fourteen production tools against fourteen temporary vaults, and
     an exception raised at import would be a *collection* error over this whole
     file — taking layers (a) through (g) down with it and reporting the loss as
@@ -6608,7 +6601,7 @@ def _derive_artifact_writing_gated_tools() -> list[str]:
     """Return the ``GATED`` tools observed to write into the vault.
 
     Derived by **observation** rather than hand-listed, and that choice is the
-    layer — the argument :func:`_derive_llm_backed_gated_tools` makes for the
+    layer — the argument :func:`_llm_backed_gated_tools` makes for the
     prompt channel, applied here. A hand-list is a snapshot of the day it was
     written: the next artifact-writing tool would be triaged into
     ``TOOL_POSTURES`` by layer (a), given a probe or an exemption by layers (f)

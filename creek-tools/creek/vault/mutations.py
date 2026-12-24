@@ -30,10 +30,11 @@ the order is always connector first, content second.
 The remaining ``01-Fragments`` writers joined in #2086, each at its surface
 for the same reentrancy reason:
 
-* the ``creek ingest`` vault migrations ``--pin-source-ids`` (including its
-  ``--dry-run``), ``--refresh-dates`` and ``--refresh-ai-chat`` hold it around
-  their migration call, after the vault-exists check, so ``pin_ids`` and
-  ``refresh`` stay lock-free;
+* the ``creek ingest`` vault migrations ``--pin-source-ids`` and
+  ``--rewrite-source-paths`` (including their ``--dry-run``),
+  ``--refresh-dates`` and ``--refresh-ai-chat`` hold it around their migration
+  call, after the vault-exists check, so ``pin_ids``, ``source_path_rewrite``
+  and ``refresh`` stay lock-free;
 * ``creek process`` holds it across stages 2-4 (ingest, classify, vault
   write) in ``Pipeline.run`` and lets go before stage 5, whose ``run_link``
   takes it itself;

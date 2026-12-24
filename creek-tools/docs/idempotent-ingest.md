@@ -142,6 +142,39 @@ first.
    documents is blocked on a real defect in `derive_source_key` and is tracked
    separately (#1363).
 
+## One-time migration: `creek ingest --rewrite-source-paths`
+
+Fragments written before #1575 record the full path of the file they came
+from, such as `/Users/<name>/Documents/Therapy/notes.md`, and the generated
+`Source-Index.md` shows it. Newer ones record a key instead: the path inside
+the vault, or `external/<digest>/<filename>` for a file outside it. This
+replaces the old paths with that key (#1596):
+
+```bash
+creek ingest --pin-source-ids --vault <vault>          # once, first
+creek ingest --rewrite-source-paths --vault <vault>    # add --dry-run to preview
+```
+
+Only `source.original_file` changes. Ids, bodies, filenames and the ledger do
+not, a second run finds nothing to do, and `creek purge source --source-path`
+still finds a fragment by the real path.
+
+**It refuses a vault whose ids were never pinned**, because pinning reads the
+old path to find each source. It also leaves single fragments alone, and lists
+them with the reason:
+
+- a markdown fragment whose id no ledger holds for that source: one of two
+  fragments claiming the same source, or one whose source file could not be
+  read when you pinned. Reconnect the drive or resolve the duplicate, pin
+  again, then re-run;
+- a Claude or ChatGPT fragment that still joins your turn and the model's. Run
+  `creek ingest --refresh-ai-chat` first, which mints two ids from the old
+  path.
+
+Afterwards `--refresh-dates` can reopen a source outside the vault only when it
+is under one of the vault's configured source folders, as for any newer
+fragment. Run it first if you still need it for others.
+
 ## What happens on ingest
 
 For each source unit, the ledger drives an **unchanged / changed / gone**
