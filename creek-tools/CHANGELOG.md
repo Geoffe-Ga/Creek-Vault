@@ -9,6 +9,29 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The scheduling guide says what a nightly pass sends to the cloud (#1435).**
+  Behaviour is unchanged. `docs/sync-scheduling.md` now states that with
+  `CREEK_CLOUD_CONSENT=1` and a cloud classifier, every scheduled Tier-B pass
+  sends the text of every note it classifies unless the note is marked
+  `intimate`, unmarked journals and recovery writing included, and that marking a note `intimate` keeps it out.
+- **A ceiling now limits what `creek.classify` shows a cloud model (#1748).** A
+  fragment whose recorded tier is above the caller's ceiling is no longer sent
+  to a cloud provider or the shared pool. It is skipped, not judged by a rule
+  and not marked as classified, so a pass at a higher ceiling still picks it up.
+  The result counts the skipped ones in `withheld_above_ceiling`, and the stage
+  log records the pass `partial`. The default ceiling is `open`, so an agent
+  that wants `personal` notes classified by a cloud model must ask for
+  `personal`. A local classifier is still shown every tier, and a fragment with
+  no recorded tier is still sent. `/v1` classification jobs go through the same
+  tool, so one declared at `open` is held to it too and reads `complete: false`.
+  The CLI, `creek process`, `creek sync` and `creek fill` are unchanged.
+- **A remote agent runs one whole-vault pass at a time (#1606).** On the network
+  transport `creek.classify` and `creek.link` share one slot. A second call is
+  refused while a pass is running, a `/v1` job in the same process included,
+  with one fixed reason, and is audited as refused. The slot is freed when the
+  pass ends or fails. `stdio` is unchanged. `creek.classify`'s `errors` used to
+  quote file paths, which are note titles; each entry is now one fixed sentence,
+  and `creek classify` in the terminal still names the files.
 - **`POST /v1/reflections` names the past notes it draws on (contract 0.63,
   #2288).** A margin note may carry `past_note`, with a quote checked against
   the note, and `past_notes_unavailable` says when none could be looked up. The
@@ -46,6 +69,13 @@ to locate the originating commit for any reference below.
   request deadline for nothing. The route is now asked for its model first.
   The answer is the same: ungrounded. Bounding the read when grounding does
   work stays with #2288.
+- **A scoped purge erases the notes written from a pair (#2366).** A paradox or
+  synchronicity note holds both fragments' titles and a model's sentence about
+  them. Purge took the erased id out and left the words, in the note and in an
+  `intimate` paradox's stub. It now deletes both when either fragment goes, or,
+  where the owner wrote under the reflection prompt, keeps only that. They are
+  counted as `pair_notes_erased` (CLI, audit log, `creek.purge.*`), and pair
+  notes an earlier purge left behind are cleared by the next one.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept

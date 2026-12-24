@@ -528,6 +528,8 @@ def test_the_counts_only_rationale_is_not_reused_by_a_provider_reaching_tool() -
         ("creek.classify.classify_engine", "build_tier_classifiers"),
         ("creek.classify.classify_engine", "TierClassifiers"),
         ("creek.classify.classify_engine", "_assert_classifiers_available"),
+        ("creek.classify.privacy_filter", "tier_within_override"),
+        ("creek.classify.llm.providers", "provider_intimate_eligible"),
         ("creek.classify.llm.router", "ModelRouter"),
         ("creek.classify.llm.router", "IntimateRoutingError"),
         ("creek.classify.llm.consent", "has_cloud_consent"),
@@ -564,8 +566,8 @@ def test_the_counts_only_rationale_is_not_reused_by_a_provider_reaching_tool() -
         ).TierClassifiers.for_tier
     )
     assert "if tier is not PrivacyTier.INTIMATE" in for_tier_src, (
-        "_CLASSIFY_PROMPT_CHANNEL_RATIONALE quotes TierClassifiers.for_tier as "
-        "'if tier is not PrivacyTier.INTIMATE: return self.non_intimate', and "
+        "_CLASSIFY_PROMPT_CHANNEL_RATIONALE quotes TierClassifiers.for_tier's "
+        "'if tier is not PrivacyTier.INTIMATE' split, and "
         "that is no longer what the source says. If for_tier was refactored "
         "without changing behaviour, update the quote. If the tier split is no "
         "longer binary, the rationale's central claim -- that PERSONAL is "
@@ -5396,10 +5398,10 @@ def test_the_draft_prompt_exemption_is_still_true(
 #
 # The probes above are parametrised off _PROMPT_PROBES, which covers the GATED
 # tools that reach a model. ``creek.classify`` reaches one and is METADATA_ONLY,
-# and leaving it out is correct: there is no gate to name. What
+# and leaving it out is correct: there is no read gate to name. What
 # was missing was not enrolment but a *statement* — nothing in this file said
-# the exclusion was deliberate, and nothing anywhere executed the claim that
-# the ceiling is not a control on this tool's prompt channel (#1274).
+# the exclusion was deliberate (#1274). Since #1748 the ceiling is a control on
+# this channel, and the probe below executes that.
 #
 # It cannot share _assert_prompt_channel_clean. That helper asserts the
 # intimate canary reaches NO prompt; here the intimate body legitimately
@@ -5599,48 +5601,30 @@ def _classify_egress_provider_for(fragment_id: str) -> str:
 
 
 @pytest.mark.parametrize("ceiling", list(TierCeiling))
-def test_classify_hands_every_tier_to_the_provider_its_router_resolves(
+def test_classify_holds_off_device_prompts_to_the_ceiling(
     ceiling: TierCeiling,
     classify_egress_vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``creek.classify(method="llm")`` sends every tier out at EVERY ceiling.
+    """``creek.classify`` shows a cloud model nothing recorded above the ceiling.
 
-    Parametrised over the whole of :class:`TierCeiling` rather than run once at
-    ``open``, because "at every ceiling" is the load-bearing half of the claim
-    and an argued half is what #1274 was filed about. Structurally the ceiling
-    never reaches ``run_classify`` at all — ``classify_tool`` passes it only to
-    ``refusal_response`` and to ``MCPAuditLog.append`` — and this makes that
-    executable instead of a thing the reader has to go and check.
-
-    This is the executable half of
-    :data:`~creek_mcp.read_gate._CLASSIFY_PROMPT_CHANNEL_RATIONALE`, and it is
-    **green at HEAD by design**. #1274 is an un-executed claim, not broken
-    routing: ``personal → configured cloud provider`` is live, intended
-    behaviour that no test in this repo pinned. ``test_classify_tier_routing``
-    pins ``open`` and ``unclassified`` against the cloud and ``personal`` only
-    under an all-local config, where every tier resolves local and the router
-    is not exercised at all. The value here is characterisation; the
-    non-vacuity comes from mutation, never from redness.
+    The executable half of
+    :data:`~creek_mcp.read_gate._CLASSIFY_PROMPT_CHANNEL_RATIONALE`. Until
+    #1748 this test pinned the opposite: every tier went out at every ceiling,
+    ``personal`` to the cloud under ``open`` included (#1274). The owner decided
+    on 2026-12-24 that a fragment with a *recorded* tier above the ceiling stays
+    on the device. Parametrised over the whole of :class:`TierCeiling`, so the
+    ceilings that admit ``personal`` are shown to send exactly what they did.
 
     Driven through ``classify_tool`` rather than ``run_classify`` because the
-    claim is about the MCP surface: the ceiling this call declares is ``open``,
-    the narrowest there is, and it changes nothing about where the bodies go.
-
-    ``force=False`` is load-bearing and was measured, not reasoned. With
-    ``force=True`` the tier pass re-derives every fragment's tier through
-    ``apply_tier``'s escalate-merge; on this fixture the heuristic escalates
-    **all three** fragments to ``intimate``, which routes all three local and
-    turns the personal assertion into a false red about a leak that did not
-    happen. With ``force=False`` and a concrete tier already on disk,
-    ``apply_tier`` returns the fragment untouched and the declared tier is what
-    the router reads. The resume short-circuit does not fire either, because
-    ``_write_fragment`` writes no ``classification_method`` key.
+    claim is about the MCP surface. The resume short-circuit does not fire,
+    because ``_write_fragment`` writes no ``classification_method`` key.
     """
     _CLASSIFY_EGRESS_CALLS.clear()
     monkeypatch.setattr(
         "creek.classify.classify_engine.LLMClassifier", _ClassifyEgressRecorder
     )
+    withheld = ceiling is TierCeiling.OPEN
 
     response = classify_tool(
         vault_path=classify_egress_vault,
@@ -5655,16 +5639,18 @@ def test_classify_hands_every_tier_to_the_provider_its_router_resolves(
     )
     assert response["total"] == 3, (
         f"at ceiling={ceiling.value} classify walked {response['total']} "
-        "fragments, not the 3 the fixture wrote. The walk is "
-        "sorted(fragments_root.rglob('*.md')) with no ceiling filter, so a "
-        "different number means the fixture changed -- or that the ceiling "
-        "started bounding the walk, which would be a NARROWING worth keeping."
+        "fragments, not the 3 the fixture wrote. The ceiling gates the prompt, "
+        "not the walk, so a different number means the fixture changed."
     )
-    assert len(_CLASSIFY_EGRESS_CALLS) == 3, (
+    assert response["withheld_above_ceiling"] == int(withheld), (
+        f"at ceiling={ceiling.value} the result reports "
+        f"{response['withheld_above_ceiling']} withheld fragments. The caller "
+        "must be told how many were skipped, and only a personal fragment under "
+        "an open ceiling is (#1748)."
+    )
+    assert len(_CLASSIFY_EGRESS_CALLS) == 3 - int(withheld), (
         f"at ceiling={ceiling.value}, {len(_CLASSIFY_EGRESS_CALLS)} fragments "
-        "were dispatched to a classification provider, not 3. The ceiling does "
-        "not bound this walk at ANY of its values; if that changed, this is "
-        "the assertion that should say so."
+        "were dispatched to a classification provider."
     )
 
     # INTIMATE is redirected local, and 'ollama' is NOT the provider the config
@@ -5672,70 +5658,28 @@ def test_classify_hands_every_tier_to_the_provider_its_router_resolves(
     # ModelRouter._enforce_local_for_intimate actually firing.
     assert _classify_egress_provider_for(_RUNTIME_INTIMATE_ID) == "ollama", (
         "creek.classify sent an INTIMATE fragment to the cloud instead of the "
-        "local default. ModelRouter._enforce_local_for_intimate (#647/#666) is "
-        "the ONLY tier gate on this path -- the caller's ceiling is not one, "
-        "and the consent and availability gates are host-operator gates that "
-        "cannot tell one caller from another."
+        "local default. ModelRouter._enforce_local_for_intimate (#647/#666) "
+        "redirects it whatever ceiling the caller declared."
     )
 
-    # PERSONAL is not redirected. This pins a live exposure, not a guarantee.
-    assert _classify_egress_provider_for(_RUNTIME_PERSONAL_ID) == "anthropic", (
-        "a PERSONAL fragment no longer egresses to the configured cloud "
-        "provider. This assertion pins a live exposure, NOT a guarantee: if it "
-        "went red because PERSONAL is now redirected local too, that is an "
-        "IMPROVEMENT -- update this assertion and "
-        "_CLASSIFY_PROMPT_CHANNEL_RATIONALE together, and do not restore the "
-        "old routing to make it green (#1274)."
-    )
     assert _classify_egress_provider_for(_RUNTIME_OPEN_ID) == "anthropic", (
         "an OPEN fragment should reach the configured classification provider "
         "unchanged; anything else means the stage config is not being used."
     )
 
     # The bodies really are the payload -- not merely that a call happened.
-    # Title and body are asserted SEPARATELY: build_classification_prompt
-    # interpolates both, and the fixture puts the canary in both, so a single
-    # combined check could not tell which channel carried it.
     bodies = {call.fragment_id: call.content for call in _CLASSIFY_EGRESS_CALLS}
-    titles = {call.fragment_id: call.title for call in _CLASSIFY_EGRESS_CALLS}
-
-    assert "personal canary body" in bodies[_RUNTIME_PERSONAL_ID], (
-        "the personal fragment was dispatched, but its BODY was not the "
-        "payload. Without this the routing assertions would hold even if the "
-        "provider were handed an empty string, which is not the egress the "
-        "rationale describes. Asserted on the body-only substring, not the "
-        "bare canary, which also appears in the title."
-    )
-    assert "personal canary title" in titles[_RUNTIME_PERSONAL_ID], (
-        "the personal fragment's TITLE did not reach the provider. This is a "
-        "separate egress channel from the body: build_classification_prompt "
-        "interpolates title= as well as content=, and read_gate treats titles "
-        "as a first-class leak vector everywhere else (the "
-        "'[Personal-tier summary: <title>]' argument under creek.report and "
-        "creek.skills.refresh). If this ever goes green-to-red because titles "
-        "stopped being sent, that is a NARROWING -- update "
-        "_CLASSIFY_PROMPT_CHANNEL_RATIONALE with it (#1274)."
-    )
-    # ...and both really land in the PROMPT TEXT, not merely in the arguments.
-    prompts = {call.fragment_id: call.prompt for call in _CLASSIFY_EGRESS_CALLS}
-    personal_prompt = prompts[_RUNTIME_PERSONAL_ID]
-    assert "personal canary body" in personal_prompt, (
-        "the personal body did not survive into the formatted prompt that "
-        "would go on the wire."
-    )
-    assert "personal canary title" in personal_prompt, (
-        "the personal TITLE did not survive into the formatted prompt. "
-        "build_classification_prompt interpolates title= alongside content=; "
-        "if it stopped, _CLASSIFY_PROMPT_CHANNEL_RATIONALE's 'title and body' "
-        "claim is now wrong and must be narrowed to match (#1274)."
-    )
-
     assert "intimate canary body" in bodies[_RUNTIME_INTIMATE_ID], (
         "the intimate fragment's body is not in what was dispatched to the "
         "local provider. The intimate body reaching a LOCAL prompt is correct "
         "and expected -- this asserts the redirect carries the work rather "
         "than dropping it."
     )
+
+    if withheld:
+        _assert_personal_was_withheld(classify_egress_vault)
+    else:
+        _assert_personal_went_out_whole()
 
     # AC14: a tripwire, not evidence. classify's envelope is ints plus
     # ``errors``, so no cheap mutation makes it carry a canary -- the same
@@ -5755,6 +5699,66 @@ def test_classify_hands_every_tier_to_the_provider_its_router_resolves(
         )
 
 
+def _assert_personal_was_withheld(vault: Path) -> None:
+    """Assert no provider saw the personal fragment, and it is not stamped."""
+    for call in _CLASSIFY_EGRESS_CALLS:
+        assert _RUNTIME_PERSONAL_CANARY not in call.prompt, (
+            f"a PERSONAL fragment's text reached {call.provider!r} for a caller "
+            "capped at open. TierClassifiers.for_tier is what withholds it "
+            "(#1748); widening ModelRouter alone does nothing."
+        )
+    notes = [
+        note.read_text(encoding="utf-8")
+        for note in (vault / "01-Fragments").rglob("*.md")
+    ]
+    [personal] = [note for note in notes if _RUNTIME_PERSONAL_CANARY in note]
+    assert "classification_method" not in personal, (
+        "a withheld fragment was stamped as classified, so no later pass would "
+        "ever pick it up (#1748)."
+    )
+
+
+def _assert_personal_went_out_whole() -> None:
+    """Assert the personal title and body both reached the cloud prompt.
+
+    A ceiling that admits ``personal`` sends it, as before #1748. Title and
+    body are asserted separately, on disjoint substrings:
+    ``build_classification_prompt`` interpolates both, and ``read_gate`` treats
+    titles as a leak vector of their own.
+    """
+    assert _classify_egress_provider_for(_RUNTIME_PERSONAL_ID) == "anthropic"
+    [prompt] = [
+        call.prompt
+        for call in _CLASSIFY_EGRESS_CALLS
+        if call.fragment_id == _RUNTIME_PERSONAL_ID
+    ]
+    assert "personal canary body" in prompt
+    assert "personal canary title" in prompt
+
+
+def test_classify_shows_a_local_model_every_tier_at_the_open_ceiling(
+    classify_egress_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing leaves the device, so an open ceiling withholds nothing (#1748)."""
+    _CLASSIFY_EGRESS_CALLS.clear()
+    monkeypatch.setattr(
+        "creek.classify.classify_engine.LLMClassifier", _ClassifyEgressRecorder
+    )
+    config = classify_egress_vault / "00-Creek-Meta" / "creek_config.yaml"
+    config.write_text(
+        "llm:\n  default:\n    provider: ollama\n    model: qwen3:8b\n",
+        encoding="utf-8",
+    )
+
+    response = classify_tool(
+        vault_path=classify_egress_vault, privacy_tier_ceiling=TierCeiling.OPEN
+    )
+
+    assert (response["classified"], response["withheld_above_ceiling"]) == (3, 0)
+    assert _classify_egress_provider_for(_RUNTIME_PERSONAL_ID) == "ollama"
+    assert _classify_egress_provider_for(_RUNTIME_INTIMATE_ID) == "ollama"
+
+
 def test_creek_classify_is_deliberately_outside_the_layer_g_derivation() -> None:
     """``creek.classify``'s absence from the prompt manifest is asserted, not assumed.
 
@@ -5771,8 +5775,8 @@ def test_creek_classify_is_deliberately_outside_the_layer_g_derivation() -> None
         "inherit _assert_prompt_channel_clean: that helper asserts the "
         "intimate canary reaches no prompt, and for classify the intimate "
         "body legitimately reaches the LOCAL prompt. Keep the tool-specific "
-        "probe (test_classify_hands_every_tier_to_the_provider_its_router_"
-        "resolves) and reconcile the two contracts deliberately (#1274)."
+        "probe (test_classify_holds_off_device_prompts_to_the_ceiling) "
+        "and reconcile the two contracts deliberately (#1274)."
     )
     assert TOOL_POSTURES["creek.classify"].posture is ReadPosture.METADATA_ONLY, (
         "the reason for the exclusion has changed: _GATED_TOOLS is derived from "
@@ -7542,7 +7546,7 @@ def test_creek_classify_is_deliberately_outside_the_layer_h_derivation() -> None
     and its egress is already recorded on a different channel: the intimate
     body legitimately reaches the LOCAL prompt, pinned by
     ``_CLASSIFY_PROMPT_CHANNEL_RATIONALE`` and executed by
-    :func:`test_classify_hands_every_tier_to_the_provider_its_router_resolves`.
+    :func:`test_classify_holds_off_device_prompts_to_the_ceiling`.
     Enrolling it here would hand it the shared sweep's exclusion, which is the
     opposite of its contract, exactly as layer (g) records.
     """

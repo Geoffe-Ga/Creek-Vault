@@ -10,8 +10,8 @@ on it is checked one of two ways:
 - a ``GATED`` tool bounds its prompt by the caller's ceiling, and layer (g)
   asserts that;
 - the rest do not. ``creek.classify`` and ``creek.link`` read the whole corpus
-  at any ceiling and ``creek.revoice`` reads none, so what protects INTIMATE
-  text is the *route*: it may reach a local provider and never a cloud one.
+  and ``creek.revoice`` reads none, so what protects INTIMATE text is the
+  *route*: it may reach a local provider and never a cloud one.
   The tests here run each of those tools through the real server and assert it.
 """
 

@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.63.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.64.0.json"
 )
-"""The published document at contract 0.63.0.
+"""The published document at contract 0.64.0.
+
+0.64.0 (#2366, #1606, #1748) moves nothing on ``/v1``: only the version and the
+served minors change (``creek.purge.*`` and ``creek.classify`` gain MCP result
+keys).
 
 0.63.0 (#2288) moves the version and the served minors. ``ReflectionRequest``
 gains ``journal_external_id``, ``ReflectionNote`` the optional ``past_note``,

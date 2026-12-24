@@ -47,7 +47,11 @@ from creek_mcp.provenance import (
     stage_inference_source,
 )
 from creek_mcp.stage_recording import record_pass, utc_now
-from creek_mcp.tier_ceiling import TierCeiling, refusal_response
+from creek_mcp.tier_ceiling import (
+    TierCeiling,
+    refusal_response,
+    to_privacy_override,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -75,6 +79,16 @@ _CLASSIFY_STAGES: Final[tuple[PassStage, ...]] = (
     PassStage.PRAXIS_SCANNED,
 )
 """The stages one classify pass constitutes, in the order they are logged."""
+UNPROCESSED_FILE_ERROR: Final[str] = (
+    "a file could not be processed; run `creek classify` on the vault to see which"
+)
+"""What each entry of the result's ``errors`` says (#1606).
+
+The engine's own messages name the file, whose name is the fragment's title,
+and can quote its front matter. They are for the CLI, so a caller of this tool
+is told how many there were and nothing about any of them.
+"""
+
 _UNPINNED_DETAIL = (
     "only the pinned local model may classify while a model package is "
     "configured or the server runs in container mode"
@@ -328,7 +342,8 @@ def classify_tool(
         method: ``"llm"``, the only method; anything else is refused.
         force: Overwrite ``classification_method: manual`` decisions.
         retier: Accepted for older callers; changes nothing.
-        privacy_tier_ceiling: Recorded for the audit trail.
+        privacy_tier_ceiling: Recorded for the audit trail, and the most
+            private recorded tier an off-device model may be shown (#1748).
         consumer: Who is calling, for the audit trail.
         request_key: A writer's request-scoped key, or ``None``.
         pacer: Holds the pass to a CPU duty cycle, or ``None`` to run it
@@ -377,26 +392,23 @@ def _classify_pass(
 ) -> dict[str, Any]:
     """Run the chosen classifier and return per-method counts.
 
-    Classification rewrites the frontmatter of existing fragments. The
-    tier-ceiling parameter is recorded for the audit trail; it does not
-    gate execution because classify never creates new fragments — it
-    only updates the labels on existing ones. It is also not the
-    *widening* operation the name might suggest: the tier pass is
-    escalate-only, so a run can move a fragment out of a remote
-    consumer's reach and never into it.
+    Classification rewrites the frontmatter of existing fragments. Any
+    ceiling may start a pass, because classify never creates new fragments
+    — it only updates the labels on existing ones, and never changes a
+    recorded tier. A networked caller may run one while no other
+    whole-vault pass is running (#1606, enforced by the MCP adapter).
 
-    All of that is about the *response* and the frontmatter, and it says
-    nothing about the prompt channel — where the ceiling is not a control
-    either. With ``method="llm"`` every fragment's **title and body**
-    under ``01-Fragments`` is shown to the configured classification
-    provider whatever ceiling was declared, ``open`` included — both are
-    interpolated into the prompt by ``build_classification_prompt``, each
-    capped at 8192 chars by ``_sanitise_for_prompt``. ``INTIMATE`` is
-    redirected to a local provider by
-    ``ModelRouter._enforce_local_for_intimate`` (#647/#666); ``PERSONAL``
-    is not. See ``creek_mcp.read_gate._CLASSIFY_PROMPT_CHANNEL_RATIONALE``
-    for the full statement of what does and does not gate that walk
-    (#1274). With a model package configured, or in container mode, the
+    The ceiling does limit what leaves the device (#1748). Each
+    fragment's **title and body** go into the prompt
+    (``build_classification_prompt``), each capped at 8192 chars by
+    ``_sanitise_for_prompt``. A fragment *recorded* above the ceiling is
+    not shown to an off-device provider: it is counted in
+    ``withheld_above_ceiling`` and left unclassified. A local provider is
+    still shown it, and one with no recorded tier goes through.
+    ``INTIMATE`` is redirected to a local provider at every ceiling by
+    ``ModelRouter._enforce_local_for_intimate`` (#647/#666). See
+    ``creek_mcp.read_gate._CLASSIFY_PROMPT_CHANNEL_RATIONALE`` for the
+    full statement (#1274). With a model package configured, or in container mode, the
     stage must also be the pinned local model (#1849), so in those modes no
     fragment text reaches a cloud provider at any tier.
 
@@ -408,7 +420,8 @@ def _classify_pass(
             recorded in the audit log. It changes nothing since the owner
             ended automatic raising (2026-12-23): a tier already on record is
             theirs to change.
-        privacy_tier_ceiling: Recorded for the audit trail.
+        privacy_tier_ceiling: Recorded for the audit trail, and passed to the
+            engine, which holds every off-device classifier to it.
         consumer: Who is calling, for the audit trail.
         request_key: A writer's request-scoped key (ADR-0015), or ``None``.
             On a managed vault, an LLM pass classifies OPEN and PERSONAL
@@ -451,6 +464,7 @@ def _classify_pass(
             request_scoped=request_scoped,
             pacer=pacer,
             fragment_ids=fragment_ids,
+            ceiling=to_privacy_override(privacy_tier_ceiling),
         )
     except LLMProviderUnavailableError as exc:
         # The engine refuses to iterate when the configured LLM provider is
@@ -463,7 +477,7 @@ def _classify_pass(
         )
         # No rules pass stands in for the model (#2156): an ``llm`` pass with
         # no classifier refuses, on a managed vault too. The engine has
-        # already run the escalate-only tier pass, which needs no model.
+        # already run the pass that fills in a missing tier, which needs no model.
         return refusal_response(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
@@ -516,6 +530,10 @@ def _classify_pass(
         # repeating. (``skipped_high_confidence`` went with the rules
         # short-circuit it counted.)
         "llm_call_failed": summary.llm_call_failed,
+        # Issue #1748: fragments recorded above the caller's ceiling that no
+        # off-device model was shown. No rule judged them instead; they wait
+        # for a pass that may. A count, so it names none of them.
+        "withheld_above_ceiling": summary.withheld_above_ceiling,
         # Issue #876: how many fragments this run gave a real privacy
         # tier. Surfaced separately from ``classified`` because the tier
         # pass also runs on fragments the resume short-circuit preserved.
@@ -539,7 +557,7 @@ def _classify_pass(
         # same reason as on the CLI: every other field on this payload counts
         # such a fragment as done.
         "healed_unearned_llm": summary.healed_unearned_llm,
-        "errors": list(summary.errors),
+        "errors": [UNPROCESSED_FILE_ERROR] * len(summary.errors),
         # ADR-0016 Decision 1 item 11: the route this pass was admitted on,
         # or ``None`` for a pass that called no model at all. Absent from the
         # wire rather than guessed — see :func:`_pass_inference_source`.

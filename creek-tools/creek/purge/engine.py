@@ -70,6 +70,7 @@ from creek.purge.meta import (
     sweep_unkept_meta,
 )
 from creek.purge.page_records import ErasedPages, forget_page_records
+from creek.purge.pair_notes import PAIR_NOTE_RELDIR, erase_from_pair_note
 from creek.vault.index import (
     index_fragment_removed,
     index_fragment_scrubbed,
@@ -1130,6 +1131,13 @@ class PurgeResult(BaseModel):
             ordinary provenance scrub. Counted-only in a dry run, and like
             :attr:`voice_artifacts_removed` never appended to
             :attr:`deleted_files`.
+        pair_notes_erased: Number of paradox and synchronicity notes under
+            ``10-Liminal/`` erased because they were written from the purged
+            fragment and one other (#2366). A note is deleted, or, where the
+            owner wrote under its reflection prompt, stripped of everything
+            but that. An ``intimate`` paradox's stub is counted on
+            :attr:`intimate_stubs_removed` instead. Counted-only in a dry
+            run, and never appended to :attr:`deleted_files`.
         ledger_rows_removed: Number of ingest-ledger **rows** physically
             erased from ``00-Creek-Meta/State/ingest/*.jsonl`` because
             they named a purged fragment, or named a source unit a
@@ -1187,6 +1195,7 @@ class PurgeResult(BaseModel):
     journal_staged_removed: int = 0
     voice_artifacts_removed: int = 0
     praxis_pages_removed: int = 0
+    pair_notes_erased: int = 0
     ledger_rows_removed: int = 0
     meta_artifacts_removed: int = 0
     voice_body_undecodable: list[str] = Field(default_factory=list)
@@ -1309,6 +1318,7 @@ class PurgeEngine:
             # sweep would be blind to exactly the notes quoting the body.
             self._purge_voice_artifacts(fragment_id, frag_file, result)
             self._purge_praxis_pages(fragment_id, result)
+            self._purge_pair_notes(fragment_id, result)
             # One vault walk applies both the wiki-link and provenance scrubs.
             wiki_count, md_count, prov_count = self._scrub_references(
                 title=title,
@@ -1967,6 +1977,10 @@ class PurgeEngine:
             frag_id if isinstance(frag_id, str) else "",
             result,
         )
+        self._purge_pair_notes(
+            frag_id if isinstance(frag_id, str) else "",
+            result,
+        )
         # One vault walk applies both the wiki-link and provenance scrubs.
         wiki_count, md_count, prov_count = self._scrub_references(
             title=title,
@@ -2440,6 +2454,42 @@ class PurgeEngine:
                 self._ledger.mark_removed(page)
             else:
                 page.unlink(missing_ok=True)
+
+    def _purge_pair_notes(self, fragment_id: str, result: PurgeResult) -> None:
+        """Erase the paradox and synchronicity notes naming *fragment_id* (#2366).
+
+        Run before the reference scrub, for the reason
+        :meth:`_purge_praxis_pages` is. What happens to each note is decided
+        by :func:`~creek.purge.pair_notes.erase_from_pair_note`.
+
+        Args:
+            fragment_id: Id of the fragment being purged. Empty skips.
+            result: Accumulator; ``pair_notes_erased`` counts each note, and
+                ``intimate_stubs_removed`` each stub, erased (or that an
+                apply run would erase).
+        """
+        root = self.vault_path / PAIR_NOTE_RELDIR
+        if not fragment_id or not root.is_dir():
+            return
+        for note in _contained_md_files(root, vault_path=self.vault_path):
+            data = (
+                None if self._skip_as_removed(note) else self._scrub_input_bytes(note)
+            )
+            erasure = None if data is None else erase_from_pair_note(data, fragment_id)
+            if erasure is None:
+                continue
+            if erasure.is_stub:
+                result.intimate_stubs_removed += 1
+            else:
+                result.pair_notes_erased += 1
+            if erasure.kept is not None:
+                self._persist_scrub(note, erasure.kept)
+                continue
+            self._erased.add(self.vault_path, note)
+            if self.dry_run:
+                self._ledger.mark_removed(note)
+            else:
+                note.unlink(missing_ok=True)
 
     @staticmethod
     def _contained_voice_artifact(
@@ -3630,6 +3680,7 @@ class PurgeEngine:
             journal_staged_removed=result.journal_staged_removed,
             voice_artifacts_removed=result.voice_artifacts_removed,
             praxis_pages_removed=result.praxis_pages_removed,
+            pair_notes_erased=result.pair_notes_erased,
             ledger_rows_removed=result.ledger_rows_removed,
             meta_artifacts_removed=result.meta_artifacts_removed,
             dry_run=result.dry_run,

@@ -34,12 +34,15 @@ from creek.link.embeddings import (
     purge_fragment_ids_from_cache,
 )
 from creek.link.link_engine import run_link
+from creek.link.thread_windows import threads_memo_path
+from creek.link.threads import ThreadDetector
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
+from creek.purge.engine import PurgeEngine
 from tests.helpers import write_fragment_file
 from tests.pool_support import fake_vector
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 _DIMS: Final[int] = 8
@@ -113,14 +116,17 @@ def _patched(model: _LocalModel) -> Any:
 
 
 def _link(
-    vault: Path, model: _LocalModel | None = None, config: CreekConfig | None = None
+    vault: Path,
+    model: _LocalModel | None = None,
+    config: CreekConfig | None = None,
+    method: str = "embeddings",
 ) -> link_engine.LinkSummary:
-    """Run the embeddings bulk pass with *model* (a fresh one by default)."""
+    """Run the *method* bulk pass with *model* (a fresh one by default)."""
     with _patched(model or _LocalModel()):
         return run_link(
             vault_path=vault,
             config=config or CreekConfig(),
-            method="embeddings",
+            method=method,
             rebuild=False,
         )
 
@@ -452,7 +458,7 @@ class TestErasureSeesCheckpoints:
         assert delete_embeddings_cache(cache) == _FRAGMENTS
 
         assert not cache.exists()
-        assert "edge memo" in caplog.text
+        assert "link memo" in caplog.text
 
     def test_an_undeletable_memo_fails_a_scoped_purge(self, tmp_path: Path) -> None:
         """A scoped purge reports the shortfall rather than claiming completion."""
@@ -467,6 +473,77 @@ class TestErasureSeesCheckpoints:
             purge_fragment_ids_from_cache(cache, ["frag-io-0001"])
 
         assert not cache_contains_fragment_ids(cache, ["frag-io-0001"])
+
+
+class TestErasureClearsBothLinkMemos:
+    """An erased fragment is in neither memo's digests afterwards (#2374)."""
+
+    @pytest.mark.parametrize("scoped", [True, False], ids=["scoped", "whole-cache"])
+    def test_erasure_deletes_the_thread_window_memo(
+        self, tmp_path: Path, scoped: bool
+    ) -> None:
+        """The window keys cover the erased ids and vectors, so they go too."""
+        vault = _vault(tmp_path)
+        _link(vault, method="threads")
+        cache = embeddings_cache_path(vault)
+        memo = threads_memo_path(cache)
+        assert memo.is_file()
+
+        if scoped:
+            purge_fragment_ids_from_cache(cache, ["frag-io-0001"], dry_run=True)
+            assert memo.is_file()
+            purge_fragment_ids_from_cache(cache, ["frag-io-0001"])
+        else:
+            delete_embeddings_cache(cache, dry_run=True)
+            assert memo.is_file()
+            delete_embeddings_cache(cache)
+
+        assert not memo.exists()
+
+    def test_one_stuck_memo_does_not_save_the_other(self, tmp_path: Path) -> None:
+        """Both are tried, and the shortfall is still reported."""
+        cache = embeddings_cache_path(_vault(tmp_path, count=1))
+        edge_memo_path(cache).mkdir(parents=True)
+        threads_memo_path(cache).write_text("{}")
+
+        with pytest.raises(OSError):
+            purge_fragment_ids_from_cache(cache, ["frag-io-0000"])
+
+        assert not threads_memo_path(cache).exists()
+
+    @pytest.mark.parametrize("erased", [True, False], ids=["erased", "undisturbed"])
+    @pytest.mark.parametrize(
+        ("method", "owner", "scan", "memo_path"),
+        [
+            ("embeddings", EmbeddingLinker, "count_resonances", edge_memo_path),
+            ("threads", ThreadDetector, "detect_threads", threads_memo_path),
+        ],
+        ids=["edges", "threads"],
+    )
+    def test_an_erasure_during_the_scan_leaves_no_memo(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        owner: type,
+        scan: str,
+        memo_path: Callable[[Path], Path],
+        erased: bool,
+    ) -> None:
+        """The pass lets the lock go to scan, so an erasure can land inside it."""
+        vault = _vault(tmp_path)
+        real = getattr(owner, scan)
+
+        def scanning(*args: object, **kwargs: object) -> object:
+            if erased:
+                result = PurgeEngine(vault).purge_fragment("frag-io-0001")
+                assert result.outcome_status == "complete"
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, scan, scanning)
+        _link(vault, method=method)
+
+        assert memo_path(embeddings_cache_path(vault)).exists() is not erased
 
 
 class TestWarmPassSkipsTheScan:

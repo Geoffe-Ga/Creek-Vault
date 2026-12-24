@@ -138,7 +138,8 @@ def _link_pass(
     Linking updates existing artefacts in place. The tier-ceiling
     parameter is recorded for the audit trail; like ``classify`` the
     linker does not produce new tiered content, so the ceiling is not
-    a gate here — every caller can re-link.
+    a gate here — every caller can re-link, a networked one while no other
+    whole-vault pass is running (#1606, enforced by the MCP adapter).
 
     The response carries the same cluster-health counts ``creek link``
     prints — ``largest_cluster_fragments``, ``clusters_split`` and
