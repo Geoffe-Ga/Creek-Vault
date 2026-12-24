@@ -5001,13 +5001,15 @@ def _prompt_probe_reflect(vault: Path) -> _PromptCapture:
     ``_probe_reflect`` never reaches a second corpus read — its evidence stops
     at the refusal. Raw content carries no classification, so the gate has
     nothing to refuse and the tool proceeds to
-    ``creek_mcp.tools.reflect._default_retrieve``, which walks the corpus under
-    the caller's ceiling and folds what it finds into ``SOURCE FRAGMENTS:``.
-    That walk is the only path here that can put somebody else's fragment in a
-    prompt, and it is reachable only through this shape.
+    :mod:`creek_mcp.past_grounding`, which looks up past notes at the entry's
+    position under the caller's ceiling and folds their passages into
+    ``SOURCE FRAGMENTS:``. That lookup is the only path here that can put
+    another fragment in a prompt. The recorder's answer places the entry at
+    ``F1``, where every canary stands, so only the tier keeps two of them out.
 
-    The exclusion this then asserts duplicates ``tests/test_mcp_reflect.py``'s
-    ``test_above_ceiling_fragment_contributes_nothing_not_even_a_title``
+    The exclusion this then asserts duplicates
+    ``tests/test_reflect_past_notes.py``'s
+    ``test_a_note_reaches_the_model_exactly_when_its_level_is_admitted``
     **on purpose**. The new thing is not the assertion, it is the *manifest
     requirement*: that test is one file's private good idea, and nothing makes
     the next LLM-backed tool grow an equivalent. Registering reflect in
@@ -5022,7 +5024,7 @@ def _prompt_probe_reflect(vault: Path) -> _PromptCapture:
     Returns:
         The tool's response paired with every prompt it sent.
     """
-    factory = _RecordingLLMFactory()
+    factory = _RecordingLLMFactory('{"frequency": "F1", "notes": []}')
     response = reflect_tool(
         vault_path=vault,
         llm_factory=factory,

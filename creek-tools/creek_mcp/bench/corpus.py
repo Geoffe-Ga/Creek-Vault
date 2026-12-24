@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from creek._containment import escaping_child
-from creek.config import AuthorConfig
+from creek.vault.past_notes import MAX_PAST_NOTES, PASSAGE_MAX_CHARS
 
 if TYPE_CHECKING:
     from creek.classify.privacy_filter import PrivacyTierOverride
@@ -273,14 +273,18 @@ def no_grounding(query: str, vault: Path, override: PrivacyTierOverride) -> list
 def filled_grounding(
     query: str, vault: Path, override: PrivacyTierOverride
 ) -> list[str]:
-    """Return as many synthetic corpus titles as the grounder would supply.
+    """Return the fullest set of past notes a reflection can be read beside.
 
-    The production grounder returns the *titles* of the top
-    ``AuthorConfig().retrieval_top_k`` nearest fragments. Replaying that shape
-    from this corpus's own title format measures the grounded prompt — every
-    slot filled, which is the case the prompt-overhead allowance must cover —
-    without the embedding model a hermetic run cannot load.
+    Production sends at most :data:`~creek.vault.past_notes.MAX_PAST_NOTES`
+    notes, each a titled line and a passage of at most
+    :data:`~creek.vault.past_notes.PASSAGE_MAX_CHARS`. Replaying that shape at its
+    largest measures the grounded prompt with every slot filled, which is the
+    case the prompt-overhead allowance must cover.
     """
     del query, vault, override
-    top_k = AuthorConfig().retrieval_top_k
-    return [f"bench note {index:04d}" for index in range(top_k)]
+    passage = ("a synthetic passage " * PASSAGE_MAX_CHARS)[:PASSAGE_MAX_CHARS]
+    return [
+        f"[{number}] bench note {number:04d} "
+        f"(2026-01-01, from the same place as this entry)\n  {passage}"
+        for number in range(1, MAX_PAST_NOTES + 1)
+    ]

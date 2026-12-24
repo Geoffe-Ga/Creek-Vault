@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from creek.config import AuthorConfig
+from creek.vault.past_notes import MAX_PAST_NOTES
 from creek_mcp.bench.corpus import build_corpus
 from creek_mcp.bench.outcome import Outcome, ProviderUnavailableError
 from creek_mcp.bench.tokens import (
@@ -119,7 +119,7 @@ def test_a_model_that_overruns_its_budget_is_reported_not_clipped(
 def test_measured_prompt_overhead_is_within_the_asserted_bound(
     tmp_path: Path,
 ) -> None:
-    """The 1,536-token allowance is a ceiling, and the measurement proves it."""
+    """The allowance is a ceiling, and the measurement proves it."""
     model = FakeModel()
     block = measure_tokens_per_reflection(_measurement(tmp_path / "c", model))
     assert block.prompt_overhead_bound == PROMPT_OVERHEAD_TOKENS
@@ -151,10 +151,9 @@ def test_the_overhead_probe_fills_every_grounding_slot(tmp_path: Path) -> None:
     """Slots filled, because that is the case the allowance must cover."""
     model = FakeModel()
     measure_tokens_per_reflection(_measurement(tmp_path / "c", model))
-    grounded = [p for p in model.prompts if "- bench note" in p]
+    grounded = [p for p in model.prompts if "] bench note" in p]
     assert grounded, "no prompt carried grounding lines"
-    top_k = AuthorConfig().retrieval_top_k
-    assert all(p.count("- bench note") == top_k for p in grounded)
+    assert all(p.count("] bench note") == MAX_PAST_NOTES for p in grounded)
 
 
 def test_a_backend_reporting_no_usage_leaves_the_counts_none(

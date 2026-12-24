@@ -790,14 +790,17 @@ def create_app(
     # ``app.state`` rather than taken as a parameter for the reason the
     # session is: production never configures it, and a test replaces it.
     app.state.letter_related_lookup = None
-    # One grounding session per app (#1034), so ``POST /v1/reflections`` builds
-    # and warms its retrieval specialist once for this process rather than once
-    # per request. Set on ``app.state`` rather than taken as a ``create_app``
-    # parameter: the production entry point never needs to configure it, and a
-    # test replaces the attribute directly. Imported here rather than at module
-    # scope to keep this module's import graph free of the author agents that
-    # ``GroundingSession.specialist`` pulls in lazily.
+    # One grounding session per app (#1034), so letters build and warm their
+    # retrieval specialist once for this process, and one index warmer, so a
+    # reflection never waits for the fragment index. Set on ``app.state``
+    # rather than taken as ``create_app`` parameters: the production entry point
+    # never needs to configure them, and a test replaces the attribute
+    # directly. Imported here rather than at module scope to keep this module's
+    # import graph free of the author agents that ``GroundingSession`` pulls in
+    # lazily.
+    from creek_mcp.index_warmer import IndexWarmer
     from creek_mcp.tools.reflect import GroundingSession
 
-    app.state.reflect_grounding_session = GroundingSession()
+    app.state.letter_grounding_session = GroundingSession()
+    app.state.index_warmer = IndexWarmer()
     return app

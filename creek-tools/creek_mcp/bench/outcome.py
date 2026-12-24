@@ -175,11 +175,11 @@ class TrialProbe:
         clock: Monotonic clock used to time the completion call.
         outcome: The classified outcome of the first failure at the seam, or
             ``None`` when nothing at the seam failed.
-        generation_s: Seconds spent inside the completion callable, or
-            ``None`` when it was never reached.
-        usage: The provider's own token report for the first completion, or
-            ``None`` when the backend reported none (or raised before it
-            could). Never derived — see :mod:`creek_mcp.bench.usage`.
+        generation_s: Seconds spent inside the completion callable, summed
+            over the reflection's calls, or ``None`` when it was never reached.
+        usage: The provider's own token reports, summed over the reflection's
+            calls, or ``None`` when the backend reported none (or raised before
+            it could). Never derived — see :mod:`creek_mcp.bench.usage`.
         ttft_s: Seconds from the start of the first completion call to its
             first token, as the backend reported them, or ``None`` when it
             does not stream (or streamed nothing). Never derived: a
@@ -202,13 +202,18 @@ class TrialProbe:
             self.outcome = classify_outcome(exc)
 
     def record_usage(self, llm: object) -> None:
-        """Keep the first usage report *llm* offers, if it offers one.
+        """Add the usage *llm* reports to this trial's, if it reports one.
 
-        First-report-wins, like :meth:`record`: one trial is one reflection,
-        and a second turn's counts would silently replace the measured one.
+        One trial is one reflection, which may take a short turn to place the
+        entry before the one that writes the notes. Both are paid for, so both
+        are counted.
         """
-        if self.usage is None and isinstance(llm, UsageReporting):
-            self.usage = llm.token_usage()
+        if isinstance(llm, UsageReporting):
+            self.usage = _summed(self.usage, llm.token_usage())
+
+    def record_generation(self, seconds: float) -> None:
+        """Add one completion call's *seconds*, so rates match :attr:`usage`."""
+        self.generation_s = (self.generation_s or 0.0) + seconds
 
     def record_ttft(self, llm: object) -> None:
         """Keep the first time-to-first-token *llm* offers, if it offers one.
@@ -219,6 +224,22 @@ class TrialProbe:
         """
         if self.ttft_s is None and isinstance(llm, FirstTokenReporting):
             self.ttft_s = llm.time_to_first_token()
+
+
+def _summed(total: TokenUsage | None, turn: TokenUsage | None) -> TokenUsage | None:
+    """Return *total* plus *turn*, with a count unknown when either's is."""
+    if total is None or turn is None:
+        return turn or total
+    return TokenUsage(
+        prompt_tokens=_added(total.prompt_tokens, turn.prompt_tokens),
+        output_tokens=_added(total.output_tokens, turn.output_tokens),
+        basis=turn.basis,
+    )
+
+
+def _added(first: int | None, second: int | None) -> int | None:
+    """Return the sum of two counts, or ``None`` when either was not reported."""
+    return None if first is None or second is None else first + second
 
 
 def probe_factory(factory: LLMFactory, probe: TrialProbe) -> LLMFactory:
@@ -253,7 +274,7 @@ def probe_factory(factory: LLMFactory, probe: TrialProbe) -> LLMFactory:
                 probe.record_ttft(llm)
                 return completion
             finally:
-                probe.generation_s = probe.clock() - start
+                probe.record_generation(probe.clock() - start)
 
         return _probed_llm
 
