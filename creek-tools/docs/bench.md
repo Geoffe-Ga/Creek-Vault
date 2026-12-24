@@ -46,8 +46,8 @@ The run is made of four sweeps:
 
 | Sweep | Flags | What it answers |
 |---|---|---|
-| cold/warm | `--cold-trials`, `--warm-trials` | Each cold trial evicts the model (`keep_alive: 0`) and starts a fresh grounding session first. Warm trials share one session. |
-| context | `--context-sizes 512,2048` | Latency and token cost at each entry size, in words. Sizes are refused unless size + a 1,536-token prompt-overhead allowance + `--num-predict` fits in `--num-ctx` (`tokens_per_reflection.prompt_overhead_tokens` reports whether that allowance is still a ceiling). Words can tokenize to several tokens, so a size that passes can still overflow; a live run reports that trial as `context_overflow` (from Ollama's `prompt_eval_count`), never `ok`. |
+| cold/warm | `--cold-trials`, `--warm-trials` | Each cold trial evicts the model (`keep_alive: 0`) first. Warm trials run with it resident. |
+| context | `--context-sizes 512,2048` | Latency and token cost at each entry size, in words. Sizes are refused unless size + a 4,352-token prompt-overhead allowance + `--num-predict` fits in `--num-ctx` (`tokens_per_reflection.prompt_overhead_tokens` reports whether that allowance is still a ceiling). Words can tokenize to several tokens, so a size that passes can still overflow; a live run reports that trial as `context_overflow` (from Ollama's `prompt_eval_count`), never `ok`. |
 | concurrency | `--concurrency 1,2,4` | Runs `N` reflections in flight together on `N` threads, the way `/v1` serves reads. |
 | idle | `--idle-cycles`, `--idle-seconds` | Evict, wait, then resume. |
 
@@ -60,8 +60,8 @@ reflection *costs* rather than how long it takes. See
 ### `--mode fake` (default)
 
 A deterministic local fake answers every prompt. No model, key or network is
-involved. Grounding defaults to `none` here, because the production grounder
-would load an embedding model. The latency a fake run reports is the harness's
+involved. Grounding defaults to `none` here, because the fake
+answers every prompt the same way and could not place an entry. The latency a fake run reports is the harness's
 own overhead, which is a useful floor.
 
 ### `--mode live`
@@ -85,7 +85,9 @@ runtime at a local address does next. A self-hosted proxy that forwards
 elsewhere would pass, so point the harness only at a runtime you operate.
 
 Every request pins `options.num_ctx`. Production does not pin it today; whether
-it should is B05's call. Live grounding defaults to the production grounder.
+it should is B05's call. Live grounding defaults to production, which asks
+the model one short extra question to place each entry; a trial's tokens and
+generation time count both calls.
 
 ### `--provider pool`
 
@@ -131,8 +133,8 @@ Decision 3 item 4). Both are errors, never fast successes.
 Two things the client cannot do, and says so rather than guessing:
 
 - **it cannot evict a pool.** Warm weights are what a pool is for, so a
-  "cold" pool trial measures a cold *vault* process — fresh grounding
-  session, no cached prefix — against warm weights.
+  "cold" pool trial measures a vault process with no cached prefix
+  against warm weights.
 - **it cannot see the pool's resident size.** There is no `/api/ps` on a
   pool, so `trials[].model_resident_bytes` is `null` for every pool trial.
 
@@ -372,7 +374,7 @@ figures are per-surface and grounding changes the prompt materially:
 | Surface | Path | Output ceiling |
 |---|---|---|
 | `reflection_ungrounded` | `reflect_tool` with no grounding lines | `max_notes`-scaled, capped at 128 |
-| `reflection_grounded` | `reflect_tool` with every grounding slot filled, as a vault with a built index pays | the same |
+| `reflection_grounded` | `reflect_tool` with three past notes at their longest, the most a reflection sends | the same |
 | `letter` | `write_letter` | 1,500 |
 
 Each measurement is one turn through the shipped path over the synthetic

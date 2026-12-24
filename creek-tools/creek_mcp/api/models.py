@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
+from datetime import date
 from enum import StrEnum
 from ipaddress import ip_address
 from types import MappingProxyType
@@ -106,6 +107,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.63",
     "0.62",
     "0.61",
     "0.60",
@@ -743,6 +745,16 @@ to a caller declaring this minor or later, so a retry after a lost
 acknowledgement converges. An earlier caller is still answered
 ``privacy_refused``, as its contract published. It is a literal for the reason
 :data:`_UPLOAD_MINOR` is.
+"""
+
+PAST_NOTES_SINCE_MINOR: Final[str] = "0.63"
+"""First minor whose reflections name the past notes they draw on (#2288).
+
+``ReflectionRequest`` takes ``journal_external_id``, ``ReflectionNote`` may
+carry ``past_note`` and ``ReflectionResponse`` may carry
+``past_notes_unavailable``. A caller declaring an earlier minor that sends the
+request field is refused ``invalid_request``, and is sent neither response
+field. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 KEYLESS_INFERENCE_SINCE_MINOR: Final[str] = "0.20"
@@ -3953,6 +3965,13 @@ class ReflectionRequest(_WireModel):
         entry_ref: A vault fragment reference instead. Resolving it is a read,
             so it is subject to the ceiling gate.
         max_notes: How many notes at most, bounded to ``[1, 10]`` inclusive.
+        journal_external_id: With ``content``, the id the caller wrote this
+            entry under with ``PUT /v1/journal-entries/{external_id}``. The
+            vault then reads the entry beside notes other than itself, uses
+            the labels it saved for it and holds past notes to its privacy
+            level. Served from :data:`PAST_NOTES_SINCE_MINOR`. An id that
+            names nothing, or an entry above the ceiling, is ignored without
+            saying so: the answer never tells the two apart.
     """
 
     content: str | None = Field(default=None, description="Inline text to reflect on.")
@@ -3966,6 +3985,30 @@ class ReflectionRequest(_WireModel):
         le=_MAX_NOTES,
         description="Maximum margin notes to return.",
     )
+    journal_external_id: str | None = Field(
+        default=None,
+        description="The caller's own id for the entry in content (0.63+).",
+    )
+
+    @model_validator(mode="after")
+    def _require_an_addressable_entry(self) -> Self:
+        """Require ``journal_external_id`` to be usable, and beside ``content``.
+
+        Returns:
+            The validated request.
+
+        Raises:
+            ValueError: When the id is one no journal write could have been
+                made under, or comes without ``content``: an ``entry_ref``
+                already says which entry it is.
+        """
+        if self.journal_external_id is None:
+            return self
+        if self.content is None:
+            raise ValueError("journal_external_id describes content")
+        if not addressable_journal_id(self.journal_external_id):
+            raise ValueError("journal_external_id must be an addressable journal id")
+        return self
 
     @model_validator(mode="after")
     def _require_exactly_one_source(self) -> Self:
@@ -4000,6 +4043,57 @@ class ReflectionRequest(_WireModel):
         return self
 
 
+class PastNoteRelation(StrEnum):
+    """Why a past note was read beside the entry.
+
+    Kept in lock-step with :class:`creek.vault.past_notes.Relation`.
+
+    Attributes:
+        SAME_PLACE: It stands where the entry stands: the same frequency,
+            phase and dosage.
+        OTHER_DOSAGE: The same place on its other side, medicine beside toxic
+            or toxic beside medicine.
+        NEAREST: It shares some of the entry's labels or links.
+    """
+
+    SAME_PLACE = "same_place"
+    OTHER_DOSAGE = "other_dosage"
+    NEAREST = "nearest"
+
+
+PastNoteDay = Annotated[date, Field(description="Day the past note was written.")]
+"""A calendar day, as ``YYYY-MM-DD``."""
+
+
+class PastNoteReference(_WireModel):
+    """One of the owner's past notes, as a margin note leans on it.
+
+    Attributes:
+        fragment_id: The note's stable identity in the vault.
+        external_id: The caller's own journal-entry id when the note is an
+            entry this caller upserted; ``null`` otherwise.
+        title: Its title; ``null`` for a journal page that was given none.
+        written_on: The day it was written.
+        relation: Why it was read beside the entry.
+        quote: Words copied verbatim from it. Checked against the passage the
+            model was sent; a reference whose words are not there is dropped.
+    """
+
+    fragment_id: str = Field(description="Stable vault-side fragment identity.")
+    external_id: str | None = Field(
+        description=(
+            "The caller's own journal-entry external id when the past note is "
+            "an entry this caller upserted; null otherwise."
+        ),
+    )
+    title: str | None = Field(
+        description="The past note's title; null for an untitled journal page."
+    )
+    written_on: PastNoteDay
+    relation: PastNoteRelation = Field(description="Why it was read beside the entry.")
+    quote: str = Field(description="Verbatim span copied from the past note.")
+
+
 class ReflectionNote(_WireModel):
     """One margin note: a verbatim span, a kind, and the reflection itself.
 
@@ -4009,11 +4103,18 @@ class ReflectionNote(_WireModel):
             than returned.
         kind: One of the seven :class:`NoteKind` values.
         note: The reflection, addressed to the writer in second person.
+        past_note: The past note it draws on. Absent when it draws on none, and
+            for a caller declaring a minor below
+            :data:`PAST_NOTES_SINCE_MINOR`.
     """
 
     quote: str = Field(description="Verbatim span copied from the entry.")
     kind: NoteKind = Field(description="Margin-note kind.")
     note: str = Field(description="The reflection itself.")
+    past_note: PastNoteReference | None = Field(
+        default=None,
+        description="Past note it draws on; absent when none. Since contract 0.63.",
+    )
 
 
 class CareResource(_WireModel):
@@ -4093,6 +4194,10 @@ class ReflectionResponse(_WireModel):
         related_threads: At most two :class:`RelatedThread` the entry belongs
             to (#2127). Absent when none qualifies, and for a caller declaring
             a minor below :data:`RELATED_SURFACES_SINCE_MINOR`.
+        past_notes_unavailable: ``true`` when the vault could not look up past
+            notes this time, so having none says nothing about the vault.
+            Absent otherwise, and for a caller declaring a minor below
+            :data:`PAST_NOTES_SINCE_MINOR`.
     """
 
     status: Literal[ReflectionStatus.OK, ReflectionStatus.EMPTY] = Field(
@@ -4167,6 +4272,11 @@ class ReflectionResponse(_WireModel):
     # rule as ``inference_source``, and ``None`` whenever the caller's minor
     # predates :data:`VOICE_SINCE_MINOR`.
     voice: ReplyVoice | None = Field(default=None, description=_VOICE_DESCRIPTION)
+    # Contract 0.63 (#2288), dropped when ``None`` by the same rule.
+    past_notes_unavailable: Literal[True] | None = Field(
+        default=None,
+        description="True when past notes could not be looked up; else absent.",
+    )
 
 
 class CareEscalationResponse(_WireModel):
@@ -5290,6 +5400,7 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "PraxisSourceRef": PraxisSourceRef,
     "PraxisSummary": PraxisSummary,
     "PraxisWireDerivation": PraxisWireDerivation,
+    "PastNoteReference": PastNoteReference,
     "ReflectionNote": ReflectionNote,
     "ReflectionRequest": ReflectionRequest,
     "ReflectionResponse": ReflectionResponse,
