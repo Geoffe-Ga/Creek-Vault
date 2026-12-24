@@ -348,6 +348,22 @@ to locate the originating commit for any reference below.
   raised `--include-tier` now lists the fragments it quoted in
   `audit/privacy.jsonl`, where the list was always empty. The classification
   guide now says that `--force` replaces manual decisions (#1551).
+- **`creek ingest --rewrite-source-paths` takes your full paths out of older
+  fragments (#1596).** Fragments written before #1575 record where the source
+  file lived, such as `/Users/<name>/Documents/...`. This replaces that with
+  the key newer fragments use. No id moves, and `creek purge source
+  --source-path` still finds them by the real path. It needs
+  `--pin-source-ids` to have run once, refuses if it has not, and has a
+  `--dry-run`.
+- **`creek draft` stops when the model cannot read an outline section
+  (#1401).** An unavailable model, a failed call or an unreadable answer used
+  to count as "nothing detected", so the draft was built from no signal and
+  saved all-zero profiles. It now exits 1, naming the section and the reason. A
+  model that detects nothing still drafts.
+- **`creek author` refuses a medium contract that is not well-formed (#1464).**
+  A contract in your vault with an empty `structure`, or weights that do not
+  sum to 1, used to reach the writing desk. The command says which rule it
+  breaks, and `creek.author` answers its usual desk failure.
 - **Plainer CLI messages, and `--vault` for `creek gdrive` and `creek compost
   calibrate` (#1840, #1571, #1005).** Help text, summaries and `creek fill`
   hints say what happened and what to run next, without issue numbers or

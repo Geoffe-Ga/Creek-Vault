@@ -2380,12 +2380,23 @@ def ingest(
             "duplicate. Idempotent. --type / --input are ignored."
         ),
     ),
+    rewrite_source_paths: bool = typer.Option(
+        False,
+        "--rewrite-source-paths",
+        help=(
+            "One-time migration: replace the full path of each fragment's "
+            "source file, which names your account and folders, with the key "
+            "ingest has recorded since #1575. No id moves. Needs "
+            "--pin-source-ids to have run once. Idempotent. --type / --input "
+            "are ignored."
+        ),
+    ),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
         help=(
-            "With --pin-source-ids: print the plan and write nothing "
-            "(no ledger records, no frontmatter changes)."
+            "With --pin-source-ids or --rewrite-source-paths: print the plan "
+            "and write nothing (no ledger records, no frontmatter changes)."
         ),
     ),
     refresh_dates: bool = typer.Option(
@@ -2455,6 +2466,10 @@ def ingest(
     #1329 id-derivation fix can never move an id already on disk.
     ``--dry-run`` plans it without writing.
 
+    ``--rewrite-source-paths`` is the one-shot migration after it: it takes
+    the host path out of ``source.original_file`` on fragments written before
+    #1575, and refuses a vault whose ids were never pinned (#1596).
+
     ``--refresh-dates`` is a one-shot backfill: it walks
     ``--vault`` (or the configured vault), re-runs the per-format
     authored-date extraction chain against each fragment's source
@@ -2464,6 +2479,7 @@ def ingest(
     if _dispatch_ingest_migration(
         vault,
         pin_source_ids=pin_source_ids,
+        rewrite_source_paths=rewrite_source_paths,
         dry_run=dry_run,
         refresh_dates=refresh_dates,
         refresh_ai_chat=refresh_ai_chat,
@@ -2540,6 +2556,7 @@ def _dispatch_ingest_migration(
     vault: Path | None,
     *,
     pin_source_ids: bool,
+    rewrite_source_paths: bool,
     dry_run: bool,
     refresh_dates: bool,
     refresh_ai_chat: bool,
@@ -2554,6 +2571,8 @@ def _dispatch_ingest_migration(
     Args:
         vault: ``--vault``, or ``None`` to use the configured vault.
         pin_source_ids: Whether ``--pin-source-ids`` was given.
+        rewrite_source_paths: Whether ``--rewrite-source-paths`` was given. It
+            follows a pin asked for in the same command, which it depends on.
         dry_run: Whether ``--dry-run`` was given.
         refresh_dates: Whether ``--refresh-dates`` was given.
         refresh_ai_chat: Whether ``--refresh-ai-chat`` was given.
@@ -2568,13 +2587,19 @@ def _dispatch_ingest_migration(
     """
     if pin_source_ids:
         _run_pin_source_ids(vault, dry_run=dry_run)
+    if rewrite_source_paths:
+        _run_rewrite_source_paths(vault, dry_run=dry_run)
+    if pin_source_ids or rewrite_source_paths:
         return True
     if dry_run:
-        # Refusing beats ignoring. --dry-run is new to `creek ingest` and
-        # scoped to --pin-source-ids; silently running a different migration
-        # for real while the operator believes they asked for a preview is the
-        # worst possible reading of the flag.
-        msg = "--dry-run is only supported with --pin-source-ids."
+        # Refusing beats ignoring. --dry-run is scoped to the two migrations
+        # above; silently running a different one for real while the operator
+        # believes they asked for a preview is the worst possible reading of
+        # the flag.
+        msg = (
+            "--dry-run is only supported with --pin-source-ids or "
+            "--rewrite-source-paths."
+        )
         raise typer.BadParameter(msg)
     if refresh_dates:
         _run_refresh_dates(vault)
@@ -2651,7 +2676,7 @@ def _render_pin_summary(result: PinResult, *, dry_run: bool) -> None:
 def _resolve_existing_vault(vault: Path | None) -> Path:
     """Resolve a vault migration's target and refuse one that does not exist.
 
-    Shared by the three ``creek ingest`` vault migrations. It runs before
+    Shared by the ``creek ingest`` vault migrations. It runs before
     :func:`_hold_content_or_exit_1` on purpose (#2086): acquiring the lock
     creates ``00-Creek-Meta/locks/``, so a mistyped ``--vault`` must be
     refused before it can gain one.
@@ -2695,6 +2720,47 @@ def _run_pin_source_ids(vault: Path | None, *, dry_run: bool) -> None:
     with _hold_content_or_exit_1(vault_path):
         result = pin_source_ids(vault_path, dry_run=dry_run)
     _render_pin_summary(result, dry_run=dry_run)
+
+
+def _run_rewrite_source_paths(vault: Path | None, *, dry_run: bool) -> None:
+    """Execute the #1596 ``--rewrite-source-paths`` migration.
+
+    Args:
+        vault: ``--vault``, or ``None`` to use the configured vault.
+        dry_run: ``--dry-run``; when ``True`` the plan is printed and no
+            fragment is written.
+
+    Raises:
+        typer.Exit: With code ``1`` when the vault path is unusable, its
+            content-mutation lock is busy, or its ids were never pinned.
+    """
+    from creek.ingest.source_path_rewrite import (
+        UnpinnedVaultError,
+        rewrite_source_paths,
+    )
+
+    vault_path = _resolve_existing_vault(vault)
+    with _hold_content_or_exit_1(vault_path):
+        try:
+            result = rewrite_source_paths(vault_path, dry_run=dry_run)
+        except UnpinnedVaultError as exc:
+            console.print(
+                "[red]No source path was rewritten, because doing it now could "
+                f"change your fragments' ids. {escape(str(exc))}[/red]"
+            )
+            raise typer.Exit(code=1) from exc
+    if not result.rewritten and not result.held:
+        console.print("[green]No fragment records a full source path.[/green]")
+        return
+    verb = "Would rewrite" if dry_run else "Rewrote"
+    console.print(
+        f"[bold green]{verb} the source path of {result.rewritten} "
+        "fragment(s).[/bold green]"
+    )
+    console.print(f"  examined: {result.examined}")
+    if dry_run:
+        console.print("[yellow]Dry run: nothing was written.[/yellow]")
+    _print_pin_findings("Left with their full path", result.held)
 
 
 def _run_refresh_dates(vault: Path | None) -> None:
@@ -6164,9 +6230,9 @@ def _run_outline_draft(
 
     Extracted from :func:`draft` so the command body stays under the
     cyclomatic-complexity floor. Owns the outline-parse error surface
-    (exit 2, a malformed-input error) and the empty-LLM-body
-    ``RuntimeError`` surface (exit 1, a runtime failure), plus the
-    happy-path save / audit.
+    (exit 2, a malformed-input error) and the ``RuntimeError`` surface
+    (exit 1, a runtime failure: an empty LLM body, or a section whose
+    ontology detection did not run, #1401), plus the happy-path save / audit.
     """
     from creek.generate.outline import OutlineParseError
 
@@ -6189,7 +6255,7 @@ def _run_outline_draft(
         # string, as a blank red line, and rewrite the exit code to 1.
         raise
     except RuntimeError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     fragment_ids = [
         fid for section in outline_draft.sections for fid in section.source_fragments
@@ -6948,7 +7014,9 @@ def _preflight_medium_contract(medium: str, vault_path: Path) -> None:
     The contract is loaded a second time inside
     :func:`creek.author.conductor.run_author`; re-reading one small skill file
     is cheaper than widening that function's signature to accept a pre-loaded
-    contract, and it keeps a single loader as the source of truth.
+    contract, and it keeps a single loader as the source of truth. That loader
+    runs :func:`creek.author.contracts.assert_contract_conformant` too, so an
+    empty ``structure`` or weights that do not sum to 1 are refused here (#1464).
 
     Args:
         medium: The requested output medium (already validated as supported).
@@ -6966,10 +7034,21 @@ def _preflight_medium_contract(medium: str, vault_path: Path) -> None:
     import yaml
     from pydantic import ValidationError
 
-    from creek.author.contracts import load_medium_contract
+    from creek.author.contracts import (
+        ContractConformanceError,
+        load_medium_contract,
+    )
 
     try:
         load_medium_contract(medium, vault_path)
+    except ContractConformanceError as exc:
+        # Its message is Creek's own list of the broken rules, so it can be
+        # shown; escaped because the keys it names come from the file.
+        console.print(
+            f"[red]Refusing to author: {escape(str(exc))}. Fix or remove "
+            f"00-Creek-Meta/Skills/mediums/{medium}.MEDIUM.md.[/red]",
+        )
+        raise typer.Exit(code=1) from exc
     except (OSError, ValueError, ValidationError, yaml.YAMLError) as exc:
         # The exception *class* only: a pydantic/YAML message embeds the
         # offending input, and Rich would try to read its square brackets as

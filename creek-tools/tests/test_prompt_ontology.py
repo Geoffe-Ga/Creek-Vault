@@ -20,6 +20,9 @@ from unittest.mock import patch
 import pytest
 
 from creek.classify.prompt import (
+    DETECTION_CALL_FAILED,
+    DETECTION_EMPTY_PROMPT,
+    DETECTION_PROVIDER_UNAVAILABLE,
     PROMPT_ONTOLOGY_TEMPLATE,
     PromptOntology,
     WeightedDimension,
@@ -547,7 +550,9 @@ class TestDetectOntology:
             new_callable=lambda: property(lambda _self: False),
         ):
             ontology = detect_ontology("seed", llm_config)
-        assert ontology == PromptOntology(prompt="seed")
+        assert ontology == PromptOntology(
+            prompt="seed", failed_because=DETECTION_PROVIDER_UNAVAILABLE
+        )
 
     def test_empty_prompt_short_circuits_to_empty_ontology(
         self,
@@ -577,7 +582,9 @@ class TestDetectOntology:
             ),
         ):
             ontology = detect_ontology("   \n  ", llm_config)
-        assert ontology == PromptOntology(prompt="   \n  ")
+        assert ontology == PromptOntology(
+            prompt="   \n  ", failed_because=DETECTION_EMPTY_PROMPT
+        )
 
     def test_provider_exception_surfaces_as_empty_ontology(
         self,
@@ -600,7 +607,9 @@ class TestDetectOntology:
             ),
         ):
             ontology = detect_ontology("seed", llm_config)
-        assert ontology == PromptOntology(prompt="seed")
+        assert ontology == PromptOntology(
+            prompt="seed", failed_because=DETECTION_CALL_FAILED
+        )
 
 
 # ---- Representative prompt fixtures (acceptance criterion: 5+ prompts) ----

@@ -988,7 +988,12 @@ _EXPECTED_DESCRIPTIONS: Final[dict[str, str]] = {
     "creek.journal": (
         "Ingest one journal entry as a fragment, idempotently; ``tier`` required."
     ),
-    "creek.upload": "Stage one uploaded document and ingest it; ``tier`` required.",
+    "creek.upload": (
+        "Stage one uploaded document and ingest it; ``tier`` required.\n"
+        "\n"
+        "A busy vault is waited for up to 10 seconds, then refused with nothing\n"
+        "written; send the call again."
+    ),
     "creek.state.read": "Return the latest 00-Creek-Meta/State/latest.md content.",
     "creek.state.render": "Re-render the audit report (the expensive path).",
     "creek.lint": "Run the unified hygiene lint pass.",

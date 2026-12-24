@@ -117,7 +117,11 @@ def _resolve_contract_path(medium: str, vault: Path) -> Path | None:
 
 
 def load_medium_contract(medium: str, vault: Path) -> MediumContract:
-    """Load and validate the contract for *medium*.
+    """Load the contract for *medium*, refusing one that is not well-formed.
+
+    Field validation alone let a vault's own copy reach the desk with an empty
+    ``structure`` or a rubric summing to ``0.4`` (#1464), so the loader holds
+    every contract to :func:`assert_contract_conformant`.
 
     Args:
         medium: The medium slug (e.g. ``research``).
@@ -128,6 +132,7 @@ def load_medium_contract(medium: str, vault: Path) -> MediumContract:
 
     Raises:
         FileNotFoundError: When no contract exists for *medium*.
+        ContractConformanceError: When the contract breaks an invariant.
     """
     path = _resolve_contract_path(medium, vault)
     if path is None:
@@ -136,4 +141,6 @@ def load_medium_contract(medium: str, vault: Path) -> MediumContract:
     post = load_post_or_raise(path)
     data: dict[str, object] = post.metadata.copy()
     data.setdefault("medium", medium)
-    return MediumContract.model_validate(data)
+    contract = MediumContract.model_validate(data)
+    assert_contract_conformant(contract)
+    return contract

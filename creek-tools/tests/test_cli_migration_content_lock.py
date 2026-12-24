@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from creek.cli import app
 from creek.ingest import pin_ids as pin_ids_mod
 from creek.ingest import refresh as refresh_mod
+from creek.ingest import source_path_rewrite as source_path_rewrite_mod
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from tests.helpers import write_fragment_file
@@ -50,6 +51,16 @@ _MIGRATIONS: dict[str, tuple[ModuleType, str, list[str]]] = {
         pin_ids_mod,
         "pin_source_ids",
         ["--pin-source-ids", "--dry-run"],
+    ),
+    "rewrite-source-paths": (
+        source_path_rewrite_mod,
+        "rewrite_source_paths",
+        ["--rewrite-source-paths"],
+    ),
+    "rewrite-source-paths-dry-run": (
+        source_path_rewrite_mod,
+        "rewrite_source_paths",
+        ["--rewrite-source-paths", "--dry-run"],
     ),
     "refresh-dates": (refresh_mod, "refresh_authored_dates", ["--refresh-dates"]),
     "refresh-ai-chat": (

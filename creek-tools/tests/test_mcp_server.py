@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 import pytest
 
+from creek._fslock import DEFAULT_LOCK_TIMEOUT_SECONDS
 from creek_mcp.auth import ELEVATED_TOKEN_ENV
 from creek_mcp.contract import CONTRACT_VERSION, ONTOLOGY_VERSION
 from creek_mcp.policy import REMOTE_ADMITTED_CEILINGS, Transport
@@ -592,6 +593,19 @@ def test_every_tool_requires_privacy_tier_ceiling_parameter(vault: Path) -> None
         assert "privacy_tier_ceiling" in schema["properties"], (
             f"{tool.name} missing privacy_tier_ceiling in its input schema"
         )
+
+
+def test_the_upload_tool_says_what_a_busy_vault_does(vault: Path) -> None:
+    """An agent reads only the description, and ``/v1`` behaves differently (#2325)."""
+    server = build_server(transport=Transport.STDIO, vault_path=vault)
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+
+    description = " ".join((tools["creek.upload"].description or "").split())
+
+    assert (
+        f"waited for up to {DEFAULT_LOCK_TIMEOUT_SECONDS:.0f} seconds, then "
+        "refused with nothing written"
+    ) in description
 
 
 def test_no_write_tool_advertises_a_default_tier(vault: Path) -> None:

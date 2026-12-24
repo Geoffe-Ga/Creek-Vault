@@ -311,8 +311,9 @@ still writing ([#2079](https://github.com/Geoffe-Ga/Creek-Vault/issues/2079)).
   exits `Vault unavailable` and gains no `00-Creek-Meta/locks/` directory.
 - The vault migrations take the lock too
   ([#2086](https://github.com/Geoffe-Ga/Creek-Vault/issues/2086)):
-  `creek ingest --pin-source-ids` (its `--dry-run` included, because a plan
-  read mid-ingest is wrong), `--refresh-dates` and `--refresh-ai-chat` each
+  `creek ingest --pin-source-ids` and `--rewrite-source-paths` (their
+  `--dry-run` included, because a plan read mid-ingest is wrong),
+  `--refresh-dates` and `--refresh-ai-chat` each
   hold it around the migration, after the `Vault path does not exist` check,
   and print the same busy line and exit **1** under contention, having
   migrated nothing.

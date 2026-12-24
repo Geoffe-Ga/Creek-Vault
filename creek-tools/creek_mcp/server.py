@@ -1632,7 +1632,11 @@ def _register_conversation_tools(
         tier: str | None = None,
         privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     ) -> dict[str, Any]:
-        """Stage one uploaded document and ingest it; ``tier`` required."""
+        """Stage one uploaded document and ingest it; ``tier`` required.
+
+        A busy vault is waited for up to 10 seconds, then refused with nothing
+        written; send the call again.
+        """
         return upload_tool(
             vault_path=vault,
             filename=filename,
