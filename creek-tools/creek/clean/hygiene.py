@@ -28,6 +28,7 @@ from creek.vault.links import (
     WIKILINK_PATTERN,
     build_link_index,
     iter_link_sources,
+    live_pages,
 )
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ def _list_fragment_files(vault_path: Path) -> list[Path]:
 
 
 def _list_all_md_files(vault_path: Path) -> list[Path]:
-    """List all markdown files in the vault.
+    """List all live markdown files in the vault, so no archived page (#1381).
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -193,7 +194,7 @@ def _list_all_md_files(vault_path: Path) -> list[Path]:
     Returns:
         Sorted list of ``.md`` file paths.
     """
-    return sorted(vault_path.rglob("*.md"))
+    return live_pages(vault_path)
 
 
 def _extract_wikilinks(content: str) -> list[str]:

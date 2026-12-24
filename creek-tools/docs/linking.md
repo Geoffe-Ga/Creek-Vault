@@ -185,7 +185,11 @@ Three consequences worth knowing:
 
 ### Stale pages on a growing corpus
 
-Eddy and thread ids are derived from their sorted member fragment ids. That is what makes re-running idempotent on an *unchanged* corpus — the same membership re-mints the same id and the same filename. But when membership changes (you ingest one more note into a cluster) the id changes too, so a **new** page is written and the previous one is left behind, orphaned, with no fragment linking to it. On the `creek link` path that is an occasional manual annoyance; with `creek process` on a schedule it accumulates. `creek lint`'s broken-links check is the current detector; there is no reaper yet.
+Eddy and thread ids are derived from their sorted member fragment ids. That is what makes re-running idempotent on an *unchanged* corpus — the same membership re-mints the same id and the same filename. But when membership changes (you ingest one more note into a cluster) the id changes too, so a **new** page is written and the previous one is left behind. With `creek process` on a schedule these accumulate.
+
+The pass that writes the new page also takes the old page's link off its members ([#1381](https://github.com/Geoffe-Ga/Creek-Vault/issues/1381)). It does so only when every fragment citing the old page is now in a cluster that has a page. A fragment that fell out of every cluster keeps its link, and then so do the others, because a title is as private as the most private fragment citing it. Pages written before Creek recorded a digest of what it wrote (`generated_sha256`) keep their links too.
+
+`creek lint` reports the page nothing cites as `orphan-compiled`. [`creek archive-superseded`](cleaning-and-purge.md#archiving-superseded-pages) moves it out of the way. No link pass, `creek process` run or schedule does that for you.
 
 ## Naming eddies and threads
 

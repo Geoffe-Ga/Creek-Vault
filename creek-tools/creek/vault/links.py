@@ -30,23 +30,25 @@ callers who need more of the header than its linkable names.
 Targets and sources are deliberately asymmetric (#1344)
 -------------------------------------------------------
 
-Every ``*.md`` in the vault remains a valid link **target**:
-:func:`build_link_index` walks the whole tree and is unchanged. The set
+Every live ``*.md`` in the vault is a valid link **target**:
+:func:`build_link_index` walks the whole tree and leaves out only
+:data:`ARCHIVE_RELPARTS`, whose pages are superseded (#1381). The set
 surveyed as link **sources** — :func:`iter_link_sources` — is a strict named
-subset that withholds Creek's own machine-written documents *about* the vault.
+subset that also withholds Creek's own machine-written documents *about* the
+vault.
 The asymmetry is the point, not an oversight to be simplified away: a scanner
 that reads its own report back as content inflates its findings on every run
 (measured 1 → 2 → 3 over three ``creek lint`` passes on a vault holding one
 genuine broken link).
 
-A fourth prefix is admissible only if a file there **quotes the scanner's own
+Another such prefix is admissible only if a file there **quotes the scanner's own
 output, or documents the link syntax rather than using it**. That criterion
 deliberately excludes generated pages that quote *fragment body text* — an
 ``08-Decisions`` brief, say. A dangling link inside a quoted excerpt is
 genuinely dangling and worth reporting, and the duplication it causes is
 bounded by the number of quoting pages rather than compounding run over run.
 
-The ``Ontology`` prefix is the weakest of the three: it is withheld only
+The ``Ontology`` prefix is the weakest of them: it is withheld only
 because link extraction is not code-span aware, so a backticked
 ``[[note-name]]`` example reads as a link. Issue #1460 tracks that root-cause
 fix, after which the prefix can be dropped.
@@ -77,7 +79,16 @@ module exists to avoid.
 _MAX_HEADER_BYTES: int = 64 * 1024
 """Byte ceiling on a single header, for the same reason as the line cap."""
 
+ARCHIVE_RELPARTS: tuple[str, str] = ("00-Creek-Meta", "Archive")
+"""Where ``creek archive-superseded`` moves thread and eddy pages (#1381).
+
+A page keeps its vault path below this folder. The folder sits outside every
+content folder, so no reader of those meets it; the whole-vault walks leave it
+out by name. An erasure walks it like the rest of the vault.
+"""
+
 _UNSURVEYED_PREFIXES: tuple[tuple[str, ...], ...] = (
+    ARCHIVE_RELPARTS,
     ("00-Creek-Meta", "Processing-Log"),
     ("00-Creek-Meta", "State"),
     ("00-Creek-Meta", "Ontology"),
@@ -311,6 +322,23 @@ def _is_unsurveyed(relative: Path) -> bool:
     return any(parts[: len(prefix)] == prefix for prefix in _UNSURVEYED_PREFIXES)
 
 
+def live_pages(vault_path: Path) -> list[Path]:
+    """List every ``*.md`` in the vault that is not archived (#1381).
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+
+    Returns:
+        A sorted list of paths.
+    """
+    archive = vault_path.joinpath(*ARCHIVE_RELPARTS)
+    return [
+        path
+        for path in sorted(vault_path.rglob("*.md"))
+        if not path.is_relative_to(archive)
+    ]
+
+
 def iter_link_sources(vault_path: Path) -> list[Path]:
     """List every vault page whose **outbound** links Creek surveys.
 
@@ -334,6 +362,9 @@ def iter_link_sources(vault_path: Path) -> list[Path]:
         the single finding a whole-vault scan produces on a fresh 32-file
         ``creek init`` vault. Issue #1460 tracks the code-span-aware extraction
         that would let this prefix be dropped.
+
+    Superseded pages under :data:`ARCHIVE_RELPARTS` are not live, so their
+    links are not surveyed either (#1381).
 
     Nothing else is withheld. ``00-Creek-Meta/Tag-Garden.md`` emits real
     ``[[fragment-id]]`` links (``creek/generate/tags.py``) and must stay a
@@ -359,7 +390,7 @@ def iter_link_sources(vault_path: Path) -> list[Path]:
 
 
 def build_link_index(vault_path: Path) -> LinkIndex:
-    """Build the name → page index for every markdown file under *vault_path*.
+    """Build the name → page index for every live markdown file in the vault.
 
     Resolution follows a strict four-level ladder; the first level with a hit
     wins, and within a level the first page in sorted path order wins:
@@ -394,11 +425,11 @@ def build_link_index(vault_path: Path) -> LinkIndex:
         vault_path: Root of the Obsidian vault.
 
     Returns:
-        A :class:`LinkIndex` covering the whole vault.
+        A :class:`LinkIndex` covering every page but the archived ones.
     """
     pages = [
         (md_file, md_file.stem, _header_names(md_file))
-        for md_file in sorted(vault_path.rglob("*.md"))
+        for md_file in live_pages(vault_path)
     ]
     by_name: dict[str, Path] = {}
     by_folded: dict[str, Path] = {}

@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     from creek.ingest.gdrive import DownloadResult
     from creek.ingest.pin_ids import PinResult
     from creek.link.link_engine import LinkSummary
+    from creek.link.superseded import SupersededReport
     from creek.models import CompileTargetKind, Frequency, Mode, Phase
     from creek.purge import PurgeEngine, PurgeResult
 
@@ -7741,6 +7742,58 @@ def reset_stand_ins_command(
     except ValueError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
+
+
+def _render_superseded_report(report: SupersededReport, *, applied: bool) -> None:
+    """Print which pages were archived, and which were left and why.
+
+    Args:
+        report: What the run found.
+        applied: Whether it moved the pages or only listed them.
+    """
+    verb = "moved" if applied else "would move"
+    for heading, pages in (
+        (f"{verb} to 00-Creek-Meta/Archive/", report.archived),
+        ("left: edited since Creek wrote them", report.edited),
+        ("left: no record of what Creek wrote", report.unproven),
+    ):
+        console.print(f"[bold]{len(pages)} page(s) {heading}[/bold]")
+        for page in pages:
+            console.print(f"  {escape(page)}")
+
+
+@app.command(name="archive-superseded")
+def archive_superseded_command(
+    vault: Path | None = typer.Option(None, help="Obsidian vault path"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Move the pages; without it, only list them"
+    ),
+) -> None:
+    """Archive the thread and eddy pages a later link pass replaced (#1381).
+
+    A page is superseded when its id is a hash of its members and no fragment
+    cites it any more. It moves to ``00-Creek-Meta/Archive/`` under its own
+    vault path, and nothing is deleted. A page you edited, or one written
+    before Creek recorded what it wrote, is left where it is and listed.
+    """
+    from creek.link.superseded import archive_superseded_pages
+
+    vault_path = _resolve_vault(vault)
+    try:
+        with _exit_1_when_content_busy():
+            report = archive_superseded_pages(vault_path, apply=apply)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+    if report.unreadable:
+        console.print(
+            f"[red]{report.unreadable} note(s) could not be read, so what they "
+            "cite is unknown. No page was moved. `creek lint` names them.[/red]"
+        )
+        raise typer.Exit(code=1)
+    _render_superseded_report(report, applied=apply)
+    if report.archived and not apply:
+        console.print("Nothing has moved. Run again with --apply to move them.")
 
 
 @purge_app.command(name="fragment")
