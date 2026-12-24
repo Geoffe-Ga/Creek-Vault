@@ -9,6 +9,13 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A remote agent runs one whole-vault pass at a time (#1606).** On the network
+  transport `creek.classify` and `creek.link` share one slot. A second call is
+  refused while a pass is running, a `/v1` job in the same process included,
+  with one fixed reason, and is audited as refused. The slot is freed when the
+  pass ends or fails. `stdio` is unchanged. `creek.classify`'s `errors` used to
+  quote file paths, which are note titles; each entry is now one fixed sentence,
+  and `creek classify` in the terminal still names the files.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the

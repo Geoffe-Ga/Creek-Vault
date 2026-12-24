@@ -22,13 +22,14 @@ operations being atomic.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Sequence
+    from collections.abc import Callable, Coroutine, Iterator, Sequence
 
 
 def _new_worker_id() -> str:
@@ -53,6 +54,9 @@ class JobRuntime:
         vault_pass_by_consumer: The subset of those jobs that are whole-vault
             pipeline passes, by consumer, so a synchronous pass can run after
             its own consumer's job rather than racing it (#2132).
+        agent_pass_running: Whether a networked MCP caller's ``creek.classify``
+            or ``creek.link`` is running, held by :meth:`only_vault_pass`
+            (#1606).
         resume_pending: ``True`` from the moment the app starts until the
             start-up resume (#2203) has re-queued what a dead worker left.
             While it is set, a status read reports such a job ``queued``
@@ -81,6 +85,7 @@ class JobRuntime:
     active_job_ids: set[str] = field(default_factory=set)
     active_job_by_consumer: dict[str, str] = field(default_factory=dict)
     vault_pass_by_consumer: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
+    agent_pass_running: bool = False
     resume_pending: bool = False
     resume_task: asyncio.Task[None] | None = None
     finished: int = 0
@@ -108,6 +113,29 @@ class JobRuntime:
             ``True`` when a second long call must be refused.
         """
         return consumer in self.active_job_by_consumer
+
+    @contextmanager
+    def only_vault_pass(self) -> Iterator[bool]:
+        """Hold the one slot a networked MCP caller's whole-vault pass runs in.
+
+        Vault-wide, not per consumer: two agents may not each start one, and
+        neither may start one beside a ``/v1`` pass job of this process. The
+        check and the claim have no ``await`` between them, so on the event
+        loop they cannot interleave with another call's. ``/v1`` admission does
+        not read the slot and is unchanged.
+
+        Yields:
+            ``True`` when the caller holds the slot, which is freed however the
+            block ends; ``False`` when a pass is already running.
+        """
+        if self.agent_pass_running or self.vault_pass_by_consumer:
+            yield False
+            return
+        self.agent_pass_running = True
+        try:
+            yield True
+        finally:
+            self.agent_pass_running = False
 
     def track(
         self,

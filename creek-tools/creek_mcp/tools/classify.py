@@ -75,6 +75,16 @@ _CLASSIFY_STAGES: Final[tuple[PassStage, ...]] = (
     PassStage.PRAXIS_SCANNED,
 )
 """The stages one classify pass constitutes, in the order they are logged."""
+UNPROCESSED_FILE_ERROR: Final[str] = (
+    "a file could not be processed; run `creek classify` on the vault to see which"
+)
+"""What each entry of the result's ``errors`` says (#1606).
+
+The engine's own messages name the file, whose name is the fragment's title,
+and can quote its front matter. They are for the CLI, so a caller of this tool
+is told how many there were and nothing about any of them.
+"""
+
 _UNPINNED_DETAIL = (
     "only the pinned local model may classify while a model package is "
     "configured or the server runs in container mode"
@@ -539,7 +549,7 @@ def _classify_pass(
         # same reason as on the CLI: every other field on this payload counts
         # such a fragment as done.
         "healed_unearned_llm": summary.healed_unearned_llm,
-        "errors": list(summary.errors),
+        "errors": [UNPROCESSED_FILE_ERROR] * len(summary.errors),
         # ADR-0016 Decision 1 item 11: the route this pass was admitted on,
         # or ``None`` for a pass that called no model at all. Absent from the
         # wire rather than guessed — see :func:`_pass_inference_source`.
