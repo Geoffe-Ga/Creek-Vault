@@ -66,6 +66,7 @@ from creek_mcp.provenance import (
     request_key_inference_source,
     stage_inference_source,
 )
+from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools import classify as classify_module
 from tests.pool_support import PINNED_MODEL, FakePool, generation, identity_listing
 from tests.v1_api_support import REFLECTIONS_PATH, build_app, headers, seed_vault
@@ -452,7 +453,8 @@ class TestAMixedTierPassDialsTwoDestinations:
     tiers dials the pool *and* the local ``default``, and publishes one label.
     ``split_route`` (contract 0.61) is what says the label is not the whole of it.
     Both destinations here are real loopback listeners, so every claim below
-    is about bytes that left the process.
+    is about bytes that left the process. Each pass declares ``personal``: at
+    ``open`` the pool is not shown the personal fragment at all (#1748).
     """
 
     @staticmethod
@@ -508,7 +510,8 @@ class TestAMixedTierPassDialsTwoDestinations:
         pool, local = _destinations(monkeypatch)
         with closing(pool), closing(local):
             result = classify_module.classify_tool(
-                vault_path=self._vault(tmp_path, local.url)
+                privacy_tier_ceiling=TierCeiling.PERSONAL,
+                vault_path=self._vault(tmp_path, local.url),
             )
 
         assert result["status"] == "ok", result
@@ -549,9 +552,10 @@ class TestAMixedTierPassDialsTwoDestinations:
         pool, local = _destinations(monkeypatch)
         with closing(pool), closing(local):
             result = classify_module.classify_tool(
+                privacy_tier_ceiling=TierCeiling.PERSONAL,
                 vault_path=self._vault(
                     tmp_path, local.url, tiers=tiers, provider=provider
-                )
+                ),
             )
 
         assert result["status"] == "ok", result
@@ -566,11 +570,12 @@ class TestAMixedTierPassDialsTwoDestinations:
         pool, local = _destinations(monkeypatch)
         with closing(pool), closing(local):
             result = classify_module.classify_tool(
+                privacy_tier_ceiling=TierCeiling.PERSONAL,
                 vault_path=self._vault(
                     tmp_path,
                     local.url,
                     classification={"weighted_classification": True},
-                )
+                ),
             )
 
         assert ("POST", "/v1/generate") in pool.requests
@@ -585,7 +590,8 @@ class TestAMixedTierPassDialsTwoDestinations:
         pool, local = _destinations(monkeypatch, local_answer="not a verdict")
         with closing(pool), closing(local):
             result = classify_module.classify_tool(
-                vault_path=self._vault(tmp_path, local.url)
+                privacy_tier_ceiling=TierCeiling.PERSONAL,
+                vault_path=self._vault(tmp_path, local.url),
             )
 
         assert result["llm_call_failed"] == 1, result

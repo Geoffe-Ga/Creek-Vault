@@ -64,6 +64,8 @@ from creek_mcp.oauth_resource import (
 from creek_mcp.off_loop import off_loop_tool, run_off_loop
 from creek_mcp.operator_grants import OPERATOR_REASON_CLAIM, claims_operator_grant
 from creek_mcp.policy import (
+    VAULT_PASS_RUNNING_REASON,
+    WHOLE_VAULT_PASS_TOOLS,
     Admission,
     CallerIdentity,
     Transport,
@@ -291,6 +293,9 @@ class _BoundedFastMCP(FastMCP):
     flight and bound for that one dispatch, or a malformed pair is refused
     before dispatch with ``/v1``'s fixed ``invalid_request`` message. Whether
     the key is *used* is decided in :mod:`creek_mcp.model_pin`, never here.
+
+    On a network server it also runs one whole-vault pass at a time (#1606):
+    see :meth:`_dispatch_admitted`.
     """
 
     def __init__(
@@ -303,6 +308,7 @@ class _BoundedFastMCP(FastMCP):
         auth: AuthSettings | None = None,
         resource_server: ResourceServerConfig | None = None,
         reads_request_keys: bool = False,
+        vault_passes: JobRuntime | None = None,
     ) -> None:
         """Build the adapter over *vault*, auditing refusals there.
 
@@ -322,12 +328,16 @@ class _BoundedFastMCP(FastMCP):
                 request-scoped key in their HTTP headers (#1967) — ``True``
                 only on the network transport. On stdio the headers are never
                 consulted, because there are none to consult.
+            vault_passes: The job runtime whose one slot a ``creek.classify``
+                or ``creek.link`` call must hold (#1606), or ``None`` on stdio,
+                where the owner's own calls are not limited.
         """
         super().__init__(name, token_verifier=token_verifier, auth=auth)
         self._audit_vault = vault
         self._audit_consumer = consumer
         self._resource_server = resource_server
         self._reads_request_keys = reads_request_keys
+        self._vault_passes = vault_passes
 
     def streamable_http_app(self) -> Starlette:
         """Return the SDK's streamable-HTTP app, publishing this resource (#1963).
@@ -463,10 +473,36 @@ class _BoundedFastMCP(FastMCP):
         raw = arguments.get("privacy_tier_ceiling", TierCeiling.OPEN.value)
         verdict = admitted_ceiling(identity, raw)
         if isinstance(verdict, Admission):
-            return await self._dispatch(name, arguments, identity)
+            return await self._dispatch_admitted(name, arguments, identity)
         # ``ceiling=OPEN`` rather than the requested one: the refusal echoes
         # the transport's own default, never the value that was refused.
         return await self._refuse_audited(name, identity, verdict.reason)
+
+    async def _dispatch_admitted(
+        self, name: str, arguments: dict[str, Any], identity: CallerIdentity
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        """Dispatch an admitted call, one whole-vault pass at a time (#1606).
+
+        On a network server, a :data:`~creek_mcp.policy.WHOLE_VAULT_PASS_TOOLS`
+        call takes the runtime's one slot or is refused at once, audited like
+        every other pre-dispatch refusal. The slot is held until the tool's
+        body ends, because a cancelled call waits for its body
+        (:mod:`creek_mcp.off_loop`), and it is freed when the body fails.
+
+        Args:
+            name: The admitted tool's name.
+            arguments: Its arguments.
+            identity: The caller, for a refusal's audit attribution.
+
+        Returns:
+            The tool's answer, or the refusal.
+        """
+        if self._vault_passes is None or name not in WHOLE_VAULT_PASS_TOOLS:
+            return await self._dispatch(name, arguments, identity)
+        with self._vault_passes.only_vault_pass() as admitted:
+            if admitted:
+                return await self._dispatch(name, arguments, identity)
+        return await self._refuse_audited(name, identity, VAULT_PASS_RUNNING_REASON)
 
     async def _dispatch(
         self, name: str, arguments: dict[str, Any], identity: CallerIdentity
@@ -1168,7 +1204,9 @@ def build_server(
             :func:`creek_mcp.agent_tokens.mcp_token_verifier` builds it.
         job_runtime: The process's job runtime (#1966) — the worker id and the
             one-active-job-per-consumer admission state ``creek.draft`` and
-            ``creek.author`` run under. ``None`` builds a fresh one; a server
+            ``creek.author`` run under, and on the network transport the one
+            slot ``creek.classify`` and ``creek.link`` share (#1606).
+            ``None`` builds a fresh one; a server
             mounted beside the ``/v1`` app passes that app's
             ``state.pipeline_jobs`` so one consumer holds one slot across both
             surfaces. The synchronous deadline is read from
@@ -1212,6 +1250,8 @@ def build_server(
     # makes itself (#1964), so it needs the vault and the default identity.
     vault = _resolve_vault(vault_path)
     consumer = _consumer_from_env()
+    runtime = job_runtime or JobRuntime()
+    vault_passes = _remote_vault_passes(transport, runtime)
     server: FastMCP = (
         _BoundedFastMCP(
             SERVER_NAME,
@@ -1221,6 +1261,7 @@ def build_server(
             auth=remote_auth_settings(resource_server),
             resource_server=resource_server,
             reads_request_keys=transport.is_remote,
+            vault_passes=vault_passes,
         )
         if named is not None
         else _BoundedFastMCP(
@@ -1228,6 +1269,7 @@ def build_server(
             vault=vault,
             consumer=consumer,
             reads_request_keys=transport.is_remote,
+            vault_passes=vault_passes,
         )
     )
     # Each default builder is bound to the vault this server serves (#1409).
@@ -1273,7 +1315,7 @@ def build_server(
         mission_factory=mission_factory,
         jobs=CompositionJobs(
             vault=vault,
-            runtime=job_runtime if job_runtime is not None else JobRuntime(),
+            runtime=runtime,
             deadline_seconds=sync_deadline_seconds(),
         ),
     )
@@ -1286,6 +1328,21 @@ def build_server(
     _register_purge_tools(server, vault=vault, consumer=consumer)
 
     return server
+
+
+def _remote_vault_passes(
+    transport: Transport, runtime: JobRuntime
+) -> JobRuntime | None:
+    """Return the runtime that limits whole-vault passes, or ``None`` on stdio.
+
+    Args:
+        transport: The channel the server is served on.
+        runtime: The process's job runtime.
+
+    Returns:
+        *runtime* on the network transport (#1606), else ``None``.
+    """
+    return runtime if transport.is_remote else None
 
 
 def _draft_factory_for(

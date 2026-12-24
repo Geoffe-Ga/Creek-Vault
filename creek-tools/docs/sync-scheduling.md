@@ -75,6 +75,34 @@ schedules. So:
 - Moving the schedule to a different host means moving (or re-authorising) the
   tokens on that host too.
 
+### What `export CREEK_CLOUD_CONSENT=1` sends every night
+
+If your `classification` model is a cloud provider, the Tier-B pass needs
+`export CREEK_CLOUD_CONSENT=1` in the scheduler's environment. Setting it is
+standing permission: nobody is asked again before a run. **Every scheduled Tier-B
+pass then sends the text of every note it classifies to that cloud provider,
+unless the note is marked `intimate`.**
+
+- **Unmarked notes are sent.** That includes unmarked journals and unmarked
+  recovery writing. Creek does not guess that a note is private from where it
+  came from or what it says. Only your mark makes a note `intimate`
+  ([ADR-0021](architecture/ADR/0021-the-owner-sets-the-privacy-level.md)).
+- **What is sent** is the title and the text of the note, up to 8192 characters
+  of each. A note goes out until a pass has classified it, so normally once. It
+  goes out again if you change it enough that Creek classifies it again.
+- **To keep a note out, mark it `intimate`** before the next Tier-B pass: put
+  `privacy_tier: intimate` in the front matter of its file under
+  `01-Fragments/`. For a whole import, use
+  `creek ingest --tier intimate` (see
+  [Setting a tier](classification.md#setting-a-tier)). An `intimate` note is
+  classified by your local `llm.default` model and never goes to a cloud
+  provider. If `llm.default` is a cloud provider too, the pass stops with an
+  error instead of sending it.
+- A mark does not call back text that an earlier pass already sent.
+
+With a local `classification` model the pass sends no note's text off the
+machine, and it does not need this variable.
+
 ## Activating the emitted units
 
 **launchd (macOS):**

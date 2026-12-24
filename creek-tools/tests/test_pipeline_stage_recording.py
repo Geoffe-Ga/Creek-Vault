@@ -215,6 +215,8 @@ def test_a_refused_upload_records_no_receipt(vault: Path) -> None:
         ({"status": "ok", "errors": []}, StageOutcome.OK),
         ({"status": "ok", "errors": ["boom"]}, StageOutcome.PARTIAL),
         ({"status": "ok", "llm_call_failed": 2}, StageOutcome.PARTIAL),
+        ({"status": "ok", "withheld_above_ceiling": 2}, StageOutcome.PARTIAL),
+        ({"status": "ok", "withheld_above_ceiling": 0}, StageOutcome.OK),
         ({"status": "ok", "oversized_discarded": 1}, StageOutcome.PARTIAL),
         ({"status": "ok", "skipped_materialisation": 1}, StageOutcome.PARTIAL),
         ({"status": "ok", "skipped_materialisation": 0}, StageOutcome.OK),
