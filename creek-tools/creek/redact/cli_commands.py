@@ -41,6 +41,7 @@ from creek.redact.scanner import (
     ScanSummary,
 )
 from creek.vault.index import index_fragment_scrubbed
+from creek.vault.page_digest import restamp
 
 logger = logging.getLogger(__name__)
 
@@ -1149,7 +1150,9 @@ def _rewrite_and_record(
     """
     text = file_path.read_text(encoding="utf-8", errors="replace")
     redacted = redactor.redact_content(text)
-    atomic_write_text(file_path, redacted)
+    # A masked page is still Creek's own, not one its owner edited (#1381).
+    page = restamp(file_path.read_bytes(), redacted.encode("utf-8"))
+    atomic_write_text(file_path, page.decode("utf-8"))
     # The fragment index (#2199) holds titles: drop the redacted text from it
     # and from its WAL before the run moves on.
     index_fragment_scrubbed(file_path)

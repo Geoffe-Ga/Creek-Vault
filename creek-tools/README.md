@@ -136,6 +136,7 @@ Running Creek on a server, for yourself or for other people? See
 | `creek clean broken-links`  | Scan the vault for wiki-links pointing to nonexistent files. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
 | `creek clean duplicates`    | Run the dedup sweep and emit a review report. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
 | `creek clean report`        | Summary statistics on vault health. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
+| `creek archive-superseded`  | List the thread and eddy pages a later link pass replaced; `--apply` moves them to `00-Creek-Meta/Archive/`. | [cleaning-and-purge](docs/cleaning-and-purge.md#archiving-superseded-pages) |
 
 ---
 

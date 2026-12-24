@@ -43,6 +43,8 @@ from creek.vault.authors import (
     load_author_manifest_or_default,
 )
 from creek.vault.index import index_fragment_removed, index_fragment_written
+from creek.vault.links import ARCHIVE_RELPARTS
+from creek.vault.page_digest import is_untouched, stamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
 from creek.vault.tier_reading import DEFAULT_TIER
 
@@ -1751,15 +1753,15 @@ class VaultWriter:
         self,
         existing: Path,
         dest_dir: Path,
-        post: frontmatter.Post,
+        content: str,
         model_id: str,
         model_type: str,
     ) -> Path:
         """Move *existing* into *dest_dir*, never overwriting what is there.
 
-        Caller must hold ``self._lock``. Shared by :meth:`tomb_fragment`
-        and :meth:`restore_fragment`, which differ only in how they locate
-        *existing* and in the frontmatter marker they stamp or clear; the
+        Caller must hold ``self._lock``. Shared by :meth:`tomb_fragment`,
+        :meth:`restore_fragment` and :meth:`archive_page`, which differ only
+        in how they locate *existing* and in the text they give it; the
         relocation itself — create, unlink, re-index, log — is identical
         and lives here (#1302). Both directions previously composed
         ``<dir> / existing.name`` and wrote it with an unconditional
@@ -1810,7 +1812,7 @@ class VaultWriter:
             existing: The live file to move; unlinked once its copy at the
                 destination exists.
             dest_dir: Directory to move into, created if absent.
-            post: The already-mutated frontmatter document to write.
+            content: The whole file to write at the destination.
             model_id: Id to re-point at the relocated file.
             model_type: Type string recorded in the provenance log.
 
@@ -1826,7 +1828,7 @@ class VaultWriter:
                 cannot be appended.
         """
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = self._atomic_create(dest_dir, existing.stem, frontmatter.dumps(post))
+        dest = self._atomic_create(dest_dir, existing.stem, content)
         origin_dir = existing.parent
         _unlink_moved_source(existing, dest)
         # The sidecar index (#2199) follows both ends of the move under the
@@ -1923,7 +1925,7 @@ class VaultWriter:
             return self._relocate_fragment_locked(
                 existing,
                 orphan_dir,
-                post,
+                frontmatter.dumps(post),
                 fragment_id,
                 "fragment",
             )
@@ -1996,10 +1998,51 @@ class VaultWriter:
             return self._relocate_fragment_locked(
                 existing,
                 target_dir,
-                post,
+                frontmatter.dumps(post),
                 fragment.id,
                 fragment.type,
             )
+
+    def archive_page(self, page: Path, page_id: str, page_type: str) -> Path | None:
+        """Move an unedited thread or eddy page into the archive (#1381).
+
+        The page keeps its vault path below
+        :data:`~creek.vault.links.ARCHIVE_RELPARTS` and its bytes, so whatever
+        its header says about it still holds. The move is logged like a write,
+        and the page's rows leave the index of the folder it came from.
+
+        Args:
+            page: The page, inside this vault.
+            page_id: The id it declares.
+            page_type: ``"thread"`` or ``"eddy"``, for the provenance log.
+
+        Returns:
+            The archived path, with a counter suffix when the name was taken,
+            or ``None`` when the page is not exactly as Creek wrote it.
+
+        Raises:
+            RuntimeError: If no free name can be found in the archive.
+            OSError: If the page cannot be read or moved. It then still stands
+                where it was.
+        """
+        origin_dir = page.parent
+        dest_dir = self.vault_path.joinpath(
+            *ARCHIVE_RELPARTS, origin_dir.relative_to(self.vault_path)
+        )
+        with (
+            _index_locks(
+                self._index_lock_path(origin_dir), self._index_lock_path(dest_dir)
+            ),
+            self._lock,
+        ):
+            data = page.read_bytes()
+            if not is_untouched(data):
+                return None
+            dest = self._relocate_fragment_locked(
+                page, dest_dir, data.decode("utf-8"), page_id, page_type
+            )
+        self.compact_index(origin_dir)
+        return dest
 
     def write_thread(self, thread: Thread) -> Path:
         """Write a Thread to 02-Threads/{status}/.
@@ -2023,6 +2066,7 @@ class VaultWriter:
             # Alias the bare title so fragments' ``[[<title>]]`` thread links
             # resolve to the date-prefixed page filename in stock Obsidian.
             extra_frontmatter={"aliases": [thread.title]},
+            record_digest=True,
         )
 
     def write_eddy(self, eddy: Eddy) -> Path:
@@ -2045,6 +2089,7 @@ class VaultWriter:
             # Alias the bare title so fragments' ``[[<title>]]`` eddy links
             # resolve to the date-prefixed page filename in stock Obsidian.
             extra_frontmatter={"aliases": [eddy.title]},
+            record_digest=True,
         )
 
     def write_praxis(
@@ -2160,6 +2205,7 @@ class VaultWriter:
         *,
         body: str = "",
         extra_frontmatter: dict[str, object] | None = None,
+        record_digest: bool = False,
     ) -> Path:
         """Serialise a model to markdown with YAML frontmatter and write to disk.
 
@@ -2176,6 +2222,8 @@ class VaultWriter:
                 frontmatter (e.g. ``aliases`` so an Obsidian ``[[Title]]`` link
                 resolves to a ``{date}-{title}`` filename). Keys here override
                 model-dumped keys of the same name.
+            record_digest: Whether to stamp the page with a digest of itself,
+                so a later edit by its owner can be told (#1381).
 
         Returns:
             Path to the written (or existing duplicate) file.
@@ -2225,6 +2273,8 @@ class VaultWriter:
                 data.update(extra_frontmatter)
             post = frontmatter.Post(content=body, **data)
             content = frontmatter.dumps(post)
+            if record_digest:
+                content = stamp(content.encode("utf-8")).decode("utf-8")
 
             file_path = self._atomic_create(
                 target_dir,

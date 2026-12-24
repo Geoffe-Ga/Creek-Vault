@@ -16,6 +16,15 @@ to locate the originating commit for any reference below.
 - **Another author's note cannot be found or tombed by id, by decision
   (#1424).** A test now pins that `find_fragment` and `tomb_fragment` leave
   `11-Other-Authors/` alone.
+- **Superseded thread and eddy pages can be archived (#1381).** A cluster that
+  gains a note gets a new page, and the old one stayed behind for good. The
+  link pass now takes the old page's link off its members once all of them have
+  the new one, and the new `creek archive-superseded` lists the pages no
+  fragment cites. With `--apply` it moves them to `00-Creek-Meta/Archive/`,
+  where nothing reads them as live and an erasure still reaches them. Nothing
+  is deleted. Creek now records a digest in each page it writes
+  (`generated_sha256`), so a page you edited, or one with no digest, is left
+  where it is and listed. No schedule and no other command runs it.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the

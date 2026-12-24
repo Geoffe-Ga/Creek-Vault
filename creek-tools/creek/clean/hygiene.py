@@ -24,7 +24,12 @@ import frontmatter
 from pydantic import BaseModel, Field
 
 from creek.time import ensure_aware
-from creek.vault.links import build_link_index, extract_wikilinks, iter_link_sources
+from creek.vault.links import (
+    build_link_index,
+    extract_wikilinks,
+    iter_link_sources,
+    live_pages,
+)
 from creek.vault.markdown_code import finditer_outside_code
 
 logger = logging.getLogger(__name__)
@@ -176,7 +181,7 @@ def _list_fragment_files(vault_path: Path) -> list[Path]:
 
 
 def _list_all_md_files(vault_path: Path) -> list[Path]:
-    """List all markdown files in the vault.
+    """List all live markdown files in the vault, so no archived page (#1381).
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -184,7 +189,7 @@ def _list_all_md_files(vault_path: Path) -> list[Path]:
     Returns:
         Sorted list of ``.md`` file paths.
     """
-    return sorted(vault_path.rglob("*.md"))
+    return live_pages(vault_path)
 
 
 def is_external_target(target: str) -> bool:
