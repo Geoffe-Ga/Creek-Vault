@@ -67,8 +67,21 @@ def _write_cache(path: Path, count: int, seed: int = 2190) -> None:
     linker.save_cache_matrix(_metas(linker, count), matrix, path)
 
 
-def _measure(call: Callable[[], object]) -> tuple[int, int, object]:
-    """Return *call*'s traced-heap peak and retained bytes, and its result."""
+def _measure(call: Callable[[], object]) -> tuple[int, int]:
+    """Return *call*'s traced-heap peak and retained bytes, one-off costs left out.
+
+    The traced heap is the whole interpreter's. CPython keeps every interned
+    string in one table that grows when it fills, and deep in the suite that is
+    a single 7.7 MB block, charged to whichever call interns the next name. The
+    table has just made room when that happens, so it cannot grow again in the
+    call right after. What a call costs *every* time is the smaller of two.
+    """
+    (first_peak, first_kept), (second_peak, second_kept) = _trace(call), _trace(call)
+    return min(first_peak, second_peak), min(first_kept, second_kept)
+
+
+def _trace(call: Callable[[], object]) -> tuple[int, int]:
+    """Return the traced-heap peak and retained bytes of running *call* once."""
     gc.collect()
     tracemalloc.start()
     try:
@@ -78,7 +91,21 @@ def _measure(call: Callable[[], object]) -> tuple[int, int, object]:
         retained, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    return peak - base, retained - base, result
+    del result
+    return peak - base, retained - base
+
+
+def test_a_one_off_cost_is_not_charged_to_the_call() -> None:
+    """A block the interpreter grabs once is dropped; one per call is counted."""
+    block = 8_000_000
+    grabbed: list[bytearray] = []
+
+    def grabs_once() -> None:
+        if not grabbed:
+            grabbed.append(bytearray(block))
+
+    assert max(_measure(grabs_once)) < block / 100
+    assert min(_measure(lambda: bytearray(block))) >= block
 
 
 class TestWarmingIsBoundedPerFragment:
@@ -95,16 +122,21 @@ class TestWarmingIsBoundedPerFragment:
     _RETAINED_BOUND = 2 * _ROW_BYTES
     _PEAK_BOUND = 4 * _ROW_BYTES
 
-    def _warm(self, tmp_path: Path, count: int) -> tuple[int, int, object]:
+    def _warm(self, tmp_path: Path, count: int) -> tuple[int, int]:
         vault = tmp_path / f"vault-{count}"
         _write_cache(embeddings_cache_path(vault), count)
-        specialist = RetrievalSpecialist()
-        return _measure(lambda: (specialist.warm(vault), specialist)[1])
+
+        def warm() -> RetrievalSpecialist:
+            specialist = RetrievalSpecialist()
+            specialist.warm(vault)
+            return specialist
+
+        return _measure(warm)
 
     def test_warming_the_specialist(self, tmp_path: Path) -> None:
         """What ``GroundingSession`` keeps for the life of the process."""
-        small_peak, small_kept, _ = self._warm(tmp_path, self._SMALL)
-        large_peak, large_kept, _ = self._warm(tmp_path, self._LARGE)
+        small_peak, small_kept = self._warm(tmp_path, self._SMALL)
+        large_peak, large_kept = self._warm(tmp_path, self._LARGE)
         span = self._LARGE - self._SMALL
         kept = (large_kept - small_kept) / span
         peak = (large_peak - small_peak) / span
