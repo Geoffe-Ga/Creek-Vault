@@ -28,14 +28,16 @@ from creek.ingest.base import (
     generate_fragment_id,
 )
 from creek.ingest.documents import DocumentIngestor
+from creek.ingest.generic import GenericIngestor
 from creek.ingest.images import ImageIngestor
 from creek.ingest.intake import IntakeTally, SecretScan, findings_of, take_in
 from creek.ingest.source_unit import compose_source_unit
+from creek.ingest.spreadsheets import OpenpyxlBackend, SpreadsheetIngestor
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from datetime import datetime
 
     from creek.config import OCRConfig
@@ -1860,6 +1862,7 @@ def build_ingestor(
     ingestor_cls: type[Ingestor],
     *,
     ocr: OCRConfig | None = None,
+    encodings: Mapping[Path, str] | None = None,
 ) -> Ingestor:
     """Construct one ingestor, handing it only the config it can use.
 
@@ -1892,6 +1895,9 @@ def build_ingestor(
             leaves every ingestor — image included — on its own defaults,
             which is what an API caller with no vault config gets, and leaves
             the document ingestor's scanned-PDF route switched off.
+        encodings: ``CreekConfig.pinned_encodings()`` (#1610), handed to the
+            two ingestors that read CSV files. ``None`` detects every file's
+            encoding.
 
     Returns:
         A ready ingestor.
@@ -1914,6 +1920,10 @@ def build_ingestor(
     # redden — measured: deleting it changed no test. One home for it.
     if issubclass(ingestor_cls, DocumentIngestor):
         return DocumentIngestor(ocr=ocr)
+    if encodings and issubclass(ingestor_cls, SpreadsheetIngestor):
+        return SpreadsheetIngestor(OpenpyxlBackend(encodings=encodings))
+    if encodings and issubclass(ingestor_cls, GenericIngestor):
+        return GenericIngestor(encodings=encodings)
     return ingestor_cls()
 
 
@@ -1953,6 +1963,7 @@ def run_ingestor(
     source_path: Path,
     *,
     ocr: OCRConfig | None = None,
+    encodings: Mapping[Path, str] | None = None,
 ) -> IngestResult:
     """Run one ingestor under the vault's config, or decline to run it.
 
@@ -1979,6 +1990,7 @@ def run_ingestor(
         ingestor_cls: Concrete ingestor class to run.
         source_path: Source directory or file to hand it.
         ocr: The vault's ``ocr`` block, when the caller has one.
+        encodings: The CSV encodings the owner named, when the caller has them.
 
     Returns:
         The ingestor's :class:`~creek.ingest.base.IngestResult`, or an empty
@@ -1990,7 +2002,9 @@ def run_ingestor(
             ingestor_cls.__name__,
         )
         return IngestResult()
-    return build_ingestor(ingestor_cls, ocr=ocr).ingest(source_path)
+    return build_ingestor(ingestor_cls, ocr=ocr, encodings=encodings).ingest(
+        source_path
+    )
 
 
 def run_ingest(
@@ -2006,6 +2020,7 @@ def run_ingest(
     privacy_tier: PrivacyTier | None = None,
     may_tomb: bool = True,
     ocr: OCRConfig | None = None,
+    encodings: Mapping[Path, str] | None = None,
     on_warning: Callable[[str], None] | None = None,
 ) -> IngestRunResult:
     """Run one ingestor and persist its output idempotently to the vault.
@@ -2066,6 +2081,8 @@ def run_ingest(
             source of truth for the same file. ``None`` — the default every
             existing caller keeps — leaves the ingestor on its own defaults,
             which is exactly the behaviour those callers had before.
+        encodings: ``CreekConfig.pinned_encodings()`` (#1610), passed in for
+            the same reason as *ocr*. ``None`` detects every file's encoding.
         on_warning: Called with each operator advisory **at the moment it is
             detected**, which for the un-pinned-vault advisory is before the
             first fragment is written (#1329). Surfaces still get every warning
@@ -2088,7 +2105,7 @@ def run_ingest(
     scan = SecretScan.for_vault(vault_path)
     tally = IntakeTally()
 
-    ingest_result = run_ingestor(ingestor_cls, input_path, ocr=ocr)
+    ingest_result = run_ingestor(ingestor_cls, input_path, ocr=ocr, encodings=encodings)
     ledger = resolve_ledger(source_type, vault_path, ledger_source)
     filtering = since is not None or incremental
 

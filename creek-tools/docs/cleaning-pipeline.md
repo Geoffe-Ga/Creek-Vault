@@ -122,7 +122,7 @@ Most config sections have a `enabled: bool` (or per-rule `skip_*` toggles). To d
 |---|---|---|
 | Real human turns missing from chatbot exports | `ChatbotFilter` over-aggressive | `cleaning.chatbot.min_human_turn_length` |
 | Discord short replies missing | `DiscordFilter` short-text rule | `cleaning.discord.min_length` (replies below it are preserved unconditionally — there is no toggle) |
-| Mojibake in CSV-derived fragments | `cp1252` fallback fired (`BUG-010`) | Re-ingest with explicit encoding; check the WARNING log line for the offending file |
+| Mojibake in CSV-derived fragments | `cp1252` fallback fired (`BUG-010`) | Check the WARNING log line for the file, name its encoding in [`sources.encoding`](./configuration.md#sourcesencoding--when-you-know-how-a-csv-file-was-written), delete the garbled note and import the file again |
 | Voice-proxy eligibility wrong | Stale `voice_proxy_eligible` field | Pull from a build that includes `BUG-009` — the field is now a derived property |
 | Duplicate fragments accepted | Stale `dedup-manifest.json` from earlier run | Delete `<vault>/00-Creek-Meta/dedup-manifest.json` and re-ingest |
 

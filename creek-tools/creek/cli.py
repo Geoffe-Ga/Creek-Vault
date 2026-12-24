@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from creek.author.conductor import VoiceClientFactory
     from creek.author.models import AuthoredDraft
@@ -623,6 +623,7 @@ def _run_ingest(
     since: datetime | None = None,
     incremental: bool = False,
     ocr: OCRConfig | None = None,
+    encodings: Mapping[Path, str] | None = None,
     privacy_tier: PrivacyTier | None = None,
 ) -> tuple[int, list[str], int]:
     """Run a single ingestor and persist its output to the vault.
@@ -646,6 +647,7 @@ def _run_ingest(
             ``ocr.engine``, ``ocr.languages`` and ``ocr.min_confidence``
             reach the OCR that actually runs. ``None`` keeps an ingestor on
             its own defaults.
+        encodings: The CSV encodings the owner named (#1610).
         privacy_tier: The tier the whole import is marked as, or ``None``.
 
     Returns:
@@ -689,6 +691,7 @@ def _run_ingest(
                 since=since,
                 incremental=incremental,
                 ocr=ocr,
+                encodings=encodings,
                 privacy_tier=privacy_tier,
                 on_warning=_print_ingest_warning,
             )
@@ -2500,6 +2503,7 @@ def ingest(
             since=since_dt,
             incremental=incremental,
             ocr=config.ocr,
+            encodings=config.pinned_encodings(),
             privacy_tier=declared_tier,
         )
 

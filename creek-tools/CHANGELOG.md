@@ -9,6 +9,14 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **You can name the encoding of a CSV source (#1610).** Creek cannot tell a
+  Czech or Turkish CSV in an older encoding from a Western one, so it garbled
+  some letters and logged a warning. The new `sources.encoding` setting maps a
+  folder or file to its encoding, such as `iso8859-2` or `cp1254`, and the CSV
+  files there skip detection. A file that does not decode that way is reported
+  and skipped. A name Python does not know stops the config from loading.
+  Without the setting nothing changes. Covers `creek ingest`, `creek process`
+  and the Drive sync.
 - **Redacting a large file no longer slows with the square of its size
   (#946).** Masking compared every match with every long token in the file, so
   a 20 MB export full of ids could take most of an hour. It now looks each
