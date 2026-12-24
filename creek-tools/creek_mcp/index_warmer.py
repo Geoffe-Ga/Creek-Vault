@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 RECHECK_SECONDS: Final[float] = 900.0
 """Least time between two background checks of a vault whose index is ready."""
 
+WARMER_THREAD_NAME: Final[str] = "creek-index-warmer"
+"""The name every background refresh runs under, so it can be found and awaited."""
+
 
 def _in_background(work: Callable[[], None]) -> None:
     """Run *work* on a daemon thread, so it never holds up a shutdown.
@@ -39,7 +42,7 @@ def _in_background(work: Callable[[], None]) -> None:
     An interrupted refresh costs nothing: it commits in batches and is finished
     by the next one.
     """
-    threading.Thread(target=work, name="creek-index-warmer", daemon=True).start()
+    threading.Thread(target=work, name=WARMER_THREAD_NAME, daemon=True).start()
 
 
 class IndexWarmer:
