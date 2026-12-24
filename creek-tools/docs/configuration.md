@@ -304,7 +304,7 @@ redaction:
 | `enabled`                   | `true`                 | Master switch. |
 | `dry_run`                   | `false`                | When `true`, `--apply` plans but doesn't write. |
 | `custom_patterns`           | `{}`                   | Extra regex name → pattern map merged with built-ins. |
-| `false_positive_allowlist`  | `[]`                   | Substrings that, when present in the surrounding context, suppress a match. |
+| `false_positive_allowlist`  | `[]`                   | Exact strings to leave alone. An entry must equal the whole match or the whole token around it. Never list a token that holds a real secret: part of it would stay readable. See [redaction.md](./redaction.md#before-you-add-to-false_positive_allowlist). |
 | `supported_extensions`      | (text)                 | File extensions the scanner walks. |
 | `exclude_patterns`          | (vcs)                  | Path globs to skip. |
 | `min_confidence`            | `0.6`                  | Threshold for the generic high-entropy detector; range `[0.0, 1.0]`. Higher demands more entropy before flagging. |

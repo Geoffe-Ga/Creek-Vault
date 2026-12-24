@@ -855,7 +855,21 @@ class RedactionConfig(BaseModel):
     """Extra regex patterns (name -> pattern) for the scanner."""
 
     false_positive_allowlist: list[str] = Field(default_factory=list)
-    """Strings that should never be flagged as PII."""
+    """Exact strings that are never flagged.
+
+    An entry is compared with a whole match, and with the whole token around
+    it: an unbroken run of 20 or more letters, digits and ``- _ / + =``.
+
+    Text joined to a match in such a token is masked with it, so
+    ``order-555-123-4567-confirmation`` becomes one marker. Listing that whole
+    token masks only the phone number inside it.
+
+    **Never list a token that holds a real secret.** Only the part a pattern
+    matched is then masked, and the rest of the secret stays readable (#909).
+
+    An entry also stops applying to a token that more of those characters have
+    joined onto, because it is then a different, longer token.
+    """
 
     supported_extensions: list[str] = Field(
         default_factory=lambda: [

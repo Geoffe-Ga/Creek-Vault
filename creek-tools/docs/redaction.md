@@ -71,7 +71,7 @@ Configuration in `RedactionConfig`:
 | `enabled`                   | Master switch. |
 | `dry_run`                   | When `true`, `--apply` plans but never modifies a source file. It still appends dry-run-marked entries to the audit log. |
 | `custom_patterns`           | Extra regex name → pattern map merged with built-ins. |
-| `false_positive_allowlist`  | Strings whose presence cancels a match (test fixtures, sample keys). |
+| `false_positive_allowlist`  | Exact strings to leave alone (test fixtures, sample keys). Read [the warning](#before-you-add-to-false_positive_allowlist) first: an entry can leave half a secret readable. |
 | `supported_extensions`      | File extensions the scanner walks. |
 | `exclude_patterns`          | Path/dir name fragments to skip (`.git`, `node_modules`). |
 | `min_confidence`            | Generic high-entropy threshold; `0.0` flags any base64url-ish ≥20 chars, `1.0` requires near-random. Default `0.6` (3.7 bits/char), governing both the whole-run and the sub-run window gate — see [What `--apply` does](#what---apply-does). |
@@ -192,8 +192,32 @@ end of the surrounding token. Concretely: a 20-character API key glued
 directly to a longer token is removed whole as a single
 `[REDACTED:api_key]`, not left half-redacted. This is deliberate,
 fail-closed behaviour — a missed secret is unrecoverable once written,
-whereas over-redaction is visible in the output and fixable by adding the
-token to `false_positive_allowlist`.
+whereas over-redaction is visible in the output and fixable with
+`false_positive_allowlist`.
+
+**Ordinary text joined to a match is masked with it.** The characters
+`-`, `_`, `/`, `+` and `=` keep a token going. In a token of 20 or more
+characters, all of it goes: `order-555-123-4567-confirmation` becomes
+`[REDACTED:phone_number]`, order and confirmation included. There is no
+exception for phone numbers or any other pattern. A space, comma, colon,
+quote or full stop ends the token. The scan on every import does the same for
+the kinds it masks.
+
+#### Before you add to `false_positive_allowlist`
+
+An entry must equal the whole match, or the whole token around it (an
+unbroken run of 20 or more letters, digits and `- _ / + =`):
+
+- **Never list a token that holds a real secret.** A listed token is no
+  longer masked whole. Only the part a pattern matched is, and the rest of
+  the secret stays readable.
+- **Listing the token does not free the match inside it.** With
+  `order-555-123-4567-confirmation` listed, the result is
+  `order-[REDACTED:phone_number]-confirmation`. List `555-123-4567` too if
+  you want to keep the number.
+- **An entry stops working when the token grows.**
+  `order-555-123-4567-confirmation-2` is a different token, so it is masked
+  whole again.
 
 The sub-run window gate has a measured over-redaction cost, from a sweep
 of this repository (~9.9 MB of `.md`, `.py`, `.txt`, `.yaml`, `.toml`,

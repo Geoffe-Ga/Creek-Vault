@@ -23,7 +23,9 @@ import json
 import random
 import re
 import string
+import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -35,6 +37,11 @@ from creek.redact import (
     Redactor,
     ScanSummary,
 )
+from creek.redact import redactor as redactor_module
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from types import FrameType
 
 # ---------------------------------------------------------------------------
 # REDACTION_PATTERNS
@@ -3343,10 +3350,7 @@ class TestEmittedMarkerCarveOut:
         )
         assert callers == {
             "creek.redact.scanner": {"_scan_high_entropy", "emitted_marker_runs"},
-            "creek.redact.redactor": {
-                "_collect_high_entropy_spans",
-                "_snap_to_candidate_runs",
-            },
+            "creek.redact.redactor": {"_candidate_runs"},
         }, (
             "the set of candidacy consumers changed. Every one of them must "
             "go through iter_unmarked_candidates, or --scan, --apply and "
@@ -4301,3 +4305,224 @@ def test_markdown_summary_omits_the_symlink_skip_row_when_none_were_skipped(
     assert "Files scanned" in markdown, (
         f"the Statistics block did not render at all.\n\n{markdown}"
     )
+
+
+# ---------------------------------------------------------------------------
+# What a redaction costs, and what the allowlist does to a widened match (#946)
+# ---------------------------------------------------------------------------
+
+_REDACT_SAMPLE_LINES = 60
+"""Lines in the smaller document of the growth test."""
+
+
+def _token_dense_text(lines: int) -> str:
+    """Build a document whose matches, runs and random runs all grow together.
+
+    Args:
+        lines: How many lines to write.
+
+    Returns:
+        One phone number joined to a slug, one random run and one email address
+        per line.
+    """
+    return "".join(
+        f"order-555-123-4567-confirmation {_MASKED_SECRET}{n} a{n}@example.com\n"
+        for n in range(lines)
+    )
+
+
+def _redactor_lines_run(work: "Callable[[], object]") -> int:
+    """Count the lines of ``creek/redact/redactor.py`` that *work* executes.
+
+    A count, not a clock, so the answer is the same on every machine.
+
+    Args:
+        work: The call to measure.
+
+    Returns:
+        How many lines ran.
+    """
+    ran = 0
+
+    def local(_frame: "FrameType", event: str, _arg: object) -> object:
+        """Count one executed line."""
+        nonlocal ran
+        ran += event == "line"
+        return local
+
+    def enter(frame: "FrameType", _event: str, _arg: object) -> object:
+        """Trace only the redactor's own frames."""
+        is_ours = frame.f_code.co_filename == redactor_module.__file__
+        return local if is_ours else None
+
+    before = sys.gettrace()
+    sys.settrace(enter)
+    try:
+        work()
+    finally:
+        sys.settrace(before)
+    return ran
+
+
+class _UnscannableList(list[str]):
+    """A list that fails the test when it is searched from end to end."""
+
+    def __contains__(self, item: object) -> bool:
+        """Refuse a linear membership test.
+
+        Args:
+            item: What was looked for.
+        """
+        msg = "the allowlist was scanned as a list"
+        raise AssertionError(msg)
+
+
+class TestRedactionCost:
+    """Every import is scanned, so the cost must follow the size of the file."""
+
+    @pytest.mark.parametrize("method", ["redact_content", "redact_tokens", "kinds_in"])
+    def test_work_grows_with_the_file_and_not_with_its_square(
+        self, method: str
+    ) -> None:
+        """Four times the lines is about four times the work, not sixteen.
+
+        Args:
+            method: The public entry point to measure.
+        """
+        redactor = Redactor(RedactionConfig(), salt=b"cost")
+        extra = {"redact_tokens": (["phone_number"],)}.get(method, ())
+        call = getattr(redactor, method)
+
+        small, large = (
+            _redactor_lines_run(lambda text=text: call(text, *extra))
+            for text in (
+                _token_dense_text(_REDACT_SAMPLE_LINES),
+                _token_dense_text(_REDACT_SAMPLE_LINES * 4),
+            )
+        )
+
+        assert small > 0
+        assert large < small * 5
+
+    @pytest.mark.parametrize("method", ["redact_content", "redact_tokens", "kinds_in"])
+    def test_the_text_is_swept_for_runs_once(
+        self, method: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One call builds one run list, however many questions it answers.
+
+        Args:
+            method: The public entry point to measure.
+            monkeypatch: Counts the sweeps.
+        """
+        sweeps = 0
+        real = redactor_module.iter_unmarked_candidates
+
+        def counted(
+            text: str, *, marker_runs: "dict[str, tuple[tuple[str, int], ...]]"
+        ) -> "Iterator[re.Match[str]]":
+            """Count a sweep and run it."""
+            nonlocal sweeps
+            sweeps += 1
+            return real(text, marker_runs=marker_runs)
+
+        redactor = Redactor(RedactionConfig(), salt=b"cost")
+        monkeypatch.setattr(redactor_module, "iter_unmarked_candidates", counted)
+        extra = {"redact_tokens": (["phone_number"],)}.get(method, ())
+
+        getattr(redactor, method)(_token_dense_text(3), *extra)
+
+        assert sweeps == 1
+
+    def test_the_allowlist_is_not_searched_as_a_list(self, tmp_path: Path) -> None:
+        """A long allowlist costs one lookup per run, on both sides.
+
+        Args:
+            tmp_path: Holds the file the scanner reads.
+        """
+        config = RedactionConfig()
+        config.false_positive_allowlist = _UnscannableList(["a0@example.com"])
+        source = tmp_path / "note.txt"
+        source.write_text(_token_dense_text(2), encoding="utf-8")
+
+        redacted = Redactor(config, salt=b"cost").redact_content(source.read_text())
+        matches = RedactionScanner(config).scan_file(source)
+
+        assert "a0@example.com" in redacted
+        assert "a1@example.com" not in redacted
+        assert [m.line_number for m in matches if m.match_type == "email"] == [2]
+
+
+class TestAllowlistAgainstWidening:
+    """What the docs tell an operator about ``false_positive_allowlist`` (#946)."""
+
+    _SLUG = "order-555-123-4567-confirmation"
+
+    @staticmethod
+    def _redact(text: str, *allowlist: str) -> str:
+        """Redact *text* with *allowlist* in force.
+
+        Args:
+            text: The text to redact.
+            allowlist: The exact strings to leave alone.
+
+        Returns:
+            The redacted text.
+        """
+        config = RedactionConfig(false_positive_allowlist=list(allowlist))
+        return Redactor(config, salt=b"allow").redact_content(text)
+
+    @pytest.mark.parametrize("joiner", ["-", "_", "/", "+", "="])
+    def test_text_joined_to_a_match_goes_with_it(self, joiner: str) -> None:
+        """The owner's ruling: widening has no exception for phone numbers.
+
+        Args:
+            joiner: A character that keeps a token going.
+        """
+        text = f"see order{joiner}555-123-4567{joiner}confirmation now"
+        assert self._redact(text) == "see [REDACTED:phone_number] now"
+
+    def test_listing_the_whole_token_masks_only_the_match(self) -> None:
+        """The token stays, and the match inside it is still masked."""
+        assert (
+            self._redact(self._SLUG, self._SLUG)
+            == "order-[REDACTED:phone_number]-confirmation"
+        )
+
+    def test_listing_the_match_as_well_keeps_it_all(self) -> None:
+        """Naming both the token and the match leaves the text alone."""
+        kept = self._redact(self._SLUG, self._SLUG, "555-123-4567")
+        assert kept == self._SLUG
+
+    def test_listing_a_token_that_holds_a_key_leaves_the_rest_in_the_clear(
+        self,
+    ) -> None:
+        """The risk the docs warn about: half a secret can stay readable."""
+        key = "AKIAIOSFODNN7EXAMPLE"  # pragma: allowlist secret
+        token = f"{key}/{_MASKED_SECRET}"
+        assert self._redact(token) == "[REDACTED:api_key]"
+        assert self._redact(token, token) == f"[REDACTED:api_key]/{_MASKED_SECRET}"
+
+    def test_a_listed_token_stops_counting_once_joined_to_more_text(self) -> None:
+        """The entry is compared with the whole token, never with part of it."""
+        glued = f"{self._SLUG}-2"
+        assert self._redact(glued, self._SLUG) == "[REDACTED:phone_number]"
+
+
+def test_no_caller_narrows_redact_content() -> None:
+    """Leaving patterns out of ``redact_content`` also turns widening off.
+
+    That is what lets a match leave half a token behind (#909). A caller that
+    wants only some patterns uses ``redact_tokens``, which always widens.
+    """
+    root = Path(redactor_module.__file__).resolve().parents[2]
+    narrowed = [
+        f"{path.relative_to(root)}:{call.lineno}"
+        for package in ("creek", "creek_mcp")
+        for path in sorted((root / package).rglob("*.py"))
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "redact_content"
+        and len(call.args) + len(call.keywords) > 1
+    ]
+    assert narrowed == []

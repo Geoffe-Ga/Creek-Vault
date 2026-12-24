@@ -9,6 +9,15 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Redacting a large file no longer slows with the square of its size
+  (#946).** Masking compared every match with every long token in the file, so
+  a 20 MB export full of ids could take most of an hour. It now looks each
+  match up directly, reads the tokens once, and does the same for the scan on
+  every import. What is masked is unchanged, byte for byte: text joined to a
+  match by `-`, `_`, `/`, `+` or `=` is still masked with it, for every
+  pattern. The docs now say so, and warn that a `false_positive_allowlist`
+  entry naming a token with a real secret in it leaves part of that secret
+  readable.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the

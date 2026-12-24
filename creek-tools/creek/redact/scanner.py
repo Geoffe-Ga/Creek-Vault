@@ -220,6 +220,7 @@ class RedactionScanner:
         """
         self.config = config
         self.salt: bytes = os.urandom(16)
+        self._allowlist = frozenset(config.false_positive_allowlist)
         self._patterns = self._build_patterns()
         self._marker_runs = emitted_marker_runs(
             config.replacement_template,
@@ -257,7 +258,7 @@ class RedactionScanner:
         Returns:
             ``True`` if the string should be excluded from results.
         """
-        return text in self.config.false_positive_allowlist
+        return text in self._allowlist
 
     @staticmethod
     def is_binary(file_path: Path) -> bool:
@@ -982,7 +983,8 @@ def iter_unmarked_candidates(
     ``--scan`` (:meth:`RedactionScanner._scan_high_entropy`), ``--apply``
     (:meth:`creek.redact.redactor.Redactor._collect_high_entropy_spans`)
     and span snapping
-    (:meth:`creek.redact.redactor.Redactor._snap_to_candidate_runs`).
+    (:meth:`creek.redact.redactor.Redactor._snap_to_candidate_runs`); the
+    last two share one sweep, :meth:`creek.redact.redactor.Redactor._candidate_runs`.
     Those three used to run their own ``HIGH_ENTROPY_CANDIDATE`` sweeps;
     #909 and #942 each had to be applied to every copy by hand, and #945
     is what happened when a new fact reached only some of them — the

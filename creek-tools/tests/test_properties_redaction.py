@@ -28,7 +28,13 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from creek.config import RedactionConfig
-from creek.redact.redactor import Redactor
+from creek.redact.redactor import Redactor, _merge_spans, _Span
+from creek.redact.scanner import (
+    HIGH_ENTROPY_PATTERN_NAME,
+    entropy_threshold,
+    has_high_entropy_region,
+    iter_unmarked_candidates,
+)
 
 _PROFILE = settings(
     max_examples=200,
@@ -267,3 +273,172 @@ def test_redaction_idempotency_concrete(secret: str, min_confidence: float) -> N
     once = redactor.redact_content(f"prefix {secret} suffix")
     twice = redactor.redact_content(once)
     assert once == twice
+
+
+class _LoopingRedactor(Redactor):
+    """The redactor as it was before #946: every span against every run.
+
+    Kept as the oracle for the faster form. It sweeps the text once per
+    question and compares every pair, so it is slow and easy to read. The
+    pattern matching, merging and splicing are shared, because #946 did not
+    touch them.
+    """
+
+    def _runs(self, content: str) -> list[tuple[int, int]]:
+        """Sweep *content* for the runs a span may be widened onto.
+
+        Args:
+            content: The text to sweep.
+
+        Returns:
+            Half-open offsets of every run the allowlist does not name.
+        """
+        allowlist = self.config.false_positive_allowlist
+        return [
+            candidate.span()
+            for candidate in iter_unmarked_candidates(
+                content, marker_runs=self._marker_runs
+            )
+            if candidate.group() not in allowlist
+        ]
+
+    def _entropy_spans(self, content: str, start_order: int) -> list[_Span]:
+        """Return a span for every run that reads as random.
+
+        Args:
+            content: The text to sweep.
+            start_order: The order to number the spans from.
+
+        Returns:
+            One span per random-looking run.
+        """
+        threshold = entropy_threshold(self.config.min_confidence)
+        hot = [
+            (start, end)
+            for start, end in self._runs(content)
+            if has_high_entropy_region(content[start:end], threshold)
+        ]
+        return [
+            _Span(start, end, HIGH_ENTROPY_PATTERN_NAME, start_order + index)
+            for index, (start, end) in enumerate(hot)
+        ]
+
+    def _splice_widened(self, content: str, spans: list[_Span]) -> str:
+        """Widen each span by comparing it with every run, then splice.
+
+        Args:
+            content: The text the spans index into.
+            spans: The matches to widen.
+
+        Returns:
+            The redacted text.
+        """
+        widened = []
+        for span in spans:
+            start, end = span.start, span.end
+            for run_start, run_end in self._runs(content):
+                if run_start < span.start < run_end:
+                    start = run_start
+                if run_start < span.end < run_end:
+                    end = run_end
+            widened.append(_Span(start, end, span.pattern_name, span.order))
+        return self._splice_markers(content, _merge_spans(widened))
+
+    def redact_content(
+        self, content: str, pattern_types: list[str] | None = None
+    ) -> str:
+        """Redact every pattern the slow way.
+
+        Args:
+            content: The text to redact.
+            pattern_types: Must be ``None``; narrowing is not under test.
+
+        Returns:
+            The redacted text.
+        """
+        assert pattern_types is None
+        spans = self._collect_spans(content, self._patterns)
+        spans += self._entropy_spans(content, len(spans))
+        return self._splice_widened(content, spans)
+
+    def redact_tokens(self, content: str, pattern_types: list[str]) -> str:
+        """Redact the named patterns the slow way.
+
+        Args:
+            content: The text to redact.
+            pattern_types: The pattern names to apply.
+
+        Returns:
+            The redacted text.
+        """
+        chosen = {k: v for k, v in self._patterns.items() if k in pattern_types}
+        return self._splice_widened(content, self._collect_spans(content, chosen))
+
+    def kinds_in(self, content: str) -> set[str]:
+        """Name every pattern that matches, the slow way.
+
+        Args:
+            content: The text to scan.
+
+        Returns:
+            Pattern names.
+        """
+        spans = self._collect_spans(content, self._patterns)
+        unexplained = [
+            run
+            for run in self._entropy_spans(content, len(spans))
+            if not any(s.start < run.end and run.start < s.end for s in spans)
+        ]
+        return {span.pattern_name for span in (*spans, *unexplained)}
+
+
+_PARITY_PIECES = (
+    "AKIAIOSFODNN7EXAMPLE",  # pragma: allowlist secret  AWS test example
+    "aB3xK9mQ7zR2vN5tL8wY",  # pragma: allowlist secret  random, no pattern
+    "order-555-123-4567-confirmation",
+    "path/123-45-6789/more",
+    "550e8400-e29b-41d4-a716-446655440000",
+    "user@example.com",
+    "[REDACTED:email_password_combo]",
+    "z" * 14,
+    "note",
+    "10.0.0.1",
+)
+"""Matches, runs with no match, a marker, filler and plain words."""
+
+_PARITY_TEXT = st.lists(
+    st.tuples(
+        st.sampled_from(_PARITY_PIECES),
+        st.sampled_from(["", "-", "_", "/", "+", "=", " ", ".", "\n"]),
+    ),
+    max_size=12,
+).map(lambda pairs: "".join(piece + joiner for piece, joiner in pairs))
+"""Pieces glued by the characters that extend a run, and by some that end one."""
+
+
+@_PROFILE
+@given(
+    content=_PARITY_TEXT,
+    allowlist=st.lists(st.sampled_from(_PARITY_PIECES), max_size=3),
+    min_confidence=st.sampled_from([0.0, 0.6, 1.0]),
+)
+def test_output_matches_the_pairwise_redactor(
+    content: str, allowlist: list[str], min_confidence: float
+) -> None:
+    """#946 changed the cost and no byte of the output.
+
+    The custom patterns add the two shapes a built-in never has: a match of
+    zero width inside a run, and a match that stops partway through one.
+    """
+    config = RedactionConfig(
+        min_confidence=min_confidence,
+        false_positive_allowlist=allowlist,
+        custom_patterns={"empty": r"(?=zzzz)", "partial": r"nfirm"},
+    )
+    fast = Redactor(config, salt=b"property-test-salt")
+    slow = _LoopingRedactor(config, salt=b"property-test-salt")
+    chosen = ["phone_number", "ssn", "api_key", "empty", "partial"]
+
+    assert fast.redact_content(content) == slow.redact_content(content)
+    assert fast.redact_tokens(content, chosen) == slow.redact_tokens(content, chosen)
+    assert fast.kinds_in(content) == slow.kinds_in(content)
