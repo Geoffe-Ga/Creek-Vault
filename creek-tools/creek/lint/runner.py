@@ -16,9 +16,12 @@ from typing import TYPE_CHECKING, Protocol
 from creek.lint.checks import (
     ancestry,
     broken_links,
+    decision_source,
+    duplicate_source,
     orphan_compiled,
     root_hygiene,
     skill_size_budget,
+    stale_skills,
 )
 from creek.lint.checks import (
     compost as compost_check,
@@ -101,6 +104,9 @@ DETERMINISTIC_CHECKS: tuple[str, ...] = (
     "nonstring-id",
     "ancestry",
     "root-hygiene",
+    "decision-source",
+    "duplicate-source",
+    "stale-skills",
 )
 """Cheap checks that always run by default (link graph + frontmatter only)."""
 
@@ -128,6 +134,9 @@ _REGISTRY: dict[str, _CheckCallable] = {
     "nonstring-id": nonstring_id_check.run,
     "ancestry": ancestry.run,
     "root-hygiene": root_hygiene.run,
+    "decision-source": decision_source.run,
+    "duplicate-source": duplicate_source.run,
+    "stale-skills": stale_skills.run,
 }
 
 _INDEX_AWARE: dict[str, _IndexAwareCheck] = {

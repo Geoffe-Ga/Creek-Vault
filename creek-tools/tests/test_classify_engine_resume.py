@@ -11,7 +11,7 @@ run.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
 import frontmatter
@@ -51,10 +51,6 @@ def _force_llm_available() -> object:
         return_value=True,
     ) as patched:
         yield patched
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _llm_low_confidence_config() -> CreekConfig:
@@ -246,3 +242,44 @@ def test_progress_file_appends_across_runs(tmp_path: Path) -> None:
         "frag-append0002",
         "frag-append0003",
     }
+
+
+def test_force_replaces_a_manual_decision_and_the_guide_says_so(
+    tmp_path: Path,
+) -> None:
+    """``--force`` discards human curation, which the guide used to deny (#1551).
+
+    Both halves are pinned together: the behaviour, and the sentence an owner
+    reads before running the command over a vault they reviewed by hand.
+    """
+    vault = tmp_path / "vault"
+    file = _write_fragment(
+        vault=vault,
+        fragment=Fragment(
+            id="frag-manual00001",
+            title="reviewed by hand",
+            source=FragmentSource(platform=SourcePlatform.MARKDOWN),
+        ),
+        body="ambiguous body",
+        method="manual",
+    )
+
+    with patch(
+        "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
+        side_effect=_stub_llm_result,
+    ):
+        summary = run_classify(
+            vault_path=vault,
+            config=_llm_low_confidence_config(),
+            method="llm",
+            force=True,
+        )
+
+    assert summary.preserved_manual == 0
+    assert frontmatter.load(str(file))["classification_method"] == "llm"
+    guide = Path(__file__).resolve().parents[1] / "docs" / "classification.md"
+    section = guide.read_text(encoding="utf-8").split(
+        "## Re-classifying after taxonomy changes"
+    )[1]
+    assert "`--force` replaces `method: manual` decisions too." in section
+    assert "preserved even with" not in section

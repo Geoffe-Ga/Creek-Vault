@@ -204,6 +204,21 @@ to locate the originating commit for any reference below.
   release. `--disable-release-converge` switches it off. The identity rule is
   unchanged: routing still trusts only an exact Machine.
 
+- **Clean up private text older versions left behind (#1403, #1488, #1280,
+  #1384).** `creek compost rewrite` finds compost notes that name an intimate
+  or paradox fragment and, with `--apply`, removes, rebuilds or renames them.
+  A note you edited is listed and never changed. `creek lint` has three new
+  checks, all read-only: `decision-source` reports a Decision note named after
+  a fragment that is now intimate or gone, `stale-skills` a voice-skill tree
+  generated before personal text was kept out of it, and `duplicate-source` a
+  source file two ingestors both kept fragments for.
+- **`creek skills generate` replaces the earlier tree and records what it
+  quoted (#1280, #1281).** A skill file an earlier run wrote and this one does
+  not is removed, so a thread that is now above the ceiling, or was renamed, no
+  longer keeps its old file. Skills you wrote are left alone. A run with a
+  raised `--include-tier` now lists the fragments it quoted in
+  `audit/privacy.jsonl`, where the list was always empty. The classification
+  guide now says that `--force` replaces manual decisions (#1551).
 - **Plainer CLI messages, and `--vault` for `creek gdrive` and `creek compost
   calibrate` (#1840, #1571, #1005).** Help text, summaries and `creek fill`
   hints say what happened and what to run next, without issue numbers or

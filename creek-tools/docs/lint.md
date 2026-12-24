@@ -109,6 +109,26 @@ Deterministic (always run by default):
 - `voice-fidelity` — drafts whose distance from your *measured voice*
   exceeds `ai_style.voice_distance_upper` (see below).
 
+- `decision-source` — Decision notes whose source fragment is `intimate`,
+  reported as `source-intimate`, or no longer in the vault, reported as
+  `source-missing`. A Decision note is named after its source fragment's
+  title, and since #1431 `creek fill` no longer writes one
+  for an `intimate` fragment, but notes older runs wrote are still there
+  (#1488). The finding gives the note's path and the fragment id, never the
+  title. It offers no fix, on purpose: the note may hold prose you wrote, and
+  renaming it breaks links to it, so renaming or deleting it is yours to do.
+- `duplicate-source` — source files held as fragments by two different
+  ingestors, which `creek process` could do before #1304. Each fragment is
+  listed with its id, path, platform and body length. Several fragments from
+  *one* ingestor, like a workbook's sheets or a module's functions, are not
+  duplication and are not reported (#1384). See
+  [ingestion](./ingestion.md#upgrading-a-vault-ingested-before-this-change)
+  for what to do about one.
+- `stale-skills` — voice skills in `creek-skills/` generated before personal
+  text was kept out of them, counted per folder and with the command that
+  replaces them (#1280). No file is named, because a thread or eddy skill's
+  filename is its title.
+
 Semantic (run when `--since` or an explicit `--check` is passed):
 
 - `paradox` — contradictions routed to `10-Liminal/Paradoxes/`.

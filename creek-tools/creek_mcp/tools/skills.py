@@ -4,8 +4,13 @@ Per FEAT-011: skill refresh is read-only as far as user content goes —
 it regenerates the voice-skill tree from existing fragments — but is
 treated as a write tool because it produces new files. The wrapper
 records the skill-tree directory in the audit entry's ``created_path``
-field; ``affected_fragment_ids`` stays empty because the generator does
-not surface per-fragment touches.
+field.
+
+``affected_fragment_ids`` is still empty here, and #1281 left it that way on
+purpose. That issue gave ``creek skills generate`` a scope in
+``audit/privacy.jsonl``. This tool writes ``audit/mcp.jsonl`` instead and never
+appends to ``privacy.jsonl`` at any ceiling, which is a wider gap than an empty
+list and needs its own decision about what an elevated MCP call should record.
 """
 
 from __future__ import annotations
