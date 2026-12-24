@@ -203,4 +203,4 @@ graphify query "how does the link engine detect eddies"
 
 ## License
 
-All rights reserved. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).
