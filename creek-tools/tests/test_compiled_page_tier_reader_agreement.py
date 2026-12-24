@@ -343,6 +343,16 @@ def test_a_recompile_never_lowers_the_level_on_the_page(
     assert frontmatter.load(str(written)).metadata["privacy_tier"] == expected
 
 
+def test_a_recompile_over_a_broken_page_is_intimate(tmp_path: Path) -> None:
+    """The page may have held the owner's mark, and nobody can read it now."""
+    written = _compile_page(tmp_path, "thread")
+    written.write_text("---\nprivacy_tier: [\n---\n", encoding="utf-8")
+
+    _compile_page(tmp_path, "thread")
+
+    assert frontmatter.load(str(written)).metadata["privacy_tier"] == "intimate"
+
+
 # ---- The one live reader ----------------------------------------------------
 
 

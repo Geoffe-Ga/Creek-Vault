@@ -598,7 +598,7 @@ def _compile_to_vault_with_content_lock_held(
         target_kind=target_kind,
         target_id=target_id,
         target_title=target_title,
-        existing_provenance=_provenance_in(existing),
+        existing_provenance=_provenance_in(existing or {}),
         level_policy=level_policy,
     )
     page = result.page.model_copy(update={"privacy_tier": _page_tier(tier, existing)})
@@ -956,14 +956,15 @@ def default_llm(config: LLMConfig) -> CompileLLM:
     return _complete
 
 
-def _load_existing_metadata(target_path: Path) -> dict[str, object]:
-    """Read the target page's frontmatter; empty when there is none to read."""
+def _load_existing_metadata(target_path: Path) -> dict[str, object] | None:
+    """Return the target page's frontmatter: empty with no page, ``None`` if broken."""
     if not target_path.exists():
         return {}
     try:
-        return frontmatter.load(str(target_path)).metadata
+        post = frontmatter.load(str(target_path))
     except FRONTMATTER_LOAD_ERRORS:
-        return {}
+        return None
+    return post.metadata
 
 
 def _provenance_in(metadata: dict[str, object]) -> list[ProvenanceEntry]:
@@ -976,20 +977,24 @@ def _provenance_in(metadata: dict[str, object]) -> list[ProvenanceEntry]:
     ]
 
 
-def _page_tier(sources: PrivacyTier, existing: dict[str, object]) -> PrivacyTier:
+def _page_tier(sources: PrivacyTier, existing: dict[str, object] | None) -> PrivacyTier:
     """Return the tier to write on a compiled page (#1282).
 
     A level already on the page is never lowered. It may be the owner's own
-    mark, which cannot be told from an earlier compile's.
+    mark, which cannot be told from an earlier compile's. A page whose
+    frontmatter will not load may have held a mark, so it reads as ``intimate``.
 
     Args:
         sources: The strictest tier among what was compiled, from
             :func:`_routing_tier_for`.
-        existing: The frontmatter of the page being replaced, or empty.
+        existing: The frontmatter of the page being replaced, empty when there
+            is no page, or ``None`` when it will not load.
 
     Returns:
         A tier the owner could have written, never ``unclassified``.
     """
+    if existing is None:
+        return UNREADABLE_TIER
     tier = DEFAULT_TIER if sources is PrivacyTier.UNCLASSIFIED else sources
     recorded = existing.get(PRIVACY_TIER_KEY)
     if recorded in {None, ""}:

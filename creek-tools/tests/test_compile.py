@@ -1230,7 +1230,7 @@ def test_load_existing_metadata_handles_unreadable_page(
         raise OSError(msg)
 
     monkeypatch.setattr(engine_module.frontmatter, "load", boom)
-    assert engine_module._load_existing_metadata(target) == {}
+    assert engine_module._load_existing_metadata(target) is None
 
 
 def test_compile_to_vault_ignores_non_list_existing_provenance(vault: Path) -> None:
