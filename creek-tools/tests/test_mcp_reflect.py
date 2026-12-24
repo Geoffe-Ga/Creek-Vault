@@ -2845,6 +2845,34 @@ def test_the_mcp_server_hands_every_reflection_the_same_warmer(
     assert first is second
 
 
+def test_the_mcp_server_holds_index_upkeep_until_it_has_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Upkeep asked for during ``creek.reflect`` starts after its answer."""
+    order: list[str] = []
+
+    def _reflect_and_ask_for_upkeep(**kwargs: Any) -> dict[str, Any]:
+        """Ask the server's warmer for work, then answer."""
+        kwargs["warmer"].rebuild(kwargs["vault_path"])
+        order.append("answered")
+        return {"status": "ok", "notes": []}
+
+    monkeypatch.setattr("creek_mcp.server.reflect_tool", _reflect_and_ask_for_upkeep)
+    monkeypatch.setattr(
+        "creek_mcp.server.IndexWarmer",
+        lambda: IndexWarmer(run=lambda _work: order.append("upkeep")),
+    )
+    server = build_server(
+        transport=Transport.STDIO,
+        vault_path=_vault(tmp_path),
+        reflect_llm_factory=_session_factory,
+    )
+
+    _structured_reflect(server, TierCeiling.OPEN.value)
+
+    assert order == ["answered", "upkeep"]
+
+
 def test_a_session_that_cannot_warm_stores_nothing_and_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

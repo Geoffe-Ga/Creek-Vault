@@ -331,3 +331,18 @@ def test_a_lookup_that_could_not_run_is_said_to_those_who_can_read_it(
 def test_the_wire_names_every_relation_the_lookup_can() -> None:
     """A relation the wire cannot name would fail a whole reflection."""
     assert {r.value for r in PastNoteRelation} == {r.value for r in Relation}
+
+
+def test_index_upkeep_starts_only_once_the_reflection_is_answered(
+    vault: Path, model: _Model
+) -> None:
+    """The person's own reflection is never slowed by the upkeep it asked for."""
+    order: list[str] = []
+    model.meanwhile = lambda: order.append("asked the model")
+    app = build_app(vault_path=vault, reflect_llm_factory=lambda: model)
+    app.state.index_warmer = IndexWarmer(run=lambda _work: order.append("upkeep"))
+
+    with TestClient(app) as http:
+        assert _reflect(http, vault).status_code == _OK
+
+    assert order == ["asked the model", "asked the model", "upkeep"]

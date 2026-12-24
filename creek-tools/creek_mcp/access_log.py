@@ -51,13 +51,13 @@ import json
 import logging
 import os
 import threading
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, BinaryIO, Final, NamedTuple
 
 from creek.audit.log import GENESIS_PREV_HASH, fcntl
 from creek_mcp.api.routes import ROUTES
@@ -116,7 +116,7 @@ _HASH_HEX_CHARS: Final[int] = 64
 """Length of a hex SHA-256."""
 
 _TAIL_CHUNK_BYTES: Final[int] = 64 * 1024
-"""How much of the file's end is read to find its last line."""
+"""How much of the file is read at a time when reading it from its end."""
 
 _LINES_FOR_A_WHOLE_LAST_LINE: Final[int] = 2
 """Newlines a tail chunk needs before its last line is known to be whole."""
@@ -543,11 +543,78 @@ class AccessLog:
 # --------------------------------------------------------------------------- #
 
 
+def _lines_from_the_end(handle: BinaryIO) -> Iterator[bytes]:
+    """Yield *handle*'s non-empty lines, last first, a chunk at a time."""
+    position = handle.seek(0, os.SEEK_END)
+    partial = b""
+    while position > 0:
+        start = max(0, position - _TAIL_CHUNK_BYTES)
+        handle.seek(start)
+        partial, *whole = (handle.read(position - start) + partial).split(b"\n")
+        position = start
+        yield from (line for line in reversed(whole) if line)
+    if partial:
+        yield partial
+
+
+def _rows_after(path: Path, *, after: int, limit: int) -> AccessPage | None:
+    """Return the page by reading back from the end, if the chain is whole there.
+
+    Whole means that every line from the end back to row *after* is a row, each
+    one ``seq`` below the next and hashing to the next one's ``prev``. The rows
+    that follow *after* are then exactly the ones passed, and nothing before it
+    has to be read.
+
+    Args:
+        path: The log.
+        after: The ``seq`` the reader already holds.
+        limit: The most rows to return.
+
+    Returns:
+        The page, or ``None`` when row *after* is not reached over a whole
+        chain, which only a pass from the start can answer.
+    """
+    head: AccessHead | None = None
+    newer: dict[str, Any] | None = None
+    # Appended oldest-last, so what falls off is the newest: past the limit.
+    kept: deque[dict[str, Any]] = deque(maxlen=limit)
+    with path.open("rb") as handle:
+        for raw in _lines_from_the_end(handle):
+            line = raw.decode("utf-8")
+            row = _decoded(line)
+            seq = None if row is None else _int_field(row, "seq")
+            if row is None or seq is None or "\r" in line:
+                return None
+            link = AccessHead(seq=seq, hash=_sha(line))
+            if newer is not None and link != (newer["seq"] - 1, newer.get("prev")):
+                return None
+            head = head or link
+            if seq <= after:
+                break
+            kept.append(row)
+            newer = row
+        else:
+            return None
+    if head is None or seq != after:
+        return None
+    return AccessPage(rows=list(reversed(kept)), head=head)
+
+
 def read_rows(vault: Path, *, after: int, limit: int) -> AccessPage | None:
     """Return up to *limit* rows with ``seq`` above *after*, and the head.
 
-    One pass in file order. Lines that are not JSON objects are not returned;
-    they still move the head, so a reader re-checking the chain sees the break.
+    A reader that keeps up pays for the rows it has not seen, not for the
+    log's whole length: the file is read back from its end to row *after*
+    (:func:`_rows_after`). Adepthood polls this, and its handshake appends a
+    row each time, so a full pass per poll made every poll dearer than the one
+    before.
+
+    Where the chain back to *after* is not whole (a row dropped, edited or
+    illegible, a log cut below *after*), the whole file is read in one pass in
+    file order instead, so a reader re-checking the chain sees the break.
+    Lines that are not JSON objects are then not returned, and still move the
+    head. Damage before *after*, in rows the reader already holds, is
+    :func:`verify_access_log`'s to report.
 
     Args:
         vault: The vault root.
@@ -561,26 +628,32 @@ def read_rows(vault: Path, *, after: int, limit: int) -> AccessPage | None:
     path = vault / ACCESS_LOG_RELPATH
     if not path.exists():
         return AccessPage(rows=[], head=_GENESIS_HEAD)
-    rows: list[dict[str, Any]] = []
-    head = _GENESIS_HEAD
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            for raw in handle:
-                line = raw.rstrip("\n")
-                if not line:
-                    continue
-                row = _decoded(line)
-                seq = None if row is None else _int_field(row, "seq")
-                head = AccessHead(seq=head.seq if seq is None else seq, hash=_sha(line))
-                if (
-                    row is not None
-                    and seq is not None
-                    and seq > after
-                    and len(rows) < limit
-                ):
-                    rows.append(row)
+        page = _rows_after(path, after=after, limit=limit) if after > 0 else None
+        return page or _rows_from_the_start(path, after=after, limit=limit)
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _rows_from_the_start(path: Path, *, after: int, limit: int) -> AccessPage:
+    """Return the page by reading every line of *path*, in file order."""
+    rows: list[dict[str, Any]] = []
+    head = _GENESIS_HEAD
+    with path.open("r", encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.rstrip("\n")
+            if not line:
+                continue
+            row = _decoded(line)
+            seq = None if row is None else _int_field(row, "seq")
+            head = AccessHead(seq=head.seq if seq is None else seq, hash=_sha(line))
+            if (
+                row is not None
+                and seq is not None
+                and seq > after
+                and len(rows) < limit
+            ):
+                rows.append(row)
     return AccessPage(rows=rows, head=head)
 
 

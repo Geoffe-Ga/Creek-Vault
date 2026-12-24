@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 
+from creek_mcp import access_log
 from creek_mcp.access_log import (
     ACCESS_HEAD_RELPATH,
     ACCESS_LOG_RELPATH,
@@ -47,6 +48,7 @@ from creek_mcp.server import UNREGISTERED_TOOL_AUDIT_NAME, Transport, build_serv
 from creek_mcp.tier_ceiling import TierCeiling
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _AT_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -59,6 +61,12 @@ _SECRET: Final[str] = "my-private-journal-words"
 
 _THREADS: Final[int] = 8
 _APPENDS_PER_THREAD: Final[int] = 25
+
+_BEHIND: Final[int] = 2
+"""Rows a poll is behind when only its own handshake and one call came since."""
+
+_LONGER_THAN_A_CHUNK: Final[int] = 700
+"""Rows that need several reads from the end (about 230 bytes each)."""
 
 
 def _append(
@@ -90,6 +98,31 @@ def _lines(vault: Path) -> list[str]:
 def _sha(line: str) -> str:
     """Return the hex SHA-256 of *line*."""
     return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def _write_log(vault: Path, length: int) -> None:
+    """Write *length* chained rows straight to the log, as ``record`` spells them."""
+    prev = GENESIS_HASH
+    lines: list[str] = []
+    for seq in range(1, length + 1):
+        lines.append(
+            canonical_line(
+                {
+                    "seq": seq,
+                    "at": "2026-12-24T05:00:07Z",
+                    "consumer": "adepthood",
+                    "tool": "creek.handshake",
+                    "outcome": "admitted",
+                    "returns_content": False,
+                    "on_behalf_of": None,
+                    "prev": prev,
+                }
+            )
+        )
+        prev = _sha(lines[-1])
+    path = vault / ACCESS_LOG_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class _DiskFullError(OSError):
@@ -489,6 +522,133 @@ def test_read_rows_skips_a_line_that_is_not_an_object(tmp_path: Path) -> None:
     assert page is not None
     assert [row["seq"] for row in page.rows] == [1]
     assert page.head.hash == _sha("garbage")
+
+
+def _count_decoded(vault: Path, monkeypatch: pytest.MonkeyPatch, *, after: int) -> int:
+    """Return how many lines one read decodes."""
+    decoded: list[str] = []
+    real = access_log._decoded
+
+    def spy(line: str) -> dict[str, Any] | None:
+        decoded.append(line)
+        return real(line)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(access_log, "_decoded", spy)
+        read_rows(vault, after=after, limit=100)
+    return len(decoded)
+
+
+def test_a_caught_up_read_costs_the_same_however_long_the_log_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poll that is two rows behind reads those rows, not the whole history.
+
+    Counted, never timed. The poll used to decode and hash every row ever
+    written, and a poll's own handshake adds a row, so polling a vault kept
+    making the next poll dearer until it used the machine's whole CPU allowance.
+    """
+    costs = []
+    for name, length in (("short", 10), ("long", 1_000)):
+        _write_log(tmp_path / name, length)
+        costs.append(
+            _count_decoded(tmp_path / name, monkeypatch, after=length - _BEHIND)
+        )
+
+    # The rows not yet seen, plus the one the reader already holds.
+    assert costs == [_BEHIND + 1, _BEHIND + 1]
+
+
+@pytest.mark.parametrize("limit", [1, 3, 500])
+def test_every_cursor_gets_the_rows_that_follow_it(tmp_path: Path, limit: int) -> None:
+    """Reading from the end returns what reading from the start would."""
+    _write_log(tmp_path, _LONGER_THAN_A_CHUNK)
+    lines = _lines(tmp_path)
+    rows = [json.loads(line) for line in lines]
+    last = len(rows)
+
+    for after in (0, 1, last // 2, last - limit, last - 1, last, last + 1):
+        page = read_rows(tmp_path, after=after, limit=limit)
+        assert page is not None
+        assert page.rows == [row for row in rows if row["seq"] > after][:limit]
+        assert page.head == (last, _sha(lines[-1]))
+
+
+def _drop_a_row(lines: list[str]) -> list[str]:
+    """Remove one row the reader has not seen."""
+    return [*lines[:6], *lines[7:]]
+
+
+def _edit_a_row(lines: list[str]) -> list[str]:
+    """Rewrite one row the reader has not seen, leaving its neighbours."""
+    edited = json.loads(lines[6]) | {"consumer": "someone-else"}
+    return [*lines[:6], canonical_line(edited), *lines[7:]]
+
+
+def _garble_a_row(lines: list[str]) -> list[str]:
+    """Make one row the reader has not seen illegible."""
+    return [*lines[:6], "garbage", *lines[7:]]
+
+
+def _garble_the_end(lines: list[str]) -> list[str]:
+    """Leave a line that is not a row at the end."""
+    return [*lines, "garbage"]
+
+
+def _tear_the_end(lines: list[str]) -> list[str]:
+    """Leave the last row half written."""
+    return [*lines[:-1], lines[-1][:40]]
+
+
+def _cut_the_end(lines: list[str]) -> list[str]:
+    """Truncate the log below what the reader has already seen."""
+    return lines[:2]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _drop_a_row,
+        _edit_a_row,
+        _garble_a_row,
+        _garble_the_end,
+        _tear_the_end,
+        _cut_the_end,
+    ],
+)
+def test_damage_after_the_cursor_is_still_served_as_it_stands(
+    tmp_path: Path, damage: Callable[[list[str]], list[str]]
+) -> None:
+    """A break the reader has not passed reaches it, so its own check finds it.
+
+    Every legible row after the cursor is returned in file order, and the head
+    is the file's own last line, exactly as one pass from the start reads them.
+    """
+    _write_log(tmp_path, 10)
+    lines = damage(_lines(tmp_path))
+    (tmp_path / ACCESS_LOG_RELPATH).write_text("\n".join(lines), encoding="utf-8")
+    legible = [
+        json.loads(line)
+        for line in lines
+        if line.startswith("{") and line.endswith("}")
+    ]
+
+    page = read_rows(tmp_path, after=4, limit=100)
+
+    assert page is not None
+    assert page.rows == [row for row in legible if row["seq"] > 4]
+    assert page.head == (legible[-1]["seq"], _sha(lines[-1]))
+
+
+def test_a_log_that_is_not_text_is_none_for_a_reader_who_has_not_passed_it(
+    tmp_path: Path,
+) -> None:
+    """Bytes that are not UTF-8 after the cursor are unreadable, not skipped."""
+    _write_log(tmp_path, 5)
+    with (tmp_path / ACCESS_LOG_RELPATH).open("ab") as handle:
+        handle.write(b"\xff\xfe\n")
+
+    assert read_rows(tmp_path, after=5, limit=10) is None
 
 
 # --------------------------------------------------------------------------- #

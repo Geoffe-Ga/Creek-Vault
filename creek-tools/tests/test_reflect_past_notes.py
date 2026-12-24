@@ -545,6 +545,65 @@ def test_a_ready_index_is_rechecked_now_and_then(vault: Path) -> None:
     assert len(runs) == 2
 
 
+def test_index_upkeep_waits_until_no_reflection_is_being_answered(vault: Path) -> None:
+    """A check that comes due mid-reflection starts once, after the last answer.
+
+    On a vault with a sixteenth of a core, a look at every file started beside a
+    reflection takes the CPU the person is waiting on.
+    """
+    _write(vault, "river")
+    with open_index(vault):
+        pass
+    runs: list[Path] = []
+
+    def run(work: Callable[[], None]) -> None:
+        runs.append(vault)
+        work()
+
+    warmer = IndexWarmer(run=run)
+
+    with warmer.answering():
+        with warmer.answering():
+            _reflect(vault, _Model(), warmer=warmer)
+            assert runs == []
+        assert runs == [], "one reflection was still being answered"
+    assert runs == [vault]
+
+    with warmer.answering():
+        pass
+    assert runs == [vault], "nothing new was due"
+
+
+def test_upkeep_that_was_due_still_runs_when_a_reflection_fails(vault: Path) -> None:
+    """An answer that ends in an error does not strand the upkeep behind it."""
+    runs: list[int] = []
+    warmer = IndexWarmer(run=lambda work: (runs.append(1), work())[1])
+    msg = "the model is down"
+
+    with pytest.raises(RuntimeError, match=msg), warmer.answering():
+        warmer.rebuild(vault)
+        raise RuntimeError(msg)
+
+    assert runs == [1]
+
+
+def test_held_upkeep_that_cannot_start_does_not_cost_the_answer(
+    vault: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No thread to spare is logged by type; the reflection still stands."""
+
+    def run(_work: Callable[[], None]) -> None:
+        msg = "VAULT-SECRET-4c19"
+        raise RuntimeError(msg)
+
+    warmer = IndexWarmer(run=run)
+    with warmer.answering():
+        warmer.rebuild(vault)
+
+    assert "RuntimeError" in caplog.text
+    assert "VAULT-SECRET-4c19" not in caplog.text
+
+
 def test_an_index_that_breaks_mid_read_costs_only_the_past_notes(
     vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

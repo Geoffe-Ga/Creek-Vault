@@ -36,6 +36,36 @@ def test_base_image_is_version_and_digest_pinned() -> None:
     assert "UV_PROJECT_ENVIRONMENT=/opt/venv" in text
 
 
+def test_the_image_ships_compiled_bytecode_for_everything_it_imports() -> None:
+    """A vault that wakes must not compile its own source before it answers.
+
+    ``PYTHONDONTWRITEBYTECODE`` keeps the read-only runtime from saving what it
+    compiles, so without this step every start compiles the standard library,
+    every dependency and Creek again. On a machine with a sixteenth of a core
+    that alone outlasts a reflection's 30 seconds (2026-12-24). The files are
+    ``unchecked-hash``: an image is immutable, so no start checks them against
+    their source.
+    """
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    step = re.search(
+        r"^RUN python -m compileall (?P<args>(?:[^\n]*\\\n)*[^\n]*)", text, re.M
+    )
+
+    assert step is not None
+    assert "--invalidation-mode unchecked-hash" in step["args"]
+    for tree in ("/usr/local/lib/python3.12", "/opt/venv/lib", "/opt/creek"):
+        assert tree in step["args"].split()
+    copied = text.index("COPY docs/Ontology")
+    assert copied < step.start() < text.index("USER 10001:10001")
+
+
+def test_the_container_contract_proves_the_running_image_is_compiled() -> None:
+    """The real-Docker lane asks the served process's own modules, not the recipe."""
+    script = CONTRACT_SCRIPT.read_text(encoding="utf-8")
+    assert "importlib.util.cache_from_source" in script
+    assert "runs from source with no compiled bytecode" in script
+
+
 _ROUTE_EXTRAS: Final[dict[str, str]] = {
     "document": "documents",
     "spreadsheet": "spreadsheets",
