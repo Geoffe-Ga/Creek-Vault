@@ -977,10 +977,10 @@ class TestLinkExtraction:
 
     def test_extract_wikilinks(self) -> None:
         """Wiki-links are correctly extracted."""
-        from creek.clean.hygiene import _extract_wikilinks
+        from creek.vault.links import extract_wikilinks
 
         content = "See [[Alpha]] and [[Beta|display]] for details."
-        links = _extract_wikilinks(content)
+        links = extract_wikilinks(content)
         assert "Alpha" in links
         assert "Beta" in links
         assert len(links) == 2
@@ -996,9 +996,9 @@ class TestLinkExtraction:
 
     def test_extract_wikilinks_empty(self) -> None:
         """No wiki-links in plain text."""
-        from creek.clean.hygiene import _extract_wikilinks
+        from creek.vault.links import extract_wikilinks
 
-        assert _extract_wikilinks("No links here.") == []
+        assert extract_wikilinks("No links here.") == []
 
     def test_extract_relative_links_anchor_ignored(self) -> None:
         """Anchor-only links are ignored."""
@@ -1036,14 +1036,14 @@ class TestLinkExtraction:
         ``[[b#Section]]`` yields ``b``, ``[[Note#H|alias]]`` yields ``Note``,
         and a same-file anchor like ``[[#Self]]`` yields no target at all.
         """
-        from creek.clean.hygiene import _extract_wikilinks
+        from creek.vault.links import extract_wikilinks
 
         content = "See [[b#Section]] and [[Note#H|alias]] and [[#Self]]."
-        assert _extract_wikilinks(content) == ["b", "Note"]
+        assert extract_wikilinks(content) == ["b", "Note"]
         # A '#' inside the alias (after the pipe) must not affect the target,
         # and a nested heading path keeps only the file portion.
-        assert _extract_wikilinks("[[Target|Display#thing]]") == ["Target"]
-        assert _extract_wikilinks("[[Note#H1#H2]]") == ["Note"]
+        assert extract_wikilinks("[[Target|Display#thing]]") == ["Target"]
+        assert extract_wikilinks("[[Note#H1#H2]]") == ["Note"]
 
     def test_extract_relative_links_strips_anchor_and_query(self) -> None:
         """Anchor and query suffixes are stripped from relative targets (#835).

@@ -52,6 +52,9 @@ Lives beside the code that writes into it so the scaffold drift guard
 can derive the directory ``creek init`` must ship (#1025).
 :mod:`creek.generate.compost_scan` re-exports it for its own callers."""
 
+COMPOST_REPORT_NAME: str = "_Compost-Report.md"
+"""Filename of the overview report, beside the notes it lists."""
+
 _DORMANCY_DAYS: int = 180
 """Threads without new fragments for this many days become compost."""
 
@@ -555,7 +558,7 @@ class CompostTracker:
         project_candidates = self._detect_disappeared_projects(admitted)
         return [*thread_candidates, *fragment_candidates, *project_candidates]
 
-    def _is_withheld(self, fragment: Fragment) -> bool:
+    def is_withheld(self, fragment: Fragment) -> bool:
         """Return whether *fragment* is excluded from compost detection.
 
         The single predicate behind both skip policies. Keeping the
@@ -593,7 +596,7 @@ class CompostTracker:
         admitted: list[Fragment] = []
         withheld_thread_titles: set[str] = set()
         for fragment in fragments:
-            if self._is_withheld(fragment):
+            if self.is_withheld(fragment):
                 withheld_thread_titles.update(_fragment_thread_titles(fragment))
             else:
                 admitted.append(fragment)
@@ -907,10 +910,7 @@ class CompostTracker:
         target_dir.mkdir(parents=True, exist_ok=True)
 
         today = self._now.date()
-        metadata = self._build_metadata(candidate, today)
-        body = self._render_body(candidate)
-        post = frontmatter.Post(content=body)
-        post.metadata.update(metadata)
+        post = self.build_note(candidate, today)
 
         stem = f"{today.isoformat()}-{_sanitize_filename(candidate.title)}"
         note_path = _resolve_compost_note_path(
@@ -920,6 +920,26 @@ class CompostTracker:
         )
         note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
         return note_path
+
+    @classmethod
+    def build_note(
+        cls, candidate: CompostCandidate, composted: date
+    ) -> frontmatter.Post:
+        """Render *candidate* as the note Creek writes for it.
+
+        Shared by the writer and :mod:`creek.generate.compost_rewrite`, which
+        rebuilds a note under the date it was first composted.
+
+        Args:
+            candidate: The compost candidate to render.
+            composted: The date to record as ``composted_date``.
+
+        Returns:
+            The note's frontmatter and body.
+        """
+        post = frontmatter.Post(content=cls._render_body(candidate))
+        post.metadata.update(cls._build_metadata(candidate, composted))
+        return post
 
     @staticmethod
     def _build_metadata(
@@ -1005,7 +1025,7 @@ class CompostTracker:
         """
         compost_dir = vault_path / CANONICAL_RELDIR
         compost_dir.mkdir(parents=True, exist_ok=True)
-        report_path = compost_dir / "_Compost-Report.md"
+        report_path = compost_dir / COMPOST_REPORT_NAME
 
         existing_notes = self._load_existing_compost_notes(compost_dir, report_path)
         active_threads = self._load_active_threads(vault_path / "02-Threads")
@@ -1013,6 +1033,14 @@ class CompostTracker:
         text = self._render_report(existing_notes, active_threads, self._now.date())
         report_path.write_text(text, encoding="utf-8")
         return report_path
+
+    @classmethod
+    def recorded_notes(cls, compost_dir: Path) -> list[tuple[str, str]]:
+        """Return the ``(title, filename stem)`` pairs the report would list."""
+        return cls._load_existing_compost_notes(
+            compost_dir,
+            compost_dir / COMPOST_REPORT_NAME,
+        )
 
     @staticmethod
     def _load_existing_compost_notes(

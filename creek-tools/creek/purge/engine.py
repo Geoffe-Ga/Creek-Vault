@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from functools import partial
@@ -46,6 +47,7 @@ from pydantic import BaseModel, Field
 
 from creek._containment import escaping_child
 from creek._fsio import atomic_rewrite_bytes, atomic_rewrite_text
+from creek._fslock import vault_lock
 from creek.classify.praxis_writer import praxis_page_sources
 from creek.clean.hygiene import is_external_target
 from creek.ingest.journal_staging import (
@@ -61,7 +63,12 @@ from creek.ingest.staged_uploads import (
 )
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
 from creek.purge.dryrun import DryRunLedger
-from creek.purge.meta import META_RELDIR, prune_empty_meta_dirs, sweep_unkept_meta
+from creek.purge.meta import (
+    JOB_LOCK_RELPATH,
+    META_RELDIR,
+    prune_empty_meta_dirs,
+    sweep_unkept_meta,
+)
 from creek.purge.page_records import ErasedPages, forget_page_records
 from creek.purge.pair_notes import PAIR_NOTE_RELDIR, erase_from_pair_note
 from creek.vault.index import (
@@ -74,6 +81,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from contextlib import AbstractContextManager
 
 logger = logging.getLogger(__name__)
 
@@ -1842,14 +1850,30 @@ class PurgeEngine:
                 destroyed artifact.
         """
         meta_root = self.vault_path / META_RELDIR
-        result.meta_artifacts_removed = sweep_unkept_meta(
-            meta_root,
-            skip=self._skip_as_removed,
-            remove=self._remove_meta_artifact,
-            breaks_link=self._vault_wipe_breaks_link,
-        )
+        with self._holding_job_records():
+            result.meta_artifacts_removed = sweep_unkept_meta(
+                meta_root,
+                skip=self._skip_as_removed,
+                remove=self._remove_meta_artifact,
+                breaks_link=self._vault_wipe_breaks_link,
+            )
         if not self.dry_run:
             prune_empty_meta_dirs(meta_root)
+
+    def _holding_job_records(self) -> AbstractContextManager[None]:
+        """Hold the ``/v1`` job lock, so no worker writes a swept record back.
+
+        A dry run removes nothing and takes no lock. Neither does a vault with
+        no lock file: every job was created under it, so there is no record to
+        guard, and taking it would create a file for the sweep to count.
+
+        Returns:
+            A context manager to run the sweep under.
+        """
+        lock_path = self.vault_path / JOB_LOCK_RELPATH
+        if self.dry_run or not lock_path.is_file():
+            return nullcontext()
+        return vault_lock(lock_path)
 
     def _vault_wipe_breaks_link(self, link: Path) -> bool:
         """Report whether this vault purge destroys what *link* points at.

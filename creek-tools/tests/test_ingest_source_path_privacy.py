@@ -56,10 +56,11 @@ frontmatter is a separate, riskier job (ids must be pinned through the ledger
 first or every fragment is re-minted and orphaned) and is tracked on its own
 issue.
 
-*The cost, stated:* ``external/<hash>/<basename>`` is not resolvable back to
-disk, so ``--refresh-dates`` can no longer reopen an out-of-vault source. It
-degrades through ``RefreshDatesResult.missing_source`` rather than crashing,
-and the in-vault case *improves* — that path was reading a recorded relative
+*The cost, stated:* ``external/<hash>/<basename>`` names nothing on disk, so
+``--refresh-dates`` reopens an out-of-vault source only under a source folder
+the vault's config names (#1595, ``tests/test_ingest_source_roots.py``). Any
+other degrades through ``RefreshDatesResult.missing_source`` rather than
+crashing, and the in-vault case *improves* — that path was reading a recorded relative
 string as a bare ``Path`` and missing it too.
 """
 
@@ -383,10 +384,10 @@ def test_refresh_dates_reports_an_out_of_vault_source_as_missing(
 ) -> None:
     """The stated cost, pinned rather than left to be discovered.
 
-    ``external/<hash>/<basename>`` cannot be resolved back to disk, so the
-    backfill can no longer reopen an out-of-vault source. It must *report*
-    that through the counter built for it, never crash and never claim it
-    updated something.
+    This vault's config names no folder the note lives in, so nothing answers
+    to ``external/<hash>/<basename>``. The backfill must *report* that through
+    the counter built for it, never crash and never claim it updated
+    something.
     """
     from creek.ingest.refresh import refresh_authored_dates
 

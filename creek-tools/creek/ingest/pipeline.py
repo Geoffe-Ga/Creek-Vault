@@ -160,7 +160,7 @@ would make every key unreadable for no additional safety.
 
 
 _DERIVED_OUT_OF_VAULT_KEY_RE: Final = re.compile(
-    rf"^{_OUT_OF_VAULT_PREFIX}/[0-9a-f]{{{_PATH_DIGEST_CHARS}}}/[^/]+$",
+    rf"^{_OUT_OF_VAULT_PREFIX}/([0-9a-f]{{{_PATH_DIGEST_CHARS}}})/([^/]+)$",
 )
 """Matches a string this module already minted as an out-of-vault key (#1575).
 
@@ -176,6 +176,33 @@ the writer cannot drift apart. An in-vault directory genuinely named
 ``external/<16 hex>/`` is unaffected: the vault-relative arm produces exactly
 this string for it, so returning early is the same answer by a shorter route.
 """
+
+
+def directory_digest(directory: Path) -> str:
+    """Return the digest an out-of-vault key carries for *directory* (#953).
+
+    Args:
+        directory: An already-resolved directory path.
+
+    Returns:
+        The first :data:`_PATH_DIGEST_CHARS` hex characters of its SHA-256.
+    """
+    encoded = directory.as_posix().encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:_PATH_DIGEST_CHARS]
+
+
+def split_out_of_vault_key(source_key: str) -> tuple[str, str] | None:
+    """Split an out-of-vault key into its directory digest and filename.
+
+    Args:
+        source_key: A recorded ``source.original_file`` or ledger key.
+
+    Returns:
+        ``(digest, filename)``, or ``None`` when *source_key* is not spelled
+        the way :func:`derive_source_key` spells an out-of-vault source.
+    """
+    match = _DERIVED_OUT_OF_VAULT_KEY_RE.match(source_key)
+    return None if match is None else (match[1], match[2])
 
 
 def derive_source_key(source_path: str, vault_path: Path) -> str:
@@ -228,16 +255,14 @@ def derive_source_key(source_path: str, vault_path: Path) -> str:
     Returns:
         The vault-relative POSIX path, or the namespaced out-of-vault key.
     """
-    if _DERIVED_OUT_OF_VAULT_KEY_RE.match(source_path):
+    if split_out_of_vault_key(source_path) is not None:
         return source_path
     candidate = resolve_recorded_source(source_path, vault_path)
     try:
         return candidate.resolve().relative_to(vault_path.resolve()).as_posix()
     except ValueError:
         resolved = candidate.resolve()
-        digest = hashlib.sha256(
-            resolved.parent.as_posix().encode("utf-8"),
-        ).hexdigest()[:_PATH_DIGEST_CHARS]
+        digest = directory_digest(resolved.parent)
         return f"{_OUT_OF_VAULT_PREFIX}/{digest}/{resolved.name}"
 
 

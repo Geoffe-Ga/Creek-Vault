@@ -71,10 +71,11 @@ from creek.models import (
     Thread,
     VoiceRegister,
 )
+from creek.vault.links import read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -134,8 +135,26 @@ _THREADS_DIR: str = "threads"
 _EDDIES_DIR: str = "eddies"
 _META_DIR: str = "meta"
 
-_SKILL_SUFFIX: str = ".SKILL.md"
-_SIGNATURE_SUFFIX: str = ".SIGNATURE.md"
+SKILL_SUFFIX: str = ".SKILL.md"
+SIGNATURE_SUFFIX: str = ".SIGNATURE.md"
+
+TITLED_SKILL_DIRS: frozenset[str] = frozenset({_THREADS_DIR, _EDDIES_DIR})
+"""Folders whose files are named after a thread or eddy title.
+
+The other folders hold one file per ontology constant, so a run always
+overwrites them. These hold as many as the vault's admitted threads and eddies.
+"""
+
+_CATEGORY_BY_DIR: dict[str, str] = {
+    _FREQUENCIES_DIR: "frequency",
+    _PHASES_DIR: "phase",
+    _MODES_DIR: "mode",
+    _REGISTERS_DIR: "register",
+    _THREADS_DIR: "thread",
+    _EDDIES_DIR: "eddy",
+    _META_DIR: "meta",
+}
+"""Each folder of the tree, and the ``category`` its files record."""
 
 _VARIANT_SKILL: str = "skill"
 """Frontmatter value for the legacy exemplar-bearing variant."""
@@ -1177,8 +1196,69 @@ def _skill_filename(stem: str, *, signature_only: bool) -> str:
     with the legacy ``.SKILL.md`` variant in the same directory
     (issue #353).
     """
-    suffix = _SIGNATURE_SUFFIX if signature_only else _SKILL_SUFFIX
+    suffix = SIGNATURE_SUFFIX if signature_only else SKILL_SUFFIX
     return f"{stem}{suffix}"
+
+
+def generated_skill_files(tree: Path, suffix: str) -> list[Path]:
+    """Return the files of one variant that this generator wrote under *tree*.
+
+    A file counts when it sits directly in one of the tree's own folders and
+    its frontmatter records ``type: skill`` with that folder's category. A
+    skill somebody wrote by hand records neither, so it is never listed, and
+    neither is a file reached through a link that leaves *tree*.
+
+    Args:
+        tree: Root of a generated skill tree. An absent one holds nothing.
+        suffix: :data:`SKILL_SUFFIX` or :data:`SIGNATURE_SUFFIX`.
+
+    Returns:
+        The files, in path order.
+    """
+    return [
+        path
+        for path in contained_markdown(tree)
+        if path.name.endswith(suffix)
+        and path.parent.parent == tree
+        and (category := _CATEGORY_BY_DIR.get(path.parent.name)) is not None
+        and _is_generated_skill(read_header_meta(path), category)
+    ]
+
+
+def _is_generated_skill(meta: Mapping[str, object], category: str) -> bool:
+    """Return whether *meta* is the frontmatter of a generated skill."""
+    return meta.get("type") == "skill" and meta.get("category") == category
+
+
+def _prune_superseded(output_dir: Path, written: list[Path], suffix: str) -> int:
+    """Remove the files of one variant that an earlier run wrote and this one did not.
+
+    Overwriting is not replacement (#1280). A thread that is now above the
+    caller's ceiling, renamed, or below the size threshold produces no file, so
+    without this its old one stayed, title and all, in a tree the drafting
+    tools read. Only the variant just generated is touched: the two are
+    designed to share a folder (#353).
+
+    Args:
+        output_dir: Root of the tree just generated.
+        written: Every path the run wrote.
+        suffix: The variant's filename suffix.
+
+    Returns:
+        How many files were removed. Their names are titles and are not logged.
+    """
+    kept = frozenset(written)
+    superseded = [
+        path for path in generated_skill_files(output_dir, suffix) if path not in kept
+    ]
+    for path in superseded:
+        path.unlink()
+    if superseded:
+        logger.info(
+            "Removed %d skill file(s) an earlier run wrote and this one did not",
+            len(superseded),
+        )
+    return len(superseded)
 
 
 def render_voice_signature(name: str) -> str:
@@ -1231,6 +1311,13 @@ class SkillTreeGenerator:
             entirely, and frontmatter records ``variant: signature`` so
             downstream consumers can pick the variant deliberately.
             Defaults to ``False`` (legacy exemplar-bearing behaviour).
+        quoted_fragment_ids: Ids of the fragments quoted under ``## Exemplar
+            Passages`` by this instance so far. This, and not the set the
+            ceiling *admitted*, is the scope an elevated run is audited with
+            (#1281): it matches ``mine`` and ``author``, which log what they
+            used, and a signature-only run quotes nothing however much it
+            admits. It is a floor. A thread or eddy skill is built from its
+            members without quoting one, so none is listed for it.
     """
 
     def __init__(
@@ -1285,6 +1372,7 @@ class SkillTreeGenerator:
         self.allow_intimate = allow_intimate
         self.override = override or PrivacyTierOverride.OPEN
         self.signature_only = signature_only
+        self.quoted_fragment_ids: set[str] = set()
 
     # -- Public surface ------------------------------------------------
 
@@ -1293,7 +1381,11 @@ class SkillTreeGenerator:
         vault_path: Path,
         output_dir: Path,
     ) -> list[Path]:
-        """Generate every category of skill file.
+        """Generate every category of skill file, replacing the earlier tree.
+
+        Files of the same variant that an earlier run wrote and this one did
+        not are removed (:func:`_prune_superseded`), so the tree holds what
+        this run's ceiling admits and nothing else.
 
         Args:
             vault_path: Root of the Obsidian vault to read from.
@@ -1315,6 +1407,11 @@ class SkillTreeGenerator:
         written.extend(self._generate_thread_skills(snapshot, output_dir))
         written.extend(self._generate_eddy_skills(snapshot, output_dir))
         written.extend(self.generate_meta_skills(output_dir))
+        _prune_superseded(
+            output_dir,
+            written,
+            SIGNATURE_SUFFIX if self.signature_only else SKILL_SUFFIX,
+        )
         return written
 
     def generate_frequency_skills(
@@ -1664,6 +1761,7 @@ class SkillTreeGenerator:
             exemplars.append(exemplar)
             if len(exemplars) >= self.max_exemplars:
                 break
+        self.quoted_fragment_ids.update(item.fragment_id for item in exemplars)
         return exemplars
 
     def _maybe_pick_exemplars(

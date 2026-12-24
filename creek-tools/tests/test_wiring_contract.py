@@ -1969,6 +1969,15 @@ EXEMPTIONS: Final[Mapping[str, Exemption]] = {
         ),
         delegate="tests/test_compost_calibration.py:compost",
     ),
+    "compost rewrite": Exemption(
+        reason=(
+            "#1403: it changes a vault only when a compost note already names a "
+            "withheld fragment, and no command writes one any more, so the "
+            "seeded vault cannot hold the state it repairs. Its own suite writes "
+            "that note with the screen off and runs the command over it."
+        ),
+        delegate="tests/test_compost_rewrite.py:rewrite",
+    ),
     "creek.handshake": Exemption(
         reason=(
             "#750: handshake's effect is that `capabilities` equals the live tool "

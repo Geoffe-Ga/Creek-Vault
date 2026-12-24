@@ -258,7 +258,7 @@ def test_apply_records_the_file_it_destroyed_when_the_batch_aborts(
     source, first, second = _make_two_secret_files(tmp_path)
     original_second = second.read_text(encoding="utf-8")
 
-    real_atomic_write = cli_commands._atomic_write
+    real_atomic_write = cli_commands.atomic_write_text
     calls = {"n": 0}
 
     def flaky_atomic_write(file_path: Path, content: str) -> None:
@@ -267,7 +267,7 @@ def test_apply_records_the_file_it_destroyed_when_the_batch_aborts(
             raise OSError(28, "No space left on device")
         real_atomic_write(file_path, content)
 
-    monkeypatch.setattr(cli_commands, "_atomic_write", flaky_atomic_write)
+    monkeypatch.setattr(cli_commands, "atomic_write_text", flaky_atomic_write)
 
     result = runner.invoke(
         app,
@@ -479,7 +479,7 @@ def test_failure_reason_records_the_type_and_never_the_message(
         # the subclass name rather than the type-not-message rule.
         raise OSError(28, "No space left on device", leaky_path)
 
-    monkeypatch.setattr(cli_commands, "_atomic_write", leaky_atomic_write)
+    monkeypatch.setattr(cli_commands, "atomic_write_text", leaky_atomic_write)
 
     result = runner.invoke(
         app,
@@ -533,7 +533,7 @@ def test_keyboard_interrupt_mid_batch_records_a_partial_outcome(
     source, first, second = _make_two_secret_files(tmp_path)
     original_second = second.read_text(encoding="utf-8")
 
-    real_atomic_write = cli_commands._atomic_write
+    real_atomic_write = cli_commands.atomic_write_text
     calls = {"n": 0}
 
     def interrupted_atomic_write(file_path: Path, content: str) -> None:
@@ -542,7 +542,7 @@ def test_keyboard_interrupt_mid_batch_records_a_partial_outcome(
             raise KeyboardInterrupt
         real_atomic_write(file_path, content)
 
-    monkeypatch.setattr(cli_commands, "_atomic_write", interrupted_atomic_write)
+    monkeypatch.setattr(cli_commands, "atomic_write_text", interrupted_atomic_write)
 
     runner.invoke(
         app,
@@ -958,7 +958,7 @@ def test_atomic_write_has_exactly_one_call_site_and_it_records() -> None:
 
     The #1308 defect was an ORDERING bug, and ordering bugs come back.
     Rather than trust review to catch a reintroduced "append all the
-    entries after the loop", this pins the shape: ``_atomic_write`` has
+    entries after the loop", this pins the shape: ``atomic_write_text`` has
     exactly one caller in the module, that caller is
     ``_rewrite_and_record``, and the same function body also calls
     ``record_file``.
@@ -986,8 +986,8 @@ def test_atomic_write_has_exactly_one_call_site_and_it_records() -> None:
                 names.append(func.attr)
         return names
 
-    assert _called_names(tree).count("_atomic_write") == 1, (
-        "_atomic_write must have exactly one call site so that rewriting "
+    assert _called_names(tree).count("atomic_write_text") == 1, (
+        "atomic_write_text must have exactly one call site so that rewriting "
         "and recording cannot drift apart"
     )
 
@@ -997,7 +997,7 @@ def test_atomic_write_has_exactly_one_call_site_and_it_records() -> None:
         if isinstance(node, ast.FunctionDef) and node.name == "_rewrite_and_record"
     )
     body_calls = _called_names(recorder)
-    assert "_atomic_write" in body_calls
+    assert "atomic_write_text" in body_calls
     assert "record_file" in body_calls, (
         "the per-file audit append must sit next to the write it records, "
         "not in a batch loop after the rewrite loop"

@@ -895,12 +895,11 @@ Three things to take from that:
    either spelling, so a right-to-be-forgotten request keyed to your real
    path keeps working across both.
 
-   One capability was traded for this: `creek ingest --refresh-dates` can no
-   longer reopen a source that lives **outside** the vault, because
-   `external/<digest>/<filename>` deliberately names nothing on disk. It
-   reports those fragments as `missing_source` rather than failing. Sources
-   inside the vault are unaffected, and in fact resolve more reliably than
-   before.
+   `creek ingest --refresh-dates` and `--pin-source-ids` still find a source
+   that lives **outside** the vault, as long as it is under a folder your
+   config names: `source_drive`, or one of the `sources:` folders in it. They
+   match the digest against those folders and never write the path back
+   (#1595). A source anywhere else is reported as missing rather than failing.
 
 ### `personal` is not `open`: a fresh vault is fail-closed
 

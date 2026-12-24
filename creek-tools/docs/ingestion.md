@@ -78,24 +78,34 @@ copy of a file you only have one of.
 ```
 Contested sources: 3 (more than one ingestor claimed these; one won)
   A vault ingested before this release may still hold the losing
-  ingestor's fragments. Nothing is deleted automatically; inspect with
+  ingestor's fragments. Nothing is deleted automatically; list them with
+  creek lint --check duplicate-source
+  or check one file with
   creek purge source --source-path <path> --match exact --dry-run
   /home/me/notes/log.txt
   ...
 ```
 
-The recommended sequence, per file, is to look before you touch anything:
+That names only the files this run contested. To find every stray in the
+vault, including one whose source file has since moved or been deleted, run
+the read-only check:
 
 ```bash
-# 1. See every fragment in the vault that came from this source file.
-creek purge source --source-path /home/me/notes/log.txt --match exact --dry-run
+creek lint --check duplicate-source --vault ~/Obsidian/Creek-Vault
 ```
 
-If there is more than one, you have a stray. Two ways forward:
+Its report lists each affected source file with every fragment held for it:
+id, path, platform and body length. The stray is the one whose platform is
+not the winner's in the order above. A `.txt` or `.html` file is the
+exception, since both writers record `other` there; the stray is the one with
+an `authored_at` in its frontmatter. Three ways forward:
 
 * **Leave it.** It is a duplicate note, not corruption. This is the right
   answer if you have hand-edited or hand-linked either copy — see the
   caveat below.
+* **Purge the stray.** `creek purge fragment <id>` deletes that one fragment
+  and scrubs references to it, with the same caveat as below. Add `--dry-run`
+  to see what it would touch first.
 * **Purge and re-process.** `creek purge source --source-path <path>
   --match exact --yes` deletes *every* fragment from that source (the
   stray *and* the current one), then `creek process` recreates the

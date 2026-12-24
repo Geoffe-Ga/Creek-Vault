@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from creek.config import CreekConfig, OCRConfig
     from creek.generate.ai_style.model import ScanReport, VoiceFingerprint
     from creek.generate.compost_embedding import CompostExemplar
+    from creek.generate.compost_rewrite import CompostRewritePlan
     from creek.generate.compost_scan import CompostScanResult
     from creek.generate.compost_verifier import SupportsVerifyCompost
     from creek.generate.drafts import (
@@ -2315,7 +2316,7 @@ def _print_source_coverage(result: PipelineResult) -> None:
     file; now one wins. The loser's fragments in an existing vault are
     left exactly where they are — deleting a fragment is not something a
     processing run gets to decide — so this names the affected files and
-    the read-only command that finds the strays.
+    the read-only commands that find the strays (#1384).
 
     *Unclaimed* names files that produced nothing at all, which was
     previously silent.
@@ -2332,8 +2333,10 @@ def _print_source_coverage(result: PipelineResult) -> None:
         console.print(
             "  [dim]A vault ingested before this release may still hold the "
             "losing ingestor's fragments. Nothing is deleted automatically; "
-            "inspect with[/dim]"
+            "list them with[/dim]"
         )
+        console.print("  [dim]creek lint --check duplicate-source[/dim]")
+        console.print("  [dim]or check one file with[/dim]")
         console.print(
             "  [dim]creek purge source --source-path <path> --match exact "
             "--dry-run[/dim]"
@@ -5041,7 +5044,10 @@ def state(
     **explicitly supplied**. ``override_elevates`` answers ``True`` for
     ``PrivacyTierOverride.ALL``, so auditing the resolved ceiling would write a
     line on every bare ``creek state`` — the loudest possible record of the one
-    case where the operator asked for nothing.
+    case where the operator asked for nothing. Like ``report``'s, the entry is
+    invocation-level and its ``fragment_ids`` list is always empty (#1281): the
+    render is mostly counts and rankings over the whole vault, so no list of
+    fragments would describe what it drew on.
     """
     from creek.generate.state import StateReportGenerator
 
@@ -5100,7 +5106,8 @@ def lint(
             "Run only this check (repeatable). Names: paradox, unnamed, "
             "synchronicity, compost, tags, broken-links, orphan-compiled, "
             "skill-size, draft-grounding, voice-fidelity, unparseable, "
-            "nonstring-id, ancestry, root-hygiene."
+            "nonstring-id, ancestry, root-hygiene, decision-source, "
+            "duplicate-source, stale-skills."
         ),
     ),
     since: str | None = typer.Option(
@@ -5465,6 +5472,10 @@ def skills_generate(
     ``.SIGNATURE.md`` files are emitted instead — same voice patterns,
     anti-patterns, and writing instructions but zero quoted user
     content. The two variants can coexist in the same output directory.
+
+    Each run replaces the earlier tree of its own variant: a skill file an
+    earlier run wrote and this one did not is removed. Skills you wrote
+    yourself are left alone.
     """
     override = _parse_include_tier(include_tier)
     # The override now *gates the corpus* (#971): it is threaded into
@@ -5477,17 +5488,17 @@ def skills_generate(
     # opted in (SkillTreeGenerator(allow_intimate=True) and consent on file).
     # The tier flag alone is not enough." Wiring consent to the flag would be
     # a strict loosening of a shipped promise, so consent stays a
-    # Python-API-only opt-in. _audit_privacy_override_if_needed already
-    # short-circuits for None / OPEN via override_elevates, so there is no
-    # extra guard to write at this call site.
-    _audit_privacy_override_if_needed(
-        vault_path=_resolve_vault(vault),
-        command="skills",
-        override=override,
-        fragment_ids=[],
-    )
-
+    # Python-API-only opt-in.
+    vault_path = _resolve_vault(vault)
     if not generate:
+        # Nothing was read, so the empty scope is the truth. The entry is
+        # still written, because the ceiling was still raised.
+        _audit_privacy_override_if_needed(
+            vault_path=vault_path,
+            command="skills",
+            override=override,
+            fragment_ids=[],
+        )
         console.print(
             "[yellow]Pass --generate to create the Voice Skill Tree.[/yellow]",
         )
@@ -5495,12 +5506,23 @@ def skills_generate(
 
     from creek.generate.skills import SkillTreeGenerator
 
-    vault_path = _resolve_vault(vault)
     output_dir = output if output is not None else vault_path / "creek-skills"
-    written = SkillTreeGenerator(
+    generator = SkillTreeGenerator(
         signature_only=signature_only,
         override=override,
-    ).generate_all_skills(vault_path, output_dir)
+    )
+    # Audited after the run, because only the run knows what it quoted, and in
+    # a ``finally`` so that one which fails partway still records what reached
+    # the disk (#1281).
+    try:
+        written = generator.generate_all_skills(vault_path, output_dir)
+    finally:
+        _audit_privacy_override_if_needed(
+            vault_path=vault_path,
+            command="skills",
+            override=override,
+            fragment_ids=sorted(generator.quoted_fragment_ids),
+        )
     variant_label = "signature-only" if signature_only else "exemplar-bearing"
     console.print(
         f"[bold green]Voice Skill Tree generated ({len(written)} "
@@ -8486,6 +8508,96 @@ def _render_compost_scan(result: CompostScanResult, *, dry_run: bool) -> None:
     console.print(
         f"[yellow]Queued for review:[/yellow] {len(result.review_queued)} note(s)",
     )
+
+
+def _print_compost_paths(
+    heading: str,
+    paths: Sequence[Path],
+    vault_path: Path,
+) -> None:
+    """Print *heading* with a count, then each path, vault-relative."""
+    if not paths:
+        return
+    console.print(f"[bold]{heading}:[/bold] {len(paths)}")
+    for path in paths:
+        console.print(f"  {escape(str(path.relative_to(vault_path)))}", soft_wrap=True)
+
+
+def _render_compost_rewrite(plan: CompostRewritePlan, vault_path: Path) -> None:
+    """Print what cleaning the compost notes changes, and what it leaves."""
+    _print_compost_paths("Remove", plan.removals, vault_path)
+    _print_compost_paths(
+        "Rewrite",
+        [path for path, _candidate, _composted in plan.rewrites],
+        vault_path,
+    )
+    if plan.report_stale:
+        console.print("[bold]Regenerate:[/bold] the compost report")
+    _print_compost_paths(
+        "Edited by hand, so left for you to fix",
+        plan.edited,
+        vault_path,
+    )
+    _print_compost_paths(
+        "Not checked, because a source or fragment they name is not in the vault",
+        plan.unverified,
+        vault_path,
+    )
+    if not plan.changes_anything:
+        console.print("[green]No compost note needs changing.[/green]")
+
+
+@compost_app.command("rewrite")
+def compost_rewrite(
+    vault: Path | None = typer.Option(None, help="Obsidian vault path"),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Make the changes. Without it, they are only listed.",
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip the confirmation before applying"
+    ),
+) -> None:
+    """Clean compost notes that name intimate or paradox fragments.
+
+    `creek compost scan` no longer writes such notes, but it cannot repair one
+    an older version wrote. This removes a note that would not be written
+    today, rebuilds one that names a fragment it should not, and renames one
+    whose source has a new title. It covers `10-Liminal/Compost/` and the
+    review queue, then brings `_Compost-Report.md` up to date.
+
+    It only lists the changes until you pass `--apply`. A note you edited is
+    never changed: it is listed for you to fix yourself. No model is used.
+    """
+    from creek.generate.compost_rewrite import (
+        apply_compost_rewrite,
+        plan_compost_rewrite,
+    )
+
+    config = _load_config_for_vault(vault).compost
+    vault_path = _resolve_vault(vault)
+    plan = plan_compost_rewrite(vault_path, config=config)
+    _render_compost_rewrite(plan, vault_path)
+    if not plan.changes_anything:
+        return
+    if not apply:
+        console.print("[dim]Nothing written. Pass --apply to do it.[/dim]")
+        return
+    if not _confirm("Apply these changes? They cannot be undone.", assume_yes=yes):
+        console.print("[yellow]Aborted.[/yellow]")
+        return
+    with _hold_content_or_exit_1(vault_path):
+        # Planned again under the lock: the list was shown, and the question
+        # asked, without it. Anything but the same plan was never agreed to.
+        if plan_compost_rewrite(vault_path, config=config) != plan:
+            console.print(
+                "[red]The vault changed while you were deciding. Nothing was "
+                "written; run the command again.[/red]",
+            )
+            raise typer.Exit(code=1)
+        apply_compost_rewrite(vault_path, plan)
+    console.print("[bold green]Compost notes cleaned.[/bold green]")
 
 
 @compost_app.command("scan")

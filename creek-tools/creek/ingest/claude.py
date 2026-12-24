@@ -213,10 +213,12 @@ def _pair_turns(
     which reduces an assistant run to its last message on the theory that
     the earlier ones are regenerations. That filter runs *before* pairing
     (:meth:`ClaudeIngestor._parse_conversation`), so when it is
-    configured this function only ever sees a single assistant message
-    and returns it byte-identically. When it is not configured, ingest
-    has no evidence about which of two assistant messages the operator
-    meant to keep, and preserving both is the only non-lossy answer.
+    configured a set of regenerations arrives as one message and is
+    returned byte-identically; the messages still in a run are the
+    distinct responses that filter kept (#1427). When it is not
+    configured, ingest has no evidence about which of two assistant
+    messages the operator meant to keep, and preserving both is the only
+    non-lossy answer.
 
     Args:
         messages: List of normalized message dicts.

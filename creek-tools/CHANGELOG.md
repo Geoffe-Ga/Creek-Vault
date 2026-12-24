@@ -209,6 +209,37 @@ to locate the originating commit for any reference below.
   jargon check and the retired quality scorer shipped earlier for #2162
   (#2330).
 
+- **`creek ingest --refresh-dates` finds sources outside the vault again
+  (#1595).** Since fragments stopped recording the host path, a source outside
+  the vault was always reported as missing, which is every `creek sync` journal.
+  It and `--pin-source-ids` now match the recorded digest against the folders
+  the vault's config names: `source_drive` and the `sources:` in it. The path
+  is never written back, and a source under none of them is still reported as
+  missing.
+- **A link inside a code example is not a link (#1460).** `creek lint`, `creek
+  clean broken-links`, `creek clean orphans` and the markdown filter skip
+  inline code and fenced blocks, so documented `[[syntax]]` is not reported as
+  broken and does not count as linking a page. `00-Creek-Meta/Ontology/` was
+  left out of the scan only for its one such example and is now scanned.
+  `creek purge` still removes a purged name wherever it stands, code included.
+- **The chatbot filter keeps answers it used to drop (#1427).** Two responses
+  on either side of a dropped short message or tool call were taken for a
+  regeneration, and the first was discarded; now only responses adjacent in
+  the export collapse. `min_human_turn_length` measures the whole turn, so an
+  "ok" sent just before the question stays. No CLI command or MCP tool runs
+  this filter by default.
+- **A move that cannot remove its source leaves no hidden copy (#1325).** When
+  tombing or restoring a fragment failed at its last step, the new copy stayed
+  on disk with no index entry. It is now taken back while the source is still
+  there, and kept when it is the only copy left.
+- **Erasing a whole vault no longer stops when an upload finishes beside it.** A
+  waiting upload's file could be discarded just as the purge reached it, and
+  the erasure then ended partway with later files still on disk. It now goes
+  on, and still stops for a file it could not remove. A worker finishing a job
+  at that moment can no longer write its content-free record back afterwards.
+- **The vault writer and `creek redact` share one atomic write (#1405).** Their
+  private copies are gone. File permissions do not change: a rewritten note,
+  index or redacted file is still readable by its owner alone.
 - **The control plane converges a release on its own (#2208).** A new vault
   image or runtime config no longer leaves every vault answering `503` until
   an operator converges each Machine over `fly ssh console`. The pilot's
@@ -223,6 +254,21 @@ to locate the originating commit for any reference below.
   release. `--disable-release-converge` switches it off. The identity rule is
   unchanged: routing still trusts only an exact Machine.
 
+- **Clean up private text older versions left behind (#1403, #1488, #1280,
+  #1384).** `creek compost rewrite` finds compost notes that name an intimate
+  or paradox fragment and, with `--apply`, removes, rebuilds or renames them.
+  A note you edited is listed and never changed. `creek lint` has three new
+  checks, all read-only: `decision-source` reports a Decision note named after
+  a fragment that is now intimate or gone, `stale-skills` a voice-skill tree
+  generated before personal text was kept out of it, and `duplicate-source` a
+  source file two ingestors both kept fragments for.
+- **`creek skills generate` replaces the earlier tree and records what it
+  quoted (#1280, #1281).** A skill file an earlier run wrote and this one does
+  not is removed, so a thread that is now above the ceiling, or was renamed, no
+  longer keeps its old file. Skills you wrote are left alone. A run with a
+  raised `--include-tier` now lists the fragments it quoted in
+  `audit/privacy.jsonl`, where the list was always empty. The classification
+  guide now says that `--force` replaces manual decisions (#1551).
 - **Plainer CLI messages, and `--vault` for `creek gdrive` and `creek compost
   calibrate` (#1840, #1571, #1005).** Help text, summaries and `creek fill`
   hints say what happened and what to run next, without issue numbers or
