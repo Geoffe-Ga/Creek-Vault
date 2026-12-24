@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A ceiling now limits what `creek.classify` shows a cloud model (#1748).** A
+  fragment whose recorded tier is above the caller's ceiling is no longer sent
+  to a cloud provider or the shared pool. It is skipped, not judged by a rule
+  and not marked as classified, so a pass at a higher ceiling still picks it up.
+  The result counts the skipped ones in `withheld_above_ceiling`, and the stage
+  log records the pass `partial`. The default ceiling is `open`, so an agent
+  that wants `personal` notes classified by a cloud model must ask for
+  `personal`. A local classifier is still shown every tier, and a fragment with
+  no recorded tier is still sent. `/v1` classification jobs go through the same
+  tool, so one declared at `open` is held to it too and reads `complete: false`.
+  The CLI, `creek process`, `creek sync` and `creek fill` are unchanged.
 - **A remote agent runs one whole-vault pass at a time (#1606).** On the network
   transport `creek.classify` and `creek.link` share one slot. A second call is
   refused while a pass is running, a `/v1` job in the same process included,
