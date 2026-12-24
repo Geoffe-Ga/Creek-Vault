@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -381,28 +382,32 @@ def _reflect(
     )
     if isinstance(factory, dict):
         return factory
-    result = reflect_tool(
-        vault_path=vault,
-        llm_factory=factory,
-        content=parsed.content,
-        entry_ref=parsed.entry_ref,
-        content_sources=_own_sources(
-            request, vault, context, parsed.journal_external_id
-        ),
-        # The production guard, named here and nowhere else on this surface.
-        # Care defense-in-depth lives in Creek and stays there even though
-        # Adepthood also gates pre-call: two independent gates is the design,
-        # not redundancy to trim.
-        care_guard=acute_distress_guard,
-        warmer=warmer,
-        privacy_tier_ceiling=context.ceiling,
-        consumer=context.consumer,
-        max_notes=parsed.max_notes,
-        # #2126: owner-voiced notes only for a caller that can read ``voice``;
-        # below it the prompt is the generic one, byte for byte.
-        apply_owner_voice=declared_minor_at_least(request, VOICE_SINCE_MINOR),
-    )
-    _confirm_past_notes(result, own_journal(request, vault, context), context.ceiling)
+    # Index upkeep this reflection finds due waits until it has its answer.
+    with nullcontext() if warmer is None else warmer.answering():
+        result = reflect_tool(
+            vault_path=vault,
+            llm_factory=factory,
+            content=parsed.content,
+            entry_ref=parsed.entry_ref,
+            content_sources=_own_sources(
+                request, vault, context, parsed.journal_external_id
+            ),
+            # The production guard, named here and nowhere else on this surface.
+            # Care defense-in-depth lives in Creek and stays there even though
+            # Adepthood also gates pre-call: two independent gates is the design,
+            # not redundancy to trim.
+            care_guard=acute_distress_guard,
+            warmer=warmer,
+            privacy_tier_ceiling=context.ceiling,
+            consumer=context.consumer,
+            max_notes=parsed.max_notes,
+            # #2126: owner-voiced notes only for a caller that can read ``voice``;
+            # below it the prompt is the generic one, byte for byte.
+            apply_owner_voice=declared_minor_at_least(request, VOICE_SINCE_MINOR),
+        )
+        _confirm_past_notes(
+            result, own_journal(request, vault, context), context.ceiling
+        )
     return result
 
 

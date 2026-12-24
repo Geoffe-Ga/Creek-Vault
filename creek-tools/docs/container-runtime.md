@@ -35,6 +35,12 @@ and OCR are deliberately absent; a managed vault embeds through the attested
 pool (ADR-0018). `tests/test_container_image_contract.py` pins the set and walks
 `uv.lock` to prove the model stack stays out.
 
+The build compiles the standard library, the dependencies and Creek to bytecode.
+The runtime user cannot write beside the source, so anything left out is compiled
+again on every start, and a vault that stops when idle starts often. The files
+are `unchecked-hash`, never checked against their source: change code by building
+a new image, not by editing a running one.
+
 Record the resulting image digest with deployment metadata. A tag is a human
 label; the digest is the image identity suitable for the measured-image work
 that follows this runtime.

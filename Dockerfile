@@ -50,6 +50,14 @@ COPY creek-tools/creek /opt/creek/creek-tools/creek
 COPY creek-tools/creek_mcp /opt/creek/creek-tools/creek_mcp
 COPY docs/Ontology /opt/creek/docs/Ontology
 
+# The runtime user cannot write beside the source, so what is not compiled here
+# is compiled again on every start: the standard library (the base image ships
+# it without bytecode), every dependency and Creek. On a shared-cpu-1x that ran
+# a woken vault's first reflection past its 30 seconds.
+RUN python -m compileall -q -x '/tests?/' \
+        --invalidation-mode unchecked-hash \
+        /usr/local/lib/python3.12 /opt/venv/lib /opt/creek
+
 # A newly-created named volume inherits /vault's ownership. Bind mounts must
 # grant uid/gid 10001 access before startup; the entry point never escalates.
 RUN groupadd --gid 10001 creek \

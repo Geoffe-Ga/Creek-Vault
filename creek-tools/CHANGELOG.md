@@ -9,6 +9,17 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A small vault has the CPU to answer a reflection (#2388, RCA in
+  `docs/rca/reflection-deadline-on-a-throttled-vault.md`).** On a managed vault
+  whose CPU allowance was spent, a reflection ran past its 30 seconds. Three
+  costs around it are gone:
+  - A caught-up `GET /v1/access-log` read decoded and hashed the whole log every
+    time. It now reads back from the end to the row the caller holds. A broken
+    chain after that row is still served by a full pass, as before.
+  - The vault image shipped no compiled bytecode, so every start compiled the
+    standard library, the dependencies and Creek again. The image now holds it.
+  - The background index check started while the reflection that asked for it
+    was still being answered. It now starts once no reflection is waiting.
 - **A link planted in the vault cannot carry outside text out of it (#1797).**
   The voice samples, profiles and style fingerprint, the tag garden, the
   compost and unnamed notes, cluster names, the review queue, the pages a

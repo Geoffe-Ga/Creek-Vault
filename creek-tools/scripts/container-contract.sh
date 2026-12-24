@@ -210,6 +210,15 @@ docker exec "$NAME_A" python -c \
     'import anthropic, openai, docx, pdfminer, markdownify, openpyxl, pptx' \
     || fail "image is missing a request-key SDK or an upload parser"
 
+# A vault that has to compile what it imports cannot answer a reflection in
+# time after it wakes. Ask for one module each of the standard library, a
+# dependency and Creek, as the runtime user sees them.
+docker exec "$NAME_A" python -c '
+import importlib.util, json, os, anthropic, creek_mcp.httpapi.app as app
+for module in (json, anthropic, app):
+    assert os.path.isfile(importlib.util.cache_from_source(module.__file__)), module
+' || fail "image runs from source with no compiled bytecode"
+
 [[ "$(get_health "adepthood-a" "$TOKEN_A" 18823)" == '{"status":"ok"}' ]] \
     || fail "first boot did not serve authenticated /v1 health"
 mcp_handshake "adepthood-a" "$TOKEN_A" 18823

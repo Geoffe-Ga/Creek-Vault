@@ -1581,16 +1581,17 @@ def _register_conversation_tools(
         )
         if isinstance(llm_factory, dict):
             return _labelled(llm_factory, provenance)
-        response = reflect_tool(
-            vault_path=vault,
-            llm_factory=llm_factory,
-            content=content,
-            entry_ref=entry_ref,
-            care_guard=acute_distress_guard,
-            warmer=index_warmer,
-            privacy_tier_ceiling=privacy_tier_ceiling,
-            consumer=_effective_consumer(consumer),
-        )
+        with index_warmer.answering():
+            response = reflect_tool(
+                vault_path=vault,
+                llm_factory=llm_factory,
+                content=content,
+                entry_ref=entry_ref,
+                care_guard=acute_distress_guard,
+                warmer=index_warmer,
+                privacy_tier_ceiling=privacy_tier_ceiling,
+                consumer=_effective_consumer(consumer),
+            )
         return _labelled(response, provenance)
 
     @server.tool(name="creek.wheel")

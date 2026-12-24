@@ -18,7 +18,8 @@ seen has not changed.
   ``operator_reason`` only on a row written under an operator grant (#2213) —
   so re-serialising it canonically reproduces the hashed line.
 * **Read, never written.** The route appends nothing, so polling it cannot
-  grow the log it reads. One linear pass per request, off the event loop.
+  grow the log it reads. A reader that keeps up costs only the rows it has not
+  seen; a first copy, or a broken chain, costs one pass. Off the event loop.
 """
 
 from __future__ import annotations
