@@ -1,23 +1,22 @@
-"""Pool-grounded reflections and the pool bulk pass, end to end (#1904).
+"""What a managed vault sends the pool for reflections and letters (#1904).
 
-The route half of ADR-0016 Decision 1 item 13 (Q2 option (i)) and release
-decision R4-4: on a managed vault, a reflection with no writer's key is
-grounded by the attested pool's embedding model, through ``POST
-/v1/reflections`` exactly as production serves it — router, model pin,
-grounding session, pool boundary — against a loopback pool that records what
-crossed the wire.
+ADR-0016 Decision 1 item 13 (Q2 option (i)) and release decision R4-4, against
+a loopback pool that records what crossed the wire. A reflection finds its past
+notes by where the entry stands, so it asks the pool only for generation:
+through ``POST /v1/reflections`` exactly as production serves it. A letter
+still finds its related pages with the attested pool's embedding model.
 
-- **T15 provenance, extended.** A pool-grounded answer still reports the
-  pool as its ``inference_source``, and every request the vault made went to
-  that one pinned destination.
+- **T15 provenance, extended.** The answer reports the pool as its
+  ``inference_source``, and every request the vault made went to that one
+  pinned destination.
 - **The parquet stays in the vault.** A sentinel planted in the vault's
   ``embeddings.parquet`` appears in no request body.
 - **T6, route half.** An INTIMATE fragment's title is in no embeddings
-  request, and a reflection routed INTIMATE spends no embeddings dial.
-- **T10, extended.** A writer's key keeps the pool undialled — grounding
-  included.
-- **Option (iii).** With no attested embedding model pinned, the reflection
-  is still answered, ungrounded, and no embeddings request is made.
+  request, and a letter routed INTIMATE spends no embeddings dial.
+- **T10, extended.** A writer's key keeps the pool undialled, for the call
+  that places the entry as well as the one that writes the notes.
+- **Option (iii).** With no attested embedding model pinned, a letter has no
+  related pages and no embeddings request is made.
 - **The bulk pass.** ``creek.link`` over a managed pool vault persists its
   vectors in the pool's vector space and sends no INTIMATE title.
 
@@ -45,8 +44,13 @@ from creek.link.embeddings import (
     EmbeddingLinker,
     embeddings_cache_path,
 )
+from creek.models import PrivacyTier
+from creek.vault.index import open_index
 from creek_mcp.api.routes import PROVIDER_HEADER, PROVIDER_KEY_HEADER
+from creek_mcp.server import _build_reflect_grounding_route
+from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.link import link_tool
+from creek_mcp.tools.reflect import related_for_content
 from tests.pool_support import (
     PINNED_EMBED_DIMENSIONS,
     PINNED_EMBED_MODEL,
@@ -72,8 +76,12 @@ ENTRY: Final[str] = "I keep saying yes to things I do not want, and I feel it la
 QUOTE: Final[str] = "saying yes to things I do not want"
 
 _TURN: Final[str] = json.dumps(
-    {"notes": [{"quote": QUOTE, "kind": "pattern", "note": "It costs you."}]}
+    {
+        "frequency": "F1",
+        "notes": [{"quote": QUOTE, "kind": "pattern", "note": "It costs you."}],
+    }
 )
+"""One canned turn that answers both of a reflection's questions."""
 
 _OPEN_TITLE: Final[str] = "Notes on saying yes too easily"
 _PERSONAL_TITLE: Final[str] = "What the river taught me about time"
@@ -125,7 +133,9 @@ def _vault(tmp_path: Path) -> Path:
     _write_fragment(vault, "frag-open", _OPEN_TITLE, "open")
     _write_fragment(vault, "frag-personal", _PERSONAL_TITLE, "personal")
     _write_fragment(vault, "frag-intimate", _INTIMATE_TITLE, "intimate")
-    return vault
+    with open_index(vault):
+        # Built up front, so no test races the background build.
+        return vault
 
 
 @pytest.fixture
@@ -178,11 +188,21 @@ def _paths(served: EmbeddingPool) -> list[str]:
     return [path for _method, path in served.requests]
 
 
+def _related(vault: Path, *, tier: PrivacyTier = PrivacyTier.PERSONAL) -> None:
+    """Look up a letter's related pages over the production embedding route."""
+    related_for_content(
+        ENTRY,
+        vault,
+        TierCeiling(tier.value),
+        tier,
+        grounding_route=_build_reflect_grounding_route(vault, None),
+    )
+
+
 def _prompt(served: EmbeddingPool) -> str:
-    """Return the generation prompt the pool received."""
-    for (_method, path), body in zip(
-        served.requests, served._bodies_by_request(), strict=True
-    ):
+    """Return the last generation prompt the pool received."""
+    sent = list(zip(served.requests, served._bodies_by_request(), strict=True))
+    for (_method, path), body in reversed(sent):
         if path == "/v1/generate" and isinstance(body, dict):
             return str(body["prompt"])
     msg = "no generation request was made"
@@ -190,63 +210,26 @@ def _prompt(served: EmbeddingPool) -> str:
 
 
 @pytest.mark.usefixtures("managed")
-class TestPoolGroundedReflection:
-    """The R4-4 case: keyless, managed, pool-answered — and pool-grounded."""
+class TestAReflectionOnThePool:
+    """Keyless, managed, pool-answered, and read beside past notes."""
 
-    def test_the_reflection_is_grounded_by_the_pool_and_labelled_truthfully(
+    def test_it_is_placed_and_answered_by_the_pool_and_labelled_truthfully(
         self, tmp_path: Path, pool: EmbeddingPool
     ) -> None:
-        """Embeddings precede generation, on the one pinned destination."""
+        """Two generations, no embedding, all on the one pinned destination."""
         response = _reflect(_vault(tmp_path))
 
         assert response.status_code == HTTP_OK, response.text
         assert response.json()["inference_source"] == "pool:creek"
         paths = _paths(pool)
-        assert "/v1/embeddings" in paths
-        assert paths.index("/v1/embeddings") < paths.index("/v1/generate")
-        # Every request the vault made went to this one listener, which is
-        # what makes the single published label true of the grounding too.
-        assert set(paths) <= {"/v1/models", "/v1/embeddings", "/v1/generate"}
+        assert paths.count("/v1/generate") == 2
+        assert set(paths) == {"/v1/models", "/v1/generate"}
         prompt = _prompt(pool)
         assert _OPEN_TITLE in prompt
         assert _PERSONAL_TITLE in prompt
-
-    def test_no_intimate_title_reaches_any_embeddings_request(
-        self, tmp_path: Path, pool: EmbeddingPool
-    ) -> None:
-        """The corpus refresh is tier-blind; the chokepoint is not."""
-        assert _reflect(_vault(tmp_path)).status_code == HTTP_OK
-
         assert _INTIMATE_TITLE not in json.dumps(pool.bodies)
-        for body in pool.embedding_bodies():
-            assert body["tier"] in {"open", "personal"}
 
-    def test_the_vaults_parquet_is_never_transmitted(
-        self, tmp_path: Path, pool: EmbeddingPool
-    ) -> None:
-        """A sentinel in the parquet appears in no request; only texts are sent."""
-        vault = _vault(tmp_path)
-        cache = embeddings_cache_path(vault)
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        linker = EmbeddingLinker(EmbeddingsConfig(model=_PARQUET_SENTINEL))
-        linker.save_cache({"frag-x": _sentinel_row()}, cache)
-
-        assert _reflect(vault).status_code == HTTP_OK
-
-        assert _PARQUET_SENTINEL not in json.dumps(pool.bodies)
-        for body in pool.embedding_bodies():
-            assert set(body) == {"model", "input", "tier", "deadline_ms"}
-            assert all(isinstance(text, str) for text in body["input"])
-
-    def test_an_intimate_reflection_spends_no_embeddings_dial(
-        self, tmp_path: Path, pool: EmbeddingPool
-    ) -> None:
-        """Routed INTIMATE, the query is refused before anything is embedded."""
-        _reflect(_vault(tmp_path), ceiling="intimate")
-
-        assert "/v1/embeddings" not in _paths(pool)
-
-    def test_a_writers_key_keeps_grounding_off_the_pool(
+    def test_a_writers_key_keeps_both_calls_off_the_pool(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pool: EmbeddingPool
     ) -> None:
         """T10 extended: the vendor answers and the pool sees nothing at all."""
@@ -262,7 +245,7 @@ class TestPoolGroundedReflection:
 
         assert response.status_code == HTTP_OK, response.text
         assert response.json()["inference_source"] == "request_key:anthropic"
-        assert len(vendor.requests) == 1
+        assert len(vendor.requests) == 2
         assert pool.accepted == 0
 
 
@@ -277,22 +260,60 @@ def _sentinel_row() -> CachedEmbedding:
     )
 
 
-def test_with_no_attested_embedding_model_the_reflection_is_ungrounded(
+@pytest.mark.usefixtures("managed")
+class TestALettersRelatedPagesOnThePool:
+    """The embedding route a letter's related pages are found over."""
+
+    def test_no_intimate_title_reaches_any_embeddings_request(
+        self, tmp_path: Path, pool: EmbeddingPool
+    ) -> None:
+        """The corpus refresh is tier-blind; the chokepoint is not."""
+        _related(_vault(tmp_path))
+
+        assert "/v1/embeddings" in _paths(pool)
+        assert _INTIMATE_TITLE not in json.dumps(pool.bodies)
+        for body in pool.embedding_bodies():
+            assert body["tier"] in {"open", "personal"}
+
+    def test_the_vaults_parquet_is_never_transmitted(
+        self, tmp_path: Path, pool: EmbeddingPool
+    ) -> None:
+        """A sentinel in the parquet appears in no request; only texts are sent."""
+        vault = _vault(tmp_path)
+        cache = embeddings_cache_path(vault)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        linker = EmbeddingLinker(EmbeddingsConfig(model=_PARQUET_SENTINEL))
+        linker.save_cache({"frag-x": _sentinel_row()}, cache)
+
+        _related(vault)
+
+        assert pool.embedding_bodies()
+        assert _PARQUET_SENTINEL not in json.dumps(pool.bodies)
+        for body in pool.embedding_bodies():
+            assert set(body) == {"model", "input", "tier", "deadline_ms"}
+            assert all(isinstance(text, str) for text in body["input"])
+
+    def test_an_intimate_letter_spends_no_embeddings_dial(
+        self, tmp_path: Path, pool: EmbeddingPool
+    ) -> None:
+        """Routed INTIMATE, the query is refused before anything is embedded."""
+        _related(_vault(tmp_path), tier=PrivacyTier.INTIMATE)
+
+        assert "/v1/embeddings" not in _paths(pool)
+
+
+def test_with_no_attested_embedding_model_nothing_is_embedded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pool: EmbeddingPool
 ) -> None:
-    """Option (iii): answered, ungrounded, and no embeddings request made."""
+    """Option (iii): the route refuses, and no embeddings request is made."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(LOOPBACK_ONLY_ENV, "1")
     monkeypatch.setenv(MANAGED_VAULT_ENV, "1")
     pin_pool_manifest(tmp_path, monkeypatch)
 
-    response = _reflect(_vault(tmp_path))
+    _related(_vault(tmp_path))
 
-    assert response.status_code == HTTP_OK, response.text
     assert "/v1/embeddings" not in _paths(pool)
-    prompt = _prompt(pool)
-    assert _OPEN_TITLE not in prompt
-    assert _PERSONAL_TITLE not in prompt
 
 
 @pytest.mark.usefixtures("managed")

@@ -19,8 +19,9 @@ import httpx
 import pytest
 
 from creek.classify.llm.router import IntimateRoutingError
-from creek.config import AuthorConfig
+from creek.classify.privacy_filter import PrivacyTierOverride
 from creek_mcp.bench import runner as runner_module
+from creek_mcp.bench.corpus import filled_grounding
 from creek_mcp.bench.deadline import Verdict
 from creek_mcp.bench.local_only import CloudProviderRefusedError, LocalOnlyFactory
 from creek_mcp.bench.ollama_client import PinnedModel
@@ -41,7 +42,6 @@ from creek_mcp.bench.usage import TokenBasis
 from creek_mcp.tools.reflect import (
     _DEFAULT_MAX_NOTES,
     _REFLECTION_MAX_OUTPUT_TOKENS,
-    GroundingSession,
     _build_prompt,
     _reflection_output_token_budget,
     reflect_tool,
@@ -281,7 +281,7 @@ def test_no_grounding_mode_sends_no_sources(
 def test_default_grounding_path_runs_hermetically(
     tmp_path: Path, fake_model: FakeModel
 ) -> None:
-    """The production grounder runs (on the suite's mocked encoder) and grounds."""
+    """Production grounding places each entry, then reads it beside past notes."""
     plan = make_plan(
         fake_model,
         metadata=run_metadata(grounding="default"),
@@ -293,7 +293,10 @@ def test_default_grounding_path_runs_hermetically(
     assert {t.outcome for s in report.per_sweep.values() for t in s.trials} == {
         Outcome.OK
     }
-    assert all("- bench note 000" in prompt for prompt in fake_model.prompts)
+    placing = [p for p in fake_model.prompts if p.startswith("Say where")]
+    writing = [p for p in fake_model.prompts if not p.startswith("Say where")]
+    assert len(placing) == len(writing) > 0
+    assert all("- [1] bench note 000" in prompt for prompt in writing)
 
 
 def test_audit_rows_land_in_the_corpus_only(
@@ -477,9 +480,9 @@ def test_context_sweep_upper_boundary_is_inclusive_and_conservative(
     ``num_ctx`` minus the prompt-overhead allowance minus ``num_predict`` is
     admitted (the inclusive edge AC8 promises); one word more is refused.
     """
-    metadata = run_metadata(num_ctx=2048, num_predict=64)
+    metadata = run_metadata(num_ctx=8192, num_predict=64)
     limit = max_context_words(metadata)
-    assert limit == 2048 - PROMPT_OVERHEAD_TOKENS - 64
+    assert limit == 8192 - PROMPT_OVERHEAD_TOKENS - 64
     plan = make_plan(
         fake_model,
         metadata=metadata,
@@ -497,16 +500,16 @@ def test_context_sweep_upper_boundary_is_inclusive_and_conservative(
     assert not (tmp_path / "over").exists()
 
 
-def test_prompt_overhead_bounds_the_real_reflect_template() -> None:
+def test_prompt_overhead_bounds_the_real_reflect_template(tmp_path: Path) -> None:
     """The allowance covers reflect's template at its largest, in bytes.
 
     A byte-level tokenizer spends at least one byte per token, so the byte
-    length of the template (with every grounding slot filled and the largest
+    length of the template (with every past note at its longest and the largest
     note budget) is an upper bound on its tokens. If reflect's prompt grows
     past the allowance, this fails rather than the sweep silently truncating.
     """
-    top_k = AuthorConfig().retrieval_top_k
-    template = _build_prompt("", ["bench note 0000"] * top_k, max_notes=10)
+    past = filled_grounding("", tmp_path, PrivacyTierOverride.OPEN)
+    template = _build_prompt("", past, max_notes=10)
     assert len(template.encode("utf-8")) <= PROMPT_OVERHEAD_TOKENS
 
 
@@ -570,35 +573,6 @@ def test_model_store_path_supplies_the_disk_figure(
     host = run_bench(plan, tmp_path / "corpus", model_store=store).host
     assert host.disk_scope == "model_store"
     assert measured == [store]
-
-
-def test_each_cold_trial_gets_its_own_fresh_grounding_session(
-    tmp_path: Path, fake_model: FakeModel, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cold means a cold grounding session too; warm trials share one.
-
-    A refactor that handed cold trials the warm session would make cold
-    latencies warm on the grounding side, and nothing else would notice.
-    """
-    seen: list[tuple[str, object]] = []
-    real = runner_module.reflect_tool
-
-    def _spy(**kwargs: Any) -> dict[str, Any]:
-        phase = "cold" if len(seen) < 2 else "warm"
-        seen.append((phase, kwargs["session"]))
-        return real(**kwargs)
-
-    monkeypatch.setattr(runner_module, "reflect_tool", _spy)
-    plan = make_plan(fake_model, cold_trials=2, warm_trials=3, concurrency_levels=())
-    run_bench(plan, tmp_path / "corpus")
-    cold = [session for phase, session in seen if phase == "cold"]
-    warm = [session for phase, session in seen if phase == "warm"]
-    assert len(cold) == 2
-    assert len(warm) == 3
-    assert all(isinstance(s, GroundingSession) for s in cold + warm)
-    assert len({id(s) for s in cold}) == 2
-    assert len({id(s) for s in warm}) == 1
-    assert {id(s) for s in cold}.isdisjoint({id(s) for s in warm})
 
 
 def test_an_empty_reflection_is_a_capacity_success(tmp_path: Path) -> None:

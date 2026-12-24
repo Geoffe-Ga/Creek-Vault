@@ -151,6 +151,26 @@ def test_probe_success_leaves_outcome_unset() -> None:
     assert probe.generation_s == 1.0
 
 
+def test_a_reflections_two_calls_are_timed_and_counted_together() -> None:
+    """Placing the entry is paid for too, so a trial counts both its calls."""
+    probe = TrialProbe(clock=_Clock())
+    turns = [
+        TokenUsage(100, 5, TokenBasis.PROVIDER_REPORTED),
+        TokenUsage(900, 40, TokenBasis.PROVIDER_REPORTED),
+    ]
+
+    def _factory(tier: PrivacyTier, *, max_tokens: int) -> LLMCallable:
+        del tier, max_tokens
+        return _ReportingLLM(turns.pop(0))
+
+    build = probe_factory(_factory, probe)
+    build(PrivacyTier.OPEN, max_tokens=8)("where")
+    build(PrivacyTier.OPEN, max_tokens=8)("notes")
+
+    assert probe.usage == TokenUsage(1000, 45, TokenBasis.PROVIDER_REPORTED)
+    assert probe.generation_s == 2.0
+
+
 def test_probe_records_a_factory_failure() -> None:
     """An exception raised while *building* the LLM is still classified."""
     probe = TrialProbe(clock=_Clock())

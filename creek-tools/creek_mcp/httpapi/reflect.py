@@ -73,7 +73,7 @@ from creek_mcp.tools.reflect import (
     PROMPT_TOO_LONG_REASON,
     RATE_LIMITED_REASON,
     REQUEST_KEY_REJECTED_REASON,
-    build_reflect_seams,
+    build_reflect_factory,
     reflect_tool,
 )
 
@@ -86,7 +86,8 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.request_key import RequestKey
     from creek_mcp.httpapi.context import RequestContext
-    from creek_mcp.tools.reflect import GroundingRoute, GroundingSession, _LLMFactory
+    from creek_mcp.index_warmer import IndexWarmer
+    from creek_mcp.tools.reflect import _LLMFactory
 
 _NOT_FOUND_REASON: Final[str] = "entry_ref not found"
 """The tool's unresolvable-``entry_ref`` refusal, verbatim."""
@@ -319,7 +320,7 @@ def _reflect(
     parsed: ReflectionRequest,
     context: RequestContext,
     build_factory: Callable[[], _LLMFactory] | None,
-    session: GroundingSession | None,
+    warmer: IndexWarmer | None,
     request_key: RequestKey | None,
     provenance: InferenceProvenance,
 ) -> dict[str, Any] | None:
@@ -344,9 +345,8 @@ def _reflect(
             the failure lands in the same structured vocabulary as every other
             provider failure, and — since #1409 — so the production default can
             see the vault it must route for.
-        session: The app-scoped :class:`~creek_mcp.tools.reflect.GroundingSession`
-            whose warmed retrieval specialist the default grounder reuses
-            (#1034), or ``None`` to build a cold one per call. Passed
+        warmer: The app-scoped :class:`~creek_mcp.index_warmer.IndexWarmer`
+            that index work too slow for a reflection is handed to. Passed
             positionally through :func:`read_off_loop`, which takes ``*args``
             and forbids keywords by design.
         request_key: The writer's request-scoped key, or ``None``. Bound into
@@ -358,8 +358,8 @@ def _reflect(
 
     Returns:
         The tool's return dict; the
-        :func:`~creek_mcp.tools.reflect.build_reflect_seams` refusal when the
-        factory or the grounding route could not be built — a vault config
+        :func:`~creek_mcp.tools.reflect.build_reflect_factory` refusal when
+        the factory could not be built — a vault config
         YAML cannot parse included, which once escaped as a ``500`` (#2091);
         or ``None`` when there is no readable vault to reflect against, which
         the caller renders as the ``unavailable`` refusal.
@@ -367,16 +367,12 @@ def _reflect(
     vault = configured_vault(request)
     if vault is None:
         return None
-    seams = build_reflect_seams(
+    factory = build_reflect_factory(
         build_factory or partial(_default_llm_factory, vault, request_key, provenance),
-        None
-        if build_factory is not None
-        else partial(_grounding_route, vault, request_key),
         ceiling=context.ceiling,
     )
-    if isinstance(seams, dict):
-        return seams
-    factory, grounding_route = seams
+    if isinstance(factory, dict):
+        return factory
     return reflect_tool(
         vault_path=vault,
         llm_factory=factory,
@@ -387,34 +383,14 @@ def _reflect(
         # Adepthood also gates pre-call: two independent gates is the design,
         # not redundancy to trim.
         care_guard=acute_distress_guard,
-        session=session,
+        warmer=warmer,
         privacy_tier_ceiling=context.ceiling,
         consumer=context.consumer,
         max_notes=parsed.max_notes,
-        grounding_route=grounding_route,
         # #2126: owner-voiced notes only for a caller that can read ``voice``;
         # below it the prompt is the generic one, byte for byte.
         apply_owner_voice=declared_minor_at_least(request, VOICE_SINCE_MINOR),
     )
-
-
-def _grounding_route(vault: Path, request_key: RequestKey | None) -> GroundingRoute:
-    """Return the production embedding-route decision for *vault* (#1904).
-
-    Bound only on the production path, beside the production factory: an
-    injected factory resolves no stage, so it cannot say whether the pool
-    answers this request, and grounding then keeps the local route.
-
-    Args:
-        vault: The vault being reflected against.
-        request_key: The writer's request-scoped key, or ``None``.
-
-    Returns:
-        The decision :func:`~creek_mcp.tools.reflect.reflect_tool` consults.
-    """
-    from creek_mcp.server import _build_reflect_grounding_route
-
-    return _build_reflect_grounding_route(vault, request_key)
 
 
 def _render_escalation(
@@ -482,7 +458,10 @@ def _render_notes(
             tier_ceiling=WireTierCeiling(result["tier_ceiling"]),
             routed_tier=WireTierCeiling(result["routed_tier"]),
             notes=[
-                ReflectionNote.model_validate(note) for note in result.get("notes", [])
+                ReflectionNote(
+                    quote=note["quote"], kind=note["kind"], note=note["note"]
+                )
+                for note in result.get("notes", [])
             ],
             essay=result.get("essay"),
             essay_grounded=False,
@@ -664,7 +643,7 @@ async def handle_reflection(request: Request) -> Response:
         parsed,
         context,
         request.app.state.reflect_llm_factory,
-        request.app.state.reflect_grounding_session,
+        request.app.state.index_warmer,
         request_key,
         provenance,
     )

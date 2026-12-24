@@ -1269,7 +1269,8 @@ def render_voice_signature(name: str) -> str:
     parsing boundaries an exemplar's own Markdown could imitate.
 
     Args:
-        name: ``voice-core``, ``phase-<slug>`` or ``register-<slug>``.
+        name: ``voice-core``, ``frequency-<code>``, ``phase-<slug>``,
+            ``mode-<mode>-<orientation>`` or ``register-<slug>``.
 
     Returns:
         Canonical source-free style, or empty text for an unknown skill name.
@@ -1278,11 +1279,57 @@ def render_voice_signature(name: str) -> str:
     if name == "voice-core":
         return generator._render_voice_core_body()
     category, _, key = name.partition("-")
-    if category == "phase" and key in PHASE_KEYS:
-        return generator._render_phase_body(key, [])
-    if category == "register" and key in REGISTER_KEYS:
-        return generator._render_register_body(key, [])
-    return ""
+    stances = {_mode_orientation_key(*pair): pair for pair in MODE_ORIENTATION_KEYS}
+    if category == "mode":
+        return generator._render_mode_body(*stances[key], []) if key in stances else ""
+    renderers = {
+        "phase": (PHASE_KEYS, generator._render_phase_body),
+        "register": (REGISTER_KEYS, generator._render_register_body),
+        "frequency": (FREQUENCY_KEYS, generator._render_frequency_body),
+    }
+    keys, render = renderers.get(category, ((), None))
+    return "" if render is None or key not in keys else render(key, [])
+
+
+def stance_key(mode: str, orientation: str) -> str | None:
+    """Return the mode skill's key for *mode* and *orientation*, if there is one."""
+    if (mode, orientation) not in MODE_ORIENTATION_KEYS:
+        return None
+    return _mode_orientation_key(mode, orientation)
+
+
+def render_position_tone(
+    *,
+    frequency: str,
+    phase: str,
+    mode: str,
+    orientation: str,
+    voice_register: str | None,
+) -> list[str]:
+    """Return how writing from one position sounds, one line per dimension.
+
+    The heart of each canonical skill file (its texture, rhythm, stance or
+    register prompt) without the scaffolding around it, for a prompt with
+    little room. The same words for every vault: it describes the place, never
+    the owner.
+
+    Args:
+        frequency: A frequency code; one with no skill adds no line.
+        phase: A phase slug, likewise.
+        mode: A mode slug, used only together with *orientation*.
+        orientation: An orientation slug.
+        voice_register: A register slug, or ``None``.
+
+    Returns:
+        Zero to four lines, in the order a skill stack is layered.
+    """
+    lines = [
+        ("Frequency", FREQUENCY_VOICE_TEXTURES.get(frequency)),
+        ("Phase", PHASE_VOICE_RHYTHMS.get(phase)),
+        ("Stance", MODE_ORIENTATION_STANCES.get((mode, orientation))),
+        ("Register", REGISTER_VOICE_PROMPTS.get(voice_register or "")),
+    ]
+    return [f"- {name}: {text}" for name, text in lines if text]
 
 
 # ---- Generator ----

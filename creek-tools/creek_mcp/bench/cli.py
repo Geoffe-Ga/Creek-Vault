@@ -91,7 +91,7 @@ EXIT_OUTSIDE_ENVELOPE: Final[int] = 3
 
 _DEFAULT_OLLAMA_URL: Final[str] = "http://127.0.0.1:11434"
 _DEFAULT_POOL_URL: Final[str] = "http://127.0.0.1:8080"
-_DEFAULT_NUM_CTX: Final[int] = 4096
+_DEFAULT_NUM_CTX: Final[int] = 8192
 _DEFAULT_NUM_PREDICT: Final[int] = 128
 _DEFAULT_DUTY_LOW: Final[str] = "0.05"
 _DEFAULT_DUTY_HIGH: Final[str] = "1"

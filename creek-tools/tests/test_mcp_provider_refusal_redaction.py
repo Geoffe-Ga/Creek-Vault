@@ -61,7 +61,6 @@ from creek.classify.llm.providers import (
 )
 from creek.classify.llm.router import IntimateRoutingError
 from creek.generate.mining import IdeaSeed, MiningStrategy
-from creek_mcp import server as server_mod
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.model_package import MODEL_PACKAGE_FILE_ENV
 from creek_mcp.server import Transport, build_server
@@ -875,29 +874,19 @@ def test_mcp_reflect_refuses_an_unloadable_config_without_its_path(
     assert not (vault / MCP_AUDIT_RELPATH).exists()
 
 
-@pytest.mark.parametrize(
-    ("case", "type_name"),
-    _UNLOADABLE_CONFIGS,
-    ids=[case for case, _ in _UNLOADABLE_CONFIGS],
-)
-def test_mcp_reflect_with_an_injected_factory_never_builds_the_route(
+@pytest.mark.parametrize("case", [case for case, _ in _UNLOADABLE_CONFIGS])
+def test_mcp_reflect_with_an_injected_factory_reads_no_config(
     vault: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     case: str,
-    type_name: str,
 ) -> None:
-    """An injected factory gets no grounding route, as on ``/v1`` (#2091).
+    """Finding past notes needs no config, so an unloadable one changes nothing.
 
-    Before #2091 the MCP surface still built the production grounding route
-    beside an injected factory, so an unloadable config failed the call with
-    ``ToolError`` through the route alone. ``POST /v1/reflections`` has never
-    built that route for an injected factory. Now neither surface does, so the
-    call reaches ``reflect_tool``: its default grounder meets the same config,
-    degrades to no grounding inside its own catch (one DEBUG record, type name
-    only), and the injected factory's dial then fails with the ordinary
-    type-name refusal. Never a ``ToolError``, and never the path.
+    With an injected factory the call reaches ``reflect_tool`` (#2091) and the
+    only failure left is the factory's own dial, refused by type name: never a
+    ``ToolError``, and never the path.
     """
     config_path = _unloadable_config(case, vault, tmp_path, monkeypatch)
     caplog.set_level(logging.DEBUG, logger=_REFLECT_LOGGER)
@@ -916,7 +905,6 @@ def test_mcp_reflect_with_an_injected_factory_never_builds_the_route(
     _assert_no_leak(answer, str(config_path), *_CONFIG_LEAKS)
     records = [r for r in caplog.records if r.name == _REFLECT_LOGGER]
     assert [(r.levelno, r.getMessage(), r.exc_info) for r in records] == [
-        (logging.DEBUG, f"Grounding degraded to none ({type_name})", None),
         (
             logging.WARNING,
             "reflection refused on a provider dial failure: RuntimeError",
@@ -984,41 +972,6 @@ def test_mcp_reflect_names_a_build_failure_by_type_not_by_dial_reason(
     _assert_no_leak(answer)
     _assert_one_type_name_record(caplog, _REFLECT_LOGGER, type(exc).__name__)
     assert not (vault / MCP_AUDIT_RELPATH).exists()
-
-
-def test_mcp_reflect_refuses_a_route_build_failure_after_the_factory_built(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The grounding route is built under the same catch as the factory (#2091).
-
-    The factory builds — the vault has no config, so it routes on defaults —
-    and only the route fails, so a catch that covered the factory alone would
-    still let the route's error escape as ``ToolError`` text.
-    """
-    secret = "/srv/secret/creek_config.yaml"
-
-    def _route(_vault: Path, _request_key: object = None) -> Any:
-        """Fail the way an unreadable config does, naming a path.
-
-        Raises:
-            OSError: Always.
-        """
-        raise OSError(f"{secret} {_MARKER}")
-
-    monkeypatch.setattr(server_mod, "_build_reflect_grounding_route", _route)
-    caplog.set_level(logging.DEBUG, logger=_REFLECT_LOGGER)
-    server = build_server(transport=Transport.STDIO, vault_path=vault)
-
-    answer = asyncio.run(
-        server.call_tool("creek.reflect", {"content": "I walked to the river."})
-    )
-
-    payload = _structured(answer)
-    assert payload["status"] == "refused"
-    assert payload["reason"] == "reflection unavailable: OSError"
-    _assert_no_leak(answer, secret)
-    _assert_one_type_name_record(caplog, _REFLECT_LOGGER, "OSError")
-    assert secret not in caplog.text
 
 
 # ---------------------------------------------------------------------------
