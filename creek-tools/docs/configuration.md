@@ -19,7 +19,7 @@ The allowlist is a ratchet: a field that is both allowlisted *and* read fails as
 
 | Pass | Scope | What it does |
 |------|-------|--------------|
-| **Pass 1 — deterministic, local** | No network | Ingestion, redaction, the escalate-only privacy-tier pass, frontmatter generation. |
+| **Pass 1 — deterministic, local** | No network | Ingestion, redaction, the privacy tier, frontmatter generation. |
 | **Pass 2 — local model-based** | No network | Embeddings (sentence-transformers), OCR (pytesseract), future Whisper transcription. Local model inference only. |
 | **Pass 3 — the configured model** | Local or network | Classification of every fragment by the model its privacy tier routes to (INTIMATE stays local), LLM-driven compile, lint semantic checks. |
 
@@ -471,7 +471,7 @@ stated here so nobody goes looking for a field that does not exist.
 | Not configurable | Where it is fixed | Why it matters |
 |------------------|-------------------|----------------|
 | The **10 MiB** upload cap | `MAX_UPLOAD_BYTES` in `creek_mcp/tools/upload.py` | Checked on the encoded length, then the decoded length, before anything is written. |
-| The **tier a CLI-seeded fragment gets** | `creek ingest` has no tier or privacy option at all — grepping its `--help` for `tier` or `privacy` returns nothing, and no config key supplies a default | Every fragment `creek ingest` writes is `privacy_tier: unclassified`. See [seeding.md § Privacy of seeded content](./seeding.md#privacy-of-seeded-content). |
+| The **tier a CLI-seeded fragment gets** | `DEFAULT_TIER` in `creek/vault/tier_reading.py`; no config key changes it | A fragment is `privacy_tier: personal` unless its own front matter or `creek ingest --tier` says otherwise. See [seeding.md § Privacy of seeded content](./seeding.md#privacy-of-seeded-content). |
 | **Which ingestor an uploaded extension routes to** | `_EXTENSION_ROUTES` in `creek/ingest/gdrive.py`, pinned by `tests/test_seeding_docs_capability_set.py` | There is deliberately no `source_type` override on the upload surface. |
 | Whether an export **archive** is unpacked | `ARCHIVE_SUFFIXES` in `creek/ingest/archive.py` — `.zip` only | `.tar` and friends are refused. **The refusal text differs by surface**: the `creek.upload` MCP tool names the remedy — *"Creek unpacks .zip export archives, so re-pack this one as .zip and send that"* — while the identical bytes to `POST /v1/uploads` come back as a `415` carrying the generic `unsupported_source` message, the same one a `.json` gets, with no repack remedy. Both executed. |
 

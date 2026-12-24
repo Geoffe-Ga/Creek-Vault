@@ -44,7 +44,7 @@ classification_reasoning: |  # FEAT-017: present only for --method llm at open/p
   outward; analytical register and forming confidence.
 ```
 
-Privacy tiers are enforced by `creek.classify.privacy.PrivacyClassifier`. The default policy is **fail-closed**: ambiguous fragments are tagged `personal` (not `open`), and `intimate` requires explicit signals.
+Classification never decides how private a fragment is. A fragment is `personal` unless you mark it `open` or `intimate`, and a pass only fills in a tier that is missing ([ADR-0021](architecture/ADR/0021-the-owner-sets-the-privacy-level.md)).
 
 ## The two-step LLM pipeline (FEAT-017)
 
@@ -191,59 +191,25 @@ The Anthropic path is **not** the default — opt in deliberately. Cost on a 10k
 
 | Tier       | Default fields shown | Default fields redacted | Use case |
 |------------|---------------------|-------------------------|----------|
-| `open`     | All                 | Patterns from `RedactionConfig` | Public writing, blog drafts, technical notes. |
-| `personal` | All                 | + named entities, locations, financial detail | Daily notes, journals, decisions. |
-| `intimate` | Title + tags only   | + body                  | Therapy / health / relationship reflections. |
+| `open`     | All                 | Patterns from `RedactionConfig` | What you marked public. |
+| `personal` | All                 | + named entities, locations, financial detail | Everything you haven't marked. |
+| `intimate` | Title + tags only   | + body                  | What you marked intimate. |
 
 Generation flows (`mine`, `draft`, `report`, `skills`) honour the tier via the shared filter in `creek/classify/privacy_filter.py`: `intimate` fragments are excluded by default; `personal` fragments are included with their body replaced by a title-only summary; `open` (or `public`) fragments pass through unredacted. Override with `--include-tier {open,personal,intimate,all}` if you genuinely want a richer scope; any value above the default writes an audit entry to `<vault>/00-Creek-Meta/audit/privacy.jsonl`.
 
-### Re-tiering a vault processed before #974 (`--retier`)
+### Setting a tier
 
-Before #974, `creek process` could stamp a self-authored, confessional
-fragment `privacy_tier: personal` (and therefore
-`voice_proxy_eligible: true`) where the current heuristic reads
-`intimate`. #974 fixed the *writer*; it did nothing for fragments already
-on disk, because `privacy_tier` is a one-way ratchet — nothing revisits a
-tier that is already concrete, and the untiered-fragment nag cannot see a
-fragment that is wrongly tiered rather than untiered.
+- **One file:** put `privacy_tier: open`, `personal` or `intimate` in its own
+  front matter before you import it, or in the fragment's afterwards.
+- **A whole import:** `creek ingest --type markdown --input ~/diary --tier intimate`.
+  A file whose own front matter is more private keeps its mark.
 
-`creek fill` now reports that population on its own line — separately
-from the untiered-fragment count, which on a freshly-ingested vault can
-be every fragment in it — and
-
-```bash
-creek classify --vault ~/Obsidian/Creek-Vault --retier
-```
-
-remediates it. What `--retier` does, precisely:
-
-* it re-runs the **free, local** privacy heuristic over every fragment
-  that already carries a concrete tier. The re-tier itself makes no
-  provider call and costs no tokens — it is keyword and metadata work,
-  measured at 0.045 s over 35,000 fragments. (The flag adds nothing to
-  the surrounding run: `--retier` on top of `--method llm` still pays
-  that method's usual bill for the fragments it would have classified
-  anyway. The re-tier itself is free whether or not the model runs.);
-* it keeps the new verdict **only where it is more restrictive**. The
-  merge is `escalate()`, which ranks `open < personal < intimate`, so the
-  flag can raise a tier and has no code path that lowers one. That
-  matters because `privacy_tier` has no way back: a pass that could
-  lower a tier would bury content permanently;
-* it writes through the same narrow tier-only writer the resume
-  short-circuit uses, so `classification_method` (including `manual`),
-  `classified_at`, the classification block and the body are all left
-  exactly as they were. Only `privacy_tier` and the derived
-  `voice_proxy_eligible` change;
-* it is idempotent — a second run over the same vault reports `0
-  re-tiered` and rewrites nothing.
-
-Use it instead of `--method llm --force`, which would also fix the tier
-but re-classifies (and re-pays for) the whole vault and bypasses the
-preserve-manual short-circuit.
-
-`--retier` is deliberately **opt-in**. Re-deriving a tier an operator set
-by hand is a decision only the operator can take, so a bare `creek
-classify` still leaves every concrete tier alone.
+Nothing else moves a tier: not a classify pass, not `--force`, and not an edit to
+the text. Until 2026-12-23 Creek raised fragments to `intimate` by itself, from a
+journal source, a list of recovery words or a confessional voice. Fragments it
+raised stay `intimate`, because the vault never recorded who set a tier; change
+`privacy_tier` in any you want lower. `creek classify --retier`, which re-ran that
+rule over a vault, is gone.
 
 ### Attribution and the voice corpus
 

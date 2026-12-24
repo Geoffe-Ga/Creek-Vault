@@ -11,7 +11,7 @@ second time for the naming bodies. The sidecar index (#2199) now answers
   that are not fragments, so an unreadable one is still reported);
 * the link stages build their working set from index rows and read a body
   only where a naming prompt shows it, one file at a time;
-* ``force`` and ``retier`` widen the query to every row, without a parse walk.
+* ``force`` widens the query to every row, without a parse walk.
 
 Opens are counted with an audit hook on ``open`` events, so every way of
 reading a file (``frontmatter.load``, ``Path.read_text``, ``codecs.open``) is
@@ -165,7 +165,6 @@ def _classify(vault: Path, **flags: bool) -> ClassifySummary:
         config=CreekConfig(),
         method="llm",
         force=flags.get("force", False),
-        retier=flags.get("retier", False),
     )
 
 
@@ -247,17 +246,14 @@ class TestClassifyOpensOnlyWhatChanged:
             _classify(vault)
         assert opened == []
 
-    @pytest.mark.parametrize("flag", ["force", "retier"])
-    def test_force_and_retier_widen_the_query_to_every_fragment(
-        self, tmp_path: Path, flag: str
-    ) -> None:
-        """Each flag still visits the whole corpus, as before #2201."""
+    def test_force_widens_the_query_to_every_fragment(self, tmp_path: Path) -> None:
+        """``force`` still visits the whole corpus, as before #2201."""
         vault = tmp_path / "vault"
         paths = _seed(vault, 12)
         _classify(vault)
 
         with fragment_opens(vault) as opened:
-            _classify(vault, **{flag: True})
+            _classify(vault, force=True)
 
         assert {str(path) for path in paths} <= set(opened)
 

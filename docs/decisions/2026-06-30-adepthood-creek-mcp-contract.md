@@ -463,9 +463,9 @@ rewrites every fragment's frontmatter into a lookup that rewrites none.
 
 `creek.classify(method="rules", force=False, retier=False, privacy_tier_ceiling)`
 re-classifies existing fragments (`rules` is offline/local; `llm` requires
-consent). `retier`, added at contract `0.10.0` (#1570), re-derives the privacy
-tier of fragments that already carry a concrete one and persists it only when the
-new verdict is *stricter*. It returns counts:
+consent). `retier`, added at contract `0.10.0` (#1570), re-derived a recorded
+privacy tier; since 2026-12-23 it is accepted and ignored, and `retiered` is
+always `0`, because the tier is the owner's (ADR-0021). It returns counts:
 
 ```
 {total, classified, preserved_manual, preserved_llm, llm_call_failed,
@@ -483,10 +483,8 @@ raises only: no keyword table runs after the model, so a fragment becomes
 `explicit` (and gets a `04-Praxis` page) only on the model's word.
 
 Classification assigns ontology coordinates (frequency, phase, …). It does not
-*create* a privacy tier out of nothing, but the tier pass does run: it assigns a
-tier where none was recorded and, under `retier`, replaces a recorded one with a
-stricter verdict. The ratchet is escalate-only in both directions of use — a run
-can move a fragment out of a remote consumer's reach and never into it.
+*create* a privacy tier out of nothing, but the tier pass does run: it assigns
+`personal` where no tier was recorded, and never changes one that is.
 
 `creek.classify.entry(entry_ref, privacy_tier_ceiling)` returns the
 classification the named fragment **already carries on disk**, as exactly eight

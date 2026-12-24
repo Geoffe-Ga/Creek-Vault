@@ -1929,25 +1929,13 @@ def test_compile_to_vault_fails_closed_when_no_fragments_are_requested(
     assert factory.tiers == [PrivacyTier.INTIMATE]
 
 
-def test_compile_to_vault_fails_closed_when_privacy_tier_key_is_absent(
+def test_compile_to_vault_routes_a_fragment_nobody_marked_as_personal(
     vault: Path,
 ) -> None:
-    """A fragment with no ``privacy_tier`` key at all routes ``INTIMATE``.
+    """A fragment with no ``privacy_tier`` key at all routes ``PERSONAL``.
 
-    The engine's routing tier is read from the *raw* frontmatter, not off
-    the validated model, and this test is why. The first two assertions pin
-    that the model alone cannot see the difference:
-    :class:`~creek.models.Fragment` defaults a missing ``privacy_tier`` to
-    ``unclassified``, which is emphatically not ``intimate`` — so an
-    implementation that read ``fragment.privacy_tier`` would pass a test
-    that merely asserted "some tier was computed" while routing this file
-    to the cloud.
-
-    A hand-edited or legacy fragment with no key carries even less
-    assurance than a pipeline-written one that at least says
-    ``unclassified`` out loud, so it fails all the way closed. Mirrors
-    :func:`creek.classify.privacy_filter.fragment_tier`, which the MCP surface
-    already applies to the same files.
+    The routing tier is read from the *raw* frontmatter, because the validated
+    model reads a missing key as ``unclassified``, a tier no route knows.
     """
     path = _write_fragment_without_privacy_tier(vault, frag_id="frag-legacy")
     raw = frontmatter.load(str(path)).metadata
@@ -1964,7 +1952,7 @@ def test_compile_to_vault_fails_closed_when_privacy_tier_key_is_absent(
         llm_factory=factory,
     )
 
-    assert factory.tiers == [PrivacyTier.INTIMATE]
+    assert factory.tiers == [PrivacyTier.PERSONAL]
 
 
 def test_compile_to_vault_routes_on_a_parent_the_level_policy_dropped(

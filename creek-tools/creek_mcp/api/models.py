@@ -3063,14 +3063,9 @@ class ClassificationRequest(_WireModel):
             (#2156): its old default was ``rules``, and an empty body now
             fails the schema rather than being read as a request for the
             model, so no caller is sent to a model it did not name.
-        retier: Whether to also re-derive the privacy tier of fragments that
-            already carry a concrete one. Off by default, because re-deriving a
-            tier the operator settled by hand is the operator's decision. It is
-            the *only* way this surface can correct a consumer that declared
-            ``personal`` on intimate bytes at upload time, and it cannot loosen
-            anything: the engine merges the new verdict with
-            ``escalate``, so a recorded tier is replaced only by a stricter one
-            (#1106).
+        retier: Accepted for older callers and ignored. Until 2026-12-23 it
+            re-derived a recorded privacy tier; a tier is the owner's now, and no
+            pass moves one.
         journal_external_ids: The caller's own journal entries to classify,
             by ``external_id``, or absent for the whole vault. At most
             :data:`MAX_SCOPED_JOURNAL_IDS`; served from
@@ -3085,7 +3080,7 @@ class ClassificationRequest(_WireModel):
     )
     retier: bool = Field(
         default=False,
-        description="Also re-derive an already-recorded tier, escalate-only.",
+        description="Accepted for older callers and ignored.",
     )
     journal_external_ids: list[str] | None = Field(
         default=None,
@@ -3176,10 +3171,9 @@ class ClassificationResponse(_WireModel):
             **Zero is the expected answer for a network-seeded corpus**, and it
             is not a failure: ``POST /v1/uploads`` requires an explicit tier
             (#1497), so an uploaded fragment already carries the caller's
-            declared one and the tier pass does not own it. Only ``retier``
-            re-opens that case.
-        retiered: Subset of the above where an already-recorded tier was
-            replaced by a stricter one. Non-zero only under ``retier``.
+            declared one and the tier pass does not own it.
+        retiered: Always ``0`` since 2026-12-23, when Creek stopped replacing
+            recorded tiers. Kept because the published response has it.
         praxis_marked: Fragments raised to a stronger praxis potential.
         tags_extracted: Fragments that gained a hashtag ``tags`` entry.
         complete: Whether every visited fragment was processed without error
@@ -3220,7 +3214,9 @@ class ClassificationResponse(_WireModel):
     preserved_manual: int = Field(ge=0, description="Left alone: operator stamp.")
     preserved_llm: int = Field(ge=0, description="Left alone: resume stamp.")
     privacy_tiers_assigned: int = Field(ge=0, description="Tiers derived this run.")
-    retiered: int = Field(ge=0, description="Recorded tiers replaced by stricter.")
+    retiered: int = Field(
+        ge=0, description="Always 0: no pass replaces a recorded tier."
+    )
     praxis_marked: int = Field(ge=0, description="Fragments raised to praxis.")
     tags_extracted: int = Field(ge=0, description="Fragments that gained tags.")
     complete: bool = Field(description="Every visited fragment processed cleanly.")

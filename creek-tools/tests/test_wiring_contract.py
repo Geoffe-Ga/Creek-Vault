@@ -469,20 +469,17 @@ _ESSAY_BODY: Final = (
 )
 
 _EXPECTED_TIER_MAP: Final[Mapping[str, str]] = {
-    _CONFESSIONAL_ID: "intimate",
+    _CONFESSIONAL_ID: "personal",
     _DANGLING_ID: "personal",
     _ECHO_ID: "personal",
     _ESSAY_ID: "personal",
-    _SHIPPING_ID: "open",
+    _SHIPPING_ID: "personal",
 }
 """Exact ``{id: privacy_tier}`` map ``creek classify --method llm`` must write.
 
-The canned model's verdict carries no voice, so the privacy heuristic decides
-each tier. Three distinct tiers across five fragments, deliberately. The tier
-pass fails **closed**, so a map whose every value is ``"intimate"`` is what a
-*broken* wire also produces; and every value ``"unclassified"`` is what #935
-produced while exiting 0. Only a multi-valued map distinguishes a live
-classifier from a default.
+The corpus is seeded with no tier, and what the owner has not marked is
+``personal``. A broken wire writes something else: ``unclassified`` is what #935
+left while exiting 0, and ``intimate`` is what an unreadable tier fails to.
 """
 
 _ANCIENT: Final = datetime(2001, 1, 1, tzinfo=UTC).timestamp()
@@ -1137,10 +1134,10 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
     "classify": Surface(
         shape=Shape.FRONTMATTER,
         why=(
-            "#935: classify ran but PrivacyClassifier was never called, so the "
-            "tiers it wrote were defaults"
+            "#935: classify ran but nothing settled a tier, so every fragment "
+            "it wrote stayed unclassified"
         ),
-        derived_from=("creek.classify.privacy:PrivacyClassifier",),
+        derived_from=("creek.classify.privacy_pass:assign_tier",),
         argv=("--vault", "{vault}", "--method", "llm"),
         effect=Effect(frontmatter=_EXPECTED_TIER_MAP),
     ),
@@ -1803,8 +1800,8 @@ MCP_CONTRACT: Final[Mapping[str, Surface]] = {
     ),
     "creek.classify": Surface(
         shape=Shape.FRONTMATTER,
-        why="#935: classify over MCP wrote default tiers while reporting success",
-        derived_from=("creek.classify.privacy:PrivacyClassifier",),
+        why="#935: classify over MCP left tiers unclassified while reporting success",
+        derived_from=("creek.classify.privacy_pass:assign_tier",),
         kwargs={"method": "llm", **_ALL},
         effect=Effect(frontmatter=_EXPECTED_TIER_MAP),
     ),
@@ -2918,8 +2915,8 @@ def test_harness_fails_when_a_uniform_frontmatter_map_replaces_a_real_one(
     """
     probe = Surface(
         shape=Shape.FRONTMATTER,
-        why="#935: a dead PrivacyClassifier leaves every tier at the default",
-        derived_from=("creek.classify.privacy:PrivacyClassifier",),
+        why="#935: a tier pass nothing calls leaves every tier unclassified",
+        derived_from=("creek.classify.privacy_pass:assign_tier",),
         effect=Effect(frontmatter=dict.fromkeys(_EXPECTED_TIER_MAP, "unclassified")),
     )
     vault = bench.seeded_vault()

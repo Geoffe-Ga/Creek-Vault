@@ -191,48 +191,37 @@ def test_both_liminal_readers_report_the_same_tier(
         )
 
 
-def test_untiered_liminal_note_is_intimate_to_both_readers(
+def test_an_unmarked_liminal_note_is_personal_to_both_readers(
     liminal_vault: Path,
 ) -> None:
-    """A note with no ``privacy_tier`` key fails closed on *both* sides.
+    """A note nobody marked is personal on *both* sides.
 
-    The positive control for the two tests above: agreeing on ``unclassified``
-    would satisfy them while being the two readers drifting together in the
-    permissive direction, which is exactly what the one-way ratchet forbids.
+    The positive control for the two tests above: agreeing on the wrong answer
+    would satisfy them.
 
     Args:
         liminal_vault: Vault holding one liminal note per tier.
     """
     ceiling = PrivacyTierOverride.ALL
-    assert _mining_reader(liminal_vault, ceiling)[_NO_KEY_STEM] is PrivacyTier.INTIMATE
-    assert _state_reader(liminal_vault, ceiling)[_NO_KEY_STEM] is PrivacyTier.INTIMATE
+    for reader in (_mining_reader, _state_reader):
+        tiers = reader(liminal_vault, ceiling)
+        assert tiers[_NO_KEY_STEM] is PrivacyTier.PERSONAL
 
 
-@pytest.mark.parametrize(
-    "ceiling",
-    [PrivacyTierOverride.OPEN, PrivacyTierOverride.PERSONAL],
-)
-def test_untiered_liminal_note_is_refused_by_the_miner_below_intimate(
+def test_an_unmarked_liminal_note_needs_the_personal_ceiling(
     liminal_vault: Path,
-    ceiling: PrivacyTierOverride,
 ) -> None:
-    """The untiered note leaves the mining corpus below ``ceiling=intimate``.
-
-    Stated as its own assertion because it is the *direction* of the fix: the
-    divergence is closed by tightening the miner up to the report, never by
-    loosening the report down to the miner. The miner's opaque 12-hex seed id
-    is the only liminal field a prompt renders, so this is the surface that
-    was reachable.
+    """The unmarked note leaves both corpora at ``ceiling=open``.
 
     Args:
         liminal_vault: Vault holding one liminal note per tier.
-        ceiling: A ceiling below ``intimate``.
     """
+    ceiling = PrivacyTierOverride.OPEN
     assert _NO_KEY_STEM not in _mining_reader(liminal_vault, ceiling)
     assert _NO_KEY_STEM not in _state_reader(liminal_vault, ceiling)
 
 
-def test_untiered_compost_note_stamps_the_state_report_intimate(
+def test_intimate_compost_note_stamps_the_state_report_intimate(
     tmp_path: Path,
 ) -> None:
     """``10-Liminal/Compost`` is the axis the report cannot intersect (#1078).
@@ -240,10 +229,7 @@ def test_untiered_compost_note_stamps_the_state_report_intimate(
     ``_LIMINAL_SUBDIRS`` covers only ``Unnamed`` and ``Paradoxes``, so a
     ``Compost`` note reaches ``## Suggested questions`` with no admitted list
     to narrow it against; ``_content_tier`` accounts for it on the artifact
-    stamp instead. Reading that tier off the validated model stamped an
-    untiered Compost note ``unclassified`` — one rank below the ``intimate``
-    the raw frontmatter says — which under-reports the stamp the read gate
-    trusts.
+    stamp instead.
 
     The stamp is read back off the written artifact rather than from
     ``_content_tier``, so the assertion describes the file the read gate
@@ -256,7 +242,9 @@ def test_untiered_compost_note_stamps_the_state_report_intimate(
         tmp_path: pytest's per-test temporary directory.
     """
     assert "Compost" not in _LIMINAL_SUBDIRS
-    _write_liminal_note(tmp_path / _LIMINAL_ROOT / "Compost", "CompostNoKey", None)
+    _write_liminal_note(
+        tmp_path / _LIMINAL_ROOT / "Compost", "CompostIntimate", "intimate"
+    )
     written = StateReportGenerator(
         vault_path=tmp_path,
         override=PrivacyTierOverride.INTIMATE,

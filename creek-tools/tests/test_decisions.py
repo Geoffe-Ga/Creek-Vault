@@ -1429,33 +1429,20 @@ def test_generate_decisions_admits_an_explicitly_unclassified_fragment(
     assert "Should-I-take-the-job" in written[0].name
 
 
-def test_generate_decisions_screens_a_fragment_with_no_privacy_tier_key(
+def test_generate_decisions_screens_a_hand_written_intimate_note(
     vault_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A note with no ``privacy_tier:`` key at all is withheld (#1431).
+    """A hand-written note marked ``intimate`` is withheld (#1431).
 
-    This is the case that decides *which* tier reader the screen uses, and it
-    is the mutant-killer for that choice. The model reader
-    (``tier_of``/``fragment.privacy_tier``) resolves a missing key to
-    ``unclassified`` and would admit this fragment — writing
-    ``08-Decisions/Active/<date>-Should-I-leave-my-marriage-with-SECRET.md``
-    on the day the fix merges. ``raw_privacy_tier`` reads the raw front matter
-    and fails closed to ``intimate``, which is the same answer
-    ``tests/test_mcp_report_tier_ceiling.py``'s
-    ``test_fragment_with_no_privacy_tier_key_fails_closed_to_intimate``
-    already pins for report artifacts.
-
-    The fragment is hand-written rather than seeded through ``_seed_fragment``
-    precisely because ``_seed_fragment`` dumps the model and therefore always
-    emits the key — the keyless shape only exists for legacy and hand-authored
-    notes.
+    The title never becomes a filename under ``08-Decisions``.
     """
     frags = vault_path / "01-Fragments" / "Conversations"
     frags.mkdir(parents=True, exist_ok=True)
     (frags / "frag-notier.md").write_text(
         "---\ntype: fragment\nid: frag-notier\n"
         'title: "Should I leave my marriage with SECRET"\n'
+        "privacy_tier: intimate\n"
         "source:\n  platform: journal\n  author: self\n---\nbody\n",
         encoding="utf-8",
     )

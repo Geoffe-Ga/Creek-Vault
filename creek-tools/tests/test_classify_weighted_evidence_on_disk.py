@@ -26,7 +26,6 @@ import frontmatter
 import pytest
 
 from creek.classify.classify_engine import run_classify
-from creek.classify.privacy import PrivacyClassifier
 from creek.config import (
     ClassificationConfig,
     CreekConfig,
@@ -41,7 +40,6 @@ from creek.models import (
     FragmentSource,
     Mode,
     Phase,
-    PrivacyTier,
     SourcePlatform,
     VoiceClassification,
     VoiceRegister,
@@ -245,25 +243,15 @@ def test_persisted_confidence_survives_a_weighted_run_on_disk(
     assert meta["frequency"]["primary"] == "F6"
 
 
-def test_weighted_run_escalates_to_intimate_on_disk(tmp_path: Path) -> None:
-    """A confessional+conviction verdict reaches ``privacy_tier: intimate``.
+def test_weighted_run_records_the_voice_and_leaves_the_tier(tmp_path: Path) -> None:
+    """The model's voice verdict lands; it no longer moves the tier.
 
-    Asserted as an escalation UP from the ESSAY baseline of ``open``, not as
-    "the tier did not go down" — every writer of ``privacy_tier`` is already
-    escalate-only, so a no-downgrade assertion passes at HEAD and proves
-    nothing.
+    A confessional, convinced verdict made a fragment ``intimate`` until
+    2026-12-23, when the owner ended automatic raising.
 
     Args:
         tmp_path: Pytest-provided scratch directory.
     """
-    fragment = _seeded_fragment()
-    # The test proves its own baseline: without the model's verdict this
-    # fragment is OPEN, so INTIMATE below is a real escalation.
-    assert (
-        PrivacyClassifier().classify_tier(fragment, content=_RULE_INERT_BODY)
-        == PrivacyTier.OPEN
-    )
-
     vault = tmp_path / "vault"
     md = _seed_with_evidence(vault)
 
@@ -281,18 +269,13 @@ def test_weighted_run_escalates_to_intimate_on_disk(tmp_path: Path) -> None:
     meta = frontmatter.load(md).metadata
     assert meta["voice"]["voice_register"] == "confessional"
     assert meta["voice"]["confidence"] == "conviction"
-    assert meta["privacy_tier"] == "intimate"
+    assert meta["privacy_tier"] == "personal"
 
 
-def test_second_weighted_run_keeps_the_tier_and_its_evidence(
+def test_second_weighted_run_keeps_the_voice_evidence(
     tmp_path: Path,
 ) -> None:
-    """Re-running does not undo the escalation or erase what justifies it.
-
-    ``classify_engine``'s stated invariant is that the escalation "prevents
-    every *future* egress" for a fragment. On the weighted path at HEAD it
-    prevented none of them: every re-run nulled the confidence again, so the
-    fragment routed to the cloud on every run rather than once.
+    """Re-running does not erase the voice evidence (#1309).
 
     Args:
         tmp_path: Pytest-provided scratch directory.
@@ -314,7 +297,6 @@ def test_second_weighted_run_keeps_the_tier_and_its_evidence(
             )
 
     meta = frontmatter.load(md).metadata
-    assert meta["privacy_tier"] == "intimate"
     assert meta["voice"]["confidence"] == "conviction"
     assert meta["voice"]["voice_register"] == "confessional"
 
@@ -363,14 +345,11 @@ def test_pre_fix_frontmatter_without_confidences_still_classifies(
 
 
 @pytest.mark.parametrize("stance", ["musing", "exploring"])
-def test_a_tentative_confessional_is_not_buried_on_disk(
+def test_a_tentative_stance_round_trips_to_disk(
     tmp_path: Path,
     stance: str,
 ) -> None:
-    """A tentative stance must not reach INTIMATE (#1309).
-
-    Under the escalate-only ratchet a manufactured escalation is permanent,
-    so over-burying is as much a defect as under-burying.
+    """A tentative stance reaches the front matter as itself (#1309).
 
     Args:
         tmp_path: Pytest-provided scratch directory.
@@ -392,8 +371,4 @@ def test_a_tentative_confessional_is_not_buried_on_disk(
         )
 
     meta = frontmatter.load(md).metadata
-    # The stance really did round-trip, so this is not passing vacuously
-    # because the axis was dropped...
     assert meta["voice"]["confidence"] == stance
-    # ...and it did not trigger the burial.
-    assert meta["privacy_tier"] != "intimate"

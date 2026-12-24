@@ -140,13 +140,16 @@ def _vault(tmp_path: Path) -> Path:
     return vault
 
 
-_EXCLUDED_BY_TIER = 4
-"""Two intimate, one explicitly untiered, one with no tier at all."""
+_ADMITTED = _OPEN + _PERSONAL + 1
+"""The open, the personal, and the one nobody marked, which is personal."""
+
+_EXCLUDED_BY_TIER = 3
+"""Two intimate, one explicitly unclassified."""
 
 _EXCLUDED_BY_AUTHORSHIP = 2
 """One AI-authored, one ``voice_weight: 0`` (AI-quarantined)."""
 
-_EXCLUDED_LABELS = ("INTIMATE", "UNTIERED", "TIERLESS", "AIAUTHORED", "QUARANTINED")
+_EXCLUDED_LABELS = ("INTIMATE", "UNTIERED", "AIAUTHORED", "QUARANTINED")
 
 
 @pytest.fixture
@@ -254,7 +257,7 @@ def _run(tmp_path: Path, vault: Path, *extra: str) -> tuple[str, Factory]:
 def test_only_open_and_personal_self_authored_prose_reaches_the_prompt(
     tmp_path: Path, vault: Path
 ) -> None:
-    """INTIMATE, untiered, tier-less, AI-authored and quarantined never ship."""
+    """INTIMATE, unclassified, AI-authored and quarantined never ship."""
     _, factory = _run(tmp_path, vault)
     prompts = [
         prompt for provider in factory.built.values() for prompt in provider.prompts
@@ -282,8 +285,8 @@ def test_the_ranking_artifact_is_content_free(tmp_path: Path, vault: Path) -> No
     payload = json.loads(raw)
     assert payload["corpus_source"] == "vault"
     assert "generation_prompt" not in payload
-    assert payload["corpus_entries"] == _OPEN + _PERSONAL
-    assert payload["vault_counts"]["admitted"] == _OPEN + _PERSONAL
+    assert payload["corpus_entries"] == _ADMITTED
+    assert payload["vault_counts"]["admitted"] == _ADMITTED
     assert payload["vault_counts"]["excluded_by_tier"] == _EXCLUDED_BY_TIER
     assert payload["vault_counts"]["excluded_by_authorship"] == _EXCLUDED_BY_AUTHORSHIP
     for row in payload["rows"]:
@@ -497,7 +500,7 @@ def test_one_seed_samples_one_corpus(vault: Path) -> None:
     assert first == again
     assert first.corpus.entry_count == MIN_ENTRIES
     assert first.counts.sampled == MIN_ENTRIES
-    assert first.counts.admitted == _OPEN + _PERSONAL
+    assert first.counts.admitted == _ADMITTED
     seeds = {
         load_vault_corpus(vault, seed=seed, max_entries=MIN_ENTRIES).source_ids
         for seed in range(8)

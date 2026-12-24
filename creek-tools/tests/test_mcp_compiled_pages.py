@@ -203,16 +203,15 @@ _ABOVE_CEILING_CASES: tuple[tuple[str, str, str], ...] = (
     ("open", "intimate", "intimate"),
     ("personal", "intimate", "intimate"),
     ("open", None, "missing-key"),  # type: ignore[arg-type]
-    ("personal", None, "missing-key"),  # type: ignore[arg-type]
+    ("personal", "privat", "unreadable"),
 )
 """``(ceiling, contributor tier, id)`` triples that must all withhold.
 
 The first row is the load-bearing one: ``personal`` content withheld from an
 ``open``-ceiling caller is a rank boundary an unfixed implementation crosses,
 whereas asserting only ``intimate`` at ``ceiling=intimate`` would pass without
-anything ever being filtered. The two ``None`` rows are the missing-key
-fail-closed case, which must rank INTIMATE rather than inherit ``Fragment``'s
-``unclassified`` default.
+anything ever being filtered. A missing key ranks PERSONAL, and a value nobody
+can read ranks INTIMATE.
 """
 
 
@@ -595,22 +594,14 @@ def pathlib_read(path: str) -> str:
 
 
 def test_untiered_fragments_are_not_silently_open(tmp_path: Path) -> None:
-    """A fragment with no ``privacy_tier`` key is INTIMATE here, not ``open``.
-
-    Named separately from the parametrised battery because it is the case a
-    "just read ``fragment.privacy_tier``" refactor would silently break: the
-    ``Fragment`` model defaults that field to ``unclassified``, which ranks
-    with ``personal`` and is admitted from ``ceiling=personal``.
-    """
+    """A fragment nobody marked is PERSONAL here, not ``open``."""
     vault = _vault(tmp_path)
     _fragment(vault, _UNTIERED_FRAGMENT, tier=None)
     _praxis(vault, derived_from=(_UNTIERED_FRAGMENT,))
 
+    assert related_compiled([_UNTIERED_FRAGMENT], vault, TierCeiling.OPEN).praxis == []
     assert (
-        related_compiled([_UNTIERED_FRAGMENT], vault, TierCeiling.PERSONAL).praxis == []
-    )
-    assert (
-        related_compiled([_UNTIERED_FRAGMENT], vault, TierCeiling.INTIMATE).praxis != []
+        related_compiled([_UNTIERED_FRAGMENT], vault, TierCeiling.PERSONAL).praxis != []
     )
 
 

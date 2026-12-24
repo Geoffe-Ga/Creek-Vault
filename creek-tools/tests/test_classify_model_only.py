@@ -9,7 +9,7 @@ model did not, or could not, produce the verdict:
 * a failed call leaves the fragment's previous classification untouched (and
   an unclassified fragment unclassified), counts it as failed, and never
   writes a rules verdict or a ``rules`` stamp;
-* the privacy-tier gate is not a model judgment and keeps escalating on its
+* the privacy tier is not a model judgment and is settled on its
   own triggers, whether one call failed or the whole pass refused.
 
 The model is faked at the engine's classifier seam, so every outcome is
@@ -57,7 +57,7 @@ _RECOVERY_BODY: Final[str] = (
     "ninety days of sobriety today and the walk home felt shorter, "
     "my relapse last spring is still close enough to touch"
 )
-"""Prose the privacy heuristic reads as intimate on its own regex triggers."""
+"""Prose a word list once made ``intimate``; it is ``personal`` until marked."""
 
 _MODEL_FREQUENCY: Final[Frequency] = Frequency.F7
 """What the fake model answers, deliberately not what the keywords say (F3)."""
@@ -341,10 +341,10 @@ def test_a_failed_call_leaves_a_previous_classification_untouched(
     assert after.get("classified_at") == before.get("classified_at")
 
 
-def test_a_failed_call_still_tiers_an_intimate_fragment(
+def test_a_failed_call_still_tiers_an_untiered_fragment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The privacy gate is not a model judgment: it still escalates on failure."""
+    """The tier is not a model judgment, so a failed call still settles it."""
     calls = _Calls()
     monkeypatch.setattr(classify_engine, "LLMClassifier", _failing(calls))
     md = _seed(tmp_path, "frag-00000recov01", _RECOVERY_BODY)
@@ -357,7 +357,7 @@ def test_a_failed_call_still_tiers_an_intimate_fragment(
     assert summary.llm_call_failed == 1
     assert summary.privacy_tiers_assigned == 1
     meta = _meta(md)
-    assert meta["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert meta["privacy_tier"] == PrivacyTier.PERSONAL.value
     assert CLASSIFICATION_METHOD_KEY not in meta
 
 
@@ -366,16 +366,15 @@ def test_a_failed_call_still_tiers_an_intimate_fragment(
 # --------------------------------------------------------------------------- #
 
 
-def test_a_refused_pass_still_tiers_an_intimate_fragment(
+def test_a_refused_pass_still_tiers_an_untiered_fragment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No model at all: the pass refuses, classifies nothing, and still tiers.
 
     Before #2156 a managed vault ran ``rules`` here, and that pass is what
     gave an untiered fragment its tier. With the fallback gone, the refusal
-    itself must keep the escalate-only gate running, or recovery prose would
-    sit at ``unclassified`` — readable at a ``personal`` ceiling — for as long
-    as the vault has no model.
+    itself must keep the tier pass running, or the fragment would sit at
+    ``unclassified`` for as long as the vault has no model.
     """
     monkeypatch.setattr(classify_engine, "LLMClassifier", _Unreachable)
     recovery = _seed(tmp_path, "frag-00000recov02", _RECOVERY_BODY)
@@ -384,7 +383,7 @@ def test_a_refused_pass_still_tiers_an_intimate_fragment(
     with pytest.raises(LLMProviderUnavailableError):
         run_classify(vault_path=tmp_path, config=_config(), method="llm", force=False)
 
-    assert _meta(recovery)["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert _meta(recovery)["privacy_tier"] == PrivacyTier.PERSONAL.value
     for md in (recovery, confident):
         meta = _meta(md)
         assert CLASSIFICATION_METHOD_KEY not in meta
@@ -427,7 +426,7 @@ def test_the_refusal_tier_pass_logs_a_count_never_a_path(
     with pytest.raises(LLMProviderUnavailableError):
         run_classify(vault_path=tmp_path, config=_config(), method="llm", force=False)
 
-    assert _meta(recovery)["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert _meta(recovery)["privacy_tier"] == PrivacyTier.PERSONAL.value
     messages = [
         r.getMessage() for r in caplog.records if r.name == classify_engine.__name__
     ]
@@ -453,5 +452,5 @@ def test_tier_without_classifying_tiers_only_the_named_scope(tmp_path: Path) -> 
         vault_path=tmp_path, force=False, fragment_ids=["frag-00000recov04"]
     )
 
-    assert _meta(named)["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert _meta(named)["privacy_tier"] == PrivacyTier.PERSONAL.value
     assert _meta(other)["privacy_tier"] == PrivacyTier.UNCLASSIFIED.value

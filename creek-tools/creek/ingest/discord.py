@@ -843,16 +843,18 @@ def write_fragments(result: IngestResult, vault: Path) -> list[Path]:
             behind the bot with no Typer context.
     """
     from creek.ingest.base import assemble_ingested_fragment
+    from creek.ingest.intake import SecretScan, take_in
     from creek.vault.mutations import hold_content_mutation
     from creek.vault.writer import VaultWriter
 
     # Constructed before the hold so a vault without its folders is refused
     # before the lock scaffolds ``00-Creek-Meta/locks/`` into it.
     writer = VaultWriter(vault_path=vault)
+    scan = SecretScan.for_vault(vault)
     paths: list[Path] = []
     with hold_content_mutation(vault):
         for parsed in result.fragments:
-            assembled = assemble_ingested_fragment(parsed)
+            assembled = take_in(assemble_ingested_fragment(parsed), scan)
             # No `record_source_provenance` call here, deliberately (#1575).
             # This is the third caller of `assemble_ingested_fragment` and it
             # does skip `run_ingest`, but `DiscordIngestor.parse` writes no

@@ -598,7 +598,6 @@ intimate ones went to the vault's own model (contract 0.61).
 consumer is most likely to misread as a failure. ``POST /v1/uploads`` requires
 an explicit tier (#1497), so every fragment a network-seeded corpus holds
 already carries the caller's declared one and the tier pass does not own it.
-Only a request with ``retier`` set re-opens that case.
 
 No fragment id, no path and no prose appear here, because the response model
 has nowhere to put any: the fixture documents the *response*, and the response

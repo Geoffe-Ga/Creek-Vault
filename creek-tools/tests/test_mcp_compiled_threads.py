@@ -175,14 +175,14 @@ def test_an_entry_touching_nothing_returns_empty_on_every_axis(
         ("open", "intimate"),
         ("personal", "intimate"),
         ("open", None),
-        ("personal", None),
+        ("personal", "privat"),
     ],
     ids=[
         "personal@open",
         "intimate@open",
         "intimate@personal",
         "nokey@open",
-        "nokey@personal",
+        "unreadable@personal",
     ],
 )
 def test_a_thread_with_an_above_ceiling_member_is_never_named(

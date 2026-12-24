@@ -150,12 +150,12 @@ def test_a_recorded_pair_is_not_asked_again(tmp_path: Path) -> None:
     assert len(_real_notes(vault)) == 1
 
 
-def test_an_untiered_note_never_reaches_a_cloud_route(tmp_path: Path) -> None:
-    """The route gate reads the raw tier, which fails closed to intimate."""
+def test_an_intimate_pair_never_reaches_a_cloud_route(tmp_path: Path) -> None:
+    """The route gate reads the raw tier, and an intimate one stays local."""
     vault, config = seed_synchronicity_vault(tmp_path)
     for note in (vault / "01-Fragments").rglob("*.md"):
         post = frontmatter.load(note)
-        del post["privacy_tier"]
+        post["privacy_tier"] = "intimate"
         note.write_text(frontmatter.dumps(post), encoding="utf-8")
     model = _says(_MEANING)
 

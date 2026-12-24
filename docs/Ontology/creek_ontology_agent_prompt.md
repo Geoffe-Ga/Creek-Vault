@@ -1447,11 +1447,13 @@ The full Interventions dataset from the spreadsheet should be imported as a stru
 
 Some data is more sensitive than others. The system should respect this:
 
-| Tier | Sources | Handling |
+The human sets the tier. What they haven't marked is Personal, whatever it is about.
+
+| Tier | What it holds | Handling |
 |---|---|---|
-| **Open** | Published essays, public Discord messages | Can be processed fully automatically |
-| **Personal** | Chatbot conversations, private Discord messages | Auto-process but flag sensitive content for review |
-| **Intimate** | Journal entries, recovery-related content | Always require human review before classification. Never include in voice proxy generation without explicit consent. |
+| **Open** | What the human marked public | Can be processed fully automatically |
+| **Personal** | Everything the human hasn't marked | Auto-process but flag sensitive content for review |
+| **Intimate** | What the human marked intimate | Always require human review before classification. Never include in voice proxy generation without explicit consent. |
 
 ### 13.3 No Weaponization
 

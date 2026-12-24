@@ -134,7 +134,7 @@ def _write_fragment(
     created: datetime = _RECENT,
     threads: list[str] | None = None,
     praxis_potential: PraxisPotential = PraxisPotential.NONE,
-    drop_privacy_tier: bool = False,
+    misspell_privacy_tier: bool = False,
 ) -> Fragment:
     """Write a fragment note into ``01-Fragments`` and return the model.
 
@@ -161,7 +161,7 @@ def _write_fragment(
             surviving energy, which is what puts its **title** into a
             candidate's ``energy_excerpts`` — the only path by which a
             fragment title, rather than its ID, reaches a compost note.
-        drop_privacy_tier: When ``True`` the ``privacy_tier`` key is
+        misspell_privacy_tier: When ``True`` the ``privacy_tier`` key is
             removed from the written frontmatter entirely, modelling a
             hand-written or legacy note. Distinct from an explicit
             ``unclassified``: the model default silently supplies
@@ -188,8 +188,8 @@ def _write_fragment(
         privacy_tier=privacy_tier,
     )
     metadata = fragment.model_dump(mode="json")
-    if drop_privacy_tier:
-        metadata.pop("privacy_tier")
+    if misspell_privacy_tier:
+        metadata["privacy_tier"] = "privat"
     post = frontmatter.Post(content=body)
     post.metadata.update(metadata)
     path = vault_path / "01-Fragments" / f"{frag_id}.md"
@@ -707,17 +707,12 @@ def test_a_dormant_thread_with_no_fragments_at_all_still_composts(
 # ---- Privacy: failing closed on tiers the model would default open ----
 
 
-def test_a_fragment_with_no_privacy_tier_key_is_withheld(vault: Path) -> None:
-    """A missing ``privacy_tier`` key must read INTIMATE, not ``unclassified``.
+def test_a_fragment_with_an_unreadable_tier_is_withheld(vault: Path) -> None:
+    """A tier nobody can read must rank INTIMATE at the scan too.
 
-    ``Fragment.privacy_tier`` defaults to ``unclassified`` when the key is
-    absent, so reading the tier off the validated model admits a note that
-    never declared a tier at all.
-    :func:`creek.classify.privacy_filter.raw_privacy_tier` — the house
-    fail-closed reader, mirrored onto liminal fragments by
-    ``creek.generate.mining`` — resolves the same file to ``intimate``. Two
-    readers must not disagree about one file, so the scan's loader
-    materialises the raw-derived tier before the tracker ever sees it.
+    :func:`creek.classify.privacy_filter.raw_privacy_tier` resolves the file to
+    ``intimate``, and two readers must not disagree about one file, so the
+    scan's loader uses the raw-derived tier before the tracker ever sees it.
     """
     for idx in (1, 2):
         _write_fragment(
@@ -726,7 +721,7 @@ def test_a_fragment_with_no_privacy_tier_key_is_withheld(vault: Path) -> None:
             title=f"Notes from the untiered project ({idx})",
             tags=["untiered-project"],
             created=_BACK_DATED,
-            drop_privacy_tier=True,
+            misspell_privacy_tier=True,
         )
 
     result = run_compost_scan(

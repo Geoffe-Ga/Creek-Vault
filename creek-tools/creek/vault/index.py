@@ -81,7 +81,7 @@ from creek.vault.reader import (
     FRONTMATTER_LOAD_ERRORS,
     try_validate_fragment,
 )
-from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier
+from creek.vault.tier_reading import declares_tier, undeclared_tier
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -549,7 +549,7 @@ def _embedding_hash(fragment: Fragment, body: str, recipe: EmbeddingRecipe) -> s
 
 
 def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:
-    """Return the tier a privacy gate reads off this file, failing closed.
+    """Return the tier a privacy gate reads off this file.
 
     The rule :mod:`creek.vault.tier_reading` holds for this column,
     :func:`creek.classify.privacy_filter.fragment_tier` and
@@ -557,7 +557,7 @@ def _declared_tier(fragment: Fragment, metadata: dict[str, object]) -> str:
     ``tests/test_index_backed_routes.py`` pins all three equal.
     """
     if not declares_tier(metadata):
-        return UNDECLARED_TIER.value
+        return undeclared_tier(metadata).value
     return str(fragment.privacy_tier)
 
 

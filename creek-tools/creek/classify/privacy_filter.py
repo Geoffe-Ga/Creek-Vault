@@ -10,9 +10,8 @@ An explicit ``unclassified`` tier is treated as ``PERSONAL`` throughout
 (#876): both the summarising filter and the hard rank cutoff in
 :func:`tier_within_override` gate it like personal content. Untiered
 content is content nobody has vouched for, and it used to rank alongside
-``open`` — which, while
-:class:`~creek.classify.privacy.PrivacyClassifier` had no production
-caller and therefore *every* fragment was untiered, meant whole private
+``open`` — which, while no pass filled in a missing tier and therefore
+*every* fragment was untiered, meant whole private
 corpora were mineable, draftable and voice-proxy eligible at the open
 tier. Run ``creek classify`` so each fragment carries a deliberate tier.
 
@@ -94,7 +93,12 @@ from typing import TYPE_CHECKING, Any, Final, TypeGuard
 from creek.audit import AuditLog
 from creek.models import PrivacyTier
 from creek.vault.reader import iter_vault_fragments
-from creek.vault.tier_reading import UNDECLARED_TIER, declares_tier, parse_tier
+from creek.vault.tier_reading import (
+    UNREADABLE_TIER,
+    declares_tier,
+    parse_tier,
+    undeclared_tier,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -345,60 +349,38 @@ def tier_of(fragment: Fragment) -> PrivacyTier:
 
 
 def fragment_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
-    """Return *fragment*'s tier, failing closed when the key is absent.
+    """Return *fragment*'s tier, telling an absent key from an explicit one.
 
-    :class:`~creek.models.Fragment` defaults a *missing* ``privacy_tier``
-    to ``unclassified``, which ranks with ``personal`` (#876, extended to
-    the MCP ceiling by #961) and so would be admitted at ``personal`` and
-    above, but refused at ``open``. Reading the tier off the model alone
-    would therefore still fail open relative to the raw file at an
-    ``open`` ceiling — #961 narrowed the blast radius, but did not remove
-    the need to read the raw frontmatter: a *missing* key must still be
-    distinguished from an *explicit* ``unclassified`` and fail all the way
-    closed to INTIMATE, since a hand-edited or legacy fragment with no key
-    at all carries even less assurance than a pipeline-written one that at
-    least says ``unclassified`` out loud. The raw frontmatter is consulted
-    because it is the only place the two cases are still distinguishable
-    once the model has applied its default.
+    :class:`~creek.models.Fragment` fills a *missing* ``privacy_tier`` with
+    ``unclassified``, so the model alone cannot say whether the file named a
+    tier. The raw front matter still can, and the rule for a file that names
+    none is :func:`creek.vault.tier_reading.undeclared_tier`: a fragment is
+    ``personal``.
 
-    This sits directly beneath :func:`tier_of` because the two are halves
-    of one fail-closed reading: ``tier_of`` fails closed on a tier string
-    it does not recognise, this one on a tier that was never written down,
-    by the rule :mod:`creek.vault.tier_reading` holds for every reader
-    (#2291). :func:`creek_mcp.tools.reflect._fragment_tier` (#847) is the
-    third, and every caller of the three must agree: two tools that disagree
-    about the same file is precisely the divergence the shared-loader
-    design of :func:`source_tiers` below exists to prevent.
-
-    It was written in ``creek_mcp.source_tiers`` (#958) and moved here in
-    #962 — not into ``reflect``, which keeps its own copy — because
-    :mod:`creek.compile.engine` needs it to derive its own routing tier
-    and ``creek`` may never import ``creek_mcp``.
-
-    A fragment carrying an *explicit* ``privacy_tier: unclassified`` —
-    what every pipeline-written, not-yet-classified fragment has — is
-    untouched here and now needs a ``personal`` ceiling to be admitted.
-    That ranking is deliberate policy owned by :data:`_TIER_RANK` and its
-    MCP counterpart ``creek_mcp.tier_ceiling._TIER_RANK`` (#961), not by
-    this fail-closed path.
+    :func:`creek_mcp.tools.reflect._fragment_tier` (#847) reads the same files,
+    and every caller must agree (#2291): two tools that disagree about one file
+    is the divergence the shared-loader design of :func:`source_tiers` below
+    exists to prevent. This lives here, not in ``creek_mcp``, because
+    :mod:`creek.compile.engine` needs it and ``creek`` may never import
+    ``creek_mcp``.
 
     Args:
         fragment: The validated fragment as loaded by the shared reader.
         raw: The file's raw frontmatter, before model defaults applied.
 
     Returns:
-        :data:`~creek.vault.tier_reading.UNDECLARED_TIER` when *raw* names no
+        :func:`~creek.vault.tier_reading.undeclared_tier` when *raw* names no
         tier, else :func:`tier_of`: always a :class:`PrivacyTier` member, never
         the bare ``str`` ``Fragment`` stores (#1752), so a caller may compare it
         by identity.
     """
     if not declares_tier(raw):
-        return UNDECLARED_TIER
+        return undeclared_tier(raw)
     return tier_of(fragment)
 
 
 def raw_privacy_tier(raw: Mapping[str, object]) -> PrivacyTier:
-    """Return a vault note's tier read straight off raw frontmatter, failing closed.
+    """Return a vault note's tier read straight off raw frontmatter.
 
     The raw-frontmatter sibling of :func:`fragment_tier`, and deliberately
     *not* a merge with it. ``fragment_tier`` needs a validated
@@ -420,25 +402,23 @@ def raw_privacy_tier(raw: Mapping[str, object]) -> PrivacyTier:
     class, not a style question, and an assertion is the only thing that
     keeps two deliberate implementations honest about agreeing.
 
-    A *missing* key resolves to ``INTIMATE`` rather than to the model's
-    ``unclassified`` default, and the distinction is the whole point. An
-    explicit ``unclassified`` ranks with ``personal`` (#876/#961), so it is
-    *admitted* at ``ceiling=personal``; reading a missing key through the
-    model would therefore fail open relative to what the file actually says.
-    A hand-edited or legacy note with no key at all carries less assurance
-    than a pipeline-written one that says ``unclassified`` out loud.
+    What a *missing* key means depends on the note, and
+    :func:`creek.vault.tier_reading.undeclared_tier` holds the rule: a fragment
+    is ``personal``, because it is the owner's own and they have not marked it;
+    any other page fails closed to ``intimate``, because it was written from
+    fragments and nobody has said how private those were.
 
     Args:
         raw: The note's raw frontmatter, before any model defaults are
             applied. ``frontmatter.Post.metadata`` satisfies this directly.
 
     Returns:
-        ``PrivacyTier.INTIMATE`` when ``privacy_tier`` is absent, ``None``,
-        empty, or a string the enum does not recognise; otherwise the
-        declared tier.
+        The declared tier; ``undeclared_tier``'s answer when ``privacy_tier``
+        is absent, ``None`` or empty; ``INTIMATE`` for a string the enum does
+        not recognise.
     """
     if not declares_tier(raw):
-        return UNDECLARED_TIER
+        return undeclared_tier(raw)
     value = raw.get("privacy_tier")
     tier = parse_tier(value)
     if tier is None:
@@ -448,7 +428,7 @@ def raw_privacy_tier(raw: Mapping[str, object]) -> PrivacyTier:
             "Re-run `creek classify` to assign a recognised tier.",
             value,
         )
-        return UNDECLARED_TIER
+        return UNREADABLE_TIER
     return tier
 
 

@@ -64,8 +64,14 @@ from most to least likely:
 - **Privacy tiers gate cloud LLM use.** Fragments tagged
   `privacy_tier: intimate` are never sent to remote providers (see
   SEC-006 and the [classification](../classification.md) doc).
-- **Redaction patterns** scrub well-known secrets (API keys, SSN-like
-  strings, etc.) before fragments are read by any LLM (see
+- **The privacy tier is the owner's.** An unmarked fragment is `personal`,
+  whatever it is about, so its text may reach the cloud provider the owner
+  configured. Only a mark of `intimate` keeps it local
+  ([ADR-0021](../architecture/ADR/0021-the-owner-sets-the-privacy-level.md)).
+- **Every import is scanned.** Well-known secrets (API keys, passwords, card
+  and Social Security numbers) are masked in the fragment before it is
+  written, so no LLM reads them; emails and phone numbers are named in its
+  front matter and left. A staged upload's original bytes are not masked (see
   [redaction](../redaction.md) and SEC-002 for known coverage gaps).
 - **Path-traversal guard.** Three walks encounter symlinks and they do
   not all respond the same way. The `creek redact --apply`/`--review`

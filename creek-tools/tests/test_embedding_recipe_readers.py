@@ -322,10 +322,10 @@ def test_grounding_serves_due_rows_with_no_live_embed(
 # ---- tiers on a non-local route --------------------------------------------
 
 
-def test_a_hosted_route_is_sent_a_body_only_with_a_declared_tier(
+def test_a_hosted_route_is_never_sent_an_intimate_body(
     tmp_path: Path, body_recipe: None
 ) -> None:
-    """As in the pass: untiered and INTIMATE fragments go as titles, if at all."""
+    """As in the pass: an INTIMATE fragment goes as its title, if at all."""
     vault = tmp_path / "vault"
     (vault / "00-Creek-Meta").mkdir(parents=True)
     write_fragment_file(vault=vault, fragment=_fragment(0), body=_body(0))
@@ -333,7 +333,7 @@ def test_a_hosted_route_is_sent_a_body_only_with_a_declared_tier(
         vault=vault, fragment=_fragment(1, PrivacyTier.INTIMATE), body="intimate secret"
     )
     _untier(
-        write_fragment_file(vault=vault, fragment=_fragment(2), body="untiered secret")
+        write_fragment_file(vault=vault, fragment=_fragment(2), body="an unmarked day")
     )
     route = _Route()
 
@@ -344,11 +344,11 @@ def test_a_hosted_route_is_sent_a_body_only_with_a_declared_tier(
     assert not any("secret" in text for text in route.sent)
     assert route.sent[0] == _QUERY
     assert _pass_text(0) in route.sent
-    assert route.sent.count(_TITLE) == 2
+    assert route.sent.count(_TITLE) == 1
 
 
 def test_the_reader_and_the_index_agree_on_the_declared_tier(tmp_path: Path) -> None:
-    """The reader's fail-closed tier is the index row's, key present or not."""
+    """The reader's tier is the index row's, key present or not."""
     vault = _vault(tmp_path)
     _untier(vault / "01-Fragments" / "Notes" / "frag-reader-0001.md")
     _fragments, _seen, sources = link_engine._load_fragments(vault)

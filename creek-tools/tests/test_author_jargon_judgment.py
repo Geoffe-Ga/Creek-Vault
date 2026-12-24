@@ -189,7 +189,7 @@ def test_a_failed_call_is_a_refusal(
     assert result.unjudged == [_FAILED]
 
 
-@pytest.mark.parametrize("tier", [None, "intimate"], ids=["untiered", "intimate"])
+@pytest.mark.parametrize("tier", ["privat", "intimate"], ids=["unreadable", "intimate"])
 def test_a_draft_standing_on_intimate_text_never_reaches_a_cloud_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str | None
 ) -> None:

@@ -236,23 +236,18 @@ class TestSynchronicityReadBackScanRobustness:
         assert written[0] in [p for p in sync_notes(vault) if p.is_file()]
 
 
-def test_a_fragment_with_no_tier_key_never_reaches_a_cloud_route(
+def test_an_intimate_fragment_never_reaches_a_cloud_route(
     tmp_path: Path,
 ) -> None:
-    """A keyless fragment ranks intimate, as for decisions (#1431), not unclassified.
-
-    The model reader defaults a missing ``privacy_tier:`` to ``unclassified``,
-    which a cloud route admits. The paradox judge reads the raw front matter,
-    which fails closed, so the pair is never sent.
-    """
+    """An intimate fragment is judged locally or not at all."""
     import frontmatter
 
     vault = scaffold_vault(tmp_path)
     _seed_pair(vault)
-    (keyless,) = vault.glob("01-Fragments/**/frag-parax-bbbb.md")
-    post = frontmatter.load(str(keyless))
-    del post.metadata["privacy_tier"]
-    keyless.write_text(frontmatter.dumps(post), encoding="utf-8")
+    (marked,) = vault.glob("01-Fragments/**/frag-parax-bbbb.md")
+    post = frontmatter.load(str(marked))
+    post.metadata["privacy_tier"] = "intimate"
+    marked.write_text(frontmatter.dumps(post), encoding="utf-8")
     model = FakeVoiceModel()
 
     with pytest.raises(LiminalJudgmentRefusedError):
