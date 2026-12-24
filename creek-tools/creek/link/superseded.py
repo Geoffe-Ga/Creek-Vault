@@ -59,8 +59,10 @@ _CLUSTER_FOLDERS: Final[tuple[tuple[str, str], ...]] = (
 _CITING_FOLDERS: Final[tuple[str, ...]] = (*CORPUS_SUBDIRS, "10-Liminal")
 """Every folder that can hold a fragment, the tombed and unnamed included."""
 
-_ID_SUFFIX: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{8}")
-"""What follows ``eddy-`` or ``thread-`` in an id hashed from members."""
+_MEMBERSHIP_ID: Final[dict[str, re.Pattern[str]]] = {
+    kind: re.compile(rf"{kind}-[0-9a-f]{{8}}") for kind in ("eddy", "thread")
+}
+"""The shape of an id hashed from a cluster's members, by kind."""
 
 
 @dataclass
@@ -165,7 +167,7 @@ def _cluster_pages(vault_path: Path) -> Iterator[tuple[Path, str, str]]:
             if (
                 meta.get("type") not in GENERATED_INDEX_TYPES
                 and isinstance(page_id, str)
-                and _ID_SUFFIX.fullmatch(page_id.removeprefix(f"{kind}-"))
+                and _MEMBERSHIP_ID[kind].fullmatch(page_id)
                 and not page.is_symlink()
             ):
                 yield page, page_id, kind
