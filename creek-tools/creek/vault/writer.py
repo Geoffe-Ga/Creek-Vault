@@ -22,15 +22,13 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 from datetime import UTC, date, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 import frontmatter
 
-from creek._fsio import create_exclusive, write_all
+from creek._fsio import atomic_write_text, create_exclusive, write_all
 from creek._fslock import vault_lock
 from creek.audit import AuditLog
 from creek.models import (
@@ -50,6 +48,7 @@ from creek.vault.tier_reading import DEFAULT_TIER
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
     from pydantic import BaseModel
 
@@ -497,30 +496,36 @@ def _index_locks(*lock_paths: Path) -> Iterator[None]:
         yield
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    """Atomically write *content* to *path* via a unique tempfile + ``os.replace``.
+def _unlink_moved_source(source: Path, copy: Path) -> None:
+    """Remove *source* once *copy* holds its content, or take *copy* back.
 
-    The temp file is created with ``tempfile.NamedTemporaryFile`` in
-    *path*'s directory so two concurrent writers (in-process or
-    cross-process) do not collide on a fixed sidecar name. The rename
-    is atomic on POSIX once both files share a filesystem.
+    A failure here would otherwise strand *copy*: it is written but not yet
+    indexed, so no lookup would ever find it again (#1325). It is only removed
+    while *source* is seen to still exist. When *source* is already gone,
+    *copy* is the only one left and the move has in effect happened, so this
+    returns and the caller finishes it. When *source* cannot even be looked
+    at, both are kept: a stray duplicate is recoverable, a lost note is not.
+
+    Args:
+        source: The file being moved away.
+        copy: Its finished copy at the destination.
+
+    Raises:
+        OSError: From the unlink, when *source* was not removed.
     """
-    target_dir = path.parent
-    target_dir.mkdir(parents=True, exist_ok=True)
-    tmp_fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=str(target_dir),
-    )
     try:
-        with os.fdopen(tmp_fd, "w", encoding="utf-8") as fp:
-            fp.write(content)
-        os.replace(tmp_name, path)
-    finally:
-        tmp_path = Path(tmp_name)
-        if tmp_path.exists():
+        source.unlink()
+    except OSError:
+        try:
+            source.lstat()
+        except FileNotFoundError:
+            return
+        except OSError:
+            logger.warning("Kept both copies of a half-moved note: %s", copy)
+        else:
             with contextlib.suppress(OSError):
-                tmp_path.unlink()
+                copy.unlink()
+        raise
 
 
 _ID_SCAN_HEAD_BYTES: Final[int] = 8192
@@ -1453,7 +1458,7 @@ class VaultWriter:
                 if value is not None:
                     post.metadata[key] = value
             post.content = body
-            _atomic_write_text(existing, frontmatter.dumps(post))
+            atomic_write_text(existing, frontmatter.dumps(post))
             # The sidecar index (#2199) follows the file inside the same lock.
             index_fragment_written(existing)
             # Record the in-place edit in the provenance log too, so the audit
@@ -1732,7 +1737,7 @@ class VaultWriter:
         after = len(rendered.encode("utf-8"))
         if after >= before:
             return 0
-        _atomic_write_text(index_path, rendered)
+        atomic_write_text(index_path, rendered)
         # This writer knows immediately that its cached mapping described the
         # replaced inode, so discard it eagerly. Separate live writers detect
         # the same replacement through the device/inode generation stored in
@@ -1780,9 +1785,9 @@ class VaultWriter:
           create-first means both escape with the source file fully
           intact. The worst case is a recoverable duplicate, never a
           fragment that exists nowhere. The mirror case — a create that
-          succeeded followed by an ``unlink`` that failed — leaks an
-          unindexed copy at the destination for the same reason, which
-          is the same safe direction and is tracked in #1325.
+          succeeded followed by an ``unlink`` that failed — takes the
+          new copy back, provided the source is still there to keep
+          (:func:`_unlink_moved_source`, #1325).
         - The origin's in-memory entry is dropped **after** the unlink and
           **before** the destination entry is set. ``self._dir_indexes``
           is keyed by :class:`~pathlib.Path`, so were origin and
@@ -1816,13 +1821,14 @@ class VaultWriter:
         Raises:
             RuntimeError: If a unique filename cannot be allocated within
                 :data:`_MAX_FILENAME_COLLISION_RETRIES` attempts.
-            OSError: If the destination cannot be written, or its index
-                entry cannot be appended.
+            OSError: If the destination cannot be written, if the source
+                cannot be removed, or if the destination's index entry
+                cannot be appended.
         """
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = self._atomic_create(dest_dir, existing.stem, frontmatter.dumps(post))
         origin_dir = existing.parent
-        existing.unlink()
+        _unlink_moved_source(existing, dest)
         # The sidecar index (#2199) follows both ends of the move under the
         # same locks; a tombstone lands outside the corpus and is not indexed.
         index_fragment_removed(existing)
@@ -1876,10 +1882,11 @@ class VaultWriter:
 
         The ``RuntimeError`` and ``OSError`` propagate from
         :meth:`_relocate_fragment_locked`.
-        :func:`creek.ingest.pipeline.tomb_missing_units` catches only
+        :func:`creek.ingest.pipeline._tomb_one_unit` catches only
         ``(OSError, KeyError)`` around this call, so the exhaustion
-        ``RuntimeError`` aborts the whole ingest run — deliberately loud, and
-        out of scope to widen here. Tracked in #1325.
+        ``RuntimeError`` aborts the whole ingest run. That is deliberate: ten
+        thousand collisions on one stem is a broken directory, not a bad unit
+        (#1325).
         """
         orphan_dir = self.vault_path.joinpath(*_ORPHANED_RELPARTS)
         # Locate first, *outside* any vault lock, and take the locks only once
@@ -1963,8 +1970,7 @@ class VaultWriter:
         :func:`creek.ingest.pipeline.restore_tombed` wraps this call in no
         handler at all — and the sibling tomb path catches only ``(OSError,
         KeyError)`` — so the exhaustion ``RuntimeError`` aborts the ingest
-        run. That is deliberately loud, and out of scope to widen here.
-        Tracked in #1325.
+        run, deliberately, for the reason given there (#1325).
         """
         orphan_dir = self.vault_path.joinpath(*_ORPHANED_RELPARTS)
         target_dir = self._fragment_target_dir(fragment)
@@ -3008,7 +3014,7 @@ class VaultWriter:
             index: The mapping to serialise.
         """
         target_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(
+        atomic_write_text(
             target_dir / INDEX_FILENAME,
             VaultWriter._render_index(index),
         )

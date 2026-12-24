@@ -39,17 +39,18 @@ that reads its own report back as content inflates its findings on every run
 (measured 1 → 2 → 3 over three ``creek lint`` passes on a vault holding one
 genuine broken link).
 
-A fourth prefix is admissible only if a file there **quotes the scanner's own
-output, or documents the link syntax rather than using it**. That criterion
-deliberately excludes generated pages that quote *fragment body text* — an
-``08-Decisions`` brief, say. A dangling link inside a quoted excerpt is
-genuinely dangling and worth reporting, and the duplication it causes is
-bounded by the number of quoting pages rather than compounding run over run.
+A third prefix is admissible only if a file there **quotes the scanner's own
+output**. That criterion deliberately excludes generated pages that quote
+*fragment body text* — an ``08-Decisions`` brief, say. A dangling link inside a
+quoted excerpt is genuinely dangling and worth reporting, and the duplication
+it causes is bounded by the number of quoting pages rather than compounding
+run over run.
 
-The ``Ontology`` prefix is the weakest of the three: it is withheld only
-because link extraction is not code-span aware, so a backticked
-``[[note-name]]`` example reads as a link. Issue #1460 tracks that root-cause
-fix, after which the prefix can be dropped.
+A page that only *documents* link syntax needs no prefix: extraction skips
+code spans and fenced blocks (:mod:`creek.vault.markdown_code`), so the
+backticked ``[[note-name]]`` example in the deployed Ontology spec is not read
+as a link and ``00-Creek-Meta/Ontology/`` is surveyed like any other folder
+(#1460).
 """
 
 from __future__ import annotations
@@ -59,6 +60,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import yaml
+
+from creek.vault.markdown_code import finditer_outside_code
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -80,7 +83,6 @@ _MAX_HEADER_BYTES: int = 64 * 1024
 _UNSURVEYED_PREFIXES: tuple[tuple[str, ...], ...] = (
     ("00-Creek-Meta", "Processing-Log"),
     ("00-Creek-Meta", "State"),
-    ("00-Creek-Meta", "Ontology"),
 )
 """Vault-relative directories whose files are never surveyed as link sources.
 
@@ -149,7 +151,9 @@ def extract_wikilinks(content: str) -> list[str]:
 
     Targets are the file portions only: heading anchors and aliases are
     stripped by the pattern, and same-file anchor links (``[[#Heading]]``)
-    yield no target (issue #835).
+    yield no target (issue #835). A link written inside a code span or a
+    fenced block is a syntax example, not a link, and yields none either
+    (#1460).
 
     Args:
         content: Raw markdown text.
@@ -158,7 +162,7 @@ def extract_wikilinks(content: str) -> list[str]:
         List of wiki-link target strings, ready to hand to
         :meth:`LinkIndex.resolve`.
     """
-    return WIKILINK_PATTERN.findall(content)
+    return [match[1] for match in finditer_outside_code(WIKILINK_PATTERN, content)]
 
 
 def _read_header_block(path: Path) -> str | None:
@@ -314,7 +318,7 @@ def _is_unsurveyed(relative: Path) -> bool:
 def iter_link_sources(vault_path: Path) -> list[Path]:
     """List every vault page whose **outbound** links Creek surveys.
 
-    The whole vault, minus three vault-relative directories holding Creek's
+    The whole vault, minus two vault-relative directories holding Creek's
     own machine-written documents *about* the vault:
 
     ``00-Creek-Meta/Processing-Log/``
@@ -327,13 +331,6 @@ def iter_link_sources(vault_path: Path) -> list[Path]:
         ``creek state`` echoes the same targets (``section_drift_warnings``)
         and appends the whole lint report verbatim
         (``section_lint_summary``).
-
-    ``00-Creek-Meta/Ontology/``
-        The canonical spec ``creek init`` deploys; its line 746 *documents*
-        wiki-link syntax with a backticked ``[[note-name]]`` example. Measured:
-        the single finding a whole-vault scan produces on a fresh 32-file
-        ``creek init`` vault. Issue #1460 tracks the code-span-aware extraction
-        that would let this prefix be dropped.
 
     Nothing else is withheld. ``00-Creek-Meta/Tag-Garden.md`` emits real
     ``[[fragment-id]]`` links (``creek/generate/tags.py``) and must stay a

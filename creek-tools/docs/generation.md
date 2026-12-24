@@ -186,10 +186,12 @@ Each `SKILL.md` is a Claude Code skill — name, description, when to invoke, an
 2. **Self-knowledge.** The tree itself is a map of your thinking — what you actually write about, in what register, in which phase.
 
 ```bash
-creek skills --generate --vault ~/Obsidian/Creek-Vault
+creek skills generate --generate --vault ~/Obsidian/Creek-Vault
 ```
 
-Re-run any time after ingesting / classifying. The generator is idempotent — only changed exemplars are rewritten.
+Re-run any time after ingesting / classifying. Each run replaces the earlier tree: every file is rewritten, and a skill file an earlier run wrote and this one did not is removed (#1280), such as a thread that was renamed or is now above the ceiling. The `.SKILL.md` and `--signature-only` `.SIGNATURE.md` files are replaced separately, and a skill you wrote yourself is never removed.
+
+A tree generated before August 11, 2026 may still quote personal fragments and name threads built from them. `creek lint` reports one as `stale-skills` and names the command that replaces it.
 
 ## Mining
 
@@ -387,7 +389,7 @@ All generation flows (`mine`, `draft`, `report`, `skills`) respect the privacy t
 - `open` (or `public`) fragments contribute full content.
 - `unclassified` fragments are treated as `personal` — a title-only summary, same as `personal` (changed in #876; they used to pass through with their full body). Untiered content is content nobody has vouched for, so an unreviewed body can no longer reach an LLM prompt by default. Since #961 the MCP read surface agrees: an untiered fragment needs a `personal` ceiling there too. **Run `creek classify` before generation flows** so each fragment carries an explicit tier — `creek fill` prints a hint counting the untiered fragments it finds. Fragments carrying a tier value the classifier doesn't recognise (e.g. hand-edited frontmatter, a forward-incompatible schema migration) fail **closed** to `intimate` and emit a warning that names the fragment ID.
 
-You can override with `--include-tier {open,personal,intimate,all}` on any of those commands. The default (`open` or omitting the flag) keeps the policy above. `personal` lets personal bodies through unredacted; `intimate` and `all` let intimate bodies through as well. Any value that elevates inclusion above the default appends an entry to `<vault>/00-Creek-Meta/audit/privacy.jsonl` capturing the operator, command, fragment IDs, and timestamp.
+You can override with `--include-tier {open,personal,intimate,all}` on any of those commands. The default (`open` or omitting the flag) keeps the policy above. `personal` lets personal bodies through unredacted; `intimate` and `all` let intimate bodies through as well. Any value that elevates inclusion above the default appends an entry to `<vault>/00-Creek-Meta/audit/privacy.jsonl` capturing the timestamp, command, operator, tier, and the IDs of the fragments the run used. For `skills` those are the fragments quoted as exemplar passages (#1281), so a `--signature-only` run lists none, and neither does a thread or eddy skill, which is built from its fragments without quoting them. `report` and `state` survey the whole vault, so their entry records the run and its list is always empty.
 
 ## Common patterns
 
@@ -399,7 +401,7 @@ creek report   --type wavelength --period weekly --vault ~/Obsidian/Creek-Vault
 creek mine     --vault ~/Obsidian/Creek-Vault --limit 10
 
 # When you want to publish.
-creek skills --generate --vault ~/Obsidian/Creek-Vault    # refresh the tree
+creek skills generate --generate --vault ~/Obsidian/Creek-Vault    # refresh the tree
 creek draft  --vault ~/Obsidian/Creek-Vault --index 0     # draft top idea
 $EDITOR ~/Obsidian/Creek-Vault/07-Voice/Drafts/2026-04-28-*.md
 ```

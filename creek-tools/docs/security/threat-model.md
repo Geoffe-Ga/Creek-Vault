@@ -108,7 +108,7 @@ from most to least likely:
   service on the safety pass itself. The mechanism that was actually
   closed is not what the original report claimed: `--apply
   <symlinked-file>` never "writes through the link" —
-  `_atomic_write` ends in `os.replace`, which replaces the *link*,
+  `atomic_write_text` ends in `os.replace`, which replaces the *link*,
   not its target. The real defect for a named symlinked file was
   out-of-root read, exfiltration into the tree, and destruction of
   the operator's link — the target's secrets were enumerated and

@@ -42,7 +42,8 @@ def lint_tool(
     ``01-Fragments`` and ``10-Liminal`` (``creek/lint/checks/paradox.py``),
     and the unnamed / orphan-compiled checks also scan ``01-Fragments``.
     What actually keeps this tool ceiling-agnostic is narrower and holds up
-    better: those checks read fragment *frontmatter*, never bodies, and
+    better: those checks read fragment *frontmatter* and not bodies —
+    except ``duplicate-source``, which measures how long a body is — and
     this tool's response returns only ``name``, a count-shaped ``summary``,
     and ``len(findings)`` — verified against every ``CheckResult``
     construction under ``creek/lint/checks/``. The title- and path-bearing

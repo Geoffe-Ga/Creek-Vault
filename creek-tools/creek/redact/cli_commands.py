@@ -13,12 +13,9 @@ from __future__ import annotations
 
 import errno
 import logging
-import os
-import tempfile
 import uuid
 from collections import Counter
 from enum import Enum
-from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 import typer
@@ -27,6 +24,7 @@ from rich.table import Table
 from rich.text import Text
 
 from creek._containment import inspect_tree, named_path_escapes
+from creek._fsio import atomic_write_text
 from creek.config import VAULT_CONFIG_RELPATH, load_vault_config
 from creek.purge.audit import LEGACY_PURGE_LOG_RELPATH
 from creek.redact.audit import (
@@ -54,6 +52,8 @@ logger = logging.getLogger(__name__)
 _named_path_escapes = named_path_escapes
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from rich.console import Console
 
     from creek.config import CreekConfig
@@ -595,48 +595,6 @@ def _files_from_summary(summary: ScanSummary) -> list[Path]:
     return ordered
 
 
-def _atomic_write(file_path: Path, content: str) -> None:
-    """Atomically replace *file_path*'s content.
-
-    Writes to a same-directory temporary file first, then swaps it into
-    place with :func:`os.replace`. The swap is atomic on POSIX and best
-    effort on Windows. If any step fails the temp file is unlinked so
-    the original on-disk file is left untouched.
-
-    When *file_path* is a symlink, :func:`os.replace` MATERIALISES it: the
-    link is replaced by a regular file rather than written through. That
-    side effect is deliberate, not incidental. Writing *through* a link is
-    the operation SEC-003 forbids; by the time execution reaches here both
-    ends of any surviving alias are inside the tree the operator named
-    (:func:`_named_path_escapes` for the named leaf,
-    :func:`_assert_no_escaping_symlinks` for descendants), and
-    ``scan_batch`` surfaces the alias's target as a file in its own right,
-    so the target is redacted on its own pass.
-
-    Args:
-        file_path: Destination path to rewrite.
-        content: New file contents.
-
-    Raises:
-        OSError: Propagated from filesystem primitives. The original
-            file is never observed in a half-written state.
-    """
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{file_path.name}.",
-        suffix=".redact-tmp",
-        dir=file_path.parent,
-        text=True,
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-            tmp_file.write(content)
-        os.replace(tmp_path, file_path)
-    except OSError:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def _matches_by_file(
     summary: ScanSummary,
 ) -> dict[Path, list[RedactionMatch]]:
@@ -701,7 +659,7 @@ class _AuditWriteError(Exception):
 
     Distinct from the bare :class:`OSError` a *file* rewrite raises,
     because the two demand opposite messages: an ``OSError`` from
-    :func:`_atomic_write` means the named file was NOT modified, while
+    :func:`atomic_write_text` means the named file was NOT modified, while
     this means it WAS and the record of it is missing. Reporting the
     second with the first's "I/O error after redacting K of N file(s)"
     wording would misdescribe a successful rewrite as a failed one.
@@ -716,7 +674,7 @@ class _ApplyAudit:
     Emits the three-phase grammar #1308 introduced: one ``intent`` entry
     naming every candidate file *before* the first byte is rewritten,
     one ``file`` entry appended immediately after each file's own
-    :func:`_atomic_write`, and one ``outcome`` entry closing the run.
+    :func:`atomic_write_text`, and one ``outcome`` entry closing the run.
     All three carry one :attr:`operation_id`.
 
     **Ordering is the whole point.** Previously every entry was batched
@@ -747,7 +705,7 @@ class _ApplyAudit:
     flock window, so the intent line's bytes are durable before the
     first rewrite and no extra fsync is needed here. NOT claimed: that a
     freshly created log's parent directory entry is directory-fsynced,
-    nor that :func:`_atomic_write`'s ``os.replace`` is. Both residuals
+    nor that :func:`atomic_write_text`'s ``os.replace`` is. Both residuals
     fail safe — intent present, rewrite lost.
 
     **Disclosure note.** The intent entry records candidate file PATHS,
@@ -831,7 +789,7 @@ class _ApplyAudit:
         """Record one rewritten file, immediately after its own write.
 
         Args:
-            file_path: The file just rewritten by :func:`_atomic_write`.
+            file_path: The file just rewritten by :func:`atomic_write_text`.
 
         Raises:
             _AuditWriteError: When the append fails. The caller must
@@ -1161,13 +1119,23 @@ def _rewrite_and_record(
 ) -> None:
     """Rewrite one file and record it — the pair is indivisible.
 
-    The ONLY call site of :func:`_atomic_write`, deliberately. #1308 was
+    The ONLY call site of :func:`atomic_write_text`, deliberately. #1308 was
     an ordering defect: the appends were batched after the rewrite loop,
     so an abort left destroyed bytes with no record. Binding the two
     into one function makes reintroducing that ordering a structural
     change rather than a subtle one, and
     ``test_atomic_write_has_exactly_one_call_site_and_it_records``
     fails if anyone tries.
+
+    When *file_path* is a symlink the write MATERIALISES it: the link is
+    replaced by a regular file rather than written through. That side
+    effect is deliberate, not incidental. Writing *through* a link is the
+    operation SEC-003 forbids; by the time execution reaches here both
+    ends of any surviving alias are inside the tree the operator named
+    (:func:`_named_path_escapes` for the named leaf,
+    :func:`_assert_no_escaping_symlinks` for descendants), and
+    ``scan_batch`` surfaces the alias's target as a file in its own right,
+    so the target is redacted on its own pass.
 
     Args:
         redactor: Configured :class:`Redactor`.
@@ -1181,7 +1149,7 @@ def _rewrite_and_record(
     """
     text = file_path.read_text(encoding="utf-8", errors="replace")
     redacted = redactor.redact_content(text)
-    _atomic_write(file_path, redacted)
+    atomic_write_text(file_path, redacted)
     # The fragment index (#2199) holds titles: drop the redacted text from it
     # and from its WAL before the run moves on.
     index_fragment_scrubbed(file_path)
@@ -1196,7 +1164,7 @@ def _apply_redactions(
 ) -> None:
     """Rewrite each file in place, recording each one as it lands.
 
-    Each file is rewritten atomically via :func:`_atomic_write`, so a
+    Each file is rewritten atomically via :func:`atomic_write_text`, so a
     mid-loop failure cannot leave any single file half-written, and
     :meth:`_ApplyAudit.record_file` runs immediately after each write
     (inside :func:`_rewrite_and_record`) so an abort cannot leave a
@@ -1328,7 +1296,7 @@ def run_apply(
     Durability scope: :meth:`creek.audit.AuditLog.append` fsyncs inside
     its flock window, so the intent line is durable before the first
     rewrite. Not claimed: directory-level fsync of a freshly created
-    log, or of :func:`_atomic_write`'s ``os.replace``. Both residuals
+    log, or of :func:`atomic_write_text`'s ``os.replace``. Both residuals
     fail safe — intent present, rewrite lost.
 
     The vault's own ``00-Creek-Meta/audit/`` directory is excluded from

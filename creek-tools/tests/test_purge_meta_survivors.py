@@ -553,6 +553,50 @@ def test_the_sweep_is_a_no_op_on_a_vault_with_no_meta_directory(
     )
 
 
+def test_a_file_removed_by_its_owner_mid_sweep_is_passed_over_uncounted(
+    tmp_path: Path,
+) -> None:
+    """A file that vanishes before its removal neither aborts nor counts.
+
+    The staged-upload drain discards a finished upload without waiting for a
+    purge. When it did so between the sweep's look and its ``unlink``, the
+    whole-vault erasure stopped there and left every later file standing.
+    """
+    from creek.purge.meta import sweep_unkept_meta
+
+    meta = tmp_path / "00-Creek-Meta"
+    meta.mkdir()
+    for name in ("a.json", "b.json", "c.json"):
+        (meta / name).write_text("{}\n", encoding="utf-8")
+
+    def _remove(path: Path) -> None:
+        """Remove *path*, after its owner has already discarded ``b.json``."""
+        if path.name == "b.json":
+            path.unlink()
+        path.unlink()
+
+    count = sweep_unkept_meta(meta, skip=lambda _path: False, remove=_remove)
+
+    assert list(meta.iterdir()) == []
+    assert count == 2, "a file somebody else removed is not this purge's work"
+
+
+def test_a_file_that_cannot_be_removed_still_aborts_the_sweep(tmp_path: Path) -> None:
+    """Only an absent file is passed over; one that survives must be reported."""
+    from creek.purge.meta import sweep_unkept_meta
+
+    meta = tmp_path / "00-Creek-Meta"
+    meta.mkdir()
+    (meta / "a.json").write_text("{}\n", encoding="utf-8")
+
+    def _refuse(path: Path) -> None:
+        """Fail as a read-only directory would."""
+        raise PermissionError(path)
+
+    with pytest.raises(PermissionError):
+        sweep_unkept_meta(meta, skip=lambda _path: False, remove=_refuse)
+
+
 def test_the_skip_predicate_suppresses_the_count_as_well_as_the_removal(
     tmp_path: Path,
 ) -> None:

@@ -47,7 +47,7 @@ The four generation verbs — `creek mine`, `creek draft`, `creek report`, `cree
 Two flow-level rules that override the table:
 
 1. **Voice proxy: always opt-in.** Even with `--include-tier intimate`, intimate fragments contribute to the voice-skill tree only when the human has explicitly opted in (`SkillTreeGenerator(allow_intimate=True)` and consent on file). The tier flag alone is not enough.
-2. **Audit on elevation.** Any call that uses `--include-tier personal`, `--include-tier intimate`, or `--include-tier all` writes an entry to `00-Creek-Meta/audit/privacy.jsonl` recording the verb, vault, override, fragment count, and timestamp. Calls without elevation do not write audit entries.
+2. **Audit on elevation.** Any call that uses `--include-tier personal`, `--include-tier intimate`, or `--include-tier all` writes an entry to `00-Creek-Meta/audit/privacy.jsonl` recording the timestamp, command, operator, tier, and the ids of the fragments the run used. `creek report` and `creek state` survey the whole vault, so their list is empty. Calls without elevation do not write audit entries.
 
 ## What the agent must never do
 

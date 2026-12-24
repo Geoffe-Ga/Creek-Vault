@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import pytest
 
+from creek._fslock import VaultLockTimeoutError, vault_lock
 from creek.ingest.staged_uploads import (
     STAGED_UPLOADS_RELDIR,
     STAGING_LOCK_RELPATH,
@@ -36,7 +37,9 @@ from creek.ingest.staged_uploads import (
     was_purged,
 )
 from creek.purge import PurgeEngine
+from creek.purge import engine as engine_module
 from creek.purge.engine import VAULT_MARKER_RELPATH, VAULT_PURGE_CONFIRMATION
+from creek.purge.meta import JOB_LOCK_RELPATH, sweep_unkept_meta
 from creek.vault.mutations import hold_content_mutation
 from creek_mcp.api.models import JobFailureCode, JobState
 from creek_mcp.httpapi import upload_staging as staging_module
@@ -222,6 +225,35 @@ def test_a_purge_of_another_document_leaves_the_queue_alone(vault: Path) -> None
     PurgeEngine(vault).purge_fragment(fragment_id)
 
     assert staged_uploads(vault) == [queued]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_vault_purge_sweeps_the_job_records_under_their_own_lock(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """No worker can be half-way through a record while the erase removes it.
+
+    A worker ends a job by reading its record and writing it back under the
+    job lock. An erase that did not hold that lock could delete the record in
+    between, and the write then put it back in a vault erased whole. A dry run
+    removes nothing, so it must not make a worker wait either.
+    """
+    _queue(vault, "worker")
+    held: list[bool] = []
+
+    def _sweep(meta_root: Path, **kwargs: Any) -> int:
+        """Note whether the job lock is free as the sweep starts, then sweep."""
+        try:
+            with vault_lock(vault / JOB_LOCK_RELPATH, timeout=0):
+                held.append(False)
+        except VaultLockTimeoutError:
+            held.append(True)
+        return sweep_unkept_meta(meta_root, **kwargs)
+
+    monkeypatch.setattr(engine_module, "sweep_unkept_meta", _sweep)
+    PurgeEngine(vault, dry_run=dry_run).purge_vault(VAULT_PURGE_CONFIRMATION)
+
+    assert held == [not dry_run]
 
 
 def test_a_vault_purge_leaves_no_queued_upload_and_keeps_the_staging_lock(

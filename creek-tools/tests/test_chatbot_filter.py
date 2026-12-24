@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from creek.clean.filters.chatbot import (
     ChatbotFilter,
     ChatbotFilterConfig,
@@ -397,6 +399,129 @@ class TestMinHumanTurnLength:
         result = f.filter_conversation(messages, platform="claude")
         human_msgs = [m for m in result.messages if m["role"] == "human"]
         assert len(human_msgs) == 1
+
+
+# ---------------------------------------------------------------------------
+# ChatbotFilter — dropping a message never rewrites the turns around it (#1427)
+# ---------------------------------------------------------------------------
+
+
+def _contents(result: ConversationFilterResult) -> list[str]:
+    """Return the text of every kept message, in order."""
+    return [str(m["content"]) for m in result.messages]
+
+
+class TestDroppedMessagesDoNotReshapeTurns:
+    """What phase 1 drops must not look like a regeneration to phase 2."""
+
+    def test_a_dropped_short_human_does_not_cost_the_answer_before_it(self) -> None:
+        """Two answers to two questions are not two drafts of one answer."""
+        messages = [
+            {"role": "human", "content": "What is my first question here?"},
+            {"role": "assistant", "content": "The first real answer."},
+            {"role": "human", "content": "go on"},
+            {"role": "assistant", "content": "The second real answer."},
+        ]
+
+        result = ChatbotFilter().filter_conversation(messages, platform="claude")
+
+        assert _contents(result) == [
+            "What is my first question here?",
+            "The first real answer.",
+            "The second real answer.",
+        ]
+        assert result.skipped == 1
+
+    @pytest.mark.parametrize("noise", ["system", "tool", "tool_result"])
+    def test_a_dropped_tool_call_does_not_cost_the_message_before_it(
+        self, noise: str
+    ) -> None:
+        """Text on either side of a tool call is one answer in two parts."""
+        messages = [
+            {"role": "human", "content": "Which files changed this week?"},
+            {"role": "assistant", "content": "Let me look at the log first."},
+            {"role": noise, "content": "a.md b.md"},
+            {"role": "assistant", "content": "Two files changed."},
+        ]
+
+        result = ChatbotFilter().filter_conversation(messages, platform="claude")
+
+        assert _contents(result) == [
+            "Which files changed this week?",
+            "Let me look at the log first.",
+            "Two files changed.",
+        ]
+
+    def test_real_regenerations_beside_a_dropped_message_still_collapse(self) -> None:
+        """Only the adjacency the filter made is spared, not the export's own."""
+        messages = [
+            {"role": "human", "content": "What is my first question here?"},
+            {"role": "assistant", "content": "Draft one."},
+            {"role": "assistant", "content": "Final one."},
+            {"role": "human", "content": "more"},
+            {"role": "assistant", "content": "Draft two."},
+            {"role": "assistant", "content": "Final two."},
+        ]
+
+        result = ChatbotFilter().filter_conversation(messages, platform="claude")
+
+        assert _contents(result) == [
+            "What is my first question here?",
+            "Final one.",
+            "Final two.",
+        ]
+        assert result.skipped == 3
+        assert (
+            result.reasons.count("Collapsed 1 regenerated assistant response(s)") == 2
+        )
+
+
+class TestHumanTurnLengthIsMeasuredPerTurn:
+    """The threshold judges what the owner said in a turn, not one send."""
+
+    @pytest.mark.parametrize("between", [None, "system", "tool"])
+    def test_a_short_send_inside_a_longer_turn_is_kept(
+        self, between: str | None
+    ) -> None:
+        """Both chat ingestors merge a run of sends into one turn (#1333)."""
+        messages = [
+            {"role": "human", "content": "ok"},
+            {"role": "human", "content": "here is the real question"},
+            {"role": "assistant", "content": "And here is the answer."},
+        ]
+        if between is not None:
+            messages.insert(1, {"role": between, "content": "noise"})
+        config = ChatbotFilterConfig(skip_tool_outputs=False)
+
+        result = ChatbotFilter(config).filter_conversation(messages, platform="claude")
+
+        human = [m["content"] for m in result.messages if m["role"] == "human"]
+        assert human == ["ok", "here is the real question"]
+
+    def test_short_sends_add_up_to_the_threshold(self) -> None:
+        """Ten characters and ten more reach the default of twenty."""
+        messages = [
+            {"role": "user", "content": "a" * 10},
+            {"role": "user", "content": "b" * 10},
+            {"role": "assistant", "content": "Answer."},
+        ]
+
+        result = ChatbotFilter().filter_conversation(messages, platform="chatgpt")
+
+        assert _contents(result) == ["a" * 10, "b" * 10, "Answer."]
+
+    def test_a_turn_that_is_short_as_a_whole_is_dropped_whole(self) -> None:
+        """Every send of a short turn goes, each with its own count."""
+        messages = [
+            {"role": "human", "content": "a" * 10},
+            {"role": "human", "content": "b" * 9},
+            {"role": "assistant", "content": "Answer."},
+        ]
+
+        result = ChatbotFilter().filter_conversation(messages, platform="claude")
+
+        assert _contents(result) == ["Answer."]
+        assert result.reasons == ["Short human turn (19 chars < 20)"] * 2
 
 
 # ---------------------------------------------------------------------------
