@@ -44,7 +44,6 @@ from creek.models import (
     VoiceClassification,
 )
 from creek_mcp import compiled_pages
-from creek_mcp.tier_ceiling import TierCeiling
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -113,18 +112,6 @@ def _streamed_profiles(vault: Path) -> list[str]:
         return [p.read_text(encoding="utf-8") for p in paths.values() if p.exists()]
 
 
-def _related_praxis(vault: Path) -> object:
-    """Return the praxis a reflection on ``frag-real`` would name."""
-    real = _fragment().model_copy(update={"id": "frag-real"})
-    path = vault / "01-Fragments" / "real.md"
-    path.parent.mkdir()
-    path.write_text(_note(real, body="Mine."), encoding="utf-8")
-    corpus = compiled_pages.read_corpus(vault)
-    return compiled_pages._select_praxis(
-        {"frag-real"}, corpus, vault, TierCeiling.INTIMATE
-    )
-
-
 _LEAVES: dict[str, _Reader] = {
     "tag-garden": _Reader(
         "02-Threads/Active",
@@ -176,7 +163,7 @@ _LEAVES: dict[str, _Reader] = {
     "reflection-praxis": _Reader(
         "04-Praxis",
         _PRAXIS,
-        _related_praxis,
+        lambda v: compiled_pages._praxis_pages_naming(v, {"frag-real"}),
     ),
     "lint-compost": _Reader("10-Liminal/Compost", _COMPOST, compost_check.run),
     "lint-synchronicity": _Reader(

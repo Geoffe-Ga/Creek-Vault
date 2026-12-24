@@ -68,10 +68,11 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from creek._containment import vault_markdown
 from creek.models import PraxisStatus, PraxisType, PrivacyTier, ThreadStatus
+from creek.vault.index import LinkKind, link_targets
 from creek.vault.links import read_header_meta
 from creek.vault.reader import iter_vault_fragments
 from creek_mcp.tier_ceiling import frontmatter_tier, tier_allowed, tier_sensitivity
-from creek_mcp.vault_index import read_through_index, walk_order
+from creek_mcp.vault_index import in_subtree, read_through_index, walk_order
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -201,26 +202,6 @@ class PraxisPage(NamedTuple):
     excerpt: str
 
 
-def _wikilink_target(raw: object) -> str | None:
-    """Return the page name a ``[[Wiki|link]]`` entry points at.
-
-    Args:
-        raw: One entry of a fragment's ``eddies:`` list. Non-strings are
-            rejected rather than stringified, so ``eddies: [null]`` cannot
-            invent a page named ``None``.
-
-    Returns:
-        The bare page name, or ``None`` when the entry names nothing.
-    """
-    if not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if text.startswith("[[") and text.endswith("]]"):
-        text = text[2:-2]
-    text = text.split("|", 1)[0].strip()
-    return text or None
-
-
 def _unique(ids: Iterable[str]) -> list[str]:
     """Return *ids* deduplicated, first occurrence first."""
     return list(dict.fromkeys(ids))
@@ -315,6 +296,11 @@ def read_corpus(
         if records is None
         else list(starmap(_from_record, records))
     )
+    return _corpus_of(contributors)
+
+
+def _corpus_of(contributors: Iterable[_Contributor]) -> CompiledCorpus:
+    """Index *contributors*, a fragment id seen twice taking its strictest tier."""
     tier_by_id: dict[str, PrivacyTier] = {}
     titles: dict[str, str] = {}
     origins: dict[str, str] = {}
@@ -338,6 +324,70 @@ def read_corpus(
     )
 
 
+def _seeded_corpus(
+    vault_path: Path, seeds: set[str], praxis: Sequence[PraxisPage]
+) -> CompiledCorpus:
+    """Index only the fragments that decide the pages *seeds* touch.
+
+    Those are the seeds, every member of each thread and eddy a seed links to,
+    and every source of the *praxis* pages naming a seed. Everything else in the
+    vault could neither select a page nor withhold one, so the cost follows
+    the pages touched and not the size of the vault.
+
+    Each row is checked against its own file, so a member whose tier was
+    raised, whose link was removed or whose file is gone is seen as it is now.
+    A fragment that began linking to a page outside Creek, and that no refresh
+    has read yet, is not counted; the page was not compiled from it.
+    """
+    sources = {source for page in praxis for source in page.derived_from}
+    return _corpus_of(
+        read_through_index(
+            vault_path,
+            lambda index: _seeded_contributors(index, seeds, sources),
+            lambda: _walked_contributors(vault_path),
+            refresh=False,
+        )
+    )
+
+
+def _seeded_contributors(
+    index: VaultIndex, seeds: set[str], sources: set[str]
+) -> list[_Contributor]:
+    """Return the contribution of every fragment :func:`_seeded_corpus` names."""
+    seeded = [row for seed in sorted(seeds) for row in index.find(seed)]
+    pages = {
+        *((LinkKind.THREAD, page) for r in seeded for page in link_targets(r.threads)),
+        *((LinkKind.EDDY, page) for r in seeded for page in link_targets(r.eddies)),
+    }
+    members = {row.id for page in sorted(pages) for row in index.members(*page)}
+    ids = sorted(seeds | sources | members)
+    rows = {row.path: row for fragment_id in ids for row in index.find(fragment_id)}
+    return [_from_row(row) for row in in_subtree(rows.values(), _FRAGMENTS_SUBDIR)]
+
+
+def _praxis_pages_naming(vault_path: Path, seeds: set[str]) -> list[PraxisPage]:
+    """Return the well-formed praxis pages derived from any of *seeds*.
+
+    A page is parsed only when its text holds a seed's id at all, which costs
+    one read instead of one YAML parse for each page that cannot match.
+    """
+    parsed = (
+        _praxis_page(path)
+        for path in vault_markdown(vault_path, vault_path / _PRAXIS_SUBDIR)
+        if _mentions(path, seeds)
+    )
+    return [page for page in parsed if page and seeds.intersection(page.derived_from)]
+
+
+def _mentions(path: Path, seeds: set[str]) -> bool:
+    """Return whether the file at *path* holds any of *seeds* verbatim."""
+    try:
+        text = path.read_bytes()
+    except OSError:
+        return False
+    return any(seed.encode() in text for seed in seeds)
+
+
 def _index_links(
     index: dict[str, list[str]], links: Iterable[object], frag_id: str
 ) -> None:
@@ -348,10 +398,8 @@ def _index_links(
         links: One fragment's ``eddies:`` or ``threads:`` entries.
         frag_id: That fragment's id.
     """
-    for link in links:
-        title = _wikilink_target(link)
-        if title is not None:
-            index.setdefault(title, []).append(frag_id)
+    for title in link_targets(links):
+        index.setdefault(title, []).append(frag_id)
 
 
 def _deduplicated(index: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -709,6 +757,8 @@ def _select_eddies(
     Returns:
         At most :data:`MAX_RELATED_EDDIES` published mappings.
     """
+    if not corpus.eddy_members:
+        return []
     pages = _eddy_pages(vault_path)
     titles = _admitted_titles(
         seeds,
@@ -747,6 +797,8 @@ def _select_threads(
     Returns:
         At most :data:`MAX_RELATED_THREADS` published mappings.
     """
+    if not corpus.thread_members:
+        return []
     pages = _thread_pages(vault_path)
     titles = _admitted_titles(
         seeds,
@@ -767,14 +819,17 @@ def _select_threads(
 
 
 def _select_praxis(
-    seeds: set[str], corpus: CompiledCorpus, vault_path: Path, ceiling: TierCeiling
+    seeds: set[str],
+    corpus: CompiledCorpus,
+    pages: Sequence[PraxisPage],
+    ceiling: TierCeiling,
 ) -> list[dict[str, Any]]:
     """Return the admitted praxis pages derived from the seed fragments.
 
     Args:
         seeds: Seed fragment ids.
         corpus: The indexed corpus walk.
-        vault_path: Vault root.
+        pages: The well-formed praxis pages naming a seed.
         ceiling: The caller's declared ceiling.
 
     Returns:
@@ -782,13 +837,8 @@ def _select_praxis(
         overlap then title.
     """
     ranked: list[tuple[int, str, PraxisPage]] = []
-    for path in vault_markdown(vault_path, vault_path / _PRAXIS_SUBDIR):
-        page = _praxis_page(path)
-        if page is None:
-            continue
+    for page in pages:
         overlap = len(seeds.intersection(page.derived_from))
-        if not overlap:
-            continue
         if not provenance_admitted(page.derived_from, corpus, ceiling):
             continue
         ranked.append((-overlap, page.title, page))
@@ -808,10 +858,11 @@ def related_compiled(
     seed_ids: Sequence[str],
     vault_path: Path,
     ceiling: TierCeiling,
-    *,
-    corpus_records: Sequence[tuple[Fragment, dict[str, Any]]] | None = None,
 ) -> RelatedCompiled:
     """Return the compiled structures nearest *seed_ids*, admitted by *ceiling*.
+
+    Runs inside a reflection, so it reads what the seeds touch and nothing
+    more: see :func:`_seeded_corpus`.
 
     Args:
         seed_ids: Fragment ids that *select* candidate pages — the reflected
@@ -823,8 +874,6 @@ def related_compiled(
             this with more than ``personal``, because
             :data:`creek_mcp.policy.REMOTE_ADMITTED_CEILINGS` caps the request
             before dispatch.
-        corpus_records: Optional request-scoped, unfiltered ``01-Fragments``
-            projection. Supplying it avoids parsing those files a second time.
 
     Returns:
         The bounded, admitted view. Empty on every axis when there are no
@@ -833,9 +882,10 @@ def related_compiled(
     seeds = {seed for seed in seed_ids if seed}
     if not seeds:
         return RelatedCompiled([], [], [])
-    corpus = read_corpus(vault_path, corpus_records)
+    pages = _praxis_pages_naming(vault_path, seeds)
+    corpus = _seeded_corpus(vault_path, seeds, pages)
     return RelatedCompiled(
-        praxis=_select_praxis(seeds, corpus, vault_path, ceiling),
+        praxis=_select_praxis(seeds, corpus, pages, ceiling),
         eddies=_select_eddies(seeds, corpus, vault_path, ceiling),
         threads=_select_threads(seeds, corpus, vault_path, ceiling),
     )
