@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Final
 
@@ -46,6 +47,7 @@ from creek_mcp import policy
 from creek_mcp.api.models import CONTRACT_MINOR, Capability
 from creek_mcp.httpapi.app import create_app
 from creek_mcp.httpapi.middleware import ceiling as ceiling_middleware
+from creek_mcp.index_warmer import WARMER_THREAD_NAME
 from creek_mcp.remote_auth import REMOTE_SCOPE, ConsumerTokenVerifier
 
 if TYPE_CHECKING:
@@ -610,6 +612,25 @@ def settle_jobs(api: TestClient) -> None:
     """
     assert api.portal is not None
     api.portal.call(_settled, runtime_of(api))
+
+
+_WARMER_JOIN_SECONDS: Final[float] = 30.0
+"""Far longer than indexing a test vault takes; reaching it is a failure."""
+
+
+def settle_index_warmers() -> None:
+    """Block until every background index refresh in this process has finished.
+
+    A served reflection leaves an
+    :class:`~creek_mcp.index_warmer.IndexWarmer` thread writing the vault's
+    index after its answer, and closing the client does not stop it. Call this
+    before reading a vault's files: SQLite's side files come and go under a
+    live refresh, and what it writes late would otherwise go unread.
+    """
+    for thread in threading.enumerate():
+        if thread.name == WARMER_THREAD_NAME:
+            thread.join(timeout=_WARMER_JOIN_SECONDS)
+            assert not thread.is_alive(), "a background index refresh never finished"
 
 
 def headers(

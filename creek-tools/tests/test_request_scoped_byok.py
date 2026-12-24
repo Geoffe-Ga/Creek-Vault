@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import pickle
+import threading
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
@@ -53,6 +54,7 @@ from creek.models import PrivacyTier
 from creek_mcp.api.models import CONTRACT_MINOR, RequestKeyProvider
 from creek_mcp.api.openapi import build_openapi
 from creek_mcp.api.routes import PROVIDER_HEADER, PROVIDER_KEY_HEADER, ROUTES
+from creek_mcp.index_warmer import IndexWarmer
 from creek_mcp.model_package import MODEL_PACKAGE_FILE_ENV
 from creek_mcp.model_pin import request_key_admitted
 from tests.test_container_model_probe import _MODEL, _pin, _served
@@ -64,6 +66,7 @@ from tests.v1_api_support import (
     build_app,
     headers,
     seed_vault,
+    settle_index_warmers,
     settle_jobs,
 )
 
@@ -241,7 +244,12 @@ class _Vendor:
 
 
 def _swept(root: Path, *needles: str) -> list[str]:
-    """Return every file under *root* whose bytes contain any of *needles*."""
+    """Return every file under *root* whose bytes contain any of *needles*.
+
+    Waits for the background index refresh a reflection starts, so the sweep
+    reads a vault nothing is still writing and misses nothing written late.
+    """
+    settle_index_warmers()
     hits = []
     for path in root.rglob("*"):
         if path.is_file():
@@ -258,6 +266,38 @@ def every_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFix
     for name in ("anthropic", "openai", "httpx", "httpcore", "creek", "creek_mcp"):
         caplog.set_level(logging.DEBUG, logger=name)
     yield caplog
+
+
+def test_the_sweep_waits_for_a_background_index_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an index refresh writes after the answer is swept, not raced.
+
+    The refresh is held until something joins its thread, so a sweep that does
+    not wait always reads the vault too early, on every run.
+    """
+    joined = threading.Event()
+    late = tmp_path / "late"
+    real_join = threading.Thread.join
+
+    def refresh_late(_vault: Path) -> None:
+        """Write the canary once joined, then fail as an unreadable index does."""
+        joined.wait(timeout=30)
+        late.write_text(CANARY_KEY)
+        raise OSError
+
+    def join(thread: threading.Thread, timeout: float | None = None) -> None:
+        """Release the refresh, then join for real."""
+        joined.set()
+        real_join(thread, timeout)
+
+    monkeypatch.setattr("creek_mcp.index_warmer.open_index", refresh_late)
+    monkeypatch.setattr(threading.Thread, "join", join)
+    IndexWarmer().rebuild(tmp_path)
+    try:
+        assert _swept(tmp_path, CANARY_KEY) == [str(late)]
+    finally:
+        settle_index_warmers()
 
 
 def _client(vault: Path) -> TestClient:
