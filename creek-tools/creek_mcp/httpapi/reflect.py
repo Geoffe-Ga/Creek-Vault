@@ -44,13 +44,16 @@ from pydantic import ValidationError
 
 from creek.care.guardrail import acute_distress_guard
 from creek.classify.llm.request_key import InvalidRequestKeyError
+from creek.vault.index import open_ready_index
 from creek_mcp.api.models import (
+    PAST_NOTES_SINCE_MINOR,
     RELATED_FIELDS_SINCE_MINOR,
     RELATED_SURFACES_SINCE_MINOR,
     VOICE_SINCE_MINOR,
     CareEscalationResponse,
     CareSignal,
     ErrorCode,
+    PastNoteReference,
     ReflectionNote,
     ReflectionRequest,
     ReflectionResponse,
@@ -67,7 +70,10 @@ from creek_mcp.httpapi.generation import (
     serves_provenance,
     serves_request_key_rejected,
 )
+from creek_mcp.httpapi.journal import journal_source_keys
+from creek_mcp.httpapi.own_journal import own_journal
 from creek_mcp.httpapi.vault import configured_vault, request_key_of
+from creek_mcp.past_grounding import INDEX_FAILURES, is_admitted
 from creek_mcp.provenance import InferenceProvenance
 from creek_mcp.tools.reflect import (
     PROMPT_TOO_LONG_REASON,
@@ -86,7 +92,9 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.request_key import RequestKey
     from creek_mcp.httpapi.context import RequestContext
+    from creek_mcp.httpapi.own_journal import OwnJournal
     from creek_mcp.index_warmer import IndexWarmer
+    from creek_mcp.tier_ceiling import TierCeiling
     from creek_mcp.tools.reflect import _LLMFactory
 
 _NOT_FOUND_REASON: Final[str] = "entry_ref not found"
@@ -373,11 +381,14 @@ def _reflect(
     )
     if isinstance(factory, dict):
         return factory
-    return reflect_tool(
+    result = reflect_tool(
         vault_path=vault,
         llm_factory=factory,
         content=parsed.content,
         entry_ref=parsed.entry_ref,
+        content_sources=_own_sources(
+            request, vault, context, parsed.journal_external_id
+        ),
         # The production guard, named here and nowhere else on this surface.
         # Care defense-in-depth lives in Creek and stays there even though
         # Adepthood also gates pre-call: two independent gates is the design,
@@ -390,6 +401,122 @@ def _reflect(
         # #2126: owner-voiced notes only for a caller that can read ``voice``;
         # below it the prompt is the generic one, byte for byte.
         apply_owner_voice=declared_minor_at_least(request, VOICE_SINCE_MINOR),
+    )
+    _confirm_past_notes(result, own_journal(request, vault, context), context.ceiling)
+    return result
+
+
+def _confirm_past_notes(
+    result: dict[str, Any], own: OwnJournal, ceiling: TierCeiling
+) -> None:
+    """Drop past notes that are gone by now, and name the caller's own pages.
+
+    A reflection takes seconds, and the owner may delete or close a page
+    meanwhile. So each past note is looked up once more before it is sent, and
+    one the vault no longer holds within *ceiling*, or cannot check, is left
+    out; the margin note stays. One the caller wrote gains its ``external_id``,
+    which is how the caller applies the same rule on its own side.
+
+    Args:
+        result: The tool's return dict, changed in place.
+        own: The caller's journal namespace.
+        ceiling: The caller's declared ceiling.
+    """
+    remembering = [note for note in result.get("notes", []) if "past_note" in note]
+    if not remembering:
+        return
+    origins = _origins_now(
+        own.vault, {note["past_note"]["id"] for note in remembering}, ceiling
+    )
+    for note in remembering:
+        fragment_id = note["past_note"]["id"]
+        if fragment_id in origins:
+            external_id = own.external_id(origins[fragment_id])
+            note["past_note"] = note["past_note"] | {"external_id": external_id}
+        else:
+            del note["past_note"]
+
+
+def _origins_now(
+    vault: Path, fragment_ids: set[str], ceiling: TierCeiling
+) -> dict[str, str | None]:
+    """Return each fragment still held within *ceiling*, and where it came from.
+
+    Args:
+        vault: The vault root.
+        fragment_ids: The fragments to check, each against its file.
+        ceiling: The caller's declared ceiling.
+
+    Returns:
+        ``source.origin_key`` by fragment id; empty when the index cannot say.
+    """
+    try:
+        index = open_ready_index(vault)
+        if index is None:
+            return {}
+        with index:
+            rows = [index.get(fragment_id) for fragment_id in fragment_ids]
+    except INDEX_FAILURES as exc:
+        _REFUSAL_LOGGER.warning(
+            "Past notes withheld: the index failed (%s)", type(exc).__name__
+        )
+        return {}
+    return {
+        row.id: row.source_id
+        for row in rows
+        if row is not None and is_admitted(row, ceiling)
+    }
+
+
+def _own_sources(
+    request: Request, vault: Path, context: RequestContext, external_id: str | None
+) -> list[str]:
+    """Return the source keys of the caller's own journal entry (#2288).
+
+    Args:
+        request: The request in flight, naming the configured consumers.
+        vault: The resolved vault root.
+        context: The request's context, naming the authenticated consumer.
+        external_id: The body's ``journal_external_id``, or ``None``.
+
+    Returns:
+        The keys, inside the caller's own namespace; empty when no id was sent.
+    """
+    if external_id is None:
+        return []
+    return journal_source_keys(
+        vault,
+        context.consumer,
+        external_id,
+        allow_legacy=len(request.app.state.consumer_ids) == 1,
+    )
+
+
+def _published_note(note: dict[str, Any], *, serve_past: bool) -> ReflectionNote:
+    """Project one of the tool's notes onto the wire.
+
+    Args:
+        note: The cleaned note.
+        serve_past: Whether the caller's minor can describe ``past_note``.
+
+    Returns:
+        The published note.
+    """
+    past = note.get("past_note") if serve_past else None
+    return ReflectionNote(
+        quote=note["quote"],
+        kind=note["kind"],
+        note=note["note"],
+        past_note=None
+        if past is None
+        else PastNoteReference(
+            fragment_id=past["id"],
+            external_id=past["external_id"],
+            title=past["title"],
+            written_on=past["written_on"],
+            relation=past["relation"],
+            quote=past["quote"],
+        ),
     )
 
 
@@ -429,6 +556,7 @@ def _render_notes(
     inference_source: str | None,
     serve_voice: bool,
     serve_threads: bool = False,
+    serve_past: bool = False,
 ) -> Response:
     """Return the note-bearing response for an ``ok`` or ``empty`` result.
 
@@ -444,6 +572,9 @@ def _render_notes(
             ``voice`` (:data:`~creek_mcp.api.models.VOICE_SINCE_MINOR`).
         serve_threads: Whether it can describe ``related_threads``
             (:data:`~creek_mcp.api.models.RELATED_SURFACES_SINCE_MINOR`).
+        serve_past: Whether it can describe ``past_note`` and
+            ``past_notes_unavailable``
+            (:data:`~creek_mcp.api.models.PAST_NOTES_SINCE_MINOR`).
 
     Returns:
         A ``200`` carrying :class:`~creek_mcp.api.models.ReflectionResponse`, or
@@ -458,9 +589,7 @@ def _render_notes(
             tier_ceiling=WireTierCeiling(result["tier_ceiling"]),
             routed_tier=WireTierCeiling(result["routed_tier"]),
             notes=[
-                ReflectionNote(
-                    quote=note["quote"], kind=note["kind"], note=note["note"]
-                )
+                _published_note(note, serve_past=serve_past)
                 for note in result.get("notes", [])
             ],
             essay=result.get("essay"),
@@ -474,6 +603,9 @@ def _render_notes(
             related_threads=result.get("related_threads") if serve_threads else None,
             inference_source=inference_source,
             voice=ReplyVoice(result["voice"]) if serve_voice else None,
+            past_notes_unavailable=(
+                result.get("past_notes_unavailable") if serve_past else None
+            ),
         )
     except (ValidationError, ValueError, KeyError, TypeError):
         return error_response(ErrorCode.INTERNAL_ERROR, context)
@@ -521,9 +653,17 @@ def _dumped(payload: ReflectionResponse, *, serve_related: bool) -> dict[str, An
     for key in ("related_praxis", "related_eddies"):
         if not serve_related or data.get(key) is None:
             data.pop(key, None)
-    for key in ("related_threads", "inference_source", "voice"):
+    for key in (
+        "related_threads",
+        "inference_source",
+        "voice",
+        "past_notes_unavailable",
+    ):
         if data.get(key) is None:
             data.pop(key, None)
+    for note in data["notes"]:
+        if note["past_note"] is None:
+            del note["past_note"]
     return data
 
 
@@ -551,6 +691,7 @@ def _render(
     request_key: str,
     serve_voice: bool,
     serve_threads: bool = False,
+    serve_past: bool = False,
 ) -> Response:
     """Project the tool's result onto the published response, or a refusal.
 
@@ -569,6 +710,7 @@ def _render(
         serve_voice: Whether the caller declared a minor that can describe
             ``voice`` (#2126).
         serve_threads: Whether it can describe ``related_threads`` (#2127).
+        serve_past: Whether it can describe the past notes (#2288).
 
     Returns:
         The published response.
@@ -584,6 +726,7 @@ def _render(
             inference_source=provenance.source if serve_provenance else None,
             serve_voice=serve_voice,
             serve_threads=serve_threads,
+            serve_past=serve_past,
         )
     reason = str(result.get("reason", ""))
     code = reflect_refusal_code(reason)
@@ -596,6 +739,13 @@ def _render(
         context,
         cause=refusal_cause(reason),
         request_key=request_key,
+    )
+
+
+def _entry_id_is_served(request: Request, parsed: ReflectionRequest) -> bool:
+    """Whether this caller's declared minor published ``journal_external_id``."""
+    return parsed.journal_external_id is None or declared_minor_at_least(
+        request, PAST_NOTES_SINCE_MINOR
     )
 
 
@@ -623,7 +773,7 @@ async def handle_reflection(request: Request) -> Response:
     """
     context = context_of(request.scope)
     parsed = await _parsed_body(request)
-    if parsed is None:
+    if parsed is None or not _entry_id_is_served(request, parsed):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     try:
         request_key = request_key_of(request)
@@ -664,4 +814,5 @@ async def handle_reflection(request: Request) -> Response:
         request_key=key_provider,
         serve_voice=declared_minor_at_least(request, VOICE_SINCE_MINOR),
         serve_threads=declared_minor_at_least(request, RELATED_SURFACES_SINCE_MINOR),
+        serve_past=declared_minor_at_least(request, PAST_NOTES_SINCE_MINOR),
     )

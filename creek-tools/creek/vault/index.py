@@ -1540,8 +1540,8 @@ def open_ready_index(vault_path: Path) -> VaultIndex | None:
         return None
     connection = _connect(db_path, create=False)
     try:
-        ready = _schema_current(connection) and _is_complete(connection)
         connection.execute(f"PRAGMA busy_timeout = {READY_BUSY_TIMEOUT_MS:d}")
+        ready = _schema_current(connection) and _is_complete(connection)
     except sqlite3.Error:
         connection.close()
         raise

@@ -23,13 +23,8 @@ sources are looked up, one small staged file each; nothing is walked.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
-import frontmatter
-
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek_mcp import praxis_pages
 from creek_mcp.api.models import (
     OK_STATUS,
@@ -50,9 +45,9 @@ from creek_mcp.audit import MCPAuditLog
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.deadline import read_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
+from creek_mcp.httpapi.own_journal import own_journal
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.tools.handshake import vault_available
-from creek_mcp.tools.journal import journal_staged_path
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -61,107 +56,14 @@ if TYPE_CHECKING:
     from starlette.responses import Response
 
     from creek_mcp.httpapi.context import RequestContext
+    from creek_mcp.httpapi.own_journal import OwnJournal
     from creek_mcp.praxis_pages import AdmittedPraxis, PraxisSource
-
-_PROBE_ID: Final[str] = "probe"
-"""Any addressable id: only the inbox folder of its staged path is used."""
 
 AUDIT_TOOL: Final[str] = "creek.praxis.read"
 """The audit name, shared with the MCP tool: one reader, two surfaces."""
 
 
-@dataclass(frozen=True)
-class _Scope:
-    """Where this caller's own journal entries are staged.
-
-    Attributes:
-        vault: The vault root.
-        consumer: The authenticated consumer.
-        allow_legacy: Whether the unscoped pre-0.16 inbox is also this
-            caller's: true only with one configured consumer, the
-            ``journal_fragment_ids`` rule (#2182).
-    """
-
-    vault: Path
-    consumer: str
-    allow_legacy: bool
-
-    def external_id(self, origin_key: str | None) -> str | None:
-        """Return the caller's ``external_id`` for a source's origin, or ``None``.
-
-        Args:
-            origin_key: The source fragment's recorded ``source.origin_key``.
-
-        Returns:
-            The staged entry's ``source_id`` when the origin is a journal entry
-            in this caller's namespace and that id re-derives the exact path.
-        """
-        if not origin_key:
-            return None
-        staged = self._contained(origin_key)
-        if staged is None:
-            return None
-        candidate = _staged_source_id(staged)
-        if candidate is None:
-            return None
-        for scope in self._scopes():
-            if (
-                journal_staged_path(self.vault, candidate, consumer_scope=scope)
-                == staged
-            ):
-                return candidate
-        return None
-
-    def _scopes(self) -> tuple[str | None, ...]:
-        """The inbox scopes that are this caller's: its own, and the legacy one."""
-        return (self.consumer, None) if self.allow_legacy else (self.consumer,)
-
-    def _contained(self, origin_key: str) -> Path | None:
-        """Return the staged file ``origin_key`` names, only if it is safe to read.
-
-        ``source.origin_key`` is vault content that anyone who can write a note
-        controls, so it is untrusted path input (as in the purge engine's
-        ``_resolve_pointer_in_vault``). It is followed only when, as text, it
-        names a plain file directly inside one of this caller's own inbox
-        folders, and when that file still resolves inside the vault, so a
-        symlinked inbox cannot lead out of it. Anything else -- an absolute
-        path, a ``..`` segment, any other vault note -- is refused before the
-        filesystem is touched.
-        """
-        relative = PurePosixPath(origin_key)
-        if relative.is_absolute() or ".." in relative.parts:
-            return None
-        staged = self.vault / relative
-        inboxes = {
-            journal_staged_path(self.vault, _PROBE_ID, consumer_scope=scope).parent
-            for scope in self._scopes()
-        }
-        if staged.parent not in inboxes:
-            return None
-        try:
-            resolved = staged.resolve()
-            root = self.vault.resolve()
-        except (OSError, ValueError):
-            return None
-        return staged if resolved.is_relative_to(root) else None
-
-
-def _staged_source_id(staged: Path) -> str | None:
-    """Return a staged journal entry's ``source_id``, or ``None``."""
-    if staged.is_symlink() or not staged.is_file():
-        return None
-    try:
-        text = staged.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    try:
-        value = frontmatter.loads(text).get("source_id")
-    except FRONTMATTER_LOAD_ERRORS:
-        return None
-    return value if isinstance(value, str) and addressable_journal_id(value) else None
-
-
-def _summary(page: AdmittedPraxis, scope: _Scope) -> PraxisSummary:
+def _summary(page: AdmittedPraxis, own: OwnJournal) -> PraxisSummary:
     """Project one admitted page onto the wire."""
     return PraxisSummary(
         praxis_id=page.praxis_id,
@@ -170,7 +72,7 @@ def _summary(page: AdmittedPraxis, scope: _Scope) -> PraxisSummary:
         status=PraxisLifecycle(page.status),
         title=page.title,
         excerpt=page.excerpt,
-        sources=[_source(source, scope) for source in page.sources],
+        sources=[_source(source, own) for source in page.sources],
         derivation=PraxisWireDerivation(
             potential=PraxisDerivationSource(page.derivation.potential),
             cadence=PraxisDerivationSource(page.derivation.cadence),
@@ -178,21 +80,12 @@ def _summary(page: AdmittedPraxis, scope: _Scope) -> PraxisSummary:
     )
 
 
-def _source(source: PraxisSource, scope: _Scope) -> PraxisSourceRef:
+def _source(source: PraxisSource, own: OwnJournal) -> PraxisSourceRef:
     """Project one admitted source, with the caller's own entry id when it is one."""
     return PraxisSourceRef(
         fragment_id=source.id,
         title=source.title,
-        external_id=scope.external_id(source.origin_key),
-    )
-
-
-def _scope(request: Request, vault: Path, context: RequestContext) -> _Scope:
-    """Return the caller's journal namespace on *vault*."""
-    return _Scope(
-        vault=vault,
-        consumer=context.consumer,
-        allow_legacy=len(request.app.state.consumer_ids) == 1,
+        external_id=own.external_id(source.origin_key),
     )
 
 
@@ -206,11 +99,11 @@ def _list(request: Request, context: RequestContext) -> PraxisListResponse | Non
         pages = praxis_pages.list_admitted(vault, context.ceiling)
     except OSError:
         return None
-    scope = _scope(request, vault, context)
+    own = own_journal(request, vault, context)
     return PraxisListResponse(
         status=OK_STATUS,
         tier_ceiling=WireTierCeiling(context.ceiling.value),
-        pages=[_summary(page, scope) for page in pages],
+        pages=[_summary(page, own) for page in pages],
         keyword_derived=sum(page.derivation.keyword for page in pages),
     )
 
@@ -232,7 +125,7 @@ def _read(
     return PraxisPageResponse(
         status=OK_STATUS,
         tier_ceiling=WireTierCeiling(context.ceiling.value),
-        page=_summary(page, _scope(request, vault, context)),
+        page=_summary(page, own_journal(request, vault, context)),
         markdown=page.body,
     )
 

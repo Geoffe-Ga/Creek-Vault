@@ -9,6 +9,11 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`POST /v1/reflections` names the past notes it draws on (contract 0.63,
+  #2288).** A margin note may carry `past_note`, with a quote checked against
+  the note, and `past_notes_unavailable` says when none could be looked up. The
+  body takes `journal_external_id`, the caller's own id for the entry, so it is
+  never read beside itself and is placed by the labels it already has.
 - **Reflections are read beside the right few past notes, in the voice that fits
   the entry.** A reflection used to parse every fragment to rank titles by
   embedding. It now finds at most three of the owner's own notes by the entry's

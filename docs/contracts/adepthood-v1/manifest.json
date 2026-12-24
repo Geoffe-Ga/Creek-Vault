@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.62.0",
+  "contract_version": "0.63.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "0b74b4061be08063f3feb85b9296485f6b9cc373f28b254c3fe6fe2bc16059e0",
+      "sha256": "fcd6bcb0d7ae3d7e67986f3dc261e4ea7789f613fd43f5f67bd82b7d9081892c",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "23318cd6e17c3958e6214cfb268fc34e13064852f5095d3cbd298bbd26c89e03",
+      "sha256": "12470964964830e949f3f72ca032139ebc6116ea3ec37497bf665c3f9d866589",
       "state": null
     },
     {
@@ -125,7 +125,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "c363c4c3abb2a20f11703bc20f103714d580e20da0c5f809c21385ad183d5966",
+      "sha256": "0c1cf3b2f548d91284b63bb03434c9596f85a9d42c873dd2a08d6bb898591ada",
       "state": "empty"
     },
     {
@@ -153,7 +153,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "0b74b4061be08063f3feb85b9296485f6b9cc373f28b254c3fe6fe2bc16059e0",
+      "sha256": "fcd6bcb0d7ae3d7e67986f3dc261e4ea7789f613fd43f5f67bd82b7d9081892c",
       "state": "success"
     },
     {
@@ -594,7 +594,7 @@
       "capability": "reflections",
       "model": "ReflectionResponse",
       "path": "examples/reflections/success.json",
-      "sha256": "65a273250289d878a2da768b00fe0b991149fbd48dc84eeb0c8452495c1cbec3",
+      "sha256": "03aa96e1dfd344a86cce7a687c471fb62df943d4b09a4acb1fa7cfbbbfc95c62",
       "state": "success"
     },
     {
@@ -1180,6 +1180,13 @@
     },
     {
       "capability": null,
+      "model": "PastNoteReference",
+      "path": "schemas/PastNoteReference.schema.json",
+      "sha256": "42a230d36f5119c6c955f989d54974f6b79802d5ee0d8228ab292a573e6f97c7",
+      "state": null
+    },
+    {
+      "capability": null,
       "model": "PipelineDocumentStatus",
       "path": "schemas/PipelineDocumentStatus.schema.json",
       "sha256": "95f110d8f8b614ce8718bab7b557b0e59e2fc5aaf8e7a3888de6dfb09e901948",
@@ -1308,21 +1315,21 @@
       "capability": null,
       "model": "ReflectionNote",
       "path": "schemas/ReflectionNote.schema.json",
-      "sha256": "a8c4e2163c65c664711fbfde82ea67eeeb274cfd3128e3610679d4600f30328e",
+      "sha256": "958a91a58ec31416209a2205334a190d74cb272cfed24558eca9c15e3d822ba7",
       "state": null
     },
     {
       "capability": null,
       "model": "ReflectionRequest",
       "path": "schemas/ReflectionRequest.schema.json",
-      "sha256": "7e2b2db6842cd14beaeeea08fea5217065ddb9cf578a213a118098a25ae96658",
+      "sha256": "1020bbf651336964d9261def8e5896c9408705915b7767fe869d9e6869aa1780",
       "state": null
     },
     {
       "capability": null,
       "model": "ReflectionResponse",
       "path": "schemas/ReflectionResponse.schema.json",
-      "sha256": "e4f0b5ae0b2c059b32dbca6692230f3aa525428d3eff1045ffeb49bf28102851",
+      "sha256": "b082291968d28bf609e49d1a7d389f71e87e4d4cafda3075893c2de79a335edb",
       "state": null
     },
     {

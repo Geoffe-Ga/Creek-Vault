@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from itertools import chain
 from typing import TYPE_CHECKING, Final, NamedTuple, TypeVar
 
 from creek.models import PrivacyTier
@@ -42,7 +43,7 @@ LOOKUP_SECONDS: Final[float] = 3.0
 
 _T = TypeVar("_T")
 
-_INDEX_FAILURES: Final[tuple[type[Exception], ...]] = (
+INDEX_FAILURES: Final[tuple[type[Exception], ...]] = (
     sqlite3.Error,
     OSError,
     ValueError,
@@ -56,12 +57,17 @@ class Entry(NamedTuple):
     Attributes:
         text: Its words.
         fragment_id: Its own id in the vault, when it has one.
-        tier: Its classified privacy tier, when it has one.
+        tier: Its classified privacy tier, when it was read from the vault.
+            ``None`` for text the caller supplied, whose saved tier, if
+            *sources* names one, is read from the index.
+        sources: The source keys the vault may hold the caller's own text
+            under, when *fragment_id* is not known.
     """
 
     text: str
     fragment_id: str | None = None
     tier: PrivacyTier | None = None
+    sources: tuple[str, ...] = ()
 
 
 class PastGrounding(NamedTuple):
@@ -72,11 +78,14 @@ class PastGrounding(NamedTuple):
         notes: The past notes to read it beside, at most three.
         ready: ``False`` when the index could not answer, so *notes* is empty
             for a reason other than "nothing fits".
+        entry_id: The entry's own fragment, when the index holds it within the
+            ceiling.
     """
 
     position: Position = Position()
     notes: tuple[PastNote, ...] = ()
     ready: bool = True
+    entry_id: str | None = None
 
 
 class _Start(NamedTuple):
@@ -136,7 +145,11 @@ def ground_in_past_notes(
     """
 
     def look(index: VaultIndex) -> _Start:
-        row = None if entry.fragment_id is None else index.get(entry.fragment_id)
+        row = _row_of(index, entry)
+        if row is not None and not is_admitted(row, ceiling):
+            # An entry the caller may not read says nothing, not even by how
+            # the reflection turns out.
+            row = None
         return _Start(row, index.has_placed_writing())
 
     start = _read(vault_path, warmer, look)
@@ -145,11 +158,12 @@ def ground_in_past_notes(
     position = Position() if start.row is None else Position.of(start.row)
     if not position.is_placed and start.has_placed_writing:
         position = place(entry.text).linked_as(position)
+    saved_tier = None if start.row is None else PrivacyTier(start.row.declared_tier)
     query = PastNoteQuery(
         position=position,
-        tiers=admitted_tiers(ceiling, entry.tier),
+        tiers=admitted_tiers(ceiling, entry.tier or saved_tier),
         entry_text=entry.text,
-        entry_id=entry.fragment_id,
+        entry_id=entry.fragment_id if start.row is None else start.row.id,
         entry_parent_id=None if start.row is None else start.row.parent_id,
     )
     notes = _read(
@@ -159,7 +173,25 @@ def ground_in_past_notes(
     )
     if notes is None:
         return PastGrounding(position, ready=False)
-    return PastGrounding(position, tuple(notes))
+    return PastGrounding(
+        position, tuple(notes), entry_id=None if start.row is None else start.row.id
+    )
+
+
+def _row_of(index: VaultIndex, entry: Entry) -> IndexedFragment | None:
+    """Return the index row of *entry* itself, when the vault holds one."""
+    if entry.fragment_id is not None:
+        return index.get(entry.fragment_id)
+    rows = chain.from_iterable(index.with_source(key) for key in entry.sources)
+    return next(iter(rows), None)
+
+
+def is_admitted(row: IndexedFragment, ceiling: TierCeiling) -> bool:
+    """Return whether *row* holds a tier this vault knows, within *ceiling*."""
+    return any(
+        tier.value == row.declared_tier and tier_allowed(tier, ceiling)
+        for tier in PrivacyTier
+    )
 
 
 def _read(
@@ -178,7 +210,7 @@ def _read(
         with ready as index:
             answer = read(index)
         warmer.recheck(vault_path)
-    except _INDEX_FAILURES as exc:
+    except INDEX_FAILURES as exc:
         # The type only: a path or a stored value would name content.
         logger.warning("Past notes withheld: the index failed (%s)", type(exc).__name__)
         return None

@@ -569,6 +569,31 @@ def _fragment_ids_for_source(vault: Path, staged: Path) -> tuple[list[str], bool
     return sorted(found), True
 
 
+def journal_source_keys(
+    vault: Path, consumer: str, external_id: str, *, allow_legacy: bool
+) -> list[str]:
+    """Return the source keys *consumer*'s own entry *external_id* is filed under.
+
+    A key is what the journal ledger records and what the fragment carries as
+    ``source.origin_key``. Derived from the consumer's namespace alone, so it
+    can name nothing the consumer did not write.
+
+    Args:
+        vault: The vault root.
+        consumer: The authenticated consumer whose namespace is searched.
+        external_id: The caller's own journal id.
+        allow_legacy: Whether the unscoped pre-0.16 path also belongs to
+            this caller.
+
+    Returns:
+        The scoped key, then the legacy one when it is the caller's.
+    """
+    staged = [journal_staged_path(vault, external_id, consumer_scope=consumer)]
+    if allow_legacy:
+        staged.append(journal_staged_path(vault, external_id))
+    return [derive_source_key(str(path), vault) for path in staged]
+
+
 def journal_fragment_ids(
     vault: Path,
     consumer: str,
@@ -604,11 +629,9 @@ def journal_fragment_ids(
         return []
     found: set[str] = set()
     for external_id in external_ids:
-        staged = [journal_staged_path(vault, external_id, consumer_scope=consumer)]
-        if allow_legacy:
-            staged.append(journal_staged_path(vault, external_id))
-        for path in staged:
-            source_key = derive_source_key(str(path), vault)
+        for source_key in journal_source_keys(
+            vault, consumer, external_id, allow_legacy=allow_legacy
+        ):
             found.update(
                 record.fragment_id for _, record in ledger.records_for(source_key)
             )
