@@ -9,8 +9,10 @@ useful without one.
 
 The style comes from the Writing Desk voice stack, never from a new source:
 
-* **Owner-authored style skills** for voice-core and the
-  :data:`REPLY_REGISTER` register, through
+* **Owner-authored style skills**, activated by where the entry stands:
+  voice-core, plus the frequency, phase, mode and register skills matching a
+  reflection's position (:class:`~creek.vault.past_notes.Position`). A letter
+  has none and uses voice-core and :data:`REPLY_REGISTER`. Both go through
   :func:`creek.author.voice.owner_style_sections`, which projects every skill
   onto source-free style and drops canonical signatures (the same text for
   every vault).
@@ -32,6 +34,11 @@ Voice Drafts under ``11-Other-Authors/ai-as-user`` with AI authorship and a
 zero voice weight, and reflections are never stored, so no earlier AI output
 and no borrowed author can become the owner's voice.
 
+**The entry's tone is not the owner's voice.** With a position, the style also
+carries how writing from that frequency, phase, stance and register sounds
+(:func:`creek.generate.skills.render_position_tone`). Those lines are the same
+for every vault, so on their own they leave the reply ``higher_self``.
+
 The vocabulary (:class:`~creek.reply_voice.ReplyVoice`,
 :class:`~creek.reply_voice.ReplyStyle`) lives in :mod:`creek.reply_voice`,
 outside this package, so the ``/v1`` adapters can name it without importing
@@ -40,6 +47,7 @@ outside this package, so the ``/v1`` adapters can name it without importing
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
 from creek.author.revoice_grounding import owner_grounding
@@ -49,16 +57,21 @@ from creek.classify.privacy_filter import tier_within_override
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.ai_style.fingerprint import load_fingerprint
 from creek.generate.ai_style.preamble import build_style_preamble
+from creek.generate.skills import render_position_tone, stance_key
 from creek.models import PrivacyTier, VoiceRegister
 from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
+from creek.vault.past_notes import Position
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.classify.privacy_filter import PrivacyTierOverride
 
+_NOWHERE: Final[Position] = Position()
+"""A letter's position: none, so no skill is activated by it."""
+
 REPLY_REGISTER: Final[str] = VoiceRegister.CONVERSATIONAL.value
-"""The register a letter or margin note is written in: plain, to the reader."""
+"""The register of a letter, and of a margin note whose entry names none."""
 
 FINGERPRINT_CORPUS_TIER: Final[PrivacyTier] = PrivacyTier.PERSONAL
 """The most sensitive tier the persisted fingerprint is measured from.
@@ -86,29 +99,50 @@ def _fingerprint_section(vault: Path, override: PrivacyTierOverride) -> str:
     return build_style_preamble(fingerprint, ai_style)
 
 
-def reply_style(vault: Path, *, override: PrivacyTierOverride) -> ReplyStyle:
+def reply_style(
+    vault: Path,
+    *,
+    override: PrivacyTierOverride,
+    position: Position = _NOWHERE,
+) -> ReplyStyle:
     """Return the owner's style for one letter or reflection.
 
     Args:
         vault: The vault root.
         override: The admission ceiling matching the caller's declared one.
+        position: Where the entry stands, which activates the matching skills.
 
     Returns:
         :data:`HIGHER_SELF_STYLE` when the vault holds no owner evidence
-        admitted at *override*; otherwise the owner's style sections.
+        admitted at *override* and the entry has no position; otherwise the
+        owner's style sections and the position's tone.
     """
+    register = position.voice_register or REPLY_REGISTER
+    tone = tuple(
+        render_position_tone(
+            frequency=position.frequency,
+            phase=position.phase,
+            mode=position.mode,
+            orientation=position.orientation,
+            voice_register=position.voice_register,
+        )
+    )
     sections = [
         style
         for _name, style in owner_style_sections(
-            vault, phase=None, register=REPLY_REGISTER
+            vault,
+            phase=position.phase,
+            register=register,
+            frequency=position.frequency,
+            stance=stance_key(position.mode, position.orientation),
         )
     ]
-    profile = owner_grounding(vault, override=override, register=REPLY_REGISTER)
+    profile = owner_grounding(vault, override=override, register=register)
     if profile.profile is not None:
         sections.append(render_profile(profile.profile))
     fingerprint = _fingerprint_section(vault, override)
     if fingerprint:
         sections.append(fingerprint)
     if not sections:
-        return HIGHER_SELF_STYLE
-    return ReplyStyle(ReplyVoice.OWNER, tuple(sections))
+        return replace(HIGHER_SELF_STYLE, tone=tone)
+    return ReplyStyle(ReplyVoice.OWNER, tuple(sections), tone)

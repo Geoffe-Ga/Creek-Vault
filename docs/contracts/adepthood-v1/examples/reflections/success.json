@@ -6,6 +6,19 @@
     {
       "kind": "pattern",
       "note": "Synthetic example prose. A real note mirrors the writer's own words back to them and never advises.",
+      "past_note": {
+        "external_id": "entry-0041",
+        "fragment_id": "frag-0000000000000001",
+        "quote": "The week I said no, nothing fell apart.",
+        "relation": "other_dosage",
+        "title": "A quiet week",
+        "written_on": "2026-03-04"
+      },
+      "quote": "I keep saying yes to things I do not want"
+    },
+    {
+      "kind": "pattern",
+      "note": "Synthetic example prose. A real note mirrors the writer's own words back to them and never advises.",
       "quote": "I keep saying yes to things I do not want"
     }
   ],

@@ -123,6 +123,8 @@ class FakeModel:
             quote = (
                 "words the entry never said" if self.unanchored else quote_from(prompt)
             )
+            if prompt.startswith("Say where this journal entry stands"):
+                return json.dumps({"frequency": "F1"})
             note = {"quote": quote, "kind": "pattern", "note": "ok"}
             payload: dict[str, object] = {"notes": [note]}
             if self.echo_canary:
@@ -179,7 +181,7 @@ def run_metadata(**overrides: object) -> RunMetadata:
         "provider": "fake",
         "grounding": "none",
         "model_tag": "fake",
-        "num_ctx": 4096,
+        "num_ctx": 8192,
         "num_predict": 128,
         "harness_version": HARNESS_VERSION,
     }

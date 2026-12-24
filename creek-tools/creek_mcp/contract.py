@@ -20,10 +20,10 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.63.0"
+CONTRACT_VERSION: Final[str] = "0.64.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
 
-0.63.0 (#2366, #1606, #1748): three MCP results move. ``creek.purge.*`` gains the
+0.64.0 (#2366, #1606, #1748): three MCP results move. ``creek.purge.*`` gains the
 integer ``pair_notes_erased``: a paradox or synchronicity note is written from
 two fragments, so erasing either erases it. ``creek.classify`` gains the integer
 ``withheld_above_ceiling``: fragments recorded above the caller's ceiling that
@@ -32,7 +32,18 @@ holds one fixed sentence per file, never a path or an id. Over the network
 ``creek.classify`` and ``creek.link`` are refused while a whole-vault pass is
 running. No ``/v1`` route, wire model, status or error code moves; a
 ``/v1/classifications`` job is held to its declared ceiling the same way and
-reports ``complete: false`` when it withheld anything. ``0.62`` stays served.
+reports ``complete: false`` when it withheld anything. ``0.63`` stays served.
+
+0.63.0 (#2288), additive: a reflection says which past notes it draws on.
+``ReflectionRequest`` takes an optional ``journal_external_id`` beside
+``content``, the caller's own id for the entry, so the vault does not read an
+entry beside itself and uses the labels and privacy level it saved for it. An id
+that names nothing, or an entry above the ceiling, is ignored without a sign.
+``ReflectionNote`` may carry ``past_note`` (``fragment_id``, ``title``,
+``written_on``, ``relation``, ``quote``), and ``ReflectionResponse`` may carry
+``past_notes_unavailable: true`` when the lookup could not run. A caller below
+``0.63`` that sends the id is refused ``invalid_request`` and is sent neither
+field. No route, status or error code is added, and ``0.62`` stays served.
 
 0.62.0 (#1854, #2359), additive: two ``/v1`` answers stop leaving a caller
 guessing. ``DELETE /v1/voice-drafts/{external_id}`` is idempotent: an empty slot

@@ -122,6 +122,9 @@ OWN_WRITING_SUBDIR: Final[str] = "01-Fragments"
 BUSY_TIMEOUT_MS: Final[int] = 10_000
 """How long one connection waits on another's write before giving up."""
 
+READY_BUSY_TIMEOUT_MS: Final[int] = 1_000
+"""The same wait for :func:`open_ready_index`, whose caller cannot wait long."""
+
 COMMIT_BATCH_SIZE: Final[int] = 256
 """Reads committed per write transaction during a refresh."""
 
@@ -304,6 +307,9 @@ _INSERT_LINK: Final[str] = (
 _DELETE_LINKS_OF_ID: Final[str] = (
     "DELETE FROM fragment_links WHERE path IN (SELECT path FROM fragments WHERE id = ?)"
 )
+
+_SELECT_ANY_PLACED: Final[str] = """SELECT 1 FROM fragments INDEXED BY own_by_cell
+WHERE own_voice = 1 AND primary_frequency < 'unclassified' LIMIT 1"""
 
 _SELECT_OWN_CELL: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
@@ -1168,6 +1174,15 @@ class VaultIndex:
             return self._fresh(IndexedFragment.from_db(record))
         return self.upsert(self.vault_path / relpath)
 
+    def has_placed_writing(self) -> bool:
+        """Return whether any of the owner's own notes has a frequency.
+
+        One probe of an index: every frequency code sorts below the
+        ``unclassified`` placeholder.
+        """
+        found = self._connection.execute(_SELECT_ANY_PLACED).fetchone()
+        return found is not None
+
     def own_in_cell(
         self, frequency: str, phase: str, dosage: str, tier: str, *, limit: int
     ) -> list[IndexedFragment]:
@@ -1501,6 +1516,39 @@ def open_index(vault_path: Path) -> VaultIndex:
         index.close()
         raise
     return index
+
+
+def open_ready_index(vault_path: Path) -> VaultIndex | None:
+    """Open the vault's index only if it can answer right now.
+
+    For a caller with someone waiting. :func:`open_index` rebuilds an index it
+    cannot trust, which takes as long as the vault is large; this one reports
+    that instead, and changes nothing.
+
+    Args:
+        vault_path: Vault root.
+
+    Returns:
+        An open index, or ``None`` when it is missing, from another schema
+        version, unfinished or marked stale.
+
+    Raises:
+        sqlite3.Error: When the file is there and cannot be read.
+    """
+    db_path = index_path(vault_path)
+    if not db_path.is_file() or _stale_marker(db_path).exists():
+        return None
+    connection = _connect(db_path, create=False)
+    try:
+        connection.execute(f"PRAGMA busy_timeout = {READY_BUSY_TIMEOUT_MS:d}")
+        ready = _schema_current(connection) and _is_complete(connection)
+    except sqlite3.Error:
+        connection.close()
+        raise
+    if not ready:
+        connection.close()
+        return None
+    return VaultIndex(vault_path, connection)
 
 
 def _locate(md_file: Path) -> tuple[Path, str] | None:

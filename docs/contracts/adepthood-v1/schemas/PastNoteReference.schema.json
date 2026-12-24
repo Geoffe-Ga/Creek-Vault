@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "PastNoteRelation": {
+      "description": "Why a past note was read beside the entry.\n\nKept in lock-step with :class:`creek.vault.past_notes.Relation`.\n\nAttributes:\n    SAME_PLACE: It stands where the entry stands: the same frequency,\n        phase and dosage.\n    OTHER_DOSAGE: The same place on its other side, medicine beside toxic\n        or toxic beside medicine.\n    NEAREST: It shares some of the entry's labels or links.",
+      "enum": [
+        "same_place",
+        "other_dosage",
+        "nearest"
+      ],
+      "title": "PastNoteRelation",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One of the owner's past notes, as a margin note leans on it.\n\nAttributes:\n    fragment_id: The note's stable identity in the vault.\n    external_id: The caller's own journal-entry id when the note is an\n        entry this caller upserted; ``null`` otherwise.\n    title: Its title; ``null`` for a journal page that was given none.\n    written_on: The day it was written.\n    relation: Why it was read beside the entry.\n    quote: Words copied verbatim from it. Checked against the passage the\n        model was sent; a reference whose words are not there is dropped.",
+  "properties": {
+    "external_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The caller's own journal-entry external id when the past note is an entry this caller upserted; null otherwise.",
+      "title": "External Id"
+    },
+    "fragment_id": {
+      "description": "Stable vault-side fragment identity.",
+      "title": "Fragment Id",
+      "type": "string"
+    },
+    "quote": {
+      "description": "Verbatim span copied from the past note.",
+      "title": "Quote",
+      "type": "string"
+    },
+    "relation": {
+      "$ref": "#/$defs/PastNoteRelation",
+      "description": "Why it was read beside the entry."
+    },
+    "title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The past note's title; null for an untitled journal page.",
+      "title": "Title"
+    },
+    "written_on": {
+      "description": "Day the past note was written.",
+      "format": "date",
+      "title": "Written On",
+      "type": "string"
+    }
+  },
+  "required": [
+    "fragment_id",
+    "external_id",
+    "title",
+    "written_on",
+    "relation",
+    "quote"
+  ],
+  "title": "PastNoteReference",
+  "type": "object"
+}

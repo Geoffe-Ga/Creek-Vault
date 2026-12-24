@@ -60,6 +60,27 @@ logged URL. Any caller but the vault's sole configured consumer gets
 `403 privacy_refused`; a vault that cannot be read is `503 unavailable` —
 treat that as "vault unavailable", never as an empty export.
 
+## A reflection that remembers (contract `0.63`)
+
+A margin note may carry `past_note`: the owner's own earlier note it draws on,
+as `fragment_id`, `external_id`, `title`, `written_on` (a day), `relation` and
+`quote`. `external_id` is your own journal id when the past note is an entry you
+wrote, and `null` otherwise; `title` is `null` for a journal page nobody named.
+For a page you wrote, check that entry on your side before you show or
+store the quote, and remove the quote when the entry is deleted or closed. The
+`quote` was checked verbatim against that note, so it may be shown as the
+writer's words. `note` itself is still the model's prose. `relation` says why
+the past note was read beside the entry: `same_place` (the same frequency, phase
+and dosage), `other_dosage` (the same place on its other side) or `nearest`.
+`past_note` is absent, never `null`, when a note draws on none.
+
+Send `journal_external_id` with `content`: the id you wrote the entry under with
+`PUT /v1/journal-entries/{external_id}`. Without it the vault treats the text
+as new: it spends one short model call to place it, and may read an edited entry
+beside its own saved copy. An id the vault does not know, or an entry above the
+ceiling you declare, is ignored and the answer does not say so.
+`past_notes_unavailable: true` means the lookup could not run this time.
+
 ## Deleting a draft that is already gone (contract `0.62`)
 
 `DELETE /v1/voice-drafts/{external_id}` is idempotent from `0.62` (#1854). An

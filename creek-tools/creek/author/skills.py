@@ -30,6 +30,8 @@ _SKILLS_SUBDIR: str = "creek-skills"
 _META_DIR: str = "meta"
 _PHASES_DIR: str = "phases"
 _REGISTERS_DIR: str = "registers"
+_FREQUENCIES_DIR: str = "frequencies"
+_MODES_DIR: str = "modes"
 
 _SKILL_SUFFIX: str = ".SKILL.md"
 
@@ -97,6 +99,40 @@ def find_register_skill(vault: Path, register: str | None) -> Path | None:
     if not register:
         return None
     candidate = _skills_root(vault) / _REGISTERS_DIR / f"{register}{_SKILL_SUFFIX}"
+    return candidate if candidate.is_file() else None
+
+
+def find_frequency_skill(vault: Path, frequency: str | None) -> Path | None:
+    """Return the ``frequencies/<code>.SKILL.md`` path, or ``None``.
+
+    Args:
+        vault: The vault root to search under.
+        frequency: A canonical frequency code (``"F3"``), or ``None``.
+
+    Returns:
+        The frequency skill path when it exists, else ``None``.
+    """
+    return _find_keyed(vault, _FREQUENCIES_DIR, frequency)
+
+
+def find_mode_skill(vault: Path, stance: str | None) -> Path | None:
+    """Return the ``modes/<mode>-<orientation>.SKILL.md`` path, or ``None``.
+
+    Args:
+        vault: The vault root to search under.
+        stance: A canonical ``<mode>-<orientation>`` key, or ``None``.
+
+    Returns:
+        The mode skill path when it exists, else ``None``.
+    """
+    return _find_keyed(vault, _MODES_DIR, stance)
+
+
+def _find_keyed(vault: Path, folder: str, key: str | None) -> Path | None:
+    """Return the skill filed under *key* in *folder*, if there is one."""
+    if key is None:
+        return None
+    candidate = _skills_root(vault) / folder / f"{key}{_SKILL_SUFFIX}"
     return candidate if candidate.is_file() else None
 
 

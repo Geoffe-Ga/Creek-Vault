@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Final
 import frontmatter
 
 from creek.author.skills import (
+    find_frequency_skill,
+    find_mode_skill,
     find_phase_skill,
     find_register_skill,
     find_voice_core,
@@ -215,9 +217,14 @@ def _split_voice_prompt(
 
 
 def _skill_sections(
-    vault: Path, phase: str | None, register: str | None
+    vault: Path,
+    phase: str | None,
+    register: str | None,
+    *,
+    frequency: str | None = None,
+    stance: str | None = None,
 ) -> list[tuple[str, str]]:
-    """Return the voice-core, phase, and register skill sections, in order.
+    """Return the requested skill sections: core, frequency, phase, mode, register.
 
     Missing skill files are skipped silently. The caller supplies phase and
     register explicitly; authoring derives them from its evidence (#502), while
@@ -225,7 +232,9 @@ def _skill_sections(
     """
     paths = [
         ("voice-core", find_voice_core(vault)),
+        (f"frequency-{frequency}", find_frequency_skill(vault, frequency)),
         (f"phase-{phase}", find_phase_skill(vault, phase)),
+        (f"mode-{stance}", find_mode_skill(vault, stance)),
         (f"register-{register}", find_register_skill(vault, register)),
     ]
     sections: list[tuple[str, str]] = []
@@ -292,7 +301,12 @@ def _source_free_style(name: str, text: str) -> str:
 
 
 def _source_free_skill_sections(
-    vault: Path, phase: str | None, register: str | None
+    vault: Path,
+    phase: str | None,
+    register: str | None,
+    *,
+    frequency: str | None = None,
+    stance: str | None = None,
 ) -> list[tuple[str, str]]:
     """Return each voice skill projected onto source-free style (#1986).
 
@@ -307,13 +321,17 @@ def _source_free_skill_sections(
         vault: The vault holding the voice skill tree.
         phase: The phase slug to condition on, or ``None``.
         register: The voice-register slug to condition on, or ``None``.
+        frequency: The frequency code to condition on, or ``None``.
+        stance: The ``<mode>-<orientation>`` key to condition on, or ``None``.
 
     Returns:
-        ``(name, style)`` pairs in voice-core, phase, register order, with
+        ``(name, style)`` pairs in :func:`_skill_sections` order, with
         withheld skills omitted.
     """
     sections: list[tuple[str, str]] = []
-    for name, content in _skill_sections(vault, phase, register):
+    for name, content in _skill_sections(
+        vault, phase, register, frequency=frequency, stance=stance
+    ):
         style = _source_free_style(name, content)
         if not style:
             logger.info(
@@ -395,9 +413,14 @@ def _is_owner_style(name: str, content: str) -> bool:
 
 
 def owner_style_sections(
-    vault: Path, *, phase: str | None, register: str | None
+    vault: Path,
+    *,
+    phase: str | None,
+    register: str | None,
+    frequency: str | None = None,
+    stance: str | None = None,
 ) -> list[tuple[str, str]]:
-    """Return the owner-authored, source-free voice skills for *phase*/*register*.
+    """Return the owner-authored, source-free voice skills for one position.
 
     The subset of the revoice stack that is this owner's own style (#2126):
     every section is projected through :func:`_source_free_style`, so no
@@ -409,13 +432,18 @@ def owner_style_sections(
         vault: The vault holding the voice skill tree.
         phase: A canonical phase slug, or no phase conditioning.
         register: A voice-register slug, or no register conditioning.
+        frequency: A canonical frequency code, or no frequency conditioning.
+        stance: A ``<mode>-<orientation>`` key, or no mode conditioning.
 
     Returns:
-        ``(name, style)`` pairs in voice-core, phase, register order.
+        ``(name, style)`` pairs in voice-core, frequency, phase, mode,
+        register order.
     """
     return [
         (name, content)
-        for name, content in _requested_skills(vault, phase, register)
+        for name, content in _source_free_skill_sections(
+            vault, phase, register, frequency=frequency, stance=stance
+        )
         if _is_owner_style(name, content)
     ]
 

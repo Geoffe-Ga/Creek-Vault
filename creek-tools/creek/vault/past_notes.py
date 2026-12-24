@@ -31,7 +31,8 @@ does is passed over.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from enum import StrEnum
 from itertools import product
@@ -126,6 +127,10 @@ class Position:
         """Return whether a frequency or a phase is known."""
         return self.frequency != _UNPLACED or self.phase != _UNPLACED
 
+    def linked_as(self, other: Position) -> Position:
+        """Return this position with *other*'s threads and eddies."""
+        return replace(self, threads=other.threads, eddies=other.eddies)
+
     @classmethod
     def of(cls, row: IndexedFragment) -> Position:
         """Return the position saved on one indexed fragment."""
@@ -211,28 +216,36 @@ def passage_of(body: str) -> str:
     return window[: end + 1] if end > 0 else window.rsplit(" ", 1)[0]
 
 
-def find_past_notes(index: VaultIndex, query: PastNoteQuery) -> list[PastNote]:
+def find_past_notes(
+    index: VaultIndex, query: PastNoteQuery, *, seconds: float | None = None
+) -> list[PastNote]:
     """Return the past notes the entry in *query* should be read beside.
 
     Args:
         index: The vault's open fragment index. It need not be refreshed: each
             note used is checked against its file.
         query: The entry's position and what may be used.
+        seconds: Stop opening notes after this long and return those already
+            chosen. ``None`` sets no limit: the work is bounded either way.
 
     Returns:
         At most :data:`MAX_PAST_NOTES` notes, same place first, then the other
         dosage, then the nearest. Empty when nothing qualifies.
     """
-    return _Lookup(index, query).run()
+    deadline = None if seconds is None else time.monotonic() + seconds
+    return _Lookup(index, query, deadline).run()
 
 
 class _Lookup:
     """One :func:`find_past_notes` call: its budget and what it has chosen."""
 
-    def __init__(self, index: VaultIndex, query: PastNoteQuery) -> None:
+    def __init__(
+        self, index: VaultIndex, query: PastNoteQuery, deadline: float | None
+    ) -> None:
         """Bind the call to its index and query."""
         self._index = index
         self._query = query
+        self._deadline = deadline
         self._tiers = sorted(tier.value for tier in query.tiers)
         self._entry = " ".join(query.entry_text.split())
         self._chosen: list[PastNote] = []
@@ -292,9 +305,11 @@ class _Lookup:
             yield self._ranked(wide)
 
     def _open_slots(self) -> bool:
-        """Return whether another note may still be chosen."""
+        """Return whether another note may still be opened and chosen."""
         return (
-            len(self._chosen) < MAX_PAST_NOTES and len(self._tried) < MAX_NOTES_OPENED
+            len(self._chosen) < MAX_PAST_NOTES
+            and len(self._tried) < MAX_NOTES_OPENED
+            and (self._deadline is None or time.monotonic() < self._deadline)
         )
 
     def _ranked(

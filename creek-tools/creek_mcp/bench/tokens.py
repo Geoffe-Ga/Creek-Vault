@@ -71,12 +71,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-PROMPT_OVERHEAD_TOKENS: Final[int] = 1536
+PROMPT_OVERHEAD_TOKENS: Final[int] = 4352
 """Token allowance for reflect's prompt around the entry.
 
 An upper bound, not an estimate: it covers the template's *byte* length with
-every grounding slot filled and the largest note budget (1,448 bytes at
-``a5d28a5``), and a byte-level tokenizer never spends less than one byte per
+three past notes at their longest and the largest note budget (about 4,070
+bytes), and a byte-level tokenizer never spends less than one byte per
 token. ``tests/bench/test_runner.py`` fails if reflect's template outgrows it,
 and :attr:`TokensPerReflection.prompt_overhead_within_bound` reports whether
 the *measured* overhead has reached it.

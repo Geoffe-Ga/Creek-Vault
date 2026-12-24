@@ -1121,7 +1121,7 @@ Operational rules:
   `journal_staged_removed`, `voice_artifacts_removed` and
   `voice_body_undecodable`. Since contract 0.32 it also carries
   `praxis_pages_removed` (#2122): `04-Praxis/` pages deleted because the
-  purged fragment was their only source. Since contract 0.63 it also carries
+  purged fragment was their only source. Since contract 0.64 it also carries
   `pair_notes_erased` (#2366): paradox and synchronicity notes erased because
   the purged fragment was one of the two they were written from.
 
@@ -1313,7 +1313,8 @@ voice job running in the same process counts as the running pass. The slot is
 freed when the pass ends, also when it fails; a call the client cancels keeps it
 until the pass has stopped. The rule holds on the network transport only: a
 local `stdio` caller is not limited, and `/v1` keeps its own limit of one job
-per consumer.
+per consumer. So an agent's running pass does not stop a new `/v1` job; the
+vault's content lock keeps the two from writing at once.
 
 Either pass reads the whole vault at any ceiling, so the answer has to be safe at
 any ceiling. It is counts, a method name and fixed text: never a fragment's id,

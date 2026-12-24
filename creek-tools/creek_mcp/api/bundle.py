@@ -86,6 +86,7 @@ from creek_mcp.api.models import (
     JournalAction,
     LinkMethod,
     NoteKind,
+    PastNoteRelation,
     PipelineStage,
     PraxisKind,
     PraxisLifecycle,
@@ -635,11 +636,23 @@ _EXAMPLE_NOTE: Final[dict[str, Any]] = {
 }
 """One margin note. Deliberately invented, and labelled as such in the note."""
 
+_EXAMPLE_REMEMBERING_NOTE: Final[dict[str, Any]] = _EXAMPLE_NOTE | {
+    "past_note": {
+        "fragment_id": "frag-0000000000000001",
+        "external_id": "entry-0041",
+        "title": "A quiet week",
+        "written_on": "2026-03-04",
+        "relation": PastNoteRelation.OTHER_DOSAGE.value,
+        "quote": "The week I said no, nothing fell apart.",
+    },
+}
+"""A margin note that draws on a past one (contract 0.63, #2288). Invented."""
+
 _REFLECTIONS_SUCCESS: Final[dict[str, Any]] = {
     "status": ReflectionStatus.OK.value,
     "tier_ceiling": WireTierCeiling.PERSONAL.value,
     "routed_tier": WireTierCeiling.PERSONAL.value,
-    "notes": [_EXAMPLE_NOTE],
+    "notes": [_EXAMPLE_REMEMBERING_NOTE, _EXAMPLE_NOTE],
     "essay": None,
     "essay_grounded": False,
     "related_praxis": [_EXAMPLE_PRAXIS],
@@ -648,7 +661,7 @@ _REFLECTIONS_SUCCESS: Final[dict[str, Any]] = {
     "inference_source": INFERENCE_SOURCE_POOL_CREEK,
     "voice": ReplyVoice.OWNER.value,
 }
-"""A reflection that found something.
+"""A reflection that found something, one note of it in the writer's own past.
 
 ``related_threads`` (contract 0.36, #2127) is shown present for the reason
 the two 0.9 ``related_*`` fields are.
