@@ -7599,6 +7599,10 @@ def _render_purge_result(result: PurgeResult) -> None:
         console.print(
             f"Praxis pages removed: {result.praxis_pages_removed}",
         )
+    if result.pair_notes_erased:
+        console.print(
+            f"Paradox and synchronicity notes erased: {result.pair_notes_erased}",
+        )
     if result.ledger_rows_removed:
         console.print(
             f"Ledger rows removed: {result.ledger_rows_removed}",

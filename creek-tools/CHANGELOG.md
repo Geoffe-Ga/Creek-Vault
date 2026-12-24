@@ -29,6 +29,13 @@ to locate the originating commit for any reference below.
   request deadline for nothing. The route is now asked for its model first.
   The answer is the same: ungrounded. Bounding the read when grounding does
   work stays with #2288.
+- **A scoped purge erases the notes written from a pair (#2366).** A paradox or
+  synchronicity note holds both fragments' titles and a model's sentence about
+  them. Purge took the erased id out and left the words, in the note and in an
+  `intimate` paradox's stub. It now deletes both when either fragment goes, or,
+  where the owner wrote under the reflection prompt, keeps only that. They are
+  counted as `pair_notes_erased` (CLI, audit log, `creek.purge.*`), and pair
+  notes an earlier purge left behind are cleared by the next one.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept

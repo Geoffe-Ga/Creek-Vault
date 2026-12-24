@@ -609,21 +609,30 @@ def _discard_checkpoints_locked(cache_path: Path) -> None:
         cache_checkpoint_dir(cache_path).rmdir()
 
 
-def _delete_edge_memo(cache_path: Path) -> None:
-    """Delete the similarity-edge memo beside *cache_path* (#2280).
+def _delete_link_memos(cache_path: Path) -> None:
+    """Delete the memos link passes keep beside *cache_path* (#2280, #2374).
 
-    The memo holds no id, title or vector, but its digest was taken over the
-    ids, text hashes and tiers of every fragment in the vault, so someone
-    holding an exact copy of the erased state could confirm it. The next link
-    pass recomputes it.
+    The similarity-edge memo and the thread-window memo hold no id, title or
+    vector, but their digests were taken over fragments' ids, text hashes,
+    dates and vectors, so someone holding an exact copy of the erased state
+    could confirm it. The next link pass recomputes both.
 
     Raises:
-        OSError: When the memo exists and cannot be deleted.
+        OSError: When a memo exists and cannot be deleted. The other one has
+            been tried by then.
     """
     # Lazy: ``edge_memo`` imports this module.
     from creek.link.edge_memo import edge_memo_path
+    from creek.link.thread_windows import threads_memo_path
 
-    edge_memo_path(cache_path).unlink(missing_ok=True)
+    stuck: OSError | None = None
+    for memo in (edge_memo_path(cache_path), threads_memo_path(cache_path)):
+        try:
+            memo.unlink(missing_ok=True)
+        except OSError as exc:
+            stuck = exc
+    if stuck is not None:
+        raise stuck
 
 
 def _cache_files(cache_path: Path) -> list[Path]:
@@ -732,8 +741,8 @@ def purge_fragment_ids_from_cache(
     ``os.replace``, so a scrub that fails part-way leaves the cache it
     was scrubbing byte-intact (#1441).
 
-    The similarity-edge memo is deleted too, whether or not a row matched
-    (#2280): its digest also covers fragments that have no vector.
+    The link passes' memos are deleted too, whether or not a row matched
+    (#2280, #2374): a digest also covers fragments that have no vector.
 
     Args:
         cache_path: Embeddings parquet path (typically the result of
@@ -747,7 +756,7 @@ def purge_fragment_ids_from_cache(
         or no rows match.
 
     Raises:
-        OSError: When a cache file cannot be rewritten or the memo cannot be
+        OSError: When a cache file cannot be rewritten or a memo cannot be
             deleted, so the purge is recorded as partial.
     """
     ids_set = set(fragment_ids)
@@ -761,7 +770,7 @@ def purge_fragment_ids_from_cache(
             for path in _cache_files(cache_path)
         )
         if not dry_run:
-            _delete_edge_memo(cache_path)
+            _delete_link_memos(cache_path)
         return removed
 
 
@@ -829,7 +838,7 @@ def delete_embeddings_cache(cache_path: Path, *, dry_run: bool = False) -> int:
     answer and the ``WARNING`` is what tells the operator it is a floor
     rather than a fact.
 
-    The similarity-edge memo beside the cache goes with it (#2280), under
+    The link passes' memos beside the cache go with it (#2280, #2374), under
     the same rule: one that cannot be deleted is a ``WARNING``, not a veto.
 
     Args:
@@ -851,11 +860,11 @@ def delete_embeddings_cache(cache_path: Path, *, dry_run: bool = False) -> int:
             with suppress(OSError):
                 cache_checkpoint_dir(cache_path).rmdir()
             try:
-                _delete_edge_memo(cache_path)
+                _delete_link_memos(cache_path)
             except OSError as exc:
                 logger.warning(
-                    "The edge memo beside %s could NOT be deleted (%s). It holds "
-                    "only a digest and a count. Remove it by hand.",
+                    "A link memo beside %s could NOT be deleted (%s). It holds "
+                    "only digests and counts. Remove it by hand.",
                     cache_path,
                     type(exc).__name__,
                 )

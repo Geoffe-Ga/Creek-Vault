@@ -478,7 +478,7 @@ def _dispatch(
             cache_path=cache_path,
             embedder=embedder,
             pacer=pacer,
-            hold=stage.hold,
+            stage=stage,
             inputs=inputs,
         )
         return LinkSummary(
@@ -554,6 +554,16 @@ class _StageLock:
             for fid, (path, fingerprint) in self.seen.items()
             if fingerprint is None or file_fingerprint(path) != fingerprint
         }
+
+    def any_withdrawn(self) -> bool:
+        """Return whether a loaded fragment's file is gone (#2374).
+
+        An erasure that ran while the lock was let go has already deleted the
+        memos beside the cache. One written after it would cover the erased
+        fragment again, so a pass that sees this writes none. A file that was
+        only edited is no reason to withhold one.
+        """
+        return any(not path.exists() for path, _ in self.seen.values())
 
 
 def _run_threads(
@@ -636,7 +646,8 @@ def _run_threads(
             min_fragments=config.linking.thread_min_fragments,
         )
     # The memo is a cache sidecar: written with the hold taken back (#2299).
-    write_window_memo(memo_path, detector.window_memo)
+    if not stage.any_withdrawn():
+        write_window_memo(memo_path, detector.window_memo)
     logger.info(
         "Thread windows: %d computed, %d reused",
         detector.windows_computed,
@@ -1187,7 +1198,7 @@ def _run_embeddings(
     cache_path: Path,
     embedder: TextEmbedder | None = None,
     pacer: CpuPacer | None = None,
-    hold: ContentMutationHold | None = None,
+    stage: _StageLock | None = None,
     inputs: EmbeddingInputs = TITLE_INPUTS,
 ) -> tuple[int, EmbeddingPass]:
     """Compute embeddings, optionally re-using the on-disk cache.
@@ -1199,8 +1210,9 @@ def _run_embeddings(
         embedder: The non-local embedding route, or ``None`` for local.
         pacer: Holds the embed batches and the scan's row-blocks to a CPU
             duty cycle (a managed vault, #2179), or ``None`` to run unpaced.
-        hold: The pass's content-lock hold, let go for the embed batches and
-            the scan (#2202); ``None`` keeps whatever the caller holds.
+        stage: The pass's hold, let go for the embed batches and the scan
+            (#2202), and what it loaded; ``None`` keeps whatever the caller
+            holds.
         inputs: The route's text recipe and the loaded index rows (#2311).
 
     Returns:
@@ -1219,6 +1231,7 @@ def _run_embeddings(
         and finds the same fingerprint reports the remembered count without
         the all-pairs scan (#2193).
     """
+    hold = None if stage is None else stage.hold
     embedding_pass = _load_or_compute_embeddings(
         fragments=fragments,
         config=config,
@@ -1261,7 +1274,8 @@ def _run_embeddings(
             consume=True,
         )
     # The memo is a cache sidecar: written with the hold taken back.
-    write_edge_memo(memo, fingerprint, edges)
+    if stage is None or not stage.any_withdrawn():
+        write_edge_memo(memo, fingerprint, edges)
     return edges, embedding_pass
 
 
