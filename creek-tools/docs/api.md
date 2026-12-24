@@ -666,6 +666,12 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.63.0` (#2366, #1606, #1748) changes no `/v1` shape: the new counters are on
+the MCP results. One behaviour reaches you. A classification job shows an
+off-device model nothing recorded above the ceiling you declare, so declare
+`personal`: at `open` those notes are skipped and the job answers `complete:
+false`. `0.62` stays in the window.
+
 `0.62.0` (#1854, #2359) makes two answers say what happened. `DELETE
 /v1/voice-drafts/{external_id}` of a draft that is already gone answers `200`
 with `action: "deleted"`, as the first delete did, so a caller that lost the

@@ -477,7 +477,7 @@ def _classify_pass(
         )
         # No rules pass stands in for the model (#2156): an ``llm`` pass with
         # no classifier refuses, on a managed vault too. The engine has
-        # already run the escalate-only tier pass, which needs no model.
+        # already run the pass that fills in a missing tier, which needs no model.
         return refusal_response(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
