@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 import pytest
+from click import unstyle
 from typer.testing import CliRunner
 
 from creek.cli import app
@@ -50,7 +51,8 @@ def _rewrite(vault: Path, *flags: str) -> Result:
 
 
 def _flat(result: Result) -> str:
-    return " ".join(result.output.split())
+    """Return the output on one line, without the colour codes CI adds."""
+    return " ".join(unstyle(result.output).split())
 
 
 def _recorded(md_file: Path) -> str:
