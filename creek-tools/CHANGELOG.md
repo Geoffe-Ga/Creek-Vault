@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Reflections are read beside the right few past notes, in the voice that fits
+  the entry.** A reflection used to parse every fragment to rank titles by
+  embedding. It now finds at most three of the owner's own notes by the entry's
+  frequency, phase and dosage, the opposite dosage included, through the
+  fragment index, and sends a short passage of each. The work is the same at
+  2,000 and 50,000 fragments. The entry's position also switches on the
+  owner's frequency, phase, mode and register skills. An entry nobody has placed
+  costs one extra short model call. A reference to a past note is checked
+  against its text, and a margin note quoting words the writer never wrote is
+  dropped. `creek.reflect` may answer `past_note` on a note and
+  `past_notes_unavailable`. A letter's related pages no longer read every
+  fragment to check a page's sources. See ADR-0022. Settles #2288.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the

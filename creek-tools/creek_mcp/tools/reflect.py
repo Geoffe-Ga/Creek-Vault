@@ -3,12 +3,12 @@
 Takes one journal entry (raw ``content`` or an ``entry_ref`` fragment id) plus a
 privacy-tier ceiling and returns ``{notes: [{quote, kind, note}], essay?}`` —
 warm, second-person, anti-guru reflections that mirror the user's own wisdom,
-grounded in the *titles* of the ceiling-admitted corpus fragments nearest the
-entry (titles only, never body text). That grounding has been live only since
-#964: before it, the default grounder raised into a silent ``except`` and every
-reflection was ungrounded. Distinct from the essay-shaped
-``draft``/``author``/``mine`` surface; this is the reflection surface
-Adepthood's journal needs.
+read beside at most three of their own past notes. Those are found by where the
+entry stands (frequency, phase, dosage) through the fragment index, never by
+reading the vault (:mod:`creek_mcp.past_grounding`, ADR-0022), and the entry's
+position also picks the voice skills the prompt carries. Distinct from the
+essay-shaped ``draft``/``author``/``mine`` surface; this is the reflection
+surface Adepthood's journal needs.
 
 Since #873 an ``ok``/``empty`` response may also carry two **optional**,
 bounded fields — ``related_praxis`` and ``related_eddies`` — naming the
@@ -72,7 +72,7 @@ Nor does a failed *build* of the LLM factory or grounding route: a stale
 ``CREEK_CONFIG``, a schema-invalid config, or a config YAML cannot parse —
 each of whose messages names the config path — once escaped as ``isError``
 text, because both were built before this module's catch (#2091).
-:func:`build_reflect_seams` builds them for the MCP tool and ``POST
+:func:`build_reflect_factory` builds it for the MCP tool and ``POST
 /v1/reflections`` alike and refuses with the type name. That refusal is decided
 before :func:`reflect_tool` runs, so it appends no audit line: nothing was
 reflected, and the one audit append lives inside the tool.
@@ -84,17 +84,19 @@ narrower than the traceback-bearing record ``creek.draft`` and
 (``tests/test_api_reflect_refusal_log.py``) forbids provider text in any
 record on this path, a formatted traceback included.
 
-The LLM and retrieval are both injectable seams so the tool is unit-testable
+The LLM and the grounding are both injectable seams so the tool is unit-testable
 with no live calls. ``build_server`` supplies the production LLM factory and
-leaves ``retrieve`` unset, so production grounding is :func:`_default_retrieve`
-— the ceiling-bounded title retrieval described above.
+leaves ``retrieve`` unset. The title retrieval further down
+(:func:`_default_retrieve`, :class:`GroundingSession`) serves a letter's related
+pages through :func:`related_for_content`, not reflections.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
-from itertools import chain
+from itertools import chain, islice, starmap
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 from creek._containment import escaping_child
@@ -105,11 +107,18 @@ from creek.classify.llm.providers import (
     ProviderRateLimitError,
     RequestKeyRejectedError,
 )
+from creek.classify.position import (
+    POSITION_MAX_OUTPUT_TOKENS,
+    build_position_prompt,
+    parse_position,
+)
 from creek.config import CONFIG_LOAD_FAILURES
 from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
+from creek.vault.past_notes import Position, Relation
 from creek.vault.reader import CORPUS_SUBDIRS, try_validate_fragment
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.compiled_pages import RelatedCompiled, related_compiled
+from creek_mcp.past_grounding import Entry, ground_in_past_notes
 from creek_mcp.tier_ceiling import (
     TierCeiling,
     frontmatter_tier,
@@ -135,6 +144,8 @@ if TYPE_CHECKING:
     from creek.link.embeddings import EmbeddingSpace, TextEmbedder
     from creek.models import Fragment, PrivacyTier
     from creek.vault.index import VaultIndex
+    from creek.vault.past_notes import PastNote
+    from creek_mcp.index_warmer import IndexWarmer
 
     # Reads one corpus file under a root: ``_read_document``, or a memo of it.
     _DocumentReader = Callable[[Path, Path], "_CorpusDocument | None"]
@@ -249,6 +260,34 @@ A change of the route's text recipe does not spend it (#2312): the specialist
 serves a cached title vector while the link pass replaces it, and embeds a
 true miss from the text that pass would embed.
 """
+
+
+_QUOTED_PHRASE: Final[re.Pattern[str]] = re.compile(r'"([^"]+)"')
+"""A phrase in plain double quotation marks; :func:`_plain` runs first."""
+
+_QUOTED_PHRASE_WORDS: Final[int] = 4
+"""Fewest words in quotation marks that read as a quotation."""
+
+_PLAIN_MARKS: Final[dict[int, str]] = str.maketrans(
+    {"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"}
+)
+
+_RELATION_GLOSS: Final[dict[Relation, str]] = {
+    Relation.SAME_PLACE: "from the same place as this entry",
+    Relation.OTHER_DOSAGE: "from the same place on its other side",
+    Relation.NEAREST: "from nearby",
+}
+"""How the prompt says why a past note is there."""
+
+_PAST_NOTES_ASK: Final[str] = (
+    "The SOURCE FRAGMENTS are the writer's own past notes. When one truly "
+    "speaks to this entry, let a margin note remember it for them: say in up "
+    "to 30 words what they already knew or lived then, and add "
+    '"past": <that fragment\'s number> and "past_words": <a short span copied '
+    "verbatim from that fragment> to that note. Never invent a memory, and "
+    "leave both keys out of a note that draws on none.\n\n"
+)
+"""Added to the prompt only when past notes ride along."""
 
 
 class _CorpusDocument(NamedTuple):
@@ -577,11 +616,17 @@ class _Grounding(NamedTuple):
             to *lines*. Empty for an injected grounder, which returns none.
         entry_ids: The reflected entry's own ``entry_ref``, when it resolved a
             fragment. It leads the seeds, and no cap drops it.
+        notes: The past notes behind *lines*, parallel to them. Empty for an
+            injected grounder and for a letter's title retrieval.
+        ready: ``False`` when the fragment index could not answer, so having
+            no lines does not mean nothing fits.
     """
 
     lines: list[str]
     line_ids: list[list[str]]
     entry_ids: list[str]
+    notes: tuple[PastNote, ...] = ()
+    ready: bool = True
 
     def seeds(self, kept: int) -> list[str]:
         """Return the ids that may select compiled pages for this prompt.
@@ -776,27 +821,102 @@ def _parse_notes(response_text: str) -> tuple[list[dict[str, Any]], str | None]:
 
 
 def _clean_notes(
-    raw_notes: list[dict[str, Any]], entry: str, *, max_notes: int
-) -> list[dict[str, str]]:
-    """Keep only well-formed notes whose quote is a verbatim entry substring.
+    raw_notes: list[dict[str, Any]],
+    entry: str,
+    *,
+    max_notes: int,
+    past: Sequence[PastNote] = (),
+) -> list[dict[str, Any]]:
+    """Keep only well-formed notes that quote the writer truthfully.
 
-    A surviving note carries exactly ``quote`` / ``kind`` / ``note``; the kind is
-    constrained to the known vocabulary (unknown kinds fall back to ``pattern``).
+    A surviving note carries exactly ``quote`` / ``kind`` / ``note``, its quote
+    a verbatim span of the entry and its kind from the known vocabulary
+    (unknown kinds fall back to ``pattern``). One that points at a past note
+    also carries ``past_note`` (:func:`_past_reference`). A note that puts words
+    in quotation marks which neither the entry nor a past note holds is
+    dropped: it would show the writer something they never wrote as their own.
     """
-    cleaned: list[dict[str, str]] = []
-    for note in raw_notes:
-        quote, kind, body = note.get("quote"), note.get("kind"), note.get("note")
-        if not isinstance(quote, str) or not isinstance(body, str) or not body.strip():
-            continue
-        if not _is_verbatim(quote, entry):
-            continue
-        safe_kind = (
-            kind if isinstance(kind, str) and kind in _ALLOWED_KINDS else "pattern"
+    sources = [entry, *(note.passage for note in past)]
+    cleaned = (_clean_note(note, entry, past, sources) for note in raw_notes)
+    return list(islice((note for note in cleaned if note is not None), max_notes))
+
+
+def _clean_note(
+    note: dict[str, Any],
+    entry: str,
+    past: Sequence[PastNote],
+    sources: Sequence[str],
+) -> dict[str, Any] | None:
+    """Return one published note, or ``None`` when it may not be shown."""
+    quote, kind, body = note.get("quote"), note.get("kind"), note.get("note")
+    if not isinstance(quote, str) or not isinstance(body, str) or not body.strip():
+        return None
+    if not _is_verbatim(quote, entry) or _misquotes(body, sources):
+        return None
+    safe_kind = kind if isinstance(kind, str) and kind in _ALLOWED_KINDS else "pattern"
+    kept: dict[str, Any] = {"quote": quote, "kind": safe_kind, "note": body}
+    reference = _past_reference(note, past)
+    if reference is not None:
+        kept["past_note"] = reference
+    return kept
+
+
+def _misquotes(body: str, sources: Sequence[str]) -> bool:
+    """Return whether *body* quotes a phrase none of *sources* holds.
+
+    Only a phrase of :data:`_QUOTED_PHRASE_WORDS` words or more counts, so a
+    single word in quotation marks for emphasis is left alone. Case is ignored:
+    a sentence quoted inside another loses its capital.
+    """
+    phrases = (
+        phrase.strip(" .,;:!?") for phrase in _QUOTED_PHRASE.findall(_plain(body))
+    )
+    return any(
+        len(phrase.split()) >= _QUOTED_PHRASE_WORDS
+        and not any(
+            _is_verbatim(phrase.casefold(), _plain(source).casefold())
+            for source in sources
         )
-        cleaned.append({"quote": quote, "kind": safe_kind, "note": body})
-        if len(cleaned) >= max_notes:
-            break
-    return cleaned
+        for phrase in phrases
+    )
+
+
+def _plain(text: str) -> str:
+    """Return *text* with typographic quotation marks and apostrophes made plain."""
+    return text.translate(_PLAIN_MARKS)
+
+
+def _past_reference(
+    note: dict[str, Any], past: Sequence[PastNote]
+) -> dict[str, str | None] | None:
+    """Return the past note *note* points at, or ``None`` when it may not.
+
+    The model names a past note by its number in the prompt and copies the
+    words it leans on. The reference is dropped, and the note kept, when the
+    number names no note that was sent or the words are not in its passage.
+
+    Args:
+        note: One raw model note.
+        past: The past notes the prompt carried, in order.
+
+    Returns:
+        ``{id, title, written_on, relation, quote}``, or ``None``.
+    """
+    number, words = note.get("past"), note.get("past_words")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return None
+    if not 1 <= number <= len(past) or not isinstance(words, str):
+        return None
+    source = past[number - 1]
+    if not _is_verbatim(_plain(words), _plain(source.passage)):
+        return None
+    return {
+        "id": source.fragment_id,
+        "title": source.title,
+        "written_on": source.written_on.isoformat(),
+        "relation": source.relation.value,
+        "quote": words,
+    }
 
 
 class _Prompt(NamedTuple):
@@ -811,6 +931,14 @@ class _Prompt(NamedTuple):
     text: str
     voice: ReplyVoice
     kept: int
+
+
+def _past_line(number: int, note: PastNote) -> str:
+    """Render one past note for the prompt: its number, title, day and passage."""
+    gloss = _RELATION_GLOSS[note.relation]
+    day = note.written_on.isoformat()
+    name = "Untitled" if note.title is None else note.title
+    return f"[{number}] {name} ({day}, {gloss})\n  {note.passage}"
 
 
 def _capped_prompt(
@@ -846,6 +974,7 @@ def _capped_prompt(
         entry: The entry being reflected on.
         grounding: The grounding snippets, most relevant first.
         max_notes: The caller's requested note count.
+        style: The voice to write in.
 
     Returns:
         The prompt to send, its voice and how much grounding it kept, or
@@ -854,7 +983,10 @@ def _capped_prompt(
     styles = (style, HIGHER_SELF_STYLE) if style.block else (style,)
     for candidate in styles:
         prompt = _grounded_within_cap(
-            entry, grounding, max_notes=max_notes, style=candidate
+            entry,
+            grounding,
+            max_notes=max_notes,
+            style=candidate,
         )
         if prompt is not None:
             return prompt
@@ -862,12 +994,21 @@ def _capped_prompt(
 
 
 def _grounded_within_cap(
-    entry: str, grounding: list[str], *, max_notes: int, style: ReplyStyle
+    entry: str,
+    grounding: list[str],
+    *,
+    max_notes: int,
+    style: ReplyStyle,
 ) -> _Prompt | None:
     """Drop grounding from the least relevant end until *style*'s prompt fits."""
     snippets = grounding.copy()
     while True:
-        prompt = _build_prompt(entry, snippets, max_notes=max_notes, style=style)
+        prompt = _build_prompt(
+            entry,
+            snippets,
+            max_notes=max_notes,
+            style=style,
+        )
         if pool_prompt_within_cap(prompt):
             return _Prompt(prompt, style.voice, len(snippets))
         if not snippets:
@@ -885,8 +1026,9 @@ def _build_prompt(
     """Compose a concise, output-bounded margin-note prompt.
 
     With the owner's style (#2126) the Higher Self framing is kept and the
-    owner's source-free style block follows it; without it the prompt is
-    exactly the generic one.
+    owner's source-free style block follows it. A placed entry adds the tone
+    its position calls for, and past notes add how to point at one. With none
+    of the three the prompt is exactly the generic one.
     """
     sources = "\n\n".join(f"- {snippet}" for snippet in grounding) or "(none)"
     kinds = ", ".join(sorted(_ALLOWED_KINDS))
@@ -903,7 +1045,8 @@ def _build_prompt(
     )
     owner = style.voice is ReplyVoice.OWNER
     voice = " in the writer's own style, as described below" if owner else ""
-    style_block = f"{style.block}\n\n" if owner else ""
+    style_block = f"{style.block}\n\n" if style.block else ""
+    memory = _PAST_NOTES_ASK if grounding else ""
     return (
         CARE_POLICY
         + "\n\n"
@@ -912,6 +1055,7 @@ def _build_prompt(
         "advise from above, never diagnose, never console with platitudes. Ground "
         "every note in their own words and the source fragments below.\n\n"
         + style_block
+        + memory
         + schema
         + f"\n\nSOURCE FRAGMENTS:\n{sources}\n\nENTRY:\n{entry}"
     )
@@ -1110,69 +1254,77 @@ def _admit_entry(
     return entry, entry_tier
 
 
-def _gather_grounding(
+def _ground(
+    entry: Entry,
     *,
-    entry: str,
-    entry_ref: str | None,
-    entry_tier: PrivacyTier | None,
     vault_path: Path,
     ceiling: TierCeiling,
+    llm: Callable[[int], _LLM],
+    warmer: IndexWarmer | None,
     retrieve: Callable[[str, Path, PrivacyTierOverride], list[str]] | None,
-    session: GroundingSession | None = None,
-    corpus: _ReflectionCorpus | None = None,
-    route: _RouteDecision | None = None,
-) -> _Grounding:
-    """Run one grounding pass and compose the compiled-layer seed list.
+) -> tuple[_Grounding, Position]:
+    """Return the past notes for *entry*'s prompt, and where the entry stands.
+
+    The notes come from :func:`creek_mcp.past_grounding.ground_in_past_notes`:
+    at most three of the owner's own, found by frequency, phase, dosage and
+    links, each at or below both the ceiling and the entry's own tier. So the
+    routing tier, never below either, dominates every passage in the prompt.
 
     Args:
-        entry: The admitted entry text, used as the retrieval query.
-        entry_ref: The reflected fragment's id, or ``None`` for raw
-            ``content``. Leads the seed list when it resolved a fragment.
-        entry_tier: That fragment's classified tier, or ``None`` for raw
-            ``content`` -- which contributes no seed because it is not a
-            corpus fragment.
+        entry: The admitted entry.
         vault_path: Vault root.
-        ceiling: The caller's declared ceiling, converted to the grounder's
-            privacy override.
-        retrieve: The injected grounder, or ``None`` for
-            :func:`_default_retrieve`. An injected callable *replaces* the
-            default outright and returns no fragment ids, so it contributes
-            no seeds.
-        session: The owner's :class:`GroundingSession`, supplying the *lifetime*
-            of the default grounder's retrieval specialist — not the grounder
-            itself. Ignored when *retrieve* is injected, because an injected
-            grounder replaces the default outright and owns its own retrieval.
-        route: Which embedding route the default grounder uses, and the tier
-            its query is embedded at (#1904). ``None`` is the local route.
-            A decision that forbids grounding yields no lines at all.
+        ceiling: The caller's declared ceiling.
+        llm: Builds this request's model for an output budget; used only to
+            place an entry the vault has not classified.
+        warmer: The server's background index upkeep, or ``None``.
+        retrieve: An injected grounder, which replaces all of the above: its
+            lines carry no ids and no notes, and place the entry nowhere.
 
     Returns:
-        The grounding lines for the prompt, with the ids that may select
-        candidate compiled pages.
+        The grounding and the position.
+
+    Raises:
+        ProviderRateLimitError: When placing the entry was rate limited, which
+            the reflection's own call would be too.
+        RequestKeyRejectedError: When the writer's key was refused likewise.
     """
-    override = to_privacy_override(ceiling)
-    decision = route or _RouteDecision()
+    entry_ids = [] if entry.fragment_id is None else [entry.fragment_id]
     if retrieve is not None:
-        grounding = _Grounding(retrieve(entry, vault_path, override), [], [])
-    elif not decision.allowed:
-        grounding = _Grounding([], [], [])
-    else:
-        grounding = _default_retrieve(
-            entry,
-            vault_path,
-            override,
-            session=session,
-            corpus=corpus,
-            query_tier=decision.query_tier,
-            embedder=decision.embedder,
-        )
-    # Seeds *select* candidate compiled pages; they never authorize one. An
-    # ``entry_ref`` seed is admitted by the #846 gate above, and a retrieval
-    # seed by the grounder's hard tier cutoff — but neither fact is relied on
-    # here, because ``related_compiled`` re-checks the tier of every fragment
-    # each candidate page was compiled from.
-    from_entry = [entry_ref] if entry_ref and entry_tier is not None else []
-    return grounding._replace(entry_ids=from_entry)
+        lines = retrieve(entry.text, vault_path, to_privacy_override(ceiling))
+        return _Grounding(lines, [], entry_ids), Position()
+    past = ground_in_past_notes(
+        entry,
+        vault_path,
+        ceiling,
+        place=lambda text: _placed_by_model(text, llm),
+        warmer=warmer,
+    )
+    grounding = _Grounding(
+        lines=list(starmap(_past_line, enumerate(past.notes, start=1))),
+        line_ids=[[note.fragment_id] for note in past.notes],
+        entry_ids=entry_ids,
+        notes=past.notes,
+        ready=past.ready,
+    )
+    return grounding, past.position
+
+
+def _placed_by_model(entry: str, llm: Callable[[int], _LLM]) -> Position:
+    """Ask the request's own model where *entry* stands, or say nowhere.
+
+    A reflection without a position is still a reflection, so a failed or
+    unreadable answer costs the past notes and nothing else. A rate limit and
+    a refused key are raised instead: the call that writes the notes is about
+    to meet the same answer.
+    """
+    try:
+        answer = llm(POSITION_MAX_OUTPUT_TOKENS)(build_position_prompt(entry))
+        return parse_position(answer)
+    except (ProviderRateLimitError, RequestKeyRejectedError):
+        raise
+    except PROVIDER_CALL_FAILURES as exc:
+        logger.warning("The entry could not be placed: %s", type(exc).__name__)
+        return Position()
 
 
 def _dropped_grounding(grounding: _Grounding, prompt: _Prompt) -> int:
@@ -1202,13 +1354,14 @@ def _dropped_grounding(grounding: _Grounding, prompt: _Prompt) -> int:
 
 def _reflection_response(
     *,
-    notes: list[dict[str, str]],
+    notes: list[dict[str, Any]],
     essay: str | None,
     related: RelatedCompiled,
     ceiling: TierCeiling,
     tier: PrivacyTier,
     voice: ReplyVoice = ReplyVoice.HIGHER_SELF,
     grounding_dropped: int = 0,
+    past_notes_ready: bool = True,
 ) -> dict[str, Any]:
     """Render the answered-reflection response, omitting what does not qualify.
 
@@ -1229,6 +1382,7 @@ def _reflection_response(
         voice: Which voice the prompt carried (#2126).
         grounding_dropped: How many retrieved snippets the prompt cap dropped
             (#1923).
+        past_notes_ready: Whether the fragment index could answer.
 
     Returns:
         The ``ok`` / ``empty`` response dict.
@@ -1254,20 +1408,28 @@ def _reflection_response(
         "related_eddies": related.eddies,
         "related_threads": related.threads,
         "grounding_dropped": grounding_dropped,
+        "past_notes_unavailable": not past_notes_ready,
     }
     result.update({key: value for key, value in optional.items() if value})
     return result
 
 
-def _owner_style(vault_path: Path, ceiling: TierCeiling) -> ReplyStyle:
-    """Return the owner's style for this reflection, admitted at *ceiling*.
+def _style(
+    vault_path: Path, ceiling: TierCeiling, position: Position, *, owner: bool
+) -> ReplyStyle:
+    """Return the style for this reflection: the owner's, at *position*.
 
-    Imported lazily, as :class:`~creek.author.agents.RetrievalSpecialist` is:
-    the HTTP API must cold-start without importing ``creek.author``.
+    Imported lazily: the HTTP API must cold-start without importing
+    ``creek.author``. With *owner* false nothing is read and the prompt stays
+    the generic Higher Self one.
     """
+    if not owner:
+        return HIGHER_SELF_STYLE
     from creek.author.reply_voice import reply_style
 
-    return reply_style(vault_path, override=to_privacy_override(ceiling))
+    return reply_style(
+        vault_path, override=to_privacy_override(ceiling), position=position
+    )
 
 
 def _corpus_for_entry(
@@ -1282,17 +1444,6 @@ def _corpus_for_entry(
     return _load_reflection_corpus(vault_path)
 
 
-def _corpus_for_grounding(
-    corpus: _ReflectionCorpus | None,
-    retrieve: Callable[[str, Path, PrivacyTierOverride], list[str]] | None,
-    vault_path: Path,
-) -> _ReflectionCorpus | None:
-    """Ensure the production grounder has this request's corpus snapshot."""
-    if retrieve is not None or corpus is not None:
-        return corpus
-    return _load_reflection_corpus(vault_path)
-
-
 def reflect_tool(
     *,
     vault_path: Path,
@@ -1304,11 +1455,10 @@ def reflect_tool(
         Callable[[Sequence[str], Path, TierCeiling], RelatedCompiled] | None
     ) = None,
     care_guard: Callable[[str], str | None] | None = None,
-    session: GroundingSession | None = None,
+    warmer: IndexWarmer | None = None,
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     max_notes: int = _DEFAULT_MAX_NOTES,
-    grounding_route: GroundingRoute | None = None,
     apply_owner_voice: bool = True,
 ) -> dict[str, Any]:
     """Return anchored Higher-Self margin notes for a single journal entry.
@@ -1322,13 +1472,11 @@ def reflect_tool(
         entry_ref: A fragment id whose body is the entry, when *content* is
             absent.
         retrieve: ``(query, vault, override) -> grounding lines`` source. The
-            default (:func:`_default_retrieve`) returns ceiling-bounded corpus
-            fragment **titles**, never body text. An injected callable
-            *replaces* the default outright — the two are never merged — so a
-            deployment wanting richer grounding owns its own admission
-            filtering. Its ``list[str]`` return carries no fragment ids, so an
-            injected grounder contributes **no** seeds to the compiled-layer
-            lookup below; only the reflected entry's own ``entry_ref`` does.
+            default grounds in the owner's own past notes (:func:`_ground`). An
+            injected callable *replaces* the default outright: it places the
+            entry nowhere, carries no fragment ids and so contributes **no**
+            seeds to the compiled-layer lookup below, and its lines cannot be
+            pointed at by a margin note.
         related_lookup: ``(seed_ids, vault, ceiling) -> RelatedCompiled``
             source for the optional ``related_praxis`` / ``related_eddies``
             fields (#873). Defaults to
@@ -1339,30 +1487,17 @@ def reflect_tool(
             policy this tool implements.
         care_guard: ``(entry) -> reason | None``; a non-``None`` reason escalates
             to a human and skips the model entirely (#753 seam).
-        session: The owner-scoped :class:`GroundingSession` whose warmed
-            retrieval specialist the default grounder reuses (#1034). A
-            **sibling** of *retrieve*, not a replacement for it: *retrieve*
-            supplies a different grounder, *session* supplies the lifetime of
-            the default one, and the two do not interact. ``None`` — the
-            default, and what every ``retrieve=``-injecting test and both
-            read-gate probes pass — builds a cold specialist per call, exactly
-            as before.
+        warmer: The server's background index upkeep. With one, a reflection
+            never waits for the fragment index to be built or checked: an
+            index that is not ready means no past notes this time, reported as
+            ``past_notes_unavailable``. ``None`` builds it here and now, for a
+            one-off call with nobody waiting.
         privacy_tier_ceiling: The ceiling; gates admission of the *entry itself*
             when it came from an ``entry_ref`` (see :func:`_above_ceiling`),
             corpus admission for grounding retrieval, and — via
             :func:`_routing_tier` — the local-vs-cloud routing tier.
         consumer: Free-form consumer id for the audit log.
         max_notes: Cap on returned notes.
-        grounding_route: ``(routing_tier) -> embedder | None`` — which
-            embedding route the default grounder uses (#1904, ADR-0018).
-            ``None`` (the default) and a ``None`` answer both keep the local
-            sentence-transformer, so every self-hosted vault is unchanged. On a
-            managed vault the production decision returns the attested pool's
-            embedder when, and only when, this request's generation is also
-            the pool, so the published ``inference_source`` names the one
-            destination every byte went to. A decision that raises leaves the
-            reflection ungrounded with nothing embedded — never grounded by a
-            route nobody chose.
         apply_owner_voice: Whether the owner's style may shape the notes
             (#2126). ``POST /v1/reflections`` passes ``False`` to a caller
             declaring a minor below
@@ -1399,6 +1534,12 @@ def reflect_tool(
         provenance cannot be enumerated in full is withheld
         (:mod:`creek_mcp.compiled_pages`).
 
+        A note that remembers one of the owner's past notes also carries
+        ``past_note``: ``{id, title, written_on, relation, quote}``, its quote
+        verified verbatim against the passage that was sent.
+        ``past_notes_unavailable: True`` is present when the fragment index
+        could not answer, so the reflection went ahead without any.
+
         ``grounding_dropped`` is present, and positive, when retrieved snippets
         were dropped to fit the prompt cap (#1923). Those neighbours reached
         neither the prompt nor the selection of the ``related_*`` keys. ``/v1``
@@ -1419,57 +1560,57 @@ def reflect_tool(
         consumer=consumer,
     )
 
-    corpus = _corpus_for_entry(content, entry_ref, vault_path)
     admitted = _admit_entry(
         content=content,
         entry_ref=entry_ref,
         vault_path=vault_path,
         ceiling=privacy_tier_ceiling,
         care_guard=care_guard,
-        corpus=corpus,
+        corpus=_corpus_for_entry(content, entry_ref, vault_path),
     )
     if isinstance(admitted, dict):
         return admitted
     entry, entry_tier = admitted
-
-    corpus = _corpus_for_grounding(corpus, retrieve, vault_path)
-    tier = _routing_tier(privacy_tier_ceiling, entry_tier)
-    grounding = _gather_grounding(
-        entry=entry,
-        entry_ref=entry_ref,
-        entry_tier=entry_tier,
-        vault_path=vault_path,
-        ceiling=privacy_tier_ceiling,
-        retrieve=retrieve,
-        session=session,
-        corpus=corpus,
-        route=None if retrieve is not None else _decide_route(grounding_route, tier),
-    )
-
-    # Before the factory, not after: building it probes the provider, and a
-    # probe is a dial. An over-cap entry must be refused with **zero** dials
-    # (ADR-0016 T20).
-    prompt = _capped_prompt(
-        entry,
-        grounding.lines,
-        max_notes=max_notes,
-        style=(
-            _owner_style(vault_path, privacy_tier_ceiling)
-            if apply_owner_voice
-            else HIGHER_SELF_STYLE
-        ),
-    )
-    if prompt is None:
+    # Before anything is dialled: building the factory probes the provider, and
+    # placing the entry calls it. An over-cap entry must be refused with
+    # **zero** dials (ADR-0016 T20).
+    bare = _capped_prompt(entry, [], max_notes=max_notes)
+    if bare is None:
         return refusal_response(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
             reason=PROMPT_TOO_LONG_REASON,
         )
-    dropped = _dropped_grounding(grounding, prompt)
+
+    tier = _routing_tier(privacy_tier_ceiling, entry_tier)
+    own_id = entry_ref if entry_tier is not None else None
+
+    def llm(max_tokens: int) -> _LLM:
+        return llm_factory(tier, max_tokens=max_tokens)
+
     try:
-        max_tokens = _reflection_output_token_budget(max_notes)
-        llm = llm_factory(tier, max_tokens=max_tokens)
-        response_text = llm(prompt.text)
+        grounding, position = _ground(
+            Entry(entry, own_id, entry_tier),
+            vault_path=vault_path,
+            ceiling=privacy_tier_ceiling,
+            llm=llm,
+            warmer=warmer,
+            retrieve=retrieve,
+        )
+        style = _style(
+            vault_path, privacy_tier_ceiling, position, owner=apply_owner_voice
+        )
+        prompt = (
+            _capped_prompt(
+                entry,
+                grounding.lines,
+                max_notes=max_notes,
+                style=style,
+            )
+            or bare
+        )
+        dropped = _dropped_grounding(grounding, prompt)
+        response_text = llm(_reflection_output_token_budget(max_notes))(prompt.text)
     except PROVIDER_CALL_FAILURES as exc:
         # Type name only — see the module docstring (#2083).
         logger.warning(
@@ -1482,7 +1623,9 @@ def reflect_tool(
         )
 
     raw_notes, essay = _parse_notes(response_text)
-    notes = _clean_notes(raw_notes, entry, max_notes=max_notes)
+    notes = _clean_notes(
+        raw_notes, entry, max_notes=max_notes, past=grounding.notes[: prompt.kept]
+    )
     related = _related(
         grounding.seeds(prompt.kept),
         vault_path,
@@ -1497,6 +1640,7 @@ def reflect_tool(
         tier=tier,
         voice=prompt.voice,
         grounding_dropped=dropped,
+        past_notes_ready=grounding.ready,
     )
 
 
@@ -1515,20 +1659,14 @@ a tool module never reaches up into :mod:`creek_mcp.httpapi`.
 """
 
 
-def build_reflect_seams(
-    build_factory: Callable[[], _LLMFactory],
-    build_route: Callable[[], GroundingRoute] | None,
-    *,
-    ceiling: TierCeiling,
-) -> tuple[_LLMFactory, GroundingRoute | None] | dict[str, Any]:
-    """Build one reflection's LLM factory and grounding route, or refuse (#2091).
+def build_reflect_factory(
+    build_factory: Callable[[], _LLMFactory], *, ceiling: TierCeiling
+) -> _LLMFactory | dict[str, Any]:
+    """Build one reflection's LLM factory, or refuse (#2091).
 
-    Both production builders read the served vault's config, so either can
-    fail on a config that cannot load. The MCP tool and ``POST
-    /v1/reflections`` both build through here, so the two surfaces refuse that
-    failure one way, and both pass ``build_route=None`` for an injected
-    factory: an injected factory resolves no stage, so it cannot say whether
-    the pool answers the request, and grounding keeps the local route.
+    The production builder reads the served vault's config, so it can fail on a
+    config that cannot load. The MCP tool and ``POST /v1/reflections`` both
+    build through here, so the two surfaces refuse that failure one way.
 
     The refusal reason is ``reflection unavailable: <TypeName>`` for every
     failure — a rate-limit or rejected-key error raised while *building* is not
@@ -1540,17 +1678,13 @@ def build_reflect_seams(
 
     Args:
         build_factory: Builds the tier-keyed LLM factory.
-        build_route: Builds the per-tier embedding-route decision, or ``None``
-            to keep grounding on the local route.
         ceiling: The call's privacy-tier ceiling, echoed by a refusal.
 
     Returns:
-        ``(factory, route)``, *route* ``None`` when *build_route* is; or a
-        structured refusal when either build raised.
+        The factory, or a structured refusal when the build raised.
     """
     try:
-        factory = build_factory()
-        route = None if build_route is None else build_route()
+        return build_factory()
     except _SEAM_BUILD_FAILURES as exc:
         # Type name only — see the module docstring (#2083, #2091).
         logger.warning(
@@ -1561,7 +1695,6 @@ def build_reflect_seams(
             ceiling=ceiling,
             reason=f"reflection unavailable: {type(exc).__name__}",
         )
-    return factory, route
 
 
 def _dial_refusal_reason(exc: Exception) -> str:
@@ -1740,7 +1873,7 @@ def _default_retrieve(
     the routing tier always dominates every retrieved fragment's tier, and
     intimate titles can only be retrieved under a ceiling that already forces
     INTIMATE (local-only) routing. Pinned by
-    ``test_routing_tier_dominates_every_retrieved_fragment_tier``.
+    ``test_title_retrieval_admits_exactly_the_within_ceiling_corpus``.
 
     **The cost, honestly.** What a *session* bounds, and what it does not.
 

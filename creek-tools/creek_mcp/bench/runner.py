@@ -3,15 +3,14 @@
 :func:`run_trial` is the only place the harness calls
 :func:`creek_mcp.tools.reflect.reflect_tool`. It passes the production care
 guard and an ``open`` ceiling over a synthetic corpus, so what is timed is a
-real reflection — corpus walk, grounding, prompt build, model call, parse —
+real reflection — index lookup, past notes, prompt build, model calls, parse —
 and what comes back is reduced to a content-free :class:`Trial` on the spot.
 The reflection response itself is dropped.
 
 The sweeps answer the four capacity questions in the D04 decision record:
 
-- **cold/warm** — each cold trial first evicts the model and starts a fresh
-  :class:`~creek_mcp.tools.reflect.GroundingSession` (a cold process); warm
-  trials share one session with the model resident.
+- **cold/warm** — each cold trial first evicts the model; warm trials run with
+  it resident.
 - **context** — one reflection per requested input size, refused up front if
   any size exceeds the pinned ``num_ctx``.
 - **concurrency** — ``level`` reflections submitted together on ``level``
@@ -61,7 +60,7 @@ from creek_mcp.bench.tokens import (
 )
 from creek_mcp.bench.trial import Phase, Sweep, Trial
 from creek_mcp.tier_ceiling import TierCeiling
-from creek_mcp.tools.reflect import GroundingSession, reflect_tool
+from creek_mcp.tools.reflect import reflect_tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -100,8 +99,8 @@ class Workload:
         entries: Synthetic notes in the corpus.
         words_per_entry: Words per corpus note.
         query_words: Words in each cold/warm/concurrency/idle entry.
-        cold_trials: Cold trials (model evicted, fresh grounding session).
-        warm_trials: Warm trials sharing one session.
+        cold_trials: Cold trials (model evicted first).
+        warm_trials: Warm trials.
         context_sizes: Entry sizes (words) for the context sweep.
         concurrency_levels: Simultaneous reflections per concurrency step.
         idle_cycles: Evict-wait-resume cycles.
@@ -202,9 +201,7 @@ def _reported_ttft(ttft_s: float | None) -> float | None:
     return ttft_s
 
 
-def run_trial(
-    harness: _Harness, spec: _TrialSpec, session: GroundingSession | None
-) -> Trial:
+def run_trial(harness: _Harness, spec: _TrialSpec) -> Trial:
     """Run one reflection and reduce it to a content-free :class:`Trial`.
 
     Only the exception's *type name* is ever logged: a message can carry
@@ -222,7 +219,6 @@ def run_trial(
             content=spec.content,
             retrieve=harness.retrieve,
             care_guard=acute_distress_guard,
-            session=session,
             privacy_tier_ceiling=TierCeiling.OPEN,
             consumer=CONSUMER,
         )
@@ -274,7 +270,6 @@ def _resident_bytes(plan: BenchPlan) -> int | None:
 def _evict_then_run(
     harness: _Harness,
     spec: _TrialSpec,
-    session: GroundingSession,
     *,
     pause_s: float | None = None,
 ) -> Trial:
@@ -307,40 +302,38 @@ def _evict_then_run(
         )
     if pause_s is not None:
         harness.plan.sleeper(pause_s)
-    return run_trial(harness, spec, session)
+    return run_trial(harness, spec)
 
 
 def _cold_warm(harness: _Harness) -> list[Trial]:
-    """Cold trials (evict + fresh session first), then warm ones."""
+    """Cold trials (evict first), then warm ones."""
     workload = harness.plan.workload
     trials = []
     for _ in range(workload.cold_trials):
         spec = _TrialSpec(
             Sweep.COLD_WARM, Phase.COLD, 1, harness.content(workload.query_words)
         )
-        trials.append(_evict_then_run(harness, spec, GroundingSession()))
-    session = GroundingSession()
+        trials.append(_evict_then_run(harness, spec))
     for _ in range(workload.warm_trials):
         spec = _TrialSpec(
             Sweep.COLD_WARM, Phase.WARM, 1, harness.content(workload.query_words)
         )
-        trials.append(run_trial(harness, spec, session))
+        trials.append(run_trial(harness, spec))
     return trials
 
 
-def _context(harness: _Harness, session: GroundingSession) -> list[Trial]:
+def _context(harness: _Harness) -> list[Trial]:
     """One warm reflection per requested input size."""
     return [
         run_trial(
             harness,
             _TrialSpec(Sweep.CONTEXT, Phase.WARM, 1, harness.content(size)),
-            session,
         )
         for size in harness.plan.workload.context_sizes
     ]
 
 
-def _concurrency(harness: _Harness, session: GroundingSession) -> list[Trial]:
+def _concurrency(harness: _Harness) -> list[Trial]:
     """``level`` reflections in flight together, for each level."""
     workload = harness.plan.workload
     trials: list[Trial] = []
@@ -355,11 +348,11 @@ def _concurrency(harness: _Harness, session: GroundingSession) -> list[Trial]:
             for _ in range(level)
         ]
         with ThreadPoolExecutor(max_workers=level) as pool:
-            trials.extend(pool.map(lambda s: run_trial(harness, s, session), specs))
+            trials.extend(pool.map(lambda s: run_trial(harness, s), specs))
     return trials
 
 
-def _idle(harness: _Harness, session: GroundingSession) -> list[Trial]:
+def _idle(harness: _Harness) -> list[Trial]:
     """Evict, wait the idle period, resume — once per cycle."""
     plan = harness.plan
     trials = []
@@ -368,7 +361,7 @@ def _idle(harness: _Harness, session: GroundingSession) -> list[Trial]:
             Sweep.IDLE, Phase.RESUME, 1, harness.content(plan.workload.query_words)
         )
         trials.append(
-            _evict_then_run(harness, spec, session, pause_s=plan.workload.idle_seconds)
+            _evict_then_run(harness, spec, pause_s=plan.workload.idle_seconds)
         )
     return trials
 
@@ -502,12 +495,11 @@ def run_bench(
     )
     retrieve = no_grounding if metadata.grounding == "none" else None
     harness = _Harness(plan=plan, corpus=corpus, retrieve=retrieve)
-    session = GroundingSession()
     trials = [
         *_cold_warm(harness),
-        *_context(harness, session),
-        *_concurrency(harness, session),
-        *_idle(harness, session),
+        *_context(harness),
+        *_concurrency(harness),
+        *_idle(harness),
     ]
     tokens = _measure_tokens(harness)
     host = capture_host(

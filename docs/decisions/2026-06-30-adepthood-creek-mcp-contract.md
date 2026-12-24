@@ -544,6 +544,13 @@ Four statuses, all observable:
 model prose and is **not** verbatim/grounding-checked the way `notes[].quote`
 is. A client must not treat it as grounded.
 
+A reflection is read beside at most three of the owner's own past notes
+([ADR-0022](../../creek-tools/docs/architecture/ADR/0022-reflections-read-beside-past-notes.md)).
+On the MCP tool, a note that remembers one also carries `past_note`:
+`{id, title, written_on, relation, quote}`, its `quote` checked verbatim against
+the passage that was sent, and `past_notes_unavailable: true` says the fragment
+index could not answer. `POST /v1/reflections` publishes neither yet.
+
 #### The compiled layer on the reflection surface (contract `0.9.0`, #873)
 
 Since contract `0.9.0`, an `ok`/`empty` reflection may additionally carry two

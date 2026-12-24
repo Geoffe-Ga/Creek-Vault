@@ -45,7 +45,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 import frontmatter
 import pytest
@@ -55,10 +55,9 @@ from creek.care.guardrail import CARE_SIGNAL
 from creek.classify.llm.router import IntimateRoutingError
 from creek.link.embeddings import EmbeddingLinker, EmbeddingModelUnavailableError
 from creek.models import PrivacyTier
-from creek.vault.index import open_index
-from creek_mcp import tier_ceiling
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.compiled_pages import RelatedCompiled
+from creek_mcp.index_warmer import IndexWarmer
 from creek_mcp.server import Transport, build_server
 from creek_mcp.tier_ceiling import TierCeiling, to_privacy_override
 from creek_mcp.tools import reflect as reflect_module
@@ -69,6 +68,7 @@ from creek_mcp.tools.reflect import (
     _default_retrieve,
     _routing_tier,
     reflect_tool,
+    related_for_content,
 )
 
 if TYPE_CHECKING:
@@ -1718,50 +1718,6 @@ def _patch_gather_to_raise(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> N
     monkeypatch.setattr(RetrievalSpecialist, "gather", _raise)
 
 
-def test_default_grounding_feeds_fragment_titles_not_bodies(tmp_path: Path) -> None:
-    """The production grounder retrieves, and what it retrieves is titles (#964).
-
-    The anti-vacuity test for this whole section, and the direct regression for
-    #964: ``_default_retrieve`` read ``claim.text`` off an ``EvidenceClaim``
-    that carries ``claim``, so it raised ``AttributeError`` into a bare
-    ``except`` and every production reflection was grounded on ``(none)``.
-    Nothing in the response shows that — only the prompt does.
-
-    Both halves are load-bearing. The grounding block must be the fragment's
-    **title**, asserted by exact equality so the rendering (``"- " + claim``)
-    is pinned rather than merely "the title is in there somewhere"; and the
-    fragment **body** must appear nowhere in the prompt at all, because
-    ``EvidenceClaim`` could just as easily have been made to carry body text,
-    and grounding on bodies would push whole corpus fragments to the provider on
-    every call.
-    """
-    vault = _vault(tmp_path)
-    marks = _CORPUS["open"]
-    _write_corpus_fragment(
-        vault,
-        frag_id=marks.frag_id,
-        title=marks.title,
-        body=marks.body,
-        privacy_tier="open",
-    )
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
-    result = reflect_tool(
-        vault_path=vault,
-        content=_ENTRY,
-        llm_factory=factory,
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-    assert result["status"] == "ok"
-    prompt = factory.prompt
-    assert prompt is not None
-    sources = _source_section(prompt)
-    assert sources != _NO_GROUNDING, "production grounding retrieved nothing (#964)"
-    assert sources == f"- {marks.title}"
-    assert marks.body not in prompt, "grounding carried the body, not the title"
-
-
 @pytest.mark.parametrize(
     ("ceiling", "expected_tiers"),
     [
@@ -1771,229 +1727,48 @@ def test_default_grounding_feeds_fragment_titles_not_bodies(tmp_path: Path) -> N
         (TierCeiling.ALL, {"open", "personal", "unclassified", "intimate"}),
     ],
 )
-def test_grounding_admits_exactly_the_within_ceiling_corpus(
+def test_title_retrieval_admits_exactly_the_within_ceiling_corpus(
     tmp_path: Path, ceiling: TierCeiling, expected_tiers: set[str]
 ) -> None:
-    """Production grounding admits the within-ceiling corpus — no more, no less.
+    """A letter's retrieval admits the within-ceiling corpus: no more, no less.
 
-    Switching ``_default_retrieve`` on (#964) opens a *second* read path into
-    the vault, alongside the ``entry_ref`` resolution the #846 gate guards. This
-    one is not gated by tier at the tool: it relies entirely on the ceiling
-    being converted to a ``PrivacyTierOverride`` and handed to
-    ``RetrievalSpecialist.gather``, which drops above-override fragments inside
-    ``_load_corpus``. That is the only thing standing between an ``open``-ceiling
-    caller and the intimate half of their corpus, so it is pinned per ceiling.
-
-    Asserted as **set equality**, not as a leak check, so an *omission* fails as
-    loudly as a leak: a filter tightened to "open only" would silently strip
-    real grounding from every personal-tier caller, and a leak-only assertion
-    would call that a pass. The excluded fragments then get the stronger
-    whole-prompt check via :func:`_assert_tier_left_no_trace`.
-
-    ``ALL`` and ``INTIMATE`` deliberately share an expectation: ``ALL`` is a
-    ceiling, not a tier, and must not admit anything ``INTIMATE`` does not.
-
-    Args:
-        tmp_path: pytest's per-test temporary directory.
-        ceiling: The caller's declared ceiling.
-        expected_tiers: The :data:`_CORPUS` keys whose titles must ground the
-            prompt at *ceiling* — exactly those, and no others.
+    The ceiling becomes a ``PrivacyTierOverride`` that drops above-ceiling
+    fragments before ranking, a hard cutoff rather than a summary. Asserted as
+    set equality, so an omission fails as loudly as a leak. ``ALL`` is a
+    ceiling, not a tier, and admits nothing ``INTIMATE`` does not. A
+    reflection's own past notes are pinned the same way in
+    ``tests/test_reflect_past_notes.py``.
     """
     vault = _vault(tmp_path)
     _write_tiered_corpus(vault)
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
-    reflect_tool(
-        vault_path=vault,
-        content=_ENTRY,
-        llm_factory=factory,
-        privacy_tier_ceiling=ceiling,
-    )
-    prompt = factory.prompt
-    assert prompt is not None
-    assert _tiers_grounded_in(prompt) == expected_tiers
-    for tier in _CORPUS:
-        if tier not in expected_tiers:
-            _assert_tier_left_no_trace(prompt, tier)
+
+    grounding = _default_retrieve(_ENTRY, vault, to_privacy_override(ceiling))
+
+    assert set(grounding.lines) == {_CORPUS[tier].title for tier in expected_tiers}
+    assert set(grounding.source_ids) == {
+        _CORPUS[tier].frag_id for tier in expected_tiers
+    }
 
 
-@pytest.mark.parametrize(
-    ("ceiling", "expected_routed"),
-    [
-        (TierCeiling.OPEN, PrivacyTier.OPEN),
-        (TierCeiling.PERSONAL, PrivacyTier.PERSONAL),
-        (TierCeiling.INTIMATE, PrivacyTier.INTIMATE),
-        (TierCeiling.ALL, PrivacyTier.INTIMATE),
-    ],
-)
-def test_routing_tier_dominates_every_retrieved_fragment_tier(
-    tmp_path: Path, ceiling: TierCeiling, expected_routed: PrivacyTier
-) -> None:
-    """Whatever grounding pulled in, the routing tier is at least as sensitive.
-
-    This is the INTIMATE-never-egresses guarantee restated for the read path
-    #964 switches on. Retrieval widens what crosses to the provider from "the
-    caller's own entry" to "titles drawn from their corpus", so the routing tier
-    must dominate the most sensitive fragment *actually retrieved* — otherwise a
-    ceiling that admits intimate fragments into grounding while routing at a
-    cloud-eligible tier would egress them.
-
-    Two assertions, deliberately redundant, because each catches what the other
-    cannot:
-
-    (a) the hard-coded expected :class:`PrivacyTier` per ceiling, which fails if
-        ``_CEILING_ROUTING_TIER`` is ever retuned — the table is a policy
-        decision and a silent change to it must not pass;
-    (b) the inequality itself, derived from the tiers whose titles actually
-        reached the prompt rather than restated from the table above, so it
-        still holds if a *new* tier is added to the vocabulary and the fixtures
-        grow to match, and it fails if the admission filter and the routing
-        table ever drift apart.
-
-    (b) would be vacuous over an empty retrieval set — which is precisely the
-    #964 state — so a non-empty grounding set is asserted first.
-
-    Args:
-        tmp_path: pytest's per-test temporary directory.
-        ceiling: The caller's declared ceiling.
-        expected_routed: The tier the factory must be asked for.
-    """
-    vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
-    reflect_tool(
-        vault_path=vault,
-        content=_ENTRY,
-        llm_factory=factory,
-        privacy_tier_ceiling=ceiling,
-    )
-    asked = factory.asked_tier
-    assert asked is not None, "the model was never reached"
-    assert asked is expected_routed
-    prompt = factory.prompt
-    assert prompt is not None
-    grounded = _tiers_grounded_in(prompt)
-    assert grounded, "no grounding reached the prompt (#964): (b) would be vacuous"
-    assert tier_ceiling.tier_sensitivity(asked) >= max(
-        tier_ceiling.tier_sensitivity(PrivacyTier(tier)) for tier in grounded
-    )
-
-
-def test_above_ceiling_fragment_contributes_nothing_not_even_a_title(
-    tmp_path: Path,
-) -> None:
-    """An intimate corpus fragment leaves no residue at an ``open`` ceiling.
-
-    Distinct from the residue #931/#1032 found on the compile/structural paths,
-    and the distinction is structural rather than lucky. Those paths run
-    ``filter_fragments_by_tier``, which *keeps* an above-ceiling fragment as a
-    summarised stub — so its title survives by design and the leak is the
-    surviving stub. Grounding retrieval does not go near that: ``_load_corpus``
-    applies ``tier_within_override``, a hard rank cutoff that drops the record
-    entirely before ranking, so there is no summarise-the-body step and nothing
-    can survive it. This test pins that *by construction* property, so a future
-    "reuse the compile filter here for consistency" refactor — which would look
-    like a tidy-up and would import the residue wholesale — fails loudly.
-
-    The ``open`` fragment is not decoration: it is the control that proves
-    grounding ran at all. Without it the intimate absences would hold trivially
-    under the #964 bug, and the test would be a permanent false green.
-    """
-    vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
-    reflect_tool(
-        vault_path=vault,
-        content=_ENTRY,
-        llm_factory=factory,
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-    prompt = factory.prompt
-    assert prompt is not None
-    # The control: grounding really ran, so the absences below mean something.
-    assert _CORPUS["open"].title in _source_section(prompt)
-    _assert_tier_left_no_trace(prompt, "intimate")
-
-
-def test_retrieval_failure_degrades_to_no_grounding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A retrieval failure costs the reflection its grounding, not its answer.
-
-    Grounding is an enhancement; the entry is the subject. A corpus whose
-    embedding model is missing, whose cache is corrupt, or whose fragments fail
-    to load must not turn an ordinary journal reflection into a refusal — so
-    ``_default_retrieve`` swallows the failure and returns no snippets.
-
-    Pinned on both sides: the envelope is a normal ``ok`` (never ``refused``),
-    *and* the grounding block is exactly ``(none)``. The second half is what
-    stops a future "degrade to whatever we had" from shipping partial or stale
-    grounding out of a half-failed retrieval.
-
-    That broad ``except`` is also what hid #964 for the entire life of the
-    feature, which is why the degradation must stay observable — see
-    :func:`test_retrieval_failure_logs_the_exception_type_not_its_message`.
-    """
-    vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
-    _patch_gather_to_raise(monkeypatch, RuntimeError("embedding backend unavailable"))
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
-    result = reflect_tool(
-        vault_path=vault,
-        content=_ENTRY,
-        llm_factory=factory,
-        privacy_tier_ceiling=TierCeiling.PERSONAL,
-    )
-    assert result["status"] == "ok"
-    assert result["notes"][0]["quote"] == _GROUNDED_QUOTE
-    prompt = factory.prompt
-    assert prompt is not None
-    assert _source_section(prompt) == _NO_GROUNDING
-
-
-def test_retrieval_failure_logs_the_exception_type_not_its_message(
+def test_title_retrieval_failure_is_empty_and_logged_by_type_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The silent degradation must leave a trace — a *type name*, never a message.
+    """A failed retrieval returns nothing, and leaves a trace without content.
 
-    #964 is a bug that ran in production for the whole life of the feature
-    precisely because ``except Exception: return []`` says nothing. Every
-    reflection was ungrounded and no operator could tell. A DEBUG line naming
-    the exception type is what makes the next such failure findable.
-
-    Naming only ``type(exc).__name__`` is not fastidiousness, it is the same
-    rule ``_resolve_entry`` already follows at ``reflect.py:326-331``:
-    ``yaml.MarkedYAMLError`` stringifies *with the offending source snippet*, so
-    ``str(exc)``, ``exc_info=True`` or ``logger.exception`` would write
-    tier-unknown vault content into a log file that carries no tier and is not
-    covered by the ceiling. The failure paths here are the same corpus files, so
-    the same rule applies — and a retrieval exception can just as easily carry a
-    fragment's text in its message.
-
-    Asserted both ways round: the type name must be present (a silent swallow
-    fails) and the message sentinel absent (a chatty log fails).
+    #964 ran for the whole life of the feature because the failure was
+    swallowed silently, so the type name must be logged. The message must not:
+    it can carry a fragment's text into a log that has no tier.
     """
     vault = _vault(tmp_path)
     _write_tiered_corpus(vault)
     _patch_gather_to_raise(monkeypatch, RuntimeError(_RETRIEVAL_FAILURE_SENTINEL))
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
+
     with caplog.at_level(logging.DEBUG, logger="creek_mcp.tools.reflect"):
-        result = reflect_tool(
-            vault_path=vault,
-            content=_ENTRY,
-            llm_factory=factory,
-            privacy_tier_ceiling=TierCeiling.PERSONAL,
+        grounding = _default_retrieve(
+            _ENTRY, vault, to_privacy_override(TierCeiling.PERSONAL)
         )
-    assert result["status"] == "ok"
+
+    assert (grounding.lines, grounding.source_ids) == ([], [])
     assert "RuntimeError" in caplog.text, "the degradation was swallowed silently"
     assert _RETRIEVAL_FAILURE_SENTINEL not in caplog.text, "exception message logged"
 
@@ -2370,151 +2145,6 @@ def test_the_default_grounder_carries_its_fragment_provenance(
     assert grounding.source_ids == ["frag-a", "frag-b"]
 
 
-def _gather_claims(
-    monkeypatch: pytest.MonkeyPatch, claims: list[tuple[str, str]]
-) -> None:
-    """Make the default grounder return *claims*, as ``(title, fragment id)``."""
-    from creek.author.models import EvidenceBundle as _Bundle
-    from creek.author.models import EvidenceClaim as _Claim
-
-    bundle = _Bundle(
-        claims=[_Claim(claim=title, source_fragments=[ref]) for title, ref in claims]
-    )
-    monkeypatch.setattr(RetrievalSpecialist, "gather", lambda *_args, **_kwargs: bundle)
-
-
-_OVERSIZED_TITLE: Final[str] = "a neighbour far too long to send. " * 2000
-"""A snippet no prompt under the pool's cap can carry."""
-
-
-def test_a_neighbour_dropped_from_the_prompt_is_counted_and_selects_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A reflection grounded in less than it retrieved says so (#1923).
-
-    The dropped neighbour's id must not select a compiled page either, or the
-    answer would call "related" something the model never read.
-    """
-    _gather_claims(
-        monkeypatch, [("A kept title", "frag-kept"), (_OVERSIZED_TITLE, "frag-dropped")]
-    )
-    seen: list[list[str]] = []
-
-    def _record(seeds, vault_arg, ceiling):
-        """Record the seeds handed to the lookup."""
-        del vault_arg, ceiling
-        seen.append(list(seeds))
-        return RelatedCompiled([], [], [])
-
-    factory = _RecordingFactory(_notes_payload())
-    with caplog.at_level("INFO", logger="creek_mcp.tools.reflect"):
-        result = reflect_tool(
-            vault_path=_vault(tmp_path),
-            content=_ENTRY,
-            llm_factory=factory,
-            related_lookup=_record,
-            privacy_tier_ceiling=TierCeiling.OPEN,
-        )
-
-    assert factory.prompt is not None
-    assert "A kept title" in factory.prompt
-    assert _OVERSIZED_TITLE not in factory.prompt
-    assert result["grounding_dropped"] == 1
-    assert seen == [["frag-kept"]]
-    assert "kept=1 dropped=1" in caplog.text
-    for private in ("A kept title", "a neighbour far too long", "frag-", _ENTRY):
-        assert private not in caplog.text
-
-
-def test_the_entrys_own_id_still_selects_when_every_neighbour_is_dropped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The cap never drops the entry, so the pages it belongs to stay related."""
-    vault = _vault(tmp_path)
-    _write_fragment(vault, "frag-1923entry01", _ENTRY, tier="open")
-    _gather_claims(monkeypatch, [(_OVERSIZED_TITLE, "frag-dropped")])
-    seen: list[list[str]] = []
-
-    def _record(seeds, vault_arg, ceiling):
-        """Record the seeds handed to the lookup."""
-        del vault_arg, ceiling
-        seen.append(list(seeds))
-        return RelatedCompiled([], [], [])
-
-    result = reflect_tool(
-        vault_path=vault,
-        entry_ref="frag-1923entry01",
-        llm_factory=_RecordingFactory(_notes_payload()),
-        related_lookup=_record,
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-
-    assert result["grounding_dropped"] == 1
-    assert seen == [["frag-1923entry01"]]
-
-
-def test_a_reflection_that_sent_all_its_grounding_reports_no_drop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The key is absent, not zero, so an ordinary answer is unchanged."""
-    _gather_claims(monkeypatch, [("A kept title", "frag-kept")])
-
-    result = reflect_tool(
-        vault_path=_vault(tmp_path),
-        content=_ENTRY,
-        llm_factory=_RecordingFactory(_notes_payload()),
-        related_lookup=lambda *_args: RelatedCompiled([], [], []),
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-
-    assert "grounding_dropped" not in result
-
-
-def test_a_retrieval_seed_alone_selects_the_compiled_layer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A page reachable only through retrieval is still selected.
-
-    ``seeds = from_entry + retrieved_ids`` composes two independent sources,
-    and until this test only the ``entry_ref`` half was observed: every other
-    test that asserts ``related_*`` injects ``retrieve=``, and an injected
-    grounder contributes no ids by design. Mutating the line to
-    ``seeds = from_entry`` therefore left the whole suite green — the
-    retrieval-seeded half of selection was never exercised.
-
-    Here the request carries inline ``content`` and **no** ``entry_ref``, so
-    ``from_entry`` is empty by construction and the only way the eddy and
-    praxis can be found is through the ids the grounding pass resolved.
-    """
-    from creek.author.models import EvidenceBundle as _Bundle
-    from creek.author.models import EvidenceClaim as _Claim
-
-    vault = _vault(tmp_path)
-    entry_ref = _write_compiled_layer(vault, member_tier="open")
-
-    def _fake_gather(
-        _self: object, _query: str, _vault: Path, *, override: object
-    ) -> EvidenceBundle:
-        """Ground on the fragment the compiled pages were built from."""
-        del override
-        return _Bundle(claims=[_Claim(claim="A title", source_fragments=[entry_ref])])
-
-    monkeypatch.setattr(RetrievalSpecialist, "gather", _fake_gather)
-
-    factory = _RecordingFactory(
-        _notes_payload({"quote": _GROUNDED_QUOTE, "kind": "reframe", "note": "yours"})
-    )
-    result = reflect_tool(
-        vault_path=vault,
-        content=_ENTRY,
-        privacy_tier_ceiling=TierCeiling.OPEN,
-        llm_factory=factory,
-    )
-
-    assert result.get("status") != "refused", result
-    assert [row["title"] for row in result["related_praxis"]] == [_PRAXIS_873], result
-
-
 # --- Exit-path characterisation (#1386) ----------------------------------------------
 
 # ``reflect_tool`` has **seven** terminal exit paths, not the six its issue body
@@ -2889,7 +2519,7 @@ _BUDGETED = frozenset(
     {
         "reflect_tool",
         "_admit_entry",
-        "_gather_grounding",
+        "_ground",
         "_reflection_response",
         "_dial_refusal_reason",
     }
@@ -2989,55 +2619,6 @@ def _count_cache_reads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     return reads
 
 
-def test_one_server_builds_one_retrieval_specialist_for_many_reflections(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mock_sentence_transformer: Any,
-) -> None:
-    """Three ``creek.reflect`` calls through one server pay the setup once (#1034).
-
-    The MCP half of the defect, driven through ``server.call_tool`` rather than
-    ``reflect_tool`` directly -- otherwise the test stops observing the wiring,
-    which is the entire subject. Against unfixed code all three counts read
-    ``3``: ``_default_retrieve`` evaluated ``RetrievalSpecialist().gather(...)``
-    inline, so ``_get_cache``'s ``if self._cache is None`` guard and
-    ``load_model``'s ``if self._model is None`` guard were both cold every call.
-
-    The model-load count is the headline. It is corpus-size independent and is
-    paid even on this four-fragment vault, because ``_load_sentence_transformer``
-    carries no ``lru_cache`` and ``EmbeddingLinker._model`` is a per-instance
-    slot -- so a per-call construction meant a model load from disk per call.
-
-    The ``status`` assertion passes *today*, which is the point: the defect was
-    invisible to every existing assertion in this file. The grounding assertion
-    is what stops the counts from going green because grounding silently died.
-    """
-    vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
-    builds = _count_specialist_builds(monkeypatch)
-    reads = _count_cache_reads(monkeypatch)
-    factory = _session_factory()
-
-    server = build_server(
-        transport=Transport.STDIO,
-        vault_path=vault,
-        reflect_llm_factory=lambda: factory,
-    )
-    results = [
-        _structured_reflect(server, TierCeiling.PERSONAL.value) for _ in range(3)
-    ]
-
-    assert [row["status"] for row in results] == ["ok", "ok", "ok"], results
-    assert len(builds) == 1, f"{len(builds)} specialists built, expected 1"
-    assert len(reads) == 1, f"{len(reads)} parquet reads, expected 1"
-    assert mock_sentence_transformer.call_count == 1, "model loaded more than once"
-    assert _tiers_grounded_in(factory.prompt or "") == {
-        "open",
-        "personal",
-        "unclassified",
-    }, "the counts went green because grounding died"
-
-
 def _structured_reflect(server: Any, ceiling: str) -> dict[str, Any]:
     """Call ``creek.reflect`` on *server* and return its structured content.
 
@@ -3108,13 +2689,12 @@ def test_a_warmed_specialist_mutates_nothing_across_calls_at_any_ceiling(
 def test_a_route_with_no_embedding_model_reads_no_corpus_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, model_loads: bool
 ) -> None:
-    """A reflection that cannot be grounded does not read the corpus first.
+    """A letter whose entry cannot be embedded does not read the corpus first.
 
-    The managed vault image installs no local embedding model, and a reflection
-    powered by the writer's key takes the local route. Every such reflection
-    parsed every fragment, failed to embed the query and dropped the lot, so
-    its cost grew with the vault until it outlasted the 30 s request deadline.
-    The answer is the same either way: notes, ungrounded.
+    The managed vault image installs no local embedding model, and a letter
+    powered by the writer's key takes the local route. Every such letter parsed
+    every fragment, failed to embed the query and dropped the lot, so its cost
+    grew with the vault until it outlasted the 30 s request deadline.
 
     The second case is the control: with a model that loads, the same call does
     read the corpus, so a zero count cannot come from a counter that is blind.
@@ -3137,64 +2717,16 @@ def test_a_route_with_no_embedding_model_reads_no_corpus_file(
             raise EmbeddingModelUnavailableError("no local model in this image")
 
         monkeypatch.setattr(EmbeddingLinker, "load_model", _no_model)
-    factory = _session_factory()
 
-    result = reflect_tool(
-        vault_path=vault,
-        llm_factory=factory,
-        content=_ENTRY,
+    related_for_content(
+        _ENTRY,
+        vault,
+        TierCeiling.PERSONAL,
+        PrivacyTier.PERSONAL,
         session=GroundingSession(),
-        privacy_tier_ceiling=TierCeiling.PERSONAL,
     )
 
-    assert result["status"] == "ok"
     assert bool(reads) is model_loads
-    assert factory.prompt is not None
-    assert (_source_section(factory.prompt) == _NO_GROUNDING) is not model_loads
-
-
-def test_a_shared_session_never_carries_an_above_ceiling_title_into_a_lower_call(
-    tmp_path: Path,
-) -> None:
-    """A permissive call through a shared session cannot widen the next one.
-
-    The behavioural half of the privacy guard above (#1034). Admission is
-    re-decided per call -- ``gather`` runs ``_load_config`` and ``_load_corpus``
-    on every call, before either memo is consulted -- so a preceding ``ALL``
-    call through the *same* session must leave the following ``OPEN`` call
-    exactly as narrow as it would have been alone.
-
-    Asserted as a **set of tiers**, never as an ordered title string: the
-    conftest model mock seeds each vector from ``hash(text)``, which
-    ``PYTHONHASHSEED`` randomises per process, so multi-title ordering is not
-    stable across runs. The first assertion is the control -- without it, the
-    second could pass because grounding never fired at all.
-    """
-    vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
-    session = GroundingSession()
-
-    permissive = _session_factory()
-    reflect_tool(
-        vault_path=vault,
-        llm_factory=permissive,
-        content=_ENTRY,
-        session=session,
-        privacy_tier_ceiling=TierCeiling.ALL,
-    )
-    narrow = _session_factory()
-    reflect_tool(
-        vault_path=vault,
-        llm_factory=narrow,
-        content=_ENTRY,
-        session=session,
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-
-    assert _tiers_grounded_in(permissive.prompt or "") == set(_CORPUS)
-    assert _tiers_grounded_in(narrow.prompt or "") == {"open"}
-    for tier in ("personal", "unclassified", "intimate"):
-        _assert_tier_left_no_trace(narrow.prompt or "", tier)
 
 
 def test_the_grounding_session_holds_one_specialist_and_evicts_on_vault_change(
@@ -3287,33 +2819,16 @@ def test_no_module_global_holds_a_specialist_linker_or_session() -> None:
     assert offenders == [], offenders
 
 
-def test_the_mcp_server_hands_reflect_tool_a_reusable_session(
+def test_the_mcp_server_hands_every_reflection_the_same_warmer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``build_server`` really passes a ``session=``, and it really is reusable.
-
-    Criterion 5 of the issue asked for this through ``retrieve=``, and that is
-    **unsatisfiable**: ``_gather_grounding`` composes
-    ``_Grounding(retrieve(entry, vault_path, override), [])``, so an injected
-    ``retrieve`` returns ``list[str]`` and contributes *no* fragment ids by
-    design -- as ``reflect_tool``'s own docstring states and
-    ``test_injected_retrieve_bypasses_the_default_grounder`` pins. Routing
-    production through it would empty ``source_ids``, break the #873 selection
-    path and redden ``test_a_retrieval_seed_alone_selects_the_compiled_layer``.
-    So the lifetime arrives on a **sibling** keyword instead, and ``retrieve=``
-    keeps its exact contract and precedence.
-
-    Recording the kwarg alone would prove only that *something* was passed, so
-    this also drives the recorded session twice and asserts it hands back the
-    same object -- the property the whole change exists to provide.
-    """
+    """One warmer per server, so two reflections never start two rebuilds."""
     vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
     seen: list[Any] = []
 
     def _recording_reflect_tool(**kwargs: Any) -> dict[str, Any]:
-        """Record the ``session`` kwarg and answer with a minimal success."""
-        seen.append(kwargs.get("session"))
+        """Record the ``warmer`` kwarg and answer with a minimal success."""
+        seen.append(kwargs.get("warmer"))
         return {"status": "ok", "notes": []}
 
     monkeypatch.setattr("creek_mcp.server.reflect_tool", _recording_reflect_tool)
@@ -3322,48 +2837,12 @@ def test_the_mcp_server_hands_reflect_tool_a_reusable_session(
         vault_path=vault,
         reflect_llm_factory=_session_factory,
     )
-    _structured_reflect(server, TierCeiling.OPEN.value)
+    for _ in range(2):
+        _structured_reflect(server, TierCeiling.OPEN.value)
 
-    assert seen and seen[0] is not None, "creek.reflect passed no session"
-    session = seen[0]
-    assert session.specialist(vault) is session.specialist(vault)
-
-
-def test_a_shared_session_whose_gather_fails_still_degrades_to_no_grounding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Sharing the specialist does not remove the degradation path (#1034).
-
-    ``test_retrieval_failure_degrades_to_no_grounding`` and
-    ``test_retrieval_failure_logs_the_exception_type_not_its_message`` already
-    pin this for the per-call grounder; the risk a shared session introduces is
-    that the failure is now raised by an object built on a *previous* call, so
-    this re-asserts both halves on the shared path.
-
-    Reuses ``_patch_gather_to_raise`` rather than writing a second helper: it
-    patches the class attribute, which is what makes the lazy in-body import in
-    ``_default_retrieve`` pick up the substitution.
-    """
-    vault = _vault(tmp_path)
-    _write_tiered_corpus(vault)
-    session = GroundingSession()
-    session.specialist(vault)
-    _patch_gather_to_raise(monkeypatch, RuntimeError(_RETRIEVAL_FAILURE_SENTINEL))
-    factory = _session_factory()
-
-    with caplog.at_level(logging.DEBUG):
-        result = reflect_tool(
-            vault_path=vault,
-            llm_factory=factory,
-            content=_ENTRY,
-            session=session,
-            privacy_tier_ceiling=TierCeiling.OPEN,
-        )
-
-    assert result["status"] == "ok", result
-    assert _source_section(factory.prompt or "").strip() == _NO_GROUNDING
-    assert "RuntimeError" in caplog.text
-    assert _RETRIEVAL_FAILURE_SENTINEL not in caplog.text
+    first, second = seen
+    assert isinstance(first, IndexWarmer)
+    assert first is second
 
 
 def test_a_session_that_cannot_warm_stores_nothing_and_retries(
@@ -3404,40 +2883,22 @@ def test_a_session_that_cannot_warm_stores_nothing_and_retries(
     assert len(attempts) == 1
 
 
-def test_a_shared_session_still_selects_the_compiled_layer_from_one_pass(
+def test_a_shared_session_selects_the_compiled_layer_from_one_pass(
     tmp_path: Path,
 ) -> None:
-    """#873's one-pass selection survives the shared specialist (#1034).
+    """A letter's related pages come from the ids its one retrieval resolved.
 
-    ``related_praxis`` is selected from the ids the *grounding* pass resolved,
-    with no second embedding sweep. The request below carries inline ``content``
-    and **no** ``entry_ref``, so ``from_entry`` is empty by construction and the
-    compiled page can only be reached through a retrieval seed -- exactly the
-    property that wiring production through ``retrieve=`` would have silently
-    destroyed, since an injected grounder contributes no ids.
-
-    Modelled on ``test_a_retrieval_seed_alone_selects_the_compiled_layer``,
-    whose docstring records that this property was reachable but unobserved
-    until it existed. Here it runs through the real grounder and a real session.
+    The entry is inline text, so the compiled page can only be reached through
+    a retrieval seed (#873, #1034).
     """
     vault = _vault(tmp_path)
-    entry_ref = _write_compiled_layer(vault, member_tier="open")
-    session = GroundingSession()
-    factory = _session_factory()
+    _write_compiled_layer(vault, member_tier="open")
 
-    result = reflect_tool(
-        vault_path=vault,
-        llm_factory=factory,
-        content=_ENTRY,
-        session=session,
-        privacy_tier_ceiling=TierCeiling.OPEN,
+    related = related_for_content(
+        _ENTRY, vault, TierCeiling.OPEN, PrivacyTier.OPEN, session=GroundingSession()
     )
 
-    assert result.get("status") == "ok", result
-    # The seed really came from the grounding pass: the compiled page's own
-    # fragment title is in the grounding block, and no ``entry_ref`` was sent.
-    assert entry_ref in _source_section(factory.prompt or ""), factory.prompt
-    assert [row["title"] for row in result["related_praxis"]] == [_PRAXIS_873], result
+    assert [row["title"] for row in related.praxis] == [_PRAXIS_873]
 
 
 _BENCH_FRAGMENTS = 40
@@ -3655,50 +3116,6 @@ def test_the_production_cap_bounds_a_cold_gather_and_says_so(
         assert marks.title not in message, "the warning names a fragment title"
         assert marks.frag_id not in message, "the warning names a fragment id"
         assert marks.body not in message, "the warning names a fragment body"
-
-
-def test_one_reflection_parses_each_corpus_fragment_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Entry, retrieval, and compiled lookup share one request snapshot (#1034).
-
-    The old path parsed every ``01-Fragments`` file up to three times: once to
-    resolve ``entry_ref``, once to rank retrieval candidates, and once to
-    authorize compiled pages.  Counting the actual parser boundary makes the
-    saving observable without depending on filesystem traversal timing.
-
-    Since #2200 entry resolution and the compiled lookup read the sidecar
-    index, which is built before the spy: building it parses every file once,
-    a one-time cost per vault rather than per request.
-    """
-    vault = _vault(tmp_path)
-    for index in range(4):
-        _write_corpus_fragment(
-            vault,
-            frag_id=f"frag-one-walk-{index}",
-            title=f"One walk {index}",
-            body=_ENTRY if index == 3 else f"body {index}",
-            privacy_tier="open",
-        )
-    open_index(vault).close()
-    loaded = _spy_on_frontmatter_load(monkeypatch)
-
-    result = reflect_tool(
-        vault_path=vault,
-        llm_factory=_session_factory(),
-        entry_ref="frag-one-walk-3",
-        session=GroundingSession(),
-        privacy_tier_ceiling=TierCeiling.OPEN,
-    )
-
-    assert result["status"] == "ok", result
-    corpus_paths = [
-        str(vault / "01-Fragments" / "Notes" / f"frag-one-walk-{index}.md")
-        for index in range(4)
-    ]
-    counts = {path: loaded.count(path) for path in corpus_paths}
-    assert counts == dict.fromkeys(corpus_paths, 1)
 
 
 def test_a_shared_session_reuses_cold_live_vectors_on_the_warm_call(

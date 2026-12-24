@@ -322,7 +322,7 @@ def _write(
         return _Answer(outcome, _NO_RELATED)
     lookup: RelatedLookup = request.app.state.letter_related_lookup or partial(
         _default_related_lookup,
-        session=request.app.state.reflect_grounding_session,
+        session=request.app.state.letter_grounding_session,
         request_key=request_key,
         production=build_factory is None,
     )
