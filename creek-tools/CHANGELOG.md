@@ -9,6 +9,11 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **The scheduling guide says what a nightly pass sends to the cloud (#1435).**
+  Behaviour is unchanged. `docs/sync-scheduling.md` now states that with
+  `CREEK_CLOUD_CONSENT=1` and a cloud classifier, every scheduled Tier-B pass
+  sends the text of every note it classifies unless the note is marked
+  `intimate`, unmarked journals and recovery writing included, and that marking a note `intimate` keeps it out.
 - **A ceiling now limits what `creek.classify` shows a cloud model (#1748).** A
   fragment whose recorded tier is above the caller's ceiling is no longer sent
   to a cloud provider or the shared pool. It is skipped, not judged by a rule
