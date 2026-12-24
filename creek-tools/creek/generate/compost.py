@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek._containment import vault_markdown
 from creek.classify.privacy_filter import tier_of
 from creek.generate.compost_verifier import CompostVerdict
 from creek.models import (
@@ -1058,7 +1059,7 @@ class CompostTracker:
         folder, would newly crash on it. Same bug class as issue #1416.
         """
         notes: list[tuple[str, str]] = []
-        for md_file in sorted(compost_dir.glob("*.md")):
+        for md_file in vault_markdown(compost_dir.parent, compost_dir, recursive=False):
             if md_file == report_path:
                 continue
             try:
@@ -1083,7 +1084,7 @@ class CompostTracker:
         if not threads_dir.exists():
             return []
         active: list[tuple[str, str]] = []
-        for md_file in sorted(threads_dir.glob("*.md")):
+        for md_file in vault_markdown(threads_dir.parent, threads_dir, recursive=False):
             try:
                 post = frontmatter.load(str(md_file))
             except FRONTMATTER_LOAD_ERRORS:

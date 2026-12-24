@@ -348,6 +348,37 @@ def contained_markdown(root: Path) -> list[Path]:
     return survey_markdown(root).files
 
 
+def vault_markdown(root: Path, folder: Path, *, recursive: bool = True) -> list[Path]:
+    """Return *folder*'s notes, for a reader whose output leaves the process (#1797).
+
+    The walk for whatever puts a note's words in a prompt, a report, a page or
+    an answer to a caller. :func:`contained_markdown` refuses a note that is a
+    link leaving *folder*; this also refuses *folder* itself when it, or a
+    folder between it and *root*, is a link leaving *root*.
+
+    Do not use it where a note only ever *withholds* something, such as a
+    record that a pair was already reported or a tier a leak check reads. A
+    dropped note there lets more out, not less.
+
+    Args:
+        root: The vault, or a folder of it that *folder* must stay inside.
+        folder: The folder to walk. An absent one yields nothing.
+        recursive: Whether to include notes in its subfolders.
+
+    Returns:
+        Paths named as walked, in sorted order.
+    """
+    resolved_root = root.resolve(strict=False)
+    steps = folder.relative_to(root).parts
+    for depth in range(1, len(steps) + 1):
+        step = root.joinpath(*steps[:depth])
+        if escaping_child(step, resolved_root):
+            logger.warning("Skipping a folder whose symlink leaves %s: %s", root, step)
+            return []
+    notes = contained_markdown(folder)
+    return notes if recursive else [note for note in notes if note.parent == folder]
+
+
 @dataclass(frozen=True, slots=True)
 class TreeContainment:
     """What one containment walk of a tree was able to establish (#1498).

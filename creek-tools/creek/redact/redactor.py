@@ -68,6 +68,8 @@ own marker still self-matches.
 """
 
 import re
+from bisect import bisect_left, bisect_right
+from operator import attrgetter, itemgetter
 from typing import NamedTuple
 
 from creek.config import RedactionConfig
@@ -127,6 +129,28 @@ _Run = tuple[int, int]
 """Half-open ``(start, end)`` offsets of one high-entropy candidate run."""
 
 
+def _run_around(edge: int, runs: list[_Run]) -> _Run | None:
+    """Return the run that holds *edge* strictly inside it.
+
+    Runs never overlap, so only the last one starting before *edge* can hold
+    it. A binary search finds that run, which keeps the cost of a file with
+    many matches in line with its size (#946).
+
+    Args:
+        edge: A match boundary, as an offset into the text.
+        runs: Candidate runs in document order.
+
+    Returns:
+        The run, or ``None`` when *edge* sits on a run's boundary or outside
+        every run.
+    """
+    index = bisect_left(runs, edge, key=itemgetter(0))
+    if index == 0:
+        return None
+    run = runs[index - 1]
+    return run if edge < run[1] else None
+
+
 def _snap_one(span: _Span, runs: list[_Run]) -> _Span:
     """Widen *span* to the boundaries of any candidate run it bisects.
 
@@ -144,12 +168,10 @@ def _snap_one(span: _Span, runs: list[_Run]) -> _Span:
         The span, widened to whole-token boundaries where it bisected a
         run; otherwise an equal copy of the input.
     """
-    start, end = span.start, span.end
-    for run_start, run_end in runs:
-        if run_start < span.start < run_end:
-            start = run_start
-        if run_start < span.end < run_end:
-            end = run_end
+    around_start = _run_around(span.start, runs)
+    around_end = _run_around(span.end, runs)
+    start = around_start[0] if around_start else span.start
+    end = around_end[1] if around_end else span.end
     return _Span(start, end, span.pattern_name, span.order)
 
 
@@ -220,6 +242,24 @@ def _merge_spans(spans: list[_Span]) -> list[_MergedSpan]:
     return merged
 
 
+def _outside_regions(spans: list[_Span], regions: list[_MergedSpan]) -> list[_Span]:
+    """Return the *spans* that overlap none of *regions*.
+
+    Args:
+        spans: The spans to sort out. None may be empty.
+        regions: Merged regions in document order, from :func:`_merge_spans`.
+
+    Returns:
+        The spans no region touches, in their original order.
+    """
+    outside: list[_Span] = []
+    for span in spans:
+        index = bisect_right(regions, span.start, key=attrgetter("end"))
+        if index == len(regions) or regions[index].start >= span.end:
+            outside.append(span)
+    return outside
+
+
 def _select_marker_name(contributors: list[_Span]) -> str:
     """Choose which pattern name labels a merged span's marker.
 
@@ -274,6 +314,7 @@ class Redactor:
         """
         self.config = config
         self.salt = salt
+        self._allowlist = frozenset(config.false_positive_allowlist)
         self._patterns = self._build_patterns()
         self._marker_runs = emitted_marker_runs(
             config.replacement_template,
@@ -300,7 +341,7 @@ class Redactor:
         Returns:
             ``True`` if the string should be excluded from redaction.
         """
-        return text in self.config.false_positive_allowlist
+        return text in self._allowlist
 
     def redact_content(
         self,
@@ -359,7 +400,11 @@ class Redactor:
         Args:
             content: The text to redact.
             pattern_types: If provided, only apply these pattern names.
-                Defaults to all configured patterns.
+                Defaults to all configured patterns. Leaving out
+                ``high_entropy_string`` also turns widening off, so a match
+                can leave the rest of its token in cleartext. To apply only
+                some patterns, use :meth:`redact_tokens`, which always
+                widens.
 
         Returns:
             A copy of *content* with sensitive data replaced.
@@ -374,8 +419,9 @@ class Redactor:
 
         spans = self._collect_spans(content, patterns_to_use)
         if self._should_apply_high_entropy(pattern_types):
-            spans.extend(self._collect_high_entropy_spans(content, len(spans)))
-            spans = self._snap_to_candidate_runs(content, spans)
+            runs = self._candidate_runs(content)
+            spans.extend(self._collect_high_entropy_spans(content, runs, len(spans)))
+            spans = self._snap_to_candidate_runs(spans, runs)
 
         return self._splice_markers(content, _merge_spans(spans))
 
@@ -396,7 +442,7 @@ class Redactor:
         """
         chosen = {k: v for k, v in self._patterns.items() if k in pattern_types}
         spans = self._snap_to_candidate_runs(
-            content, self._collect_spans(content, chosen)
+            self._collect_spans(content, chosen), self._candidate_runs(content)
         )
         return self._splice_markers(content, _merge_spans(spans))
 
@@ -411,36 +457,18 @@ class Redactor:
             only where no other pattern already accounts for it.
         """
         spans = self._collect_spans(content, self._patterns)
-        unexplained = [
-            run
-            for run in self._collect_high_entropy_spans(content, len(spans))
-            if not any(s.start < run.end and run.start < s.end for s in spans)
-        ]
+        random_runs = self._collect_high_entropy_spans(
+            content, self._candidate_runs(content), len(spans)
+        )
+        unexplained = _outside_regions(random_runs, _merge_spans(spans))
         return {span.pattern_name for span in (*spans, *unexplained)}
 
-    def _snap_to_candidate_runs(
-        self,
-        content: str,
-        spans: list[_Span],
-    ) -> list[_Span]:
-        """Widen every span that bisects a contiguous high-entropy run.
+    def _candidate_runs(self, content: str) -> list[_Run]:
+        """List the runs of *content* that the entropy layers work on.
 
-        The entropy detector emits a span when the *whole* run clears
-        :func:`~creek.redact.scanner.entropy_threshold` or when any
-        contiguous ``HIGH_ENTROPY_MIN_RUN``-character window of it does
-        (Issue #942) — but a run can fail *both* of those gates and still
-        need covering. A documented AWS example key followed by fourteen
-        repeats of a single character measures 3.14 bits/char whole-run
-        with no clearing window, so the detector contributes no span at
-        all, and a regex matching only the key half would leave the tail
-        of that same token in cleartext; raising
-        :pyattr:`RedactionConfig.min_confidence` widens that class of
-        run. Snapping is the layer beneath both entropy gates, making
-        that coverage boundary-driven instead of threshold-driven
-        (Issue #909).
-
-        Two independent exclusions apply to the run list, and both must
-        hold for a run to be snapped onto:
+        The one sweep per call that both :meth:`_collect_high_entropy_spans`
+        and :meth:`_snap_to_candidate_runs` read (#946). Two kinds of run are
+        left out:
 
         - runs on the false-positive allowlist, so an explicitly
           allowlisted token is never widened onto — user intent wins. A
@@ -463,21 +491,49 @@ class Redactor:
           still snapped onto. See :func:`iter_unmarked_candidates`.
 
         Args:
-            content: The original, untouched text the spans index into.
-            spans: Match spans collected against that content.
+            content: The original, untouched text.
+
+        Returns:
+            Half-open offsets of each run, in document order. No two overlap.
+        """
+        return [
+            candidate.span()
+            for candidate in iter_unmarked_candidates(
+                content, marker_runs=self._marker_runs
+            )
+            if not self._is_allowlisted(candidate.group())
+        ]
+
+    @staticmethod
+    def _snap_to_candidate_runs(
+        spans: list[_Span],
+        runs: list[_Run],
+    ) -> list[_Span]:
+        """Widen every span that bisects a contiguous high-entropy run.
+
+        The entropy detector emits a span when the *whole* run clears
+        :func:`~creek.redact.scanner.entropy_threshold` or when any
+        contiguous ``HIGH_ENTROPY_MIN_RUN``-character window of it does
+        (Issue #942) — but a run can fail *both* of those gates and still
+        need covering. A documented AWS example key followed by fourteen
+        repeats of a single character measures 3.14 bits/char whole-run
+        with no clearing window, so the detector contributes no span at
+        all, and a regex matching only the key half would leave the tail
+        of that same token in cleartext; raising
+        :pyattr:`RedactionConfig.min_confidence` widens that class of
+        run. Snapping is the layer beneath both entropy gates, making
+        that coverage boundary-driven instead of threshold-driven
+        (Issue #909).
+
+        Args:
+            spans: Match spans collected against the original content.
+            runs: That content's :meth:`_candidate_runs`.
 
         Returns:
             The spans with bisecting edges pushed out to whole-token
             boundaries; overlaps this creates are absorbed by
             :func:`_merge_spans`.
         """
-        runs: list[_Run] = [
-            (candidate.start(), candidate.end())
-            for candidate in iter_unmarked_candidates(
-                content, marker_runs=self._marker_runs
-            )
-            if not self._is_allowlisted(candidate.group())
-        ]
         return [_snap_one(span, runs) for span in spans]
 
     def _collect_spans(
@@ -597,6 +653,7 @@ class Redactor:
     def _collect_high_entropy_spans(
         self,
         content: str,
+        runs: list[_Run],
         start_order: int,
     ) -> list[_Span]:
         """Locate high-entropy substrings as spans on the original content.
@@ -638,6 +695,7 @@ class Redactor:
 
         Args:
             content: The original, untouched text.
+            runs: That content's :meth:`_candidate_runs`.
             start_order: Collection order to continue from, so entropy
                 spans keep :attr:`_Span.order` globally unique against the
                 already-collected regex spans and the marker tie-break
@@ -652,20 +710,9 @@ class Redactor:
         """
         threshold = entropy_threshold(self.config.min_confidence)
         spans: list[_Span] = []
-        for candidate in iter_unmarked_candidates(
-            content, marker_runs=self._marker_runs
-        ):
-            text = candidate.group()
-            if self._is_allowlisted(text):
+        for start, end in runs:
+            if not has_high_entropy_region(content[start:end], threshold):
                 continue
-            if not has_high_entropy_region(text, threshold):
-                continue
-            spans.append(
-                _Span(
-                    candidate.start(),
-                    candidate.end(),
-                    HIGH_ENTROPY_PATTERN_NAME,
-                    start_order + len(spans),
-                )
-            )
+            order = start_order + len(spans)
+            spans.append(_Span(start, end, HIGH_ENTROPY_PATTERN_NAME, order))
         return spans

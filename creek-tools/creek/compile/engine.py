@@ -40,6 +40,7 @@ from creek.classify.privacy_filter import (
     max_source_tier,
     tier_of,
 )
+from creek.classify.privacy_pass import PRIVACY_TIER_KEY, escalate
 from creek.compile.provenance import ProvenanceEntry, merge_provenance
 from creek.hierarchy import (
     LevelPolicy,
@@ -50,6 +51,7 @@ from creek.hierarchy import (
 from creek.models import CompiledPage, CompileTargetKind, Fragment, PrivacyTier
 from creek.vault.mutations import hold_content_mutation
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
+from creek.vault.tier_reading import DEFAULT_TIER, UNREADABLE_TIER, parse_tier
 
 if TYPE_CHECKING:
     from creek.config import LLMConfig
@@ -589,17 +591,18 @@ def _compile_to_vault_with_content_lock_held(
     tier = _routing_tier_for(pairs_with_raw, ancestors.chain_tiers(fragment_ids))
     llm = llm_factory(tier)
     target_path = _resolve_target_path(vault_path, target_kind, target_id)
-    existing = _load_existing_provenance(target_path)
+    existing = _load_existing_metadata(target_path)
     result = compile_fragments(
         [(fragment, body) for fragment, body, _raw in pairs_with_raw],
         llm=llm,
         target_kind=target_kind,
         target_id=target_id,
         target_title=target_title,
-        existing_provenance=existing,
+        existing_provenance=_provenance_in(existing or {}),
         level_policy=level_policy,
     )
-    _write_compiled_page(target_path, result.page)
+    page = result.page.model_copy(update={"privacy_tier": _page_tier(tier, existing)})
+    _write_compiled_page(target_path, page)
     if result.paradoxes:
         _append_paradox_log(vault_path, result.paradoxes)
     return target_path
@@ -953,20 +956,50 @@ def default_llm(config: LLMConfig) -> CompileLLM:
     return _complete
 
 
-def _load_existing_provenance(target_path: Path) -> list[ProvenanceEntry]:
-    """Read provenance entries from the target page's frontmatter, if any."""
+def _load_existing_metadata(target_path: Path) -> dict[str, object] | None:
+    """Return the target page's frontmatter: empty with no page, ``None`` if broken."""
     if not target_path.exists():
-        return []
+        return {}
     try:
         post = frontmatter.load(str(target_path))
     except FRONTMATTER_LOAD_ERRORS:
-        return []
-    raw = post.metadata.get("provenance") or []
+        return None
+    return post.metadata
+
+
+def _provenance_in(metadata: dict[str, object]) -> list[ProvenanceEntry]:
+    """Return the provenance entries a page's frontmatter holds."""
+    raw = metadata.get("provenance")
     if not isinstance(raw, list):
         return []
     return [
         ProvenanceEntry.model_validate(item) for item in raw if isinstance(item, dict)
     ]
+
+
+def _page_tier(sources: PrivacyTier, existing: dict[str, object] | None) -> PrivacyTier:
+    """Return the tier to write on a compiled page (#1282).
+
+    A level already on the page is never lowered. It may be the owner's own
+    mark, which cannot be told from an earlier compile's. A page whose
+    frontmatter will not load may have held a mark, so it reads as ``intimate``.
+
+    Args:
+        sources: The strictest tier among what was compiled, from
+            :func:`_routing_tier_for`.
+        existing: The frontmatter of the page being replaced, empty when there
+            is no page, or ``None`` when it will not load.
+
+    Returns:
+        A tier the owner could have written, never ``unclassified``.
+    """
+    if existing is None:
+        return UNREADABLE_TIER
+    tier = DEFAULT_TIER if sources is PrivacyTier.UNCLASSIFIED else sources
+    recorded = existing.get(PRIVACY_TIER_KEY)
+    if recorded in {None, ""}:
+        return tier
+    return escalate(tier, parse_tier(recorded) or UNREADABLE_TIER)
 
 
 def _write_compiled_page(target_path: Path, page: CompiledPage) -> None:

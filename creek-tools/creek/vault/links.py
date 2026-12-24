@@ -30,10 +30,12 @@ callers who need more of the header than its linkable names.
 Targets and sources are deliberately asymmetric (#1344)
 -------------------------------------------------------
 
-Every ``*.md`` in the vault remains a valid link **target**:
-:func:`build_link_index` walks the whole tree and is unchanged. The set
+Every live ``*.md`` in the vault is a valid link **target**:
+:func:`build_link_index` walks the whole tree and leaves out only
+:data:`ARCHIVE_RELPARTS`, whose pages are superseded (#1381). The set
 surveyed as link **sources** — :func:`iter_link_sources` — is a strict named
-subset that withholds Creek's own machine-written documents *about* the vault.
+subset that also withholds Creek's own machine-written documents *about* the
+vault.
 The asymmetry is the point, not an oversight to be simplified away: a scanner
 that reads its own report back as content inflates its findings on every run
 (measured 1 → 2 → 3 over three ``creek lint`` passes on a vault holding one
@@ -80,7 +82,16 @@ module exists to avoid.
 _MAX_HEADER_BYTES: int = 64 * 1024
 """Byte ceiling on a single header, for the same reason as the line cap."""
 
+ARCHIVE_RELPARTS: tuple[str, str] = ("00-Creek-Meta", "Archive")
+"""Where ``creek archive-superseded`` moves thread and eddy pages (#1381).
+
+A page keeps its vault path below this folder. The folder sits outside every
+content folder, so no reader of those meets it; the whole-vault walks leave it
+out by name. An erasure walks it like the rest of the vault.
+"""
+
 _UNSURVEYED_PREFIXES: tuple[tuple[str, ...], ...] = (
+    ARCHIVE_RELPARTS,
     ("00-Creek-Meta", "Processing-Log"),
     ("00-Creek-Meta", "State"),
 )
@@ -315,6 +326,23 @@ def _is_unsurveyed(relative: Path) -> bool:
     return any(parts[: len(prefix)] == prefix for prefix in _UNSURVEYED_PREFIXES)
 
 
+def live_pages(vault_path: Path) -> list[Path]:
+    """List every ``*.md`` in the vault that is not archived (#1381).
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+
+    Returns:
+        A sorted list of paths.
+    """
+    archive = vault_path.joinpath(*ARCHIVE_RELPARTS)
+    return [
+        path
+        for path in sorted(vault_path.rglob("*.md"))
+        if not path.is_relative_to(archive)
+    ]
+
+
 def iter_link_sources(vault_path: Path) -> list[Path]:
     """List every vault page whose **outbound** links Creek surveys.
 
@@ -331,6 +359,9 @@ def iter_link_sources(vault_path: Path) -> list[Path]:
         ``creek state`` echoes the same targets (``section_drift_warnings``)
         and appends the whole lint report verbatim
         (``section_lint_summary``).
+
+    Superseded pages under :data:`ARCHIVE_RELPARTS` are not live, so their
+    links are not surveyed either (#1381).
 
     Nothing else is withheld. ``00-Creek-Meta/Tag-Garden.md`` emits real
     ``[[fragment-id]]`` links (``creek/generate/tags.py``) and must stay a
@@ -356,7 +387,7 @@ def iter_link_sources(vault_path: Path) -> list[Path]:
 
 
 def build_link_index(vault_path: Path) -> LinkIndex:
-    """Build the name → page index for every markdown file under *vault_path*.
+    """Build the name → page index for every live markdown file in the vault.
 
     Resolution follows a strict four-level ladder; the first level with a hit
     wins, and within a level the first page in sorted path order wins:
@@ -391,11 +422,11 @@ def build_link_index(vault_path: Path) -> LinkIndex:
         vault_path: Root of the Obsidian vault.
 
     Returns:
-        A :class:`LinkIndex` covering the whole vault.
+        A :class:`LinkIndex` covering every page but the archived ones.
     """
     pages = [
         (md_file, md_file.stem, _header_names(md_file))
-        for md_file in sorted(vault_path.rglob("*.md"))
+        for md_file in live_pages(vault_path)
     ]
     by_name: dict[str, Path] = {}
     by_folded: dict[str, Path] = {}

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import vault_markdown
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
 from creek.models import Fragment
 from creek.time import effective_authored_at, effective_authored_date
@@ -709,7 +710,7 @@ def _iter_unnamed_records(
     unnamed_dir = vault_path.joinpath(*_UNNAMED_SUBPATH)
     if not unnamed_dir.is_dir():
         return
-    for md_file in sorted(unnamed_dir.rglob("*.md")):
+    for md_file in vault_markdown(vault_path, unnamed_dir):
         if _DIGESTS_SUBFOLDER in md_file.relative_to(unnamed_dir).parts:
             continue
         record = _load_fragment(md_file, override=override)

@@ -29,6 +29,7 @@ from pathlib import Path  # noqa: TC003  # plain stdlib import; no lazy benefit
 
 import yaml
 
+from creek._containment import vault_markdown
 from creek.config import DraftConfig, load_config
 from creek.lint._result import CheckResult
 from creek.vault.links import read_header_meta
@@ -115,7 +116,7 @@ def run(vault_path: Path, *, since: datetime | None = None) -> CheckResult:
     draft_config = _resolve_draft_config(vault_path)
     findings: list[str] = []
     scanned = 0
-    for md_file in sorted(drafts_dir.rglob("*.md")):
+    for md_file in vault_markdown(vault_path, drafts_dir):
         scanned += 1
         finding = _scan_draft(md_file, draft_config)
         if finding is not None:

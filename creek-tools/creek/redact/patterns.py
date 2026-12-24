@@ -301,7 +301,7 @@ PATTERN_METADATA: dict[str, PatternInfo] = {
             "mostly-predictable run that contains one dense "
             f"{HIGH_ENTROPY_MIN_RUN}-character stretch. Tune via "
             "RedactionConfig.min_confidence (raising it narrows both gates) "
-            "or add specific substrings to false_positive_allowlist, which "
+            "or add the whole run to false_positive_allowlist, which "
             "is checked before either gate."
         ),
     ),

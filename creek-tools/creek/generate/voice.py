@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import vault_markdown
 from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
@@ -674,7 +675,7 @@ def load_owner_voice_samples(
         _owner_sample(md_file, override)
         for register in VOICE_REGISTERS
         if (root / register).is_dir() and not (root / register).is_symlink()
-        for md_file in sorted((root / register).glob("*.md"))
+        for md_file in vault_markdown(vault_path, root / register, recursive=False)
     )
     return [sample for sample in found if sample is not None]
 
@@ -949,7 +950,7 @@ class VoiceExemplarCollector:
             self._warn_below_minimum(buckets)
             return buckets
 
-        for md_file in sorted(fragments_dir.rglob("*.md")):
+        for md_file in vault_markdown(vault_path, fragments_dir):
             # Defensive path gate (Issue #466): skip borrowed / AI-authored
             # content under ``11-Other-Authors`` before parsing, so it never
             # reaches the voice corpus even if symlinked or the scan root
@@ -996,7 +997,7 @@ class VoiceExemplarCollector:
         exemplars: list[Exemplar] = []
         if not fragments_dir.is_dir():
             return exemplars
-        for md_file in sorted(fragments_dir.rglob("*.md")):
+        for md_file in vault_markdown(vault_path, fragments_dir):
             if _is_other_authors_path(md_file):
                 continue
             # Never let go of a hold here: nothing re-reads this walk.
@@ -2684,7 +2685,7 @@ class VoiceProfileGenerator:
         than duplicated onto the generator, so an injected collector governs
         this walk exactly as it governs the collector's own (#968).
         """
-        for md_file in sorted(fragments_dir.rglob("*.md")):
+        for md_file in vault_markdown(fragments_dir.parent, fragments_dir):
             # Defensive path gate (Issue #466): skip borrowed / AI-authored
             # content under ``11-Other-Authors`` so it never reaches the
             # streaming voice-profile corpus, mirroring ``collect_exemplars``.

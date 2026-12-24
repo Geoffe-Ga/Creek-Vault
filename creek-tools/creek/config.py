@@ -855,7 +855,21 @@ class RedactionConfig(BaseModel):
     """Extra regex patterns (name -> pattern) for the scanner."""
 
     false_positive_allowlist: list[str] = Field(default_factory=list)
-    """Strings that should never be flagged as PII."""
+    """Exact strings that are never flagged.
+
+    An entry is compared with a whole match, and with the whole token around
+    it: an unbroken run of 20 or more letters, digits and ``- _ / + =``.
+
+    Text joined to a match in such a token is masked with it, so
+    ``order-555-123-4567-confirmation`` becomes one marker. Listing that whole
+    token masks only the phone number inside it.
+
+    **Never list a token that holds a real secret.** Only the part a pattern
+    matched is then masked, and the rest of the secret stays readable (#909).
+
+    An entry also stops applying to a token that more of those characters have
+    joined onto, because it is then a different, longer token.
+    """
 
     supported_extensions: list[str] = Field(
         default_factory=lambda: [
@@ -2153,6 +2167,31 @@ class SourcePaths(BaseModel):
     code: str = "projects/"
     """Code project directories."""
 
+    encoding: dict[str, str] = Field(default_factory=dict)
+    """Folder or file -> encoding of the CSV files there, e.g. ``iso8859-2``.
+
+    For a source whose encoding the owner knows (#1610). Those files skip
+    detection, which cannot tell Czech or Turkish from a Western file. One that
+    does not decode is reported and skipped; no other encoding is tried. The
+    closest folder wins. Files that are not CSV are not affected.
+    """
+
+    @field_validator("encoding")
+    @classmethod
+    def _validate_encoding(cls, value: dict[str, str]) -> dict[str, str]:
+        """Refuse a name Python cannot decode text with (#1610)."""
+        for folder, name in value.items():
+            try:
+                "".encode(name)
+            except (LookupError, ValueError) as exc:
+                msg = (
+                    f"sources.encoding for {folder!r}: {name!r} is not a text "
+                    "encoding Python knows. Use a name such as 'iso8859-2', "
+                    "'cp1254' or 'utf-8'."
+                )
+                raise ValueError(msg) from exc
+        return value
+
 
 def _default_privacy_tier_authority() -> dict[str, float]:
     """Default per-privacy-tier voice-authority multipliers.
@@ -2585,6 +2624,19 @@ class CreekConfig(BaseSettings):
         remaining = dict(data)
         del remaining[_OBSOLETE_TIMEZONE_KEY]
         return remaining
+
+    def pinned_encodings(self) -> dict[Path, str]:
+        """Return ``sources.encoding`` with each folder made absolute (#1610).
+
+        Returns:
+            Resolved folder or file to codec name. A relative entry is read
+            from ``source_drive``, like every other source path.
+        """
+        drive = self.source_drive.expanduser()
+        return {
+            (drive / Path(folder).expanduser()).resolve(): name
+            for folder, name in self.sources.encoding.items()
+        }
 
     @cached_property
     def model_router(self) -> "ModelRouter":

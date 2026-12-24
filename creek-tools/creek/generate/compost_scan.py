@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 from pydantic import ValidationError
 
+from creek._containment import vault_markdown
 from creek.classify.privacy_filter import raw_privacy_tier
 from creek.generate.compost import (
     CANONICAL_RELDIR,
@@ -222,7 +223,7 @@ def _load_threads(vault_path: Path) -> list[Thread]:
     if not root.exists():
         return []
     threads: list[Thread] = []
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in vault_markdown(vault_path, root):
         post = _safe_post(md_file)
         if post is None:
             continue

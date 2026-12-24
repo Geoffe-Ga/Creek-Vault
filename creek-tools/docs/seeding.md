@@ -296,6 +296,9 @@ That run wrote `01-Fragments/Technical/2026-08-21-function-braid.md` — a
 matters when you compare it to uploading the same file
 ([trap 4](#4-the-same-py-file-becomes-different-fragments-by-cli-and-by-upload)).
 
+If accented letters in a `.csv` come out wrong, name the file's encoding in
+[`sources.encoding`](./configuration.md#sourcesencoding--when-you-know-how-a-csv-file-was-written).
+
 A real `.docx` and a real `.pptx` were run (see the `--type document`
 console block above, and `talk.pptx` landing as
 `01-Fragments/Decks/2026-08-21-talk.md` with `platform: presentation`).

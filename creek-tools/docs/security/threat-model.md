@@ -332,17 +332,19 @@ from most to least likely:
   snapshots, and any git history of the vault all retain content a
   purge removed from the working tree.
 - **Multi-tenant safety.** The vault is single-user by design.
-- **Vault loaders that still walk on their own.** The shared fragment
-  loader, `creek mine`, `creek draft`, `creek state`, the voice skill tree,
-  the compiled-page index and the wavelength reports read their folders through
-  `creek._containment.contained_markdown`, which refuses a symlink leaving
-  the folder (#1789, #1794). That is a list and not an invariant: other
-  walks, among them `creek/generate/voice.py`,
-  `creek/generate/compost_scan.py` and most of `creek/lint/checks/`, still
-  follow one (#1797). Two shapes pass the shared walk as well: a corpus
-  folder that is *itself* a symlink, because the folder named is the root
-  that is resolved, and a hard link, which no `lstat` can tell from the
-  original.
+- **A link planted in a vault folder.** The guard sits where text leaves: a
+  note that is a symlink leaving its folder is refused by every reader whose
+  words go into a prompt, a report, a page or an answer over MCP or `/v1`
+  (#1789, #1794, #1797). They walk through `creek._containment.vault_markdown`,
+  which also refuses a folder that is itself a link out of the vault, or
+  through `contained_markdown`, which does not.
+  `tests/test_containment_sinks.py` and `tests/test_generate_containment.py`
+  plant the same note as a file and as a link. A few readers follow a link on
+  purpose, because their record only ever *withholds* something: a pair already
+  reported, a source already composted, a tier the draft leak check reads.
+  Refusing it there would let more out. This is a list and not an invariant: a
+  new reader has to use the walk. A hard link is not caught, since no `lstat`
+  can tell it from the original.
 - **Check-then-act windows (TOCTOU) in the symlink guards.** Both
   redaction containment guards are two-phase, and neither holds an open
   file descriptor across the gap, so a path admitted in phase one can be
