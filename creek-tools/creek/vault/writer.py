@@ -1587,13 +1587,13 @@ class VaultWriter:
 
         Returns:
             The fragment's path, or ``None`` when ``01-Fragments/`` does not
-            hold it (including when that directory does not exist). Scoped
-            deliberately: a *borrowed* fragment lives under
+            hold it (including when that directory does not exist). Scoped by
+            decision (#1424): another author's note lives under
             ``11-Other-Authors/<slug>/`` and is never reported here, so
             ``None`` means "not live under ``01-Fragments``", not "absent
-            from the vault". That gap is tracked in #1424 — its fix needs a
-            search set bounded by something other than the author count,
-            which is a different shape from #1332's.
+            from the vault". No source that tombs or updates by id writes
+            there, and a search of that tree would cost more with every
+            author added.
 
         Raises:
             creek._fslock.VaultLockTimeoutError: If a directory whose index

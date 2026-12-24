@@ -4164,3 +4164,22 @@ class TestIndexCompaction:
 
         assert not (bare / INDEX_FILENAME).exists()
         assert list(vault_path.rglob(INDEX_LOCK_FILENAME)) == []
+
+
+def test_another_authors_note_is_never_found_or_tombed_by_id(vault_path: Path) -> None:
+    """Out of the lookup by decision (#1424), so no sweep can tomb what it holds."""
+    writer = VaultWriter(vault_path=vault_path)
+    borrowed = Fragment(
+        id="frag-borrowed001",
+        title="Someone else's words",
+        source=FragmentSource(
+            platform=SourcePlatform.MARKDOWN, author_slug="ai-as-user"
+        ),
+        created=datetime(2025, 1, 15, 10, 30, 0),
+    )
+    written = writer.write_fragment(borrowed, "Their text.")
+
+    assert written.is_relative_to(vault_path / "11-Other-Authors")
+    assert writer.find_fragment(borrowed.id) is None
+    assert writer.tomb_fragment(borrowed.id) is None
+    assert written.exists()

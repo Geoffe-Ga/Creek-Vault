@@ -1203,6 +1203,9 @@ class CompiledPage(BaseModel):
         source_levels: Sorted distinct ``Fragment.level`` values of the
             fragments that actually fed the synthesis after the policy
             filter ran. Empty on pre-FEAT-025 pages.
+        privacy_tier: The strictest tier among the page's sources and their
+            ancestors (#1282). Defaults to ``intimate``, the reading of a page
+            nobody has vouched for.
     """
 
     model_config = ConfigDict(use_enum_values=True)
@@ -1222,6 +1225,7 @@ class CompiledPage(BaseModel):
     compile_method: CompileMethod = "llm"
     level_policy: str = "leaves"
     source_levels: list[str] = Field(default_factory=list)
+    privacy_tier: PrivacyTier = PrivacyTier.INTIMATE
 
 
 # Late import + ``Fragment.model_rebuild`` to resolve the

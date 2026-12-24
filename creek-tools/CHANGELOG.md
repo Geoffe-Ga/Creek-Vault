@@ -9,6 +9,13 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A compiled page says how private it is (#1282).** `creek compile` writes the
+  strictest `privacy_tier` among the page's sources and the notes they were
+  split from. A re-compile can raise it and never lowers it. A page with no
+  level still reads as `intimate`.
+- **Another author's note cannot be found or tombed by id, by decision
+  (#1424).** A test now pins that `find_fragment` and `tomb_fragment` leave
+  `11-Other-Authors/` alone.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the

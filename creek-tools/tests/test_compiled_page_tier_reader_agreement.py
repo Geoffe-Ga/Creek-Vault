@@ -1,72 +1,33 @@
-"""A ``creek compile`` page has no tier key; every reader must still refuse it (#1282).
+"""A ``creek compile`` page carries its sources' strictest tier (#1282).
 
-:func:`creek.compile.engine.compile_to_vault` writes its synthesis page with
-``page.model_dump(mode="json", exclude={"body"})`` as the whole of the
-frontmatter (``engine.py:817-819``), and
-:class:`~creek.models.CompiledPage` (``models.py:1186-1202``) declares no
-``privacy_tier`` field — nor an ``id``, ``tags``, ``status`` or ``formed``.
-The absence on disk is therefore the absence in the model, and it is not an
-oversight anybody can fix at the reader.
+:func:`creek.compile.engine.compile_to_vault` stamps ``privacy_tier`` on the
+page from the reduction that routed the compile, so a page made from an
+``intimate`` fragment, or from a child of one, reads as ``intimate`` whichever
+helper reads it. An older page has no key and still reads as ``intimate``.
 
-**There is no live leak, and this module must not be read as closing one.**
-Exactly one reader in the repository asks a compiled page for a tier —
-:meth:`creek.generate.tags.TagGardenGenerator._extract_tags`, whose
-``scan_tags`` rglobs ``02-Threads`` and ``03-Eddies`` (``tags.py:73-79``,
-``:235-241``) — and it fails closed:
-:func:`~creek.classify.privacy_filter.raw_privacy_tier` maps the missing key
-to ``INTIMATE`` (``privacy_filter.py:433-435``), so the page is withheld below
-``ceiling=intimate``. Ten further readers walk the same directories and never
-ask, each stopped by a different accident: a ``type`` filter, a non-recursive
-``glob``, or an absent key. This module pins all eleven answers as an
-executable contract, because nothing at HEAD pinned any of them and the
-correct behaviour today rests on three independent coincidences rather than on
-one shared admission helper. There is no chokepoint to assert at; building one
-is out of scope for #1282.
+One reader in the repository asks a compiled page for its tier:
+:meth:`creek.generate.tags.TagGardenGenerator._extract_tags`. Ten more walk the
+same folders and never ask, each stopped by a ``type`` filter, a non-recursive
+``glob`` or an absent key. This module pins all eleven answers, because the
+right behaviour rests on several rules and no shared helper.
 
-Two premises in the issue body are **false** and are refuted here rather than
-carried forward:
+Two things the issue supposed are not so, and are refuted below:
 
-* The read gate does *not* see a compiled page.
-  :data:`creek_mcp.read_gate._FRAGMENTS_SUBDIR` is ``"01-Fragments"``
-  (``read_gate.py:237``) and ``iter_admitted_fragments`` walks only
-  ``vault / _FRAGMENTS_SUBDIR`` (``:906-908``), which no compiled-layer
-  directory is under. Asserted structurally below rather than described.
-* A "reader using Fragment-style model defaults" cannot exist.
-  :class:`~creek.models.Fragment` requires ``id`` and ``source``
-  (``models.py:772``, ``:774``), neither of which a compiled page's frontmatter
-  carries, so ``Fragment.model_validate`` raises rather than defaulting to
-  ``unclassified``.
+* The read gate does not see a compiled page: it walks ``01-Fragments`` only.
+* A reader cannot take a compiled page for a fragment:
+  :class:`~creek.models.Fragment` requires ``id`` and ``source``, and a compiled
+  page has neither.
 
-The obvious end-to-end assertion — that ``Tag-Garden.md`` omits the page — is
-**vacuous**, and that is proven here rather than asserted:
-``_extract_tags`` reads ``post.get("tags", [])`` (``tags.py:463-464``) and
-``CompiledPage`` has no ``tags`` field, so the tally is byte-identical whether
-the page is admitted or withheld.
-:func:`test_the_tag_tally_cannot_witness_the_withholding` demonstrates it.
-Every tags assertion below is therefore made on ``_extract_tags``'s **return
-value**, never on garden content.
+That ``Tag-Garden.md`` omits a withheld page proves nothing, since a compiled
+page has no ``tags`` and the tally is the same either way
+(:func:`test_the_tag_tally_cannot_witness_the_withholding`). So every tag
+assertion is made on what ``_extract_tags`` returns.
 
-Non-vacuity is the whole claim of a characterization module, so every
-assertion here is paired with something that can break it. The tier pins carry
-both positive controls (``INTIMATE`` — the boundary case, since
-``_TIER_RANK[INTIMATE] == _OVERRIDE_RANK[INTIMATE] == 2`` — and ``ALL``, the
-short-circuit at ``privacy_filter.py:252-254``), without which a gate broken in
-the drop-everything direction would satisfy every refusal above. Each SAFE
-reader row carries a staged mutation that makes that same reader claim the same
-page, so no row can pass because its reader never opened the file. Three of
-those mutations are deliberately **two-stage**: a single ``type:`` flip is not
-enough for ``_eddy_page``, ``_find_related_threads`` or
-``_load_active_threads``, and the intermediate stage is asserted separately so
-the two guards are not confused for one.
-
-The **stamped** ``privacy_tier`` field #1282 also proposes is out of scope and
-is not built here: it would *widen* ``_extract_tags`` from withheld to admitted
-at ``ceiling=open``, a compile-time stamp goes permissively stale against an
-escalate-only ``privacy_pass`` (``vault/writer.py:1126``, ``:1158``), and
-ADR-0010 (``skills.py:769-773``) decided the adjacent ``Thread``/``Eddy``
-question the other way while naming exactly this field as its revisit trigger.
-:func:`test_a_compiled_page_declares_no_tier_key_of_its_own` is the tripwire
-that goes red the day someone lands it without reopening that question.
+Each pin is paired with something that can break it. The tier pins have both
+positive controls, and each reader row has a staged change that makes the same
+reader claim the same page. Three of those need two stages, because a ``type:``
+flip alone is not enough for ``_eddy_page``, ``_find_related_threads`` or
+``_load_active_threads``.
 """
 
 from __future__ import annotations
@@ -153,16 +114,16 @@ drift silently.
 # ---- Fixture construction ---------------------------------------------------
 
 
-def _write_open_fragment(vault: Path, frag_id: str) -> None:
-    """Persist one ``privacy_tier: open`` fragment under ``01-Fragments/Notes``.
-
-    The source is open on purpose: the compiled page's ``INTIMATE`` read must
-    be visibly a property of its own absent key, not something inherited from
-    a sensitive source.
+def _write_fragment(
+    vault: Path, frag_id: str, tier: str, parent_id: str | None = None
+) -> None:
+    """Persist one fragment under ``01-Fragments/Notes``.
 
     Args:
         vault: Vault root.
         frag_id: Fragment id, also the filename stem.
+        tier: Its ``privacy_tier``.
+        parent_id: The fragment it was split from, if any.
     """
     fragment = Fragment(
         id=frag_id,
@@ -170,7 +131,8 @@ def _write_open_fragment(vault: Path, frag_id: str) -> None:
         source=FragmentSource(platform=SourcePlatform.MARKDOWN),
         created=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         ingested=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
-        privacy_tier=PrivacyTier.OPEN,
+        privacy_tier=PrivacyTier(tier),
+        parent_id=parent_id,
     )
     root = vault / "01-Fragments" / "Notes"
     root.mkdir(parents=True, exist_ok=True)
@@ -178,8 +140,8 @@ def _write_open_fragment(vault: Path, frag_id: str) -> None:
     (root / f"{frag_id}.md").write_text(frontmatter.dumps(post), encoding="utf-8")
 
 
-def _compile_page(vault: Path, target_kind: str) -> Path:
-    """Compile one open fragment into *target_kind*'s page and return its path.
+def _compile_page(vault: Path, target_kind: str, tier: str = "open") -> Path:
+    """Compile one *tier* fragment into *target_kind*'s page and return its path.
 
     Routed through the real :func:`creek.compile.engine.compile_to_vault` with
     a stub ``llm_factory`` rather than through ``tests/factories/compiled.py``,
@@ -189,6 +151,7 @@ def _compile_page(vault: Path, target_kind: str) -> Path:
     Args:
         vault: Vault root.
         target_kind: One of :data:`creek.compile.engine.TARGET_KINDS`.
+        tier: The source fragment's ``privacy_tier``.
 
     Returns:
         The path of the written compiled-layer page.
@@ -201,7 +164,8 @@ def _compile_page(vault: Path, target_kind: str) -> Path:
         "06-Frequencies",
     ):
         (vault / sub).mkdir(parents=True, exist_ok=True)
-    _write_open_fragment(vault, "frag-aaa")
+    if not (vault / "01-Fragments" / "Notes" / "frag-aaa.md").exists():
+        _write_fragment(vault, "frag-aaa", tier)
     response = json.dumps(
         {
             "claims": [
@@ -298,67 +262,85 @@ def test_every_compiled_target_kind_lands_where_the_readers_look() -> None:
 
 
 @pytest.mark.parametrize("target_kind", TARGET_KINDS)
-def test_a_compiled_page_declares_no_tier_key_of_its_own(
+def test_a_compiled_page_carries_its_sources_tier_and_no_note_keys(
     tmp_path: Path, target_kind: str
 ) -> None:
-    """The written page carries no ``privacy_tier`` key.
+    """Read back off disk, so a page written with no frontmatter fails too.
 
-    Read back off disk rather than from the in-memory
-    :class:`~creek.models.CompiledPage`: an assertion against the model would
-    pass even if ``_write_compiled_page`` stopped emitting frontmatter
-    entirely.
-
-    This is the tripwire for the deferred stamped field. Appending
-    ``privacy_tier: PrivacyTier = PrivacyTier.UNCLASSIFIED`` to ``CompiledPage``
-    reddens it for all three kinds without touching ``engine.py``, because
-    ``model_dump(mode="json", exclude={"body"})`` emits every field regardless
-    of its default. Anyone who reddens this test is changing what readers admit
-    and owes the widening question a fresh answer.
+    The absent keys are what stop the readers below that never ask for a tier.
     """
-    written = _compile_page(tmp_path, target_kind)
+    written = _compile_page(tmp_path, target_kind, "personal")
     _assert_reachable(tmp_path, written, target_kind)
 
     post = frontmatter.load(str(written))
 
-    assert "privacy_tier" not in post.metadata
-    assert "tags" not in post.metadata
-    assert "id" not in post.metadata
-    assert "status" not in post.metadata
-    assert "formed" not in post.metadata
+    assert post.metadata["privacy_tier"] == "personal"
+    assert {"tags", "id", "status", "formed"}.isdisjoint(post.metadata)
 
 
-@pytest.mark.parametrize("target_kind", TARGET_KINDS)
-def test_a_compiled_page_reads_intimate_from_its_absent_tier_key(
-    tmp_path: Path, target_kind: str
+@pytest.mark.parametrize(
+    ("source", "admitted"),
+    [
+        ("open", {"open", "personal", "intimate", "all"}),
+        ("personal", {"personal", "intimate", "all"}),
+        ("intimate", {"intimate", "all"}),
+        (None, {"intimate", "all"}),
+    ],
+)
+def test_the_raw_readers_take_a_compiled_page_at_its_sources_tier(
+    tmp_path: Path, source: str | None, admitted: set[str]
 ) -> None:
-    """The raw tier readers answer ``INTIMATE`` and refuse below that ceiling.
+    """``None`` is a page compiled before the field existed: it reads intimate."""
+    written = _compile_page(tmp_path, "thread", source or "open")
+    metadata = frontmatter.load(str(written)).metadata
+    if source is None:
+        del metadata["privacy_tier"]
 
-    ``INTIMATE`` appears nowhere in the fixture — the input is the *absence* of
-    a key — so only the fail-closed branch at ``privacy_filter.py:433-435`` can
-    manufacture it.
+    assert raw_privacy_tier(metadata) is PrivacyTier(source or "intimate")
+    for override in PrivacyTierOverride:
+        assert within_ceiling(metadata, override) is (override.value in admitted)
 
-    The two positive controls are load-bearing, not decoration: a gate broken
-    in the drop-everything direction satisfies both refusals above them.
-    ``INTIMATE`` is the boundary case (``_TIER_RANK[INTIMATE] == 2 <=
-    _OVERRIDE_RANK[INTIMATE] == 2``) and ``ALL`` is the short-circuit at
-    ``privacy_filter.py:252-254``.
 
-    The ``PERSONAL`` row is the load-bearing refusal and must not be dropped as
-    redundant with ``OPEN``. Under a mutation that returns ``UNCLASSIFIED``
-    instead of ``INTIMATE``, the ``OPEN`` row stays green — ``UNCLASSIFIED``
-    ranks with ``PERSONAL`` at 1, so ``1 <= 0`` is still ``False``
-    (``privacy_filter.py:165-178``, #876) — and only ``PERSONAL`` catches it.
-    """
-    written = _compile_page(tmp_path, target_kind)
-    _assert_reachable(tmp_path, written, target_kind)
+def test_a_page_is_as_private_as_the_note_its_source_was_split_from(
+    tmp_path: Path,
+) -> None:
+    """The prompt carries the parent's headings, so the page can quote them."""
+    _write_fragment(tmp_path, "frag-parent", "intimate")
+    _write_fragment(tmp_path, "frag-aaa", "open", parent_id="frag-parent")
 
+    written = _compile_page(tmp_path, "thread")
+
+    assert frontmatter.load(str(written)).metadata["privacy_tier"] == "intimate"
+
+
+def test_an_unclassified_source_gives_a_personal_page(tmp_path: Path) -> None:
+    """``unclassified`` is not a level an owner can mean."""
+    written = _compile_page(tmp_path, "thread", "unclassified")
+
+    assert frontmatter.load(str(written)).metadata["privacy_tier"] == "personal"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "expected"),
+    [
+        ("intimate", "intimate"),
+        ("open", "personal"),
+        ("", "personal"),
+        ("intimat", "intimate"),
+    ],
+)
+def test_a_recompile_never_lowers_the_level_on_the_page(
+    tmp_path: Path, recorded: str, expected: str
+) -> None:
+    """It may be the owner's mark, and a misspelt one reads as intimate."""
+    written = _compile_page(tmp_path, "thread", "personal")
     post = frontmatter.load(str(written))
+    post.metadata["privacy_tier"] = recorded
+    written.write_text(frontmatter.dumps(post), encoding="utf-8")
 
-    assert raw_privacy_tier(post.metadata) is PrivacyTier.INTIMATE
-    assert within_ceiling(post.metadata, PrivacyTierOverride.OPEN) is False
-    assert within_ceiling(post.metadata, PrivacyTierOverride.PERSONAL) is False
-    assert within_ceiling(post.metadata, PrivacyTierOverride.INTIMATE) is True
-    assert within_ceiling(post.metadata, PrivacyTierOverride.ALL) is True
+    _compile_page(tmp_path, "thread")
+
+    assert frontmatter.load(str(written)).metadata["privacy_tier"] == expected
 
 
 # ---- The one live reader ----------------------------------------------------
@@ -374,17 +356,17 @@ def test_a_compiled_page_reads_intimate_from_its_absent_tier_key(
         (PrivacyTierOverride.ALL, False),
     ],
 )
-def test_the_tag_scan_withholds_a_compiled_page_below_the_intimate_ceiling(
+def test_the_tag_scan_withholds_a_page_compiled_from_an_intimate_note(
     tmp_path: Path,
     target_kind: str,
     override: PrivacyTierOverride,
     withheld: bool,
 ) -> None:
-    """``_extract_tags`` is the only reader that asks, and it fails closed.
+    """``_extract_tags`` is the only reader that asks.
 
     ``thread`` and ``eddy`` are the two compiled surfaces inside
     :data:`~creek.generate.tags._SCAN_DIRS`; ``frequency_index`` is not
-    scanned at all and carries only the tier pins above.
+    scanned at all.
 
     Asserted on the return value. See
     :func:`test_the_tag_tally_cannot_witness_the_withholding` for the proof
@@ -394,7 +376,7 @@ def test_the_tag_scan_withholds_a_compiled_page_below_the_intimate_ceiling(
     on the class: an instance would suggest the ceiling came from
     ``self.override`` when it is the explicit argument.
     """
-    written = _compile_page(tmp_path, target_kind)
+    written = _compile_page(tmp_path, target_kind, "intimate")
     _assert_reachable(tmp_path, written, target_kind)
 
     result = TagGardenGenerator._extract_tags(written, override)

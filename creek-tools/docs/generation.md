@@ -244,6 +244,12 @@ is missing the miner falls back to fragments and appends a
 compile-gaps.jsonl`; `creek lint` surfaces these gaps later so the
 operator can recompile.
 
+Each compiled page carries a `privacy_tier`: the strictest among its sources
+and the notes they were split from. A re-compile raises it when a source became
+stricter and never lowers it, because the level on the page may be your own
+mark. If you mark a source `intimate` later, compile the page again to update
+it. A page compiled before this was added has no level and reads as `intimate`.
+
 The contract is the four-verb rule documented in
 `00-Creek-Meta/Skills/query.SKILL.md` (compile-then-query): compile
 once, read many. Routine reads should not bypass it.
