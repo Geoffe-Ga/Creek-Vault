@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 import frontmatter
 
+from creek._containment import vault_markdown
 from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     RequestKeyRejectedError,
@@ -432,7 +433,7 @@ def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
     """
     root = vault_path / (_EDDIES_DIR if kind == "eddy" else _THREADS_DIR)
     pages: dict[str, ExistingPage] = {}
-    for path in sorted(root.rglob("*.md")) if root.is_dir() else []:
+    for path in vault_markdown(vault_path, root):
         try:
             post = frontmatter.load(path)
         except FRONTMATTER_LOAD_ERRORS as exc:

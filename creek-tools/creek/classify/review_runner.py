@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 import typer
 
+from creek._containment import vault_markdown
 from creek._fslock import vault_lock
 from creek.classify.constants import (
     CLASSIFICATION_METHOD_KEY,
@@ -135,7 +136,7 @@ class ReviewQueueRunner:
             return []
 
         entries: list[ReviewEntry] = []
-        for md_file in sorted(fragments_root.rglob("*.md")):
+        for md_file in vault_markdown(self.vault_path, fragments_root):
             entry = _read_entry(md_file)
             if entry is None:
                 continue

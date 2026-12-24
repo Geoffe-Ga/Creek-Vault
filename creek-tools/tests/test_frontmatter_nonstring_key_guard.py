@@ -786,8 +786,8 @@ def _post_loaders() -> list[tuple[str, _PostLoader]]:
             voice_mod._load_fragment_with_body,
         ),
         (
-            "compile._load_existing_provenance",
-            compile_engine._load_existing_provenance,
+            "compile._load_existing_metadata",
+            compile_engine._load_existing_metadata,
         ),
         (
             "voice_fidelity._scan_draft",
@@ -900,8 +900,8 @@ def test_post_loaders_positive_control(tmp_path: Path) -> None:
     assert unnamed_mod._load_fragment(fragment_file) is not None
     assert voice_mod._load_fragment_with_body(fragment_file) is not None
 
-    # ``_load_existing_provenance`` returns ``[]`` for *both* "unreadable" and
-    # "no provenance", so its control must assert a non-empty list.
+    # ``_load_existing_metadata`` returns ``{}`` for *both* "unreadable" and
+    # "no page", so its control must assert a non-empty mapping.
     page = _write_note(
         tmp_path / "page.md",
         "provenance:\n"
@@ -911,7 +911,7 @@ def test_post_loaders_positive_control(tmp_path: Path) -> None:
         "    compiled_at: 2026-01-01T00:00:00+00:00\n"
         "    compile_method: rules\n",
     )
-    assert compile_engine._load_existing_provenance(page) != []
+    assert compile_engine._load_existing_metadata(page) != {}
 
     # ``voice_fidelity._scan_draft`` returns ``None`` for "unreadable" *and*
     # for "on voice", so its control needs a draft that must be reported —

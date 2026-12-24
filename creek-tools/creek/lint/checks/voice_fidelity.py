@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING
 import frontmatter
 import yaml
 
+from creek._containment import vault_markdown
 from creek.config import AIStyleConfig, load_config
 from creek.generate.ai_style.fingerprint import load_fingerprint
 from creek.generate.ai_style.scanner import scan
@@ -164,7 +165,7 @@ def run(vault_path: Path, *, since: datetime | None = None) -> CheckResult:
         )
     findings: list[str] = []
     scanned = 0
-    for md_file in sorted(drafts_dir.rglob("*.md")):
+    for md_file in vault_markdown(vault_path, drafts_dir):
         scanned += 1
         finding = _scan_draft(md_file, fingerprint, config)
         if finding is not None:

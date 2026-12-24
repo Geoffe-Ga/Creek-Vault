@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A link planted in the vault cannot carry outside text out of it (#1797).**
+  The voice samples, profiles and style fingerprint, the tag garden, the
+  compost and unnamed notes, cluster names, the review queue, the pages a
+  reflection names and the lint checks that quote a note all followed a symlink
+  out of the vault. They now skip it and log a warning, as the draft, state and
+  mining readers already did. A vault with no such link reads exactly as before.
 - **A compiled page says how private it is (#1282).** `creek compile` writes the
   strictest `privacy_tier` among the page's sources and the notes they were
   split from. A re-compile can raise it and never lowers it. A page with no

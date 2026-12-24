@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 import frontmatter
 
+from creek._containment import vault_markdown
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
@@ -236,7 +237,7 @@ class TagGardenGenerator:
             dir_path = self.vault_path / scan_dir
             if not dir_path.is_dir():
                 continue
-            for md_file in dir_path.rglob("*.md"):
+            for md_file in vault_markdown(self.vault_path, dir_path):
                 ft = self._extract_tags(md_file, self.override)
                 if ft is None:
                     continue

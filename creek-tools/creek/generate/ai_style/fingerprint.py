@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek._containment import vault_markdown
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     raw_privacy_tier,
@@ -321,7 +322,7 @@ def _eligible_texts(
     fragments_root = vault_path / _FRAGMENTS_SUBDIR
     if not fragments_root.exists():
         return out
-    for md_file in sorted(fragments_root.rglob("*.md")):
+    for md_file in vault_markdown(vault_path, fragments_root):
         try:
             post = frontmatter.load(str(md_file))
         except FRONTMATTER_LOAD_ERRORS:

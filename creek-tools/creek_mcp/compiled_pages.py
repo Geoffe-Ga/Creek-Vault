@@ -66,6 +66,7 @@ from itertools import starmap
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
+from creek._containment import vault_markdown
 from creek.models import PraxisStatus, PraxisType, PrivacyTier, ThreadStatus
 from creek.vault.links import read_header_meta
 from creek.vault.reader import iter_vault_fragments
@@ -549,13 +550,6 @@ def praxis_page_from_meta(
     )
 
 
-def _pages_under(root: Path) -> list[Path]:
-    """Return the markdown files under *root*, sorted, or ``[]`` when absent."""
-    if not root.is_dir():
-        return []
-    return sorted(root.rglob("*.md"))
-
-
 def _unambiguous(pages: Iterable[_EddyPage | _ThreadPage]) -> dict[str, Any]:
     """Index *pages* by title, dropping any title claimed twice.
 
@@ -589,7 +583,10 @@ def _eddy_pages(vault_path: Path) -> dict[str, _EddyPage]:
     Returns:
         Unambiguous eddy pages keyed by title.
     """
-    parsed = (_eddy_page(path) for path in _pages_under(vault_path / _EDDIES_SUBDIR))
+    parsed = (
+        _eddy_page(path)
+        for path in vault_markdown(vault_path, vault_path / _EDDIES_SUBDIR)
+    )
     return _unambiguous(page for page in parsed if page is not None)
 
 
@@ -642,7 +639,7 @@ def _thread_pages(vault_path: Path) -> dict[str, _ThreadPage]:
     parsed = (
         _thread_page(path, status)
         for folder, status in _THREAD_STATUS_FOLDERS.items()
-        for path in _pages_under(root / folder)
+        for path in vault_markdown(vault_path, root / folder)
     )
     return _unambiguous(page for page in parsed if page is not None)
 
@@ -785,7 +782,7 @@ def _select_praxis(
         overlap then title.
     """
     ranked: list[tuple[int, str, PraxisPage]] = []
-    for path in _pages_under(vault_path / _PRAXIS_SUBDIR):
+    for path in vault_markdown(vault_path, vault_path / _PRAXIS_SUBDIR):
         page = _praxis_page(path)
         if page is None:
             continue
