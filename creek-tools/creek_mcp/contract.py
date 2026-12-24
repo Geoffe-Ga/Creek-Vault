@@ -20,8 +20,19 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.62.0"
+CONTRACT_VERSION: Final[str] = "0.63.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.63.0 (#2288), additive: a reflection says which past notes it draws on.
+``ReflectionRequest`` takes an optional ``journal_external_id`` beside
+``content``, the caller's own id for the entry, so the vault does not read an
+entry beside itself and uses the labels and privacy level it saved for it. An id
+that names nothing, or an entry above the ceiling, is ignored without a sign.
+``ReflectionNote`` may carry ``past_note`` (``fragment_id``, ``title``,
+``written_on``, ``relation``, ``quote``), and ``ReflectionResponse`` may carry
+``past_notes_unavailable: true`` when the lookup could not run. A caller below
+``0.63`` that sends the id is refused ``invalid_request`` and is sent neither
+field. No route, status or error code is added, and ``0.62`` stays served.
 
 0.62.0 (#1854, #2359), additive: two ``/v1`` answers stop leaving a caller
 guessing. ``DELETE /v1/voice-drafts/{external_id}`` is idempotent: an empty slot

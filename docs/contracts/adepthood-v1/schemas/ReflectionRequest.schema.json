@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "A request for margin notes on exactly one source.\n\nAttributes:\n    content: Inline text supplied by the caller \u2014 their own words, so no\n        vault tier applies to it.\n    entry_ref: A vault fragment reference instead. Resolving it is a read,\n        so it is subject to the ceiling gate.\n    max_notes: How many notes at most, bounded to ``[1, 10]`` inclusive.",
+  "description": "A request for margin notes on exactly one source.\n\nAttributes:\n    content: Inline text supplied by the caller \u2014 their own words, so no\n        vault tier applies to it.\n    entry_ref: A vault fragment reference instead. Resolving it is a read,\n        so it is subject to the ceiling gate.\n    max_notes: How many notes at most, bounded to ``[1, 10]`` inclusive.\n    journal_external_id: With ``content``, the id the caller wrote this\n        entry under with ``PUT /v1/journal-entries/{external_id}``. The\n        vault then reads the entry beside notes other than itself, uses\n        the labels it saved for it and holds past notes to its privacy\n        level. Served from :data:`PAST_NOTES_SINCE_MINOR`. An id that\n        names nothing, or an entry above the ceiling, is ignored without\n        saying so: the answer never tells the two apart.",
   "properties": {
     "content": {
       "anyOf": [
@@ -27,6 +27,19 @@
       "default": null,
       "description": "Vault fragment reference to reflect on.",
       "title": "Entry Ref"
+    },
+    "journal_external_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The caller's own id for the entry in content (0.63+).",
+      "title": "Journal External Id"
     },
     "max_notes": {
       "default": 3,

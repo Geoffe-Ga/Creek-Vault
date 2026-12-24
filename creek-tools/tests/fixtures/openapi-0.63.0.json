@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.62.0",
+    "version": "0.63.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -5853,6 +5853,16 @@
         "title": "PraxisWireDerivation",
         "type": "object"
       },
+      "PastNoteRelation": {
+        "description": "Why a past note was read beside the entry.\n\nKept in lock-step with :class:`creek.vault.past_notes.Relation`.\n\nAttributes:\n    SAME_PLACE: It stands where the entry stands: the same frequency,\n        phase and dosage.\n    OTHER_DOSAGE: The same place on its other side, medicine beside toxic\n        or toxic beside medicine.\n    NEAREST: It shares some of the entry's labels or links.",
+        "enum": [
+          "same_place",
+          "other_dosage",
+          "nearest"
+        ],
+        "title": "PastNoteRelation",
+        "type": "string"
+      },
       "NoteKind": {
         "description": "The seven margin-note kinds, mirroring the reflect tool's vocabulary.\n\nKept in lock-step with :data:`creek_mcp.tools.reflect._ALLOWED_KINDS`,\nwhich is what the produced notes are actually constrained to; a wire enum\nthat drifted from it would let a legitimate note fail validation on the way\nout.\n\nAttributes:\n    FEAR: A named fear surfacing in the entry.\n    GIFT: Something the writer is giving or has been given.\n    LONGING: An unmet want the writing circles.\n    PATTERN: A recurrence the writer has not named yet.\n    REFRAME: The same material seen from another angle.\n    TENSION: Two things the entry holds at once.\n    VALUE: A commitment the entry reveals.",
         "enum": [
@@ -5867,9 +5877,69 @@
         "title": "NoteKind",
         "type": "string"
       },
+      "PastNoteReference": {
+        "additionalProperties": false,
+        "description": "One of the owner's past notes, as a margin note leans on it.\n\nAttributes:\n    fragment_id: The note's stable identity in the vault.\n    external_id: The caller's own journal-entry id when the note is an\n        entry this caller upserted; ``null`` otherwise.\n    title: Its title; ``null`` for a journal page that was given none.\n    written_on: The day it was written.\n    relation: Why it was read beside the entry.\n    quote: Words copied verbatim from it. Checked against the passage the\n        model was sent; a reference whose words are not there is dropped.",
+        "properties": {
+          "fragment_id": {
+            "description": "Stable vault-side fragment identity.",
+            "title": "Fragment Id",
+            "type": "string"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's own journal-entry external id when the past note is an entry this caller upserted; null otherwise.",
+            "title": "External Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The past note's title; null for an untitled journal page.",
+            "title": "Title"
+          },
+          "written_on": {
+            "description": "Day the past note was written.",
+            "format": "date",
+            "title": "Written On",
+            "type": "string"
+          },
+          "relation": {
+            "$ref": "#/components/schemas/PastNoteRelation",
+            "description": "Why it was read beside the entry."
+          },
+          "quote": {
+            "description": "Verbatim span copied from the past note.",
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fragment_id",
+          "external_id",
+          "title",
+          "written_on",
+          "relation",
+          "quote"
+        ],
+        "title": "PastNoteReference",
+        "type": "object"
+      },
       "ReflectionNote": {
         "additionalProperties": false,
-        "description": "One margin note: a verbatim span, a kind, and the reflection itself.\n\nAttributes:\n    quote: A span copied verbatim from the entry. The producing tool\n        verifies this; a note whose quote is not verbatim is dropped rather\n        than returned.\n    kind: One of the seven :class:`NoteKind` values.\n    note: The reflection, addressed to the writer in second person.",
+        "description": "One margin note: a verbatim span, a kind, and the reflection itself.\n\nAttributes:\n    quote: A span copied verbatim from the entry. The producing tool\n        verifies this; a note whose quote is not verbatim is dropped rather\n        than returned.\n    kind: One of the seven :class:`NoteKind` values.\n    note: The reflection, addressed to the writer in second person.\n    past_note: The past note it draws on. Absent when it draws on none, and\n        for a caller declaring a minor below\n        :data:`PAST_NOTES_SINCE_MINOR`.",
         "properties": {
           "quote": {
             "description": "Verbatim span copied from the entry.",
@@ -5884,6 +5954,18 @@
             "description": "The reflection itself.",
             "title": "Note",
             "type": "string"
+          },
+          "past_note": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PastNoteReference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Past note it draws on; absent when none. Since contract 0.63."
           }
         },
         "required": [
@@ -7561,7 +7643,7 @@
       },
       "ReflectionRequest": {
         "additionalProperties": false,
-        "description": "A request for margin notes on exactly one source.\n\nAttributes:\n    content: Inline text supplied by the caller — their own words, so no\n        vault tier applies to it.\n    entry_ref: A vault fragment reference instead. Resolving it is a read,\n        so it is subject to the ceiling gate.\n    max_notes: How many notes at most, bounded to ``[1, 10]`` inclusive.",
+        "description": "A request for margin notes on exactly one source.\n\nAttributes:\n    content: Inline text supplied by the caller — their own words, so no\n        vault tier applies to it.\n    entry_ref: A vault fragment reference instead. Resolving it is a read,\n        so it is subject to the ceiling gate.\n    max_notes: How many notes at most, bounded to ``[1, 10]`` inclusive.\n    journal_external_id: With ``content``, the id the caller wrote this\n        entry under with ``PUT /v1/journal-entries/{external_id}``. The\n        vault then reads the entry beside notes other than itself, uses\n        the labels it saved for it and holds past notes to its privacy\n        level. Served from :data:`PAST_NOTES_SINCE_MINOR`. An id that\n        names nothing, or an entry above the ceiling, is ignored without\n        saying so: the answer never tells the two apart.",
         "properties": {
           "content": {
             "anyOf": [
@@ -7596,6 +7678,19 @@
             "minimum": 1,
             "title": "Max Notes",
             "type": "integer"
+          },
+          "journal_external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The caller's own id for the entry in content (0.63+).",
+            "title": "Journal External Id"
           }
         },
         "title": "ReflectionRequest",
@@ -7603,7 +7698,7 @@
       },
       "ReflectionResponse": {
         "additionalProperties": false,
-        "description": "Margin notes for one entry.\n\nAttributes:\n    status: ``ok`` or ``empty``. ``escalate`` arrives as a\n        :class:`CareEscalationResponse` instead.\n    tier_ceiling: The caller's own declared ceiling, echoed.\n    routed_tier: The tier the model call was keyed with. **Safe to expose,\n        and provably so:** for every ceiling ``/v1`` permits and every\n        :class:`~creek.models.PrivacyTier` that ceiling admits,\n        ``routing_tier(ceiling, tier)`` equals\n        ``CEILING_ROUTING_TIER[ceiling]``. It is a constant function of the\n        caller's *own declared ceiling*, so it carries zero bits about the\n        content's tier — the caller learns only what they themselves\n        supplied. The invariant holds because ``routing_tier`` takes the\n        more sensitive of the ceiling-derived tier and the content tier,\n        and an admitted tier is by definition no more sensitive than its\n        ceiling. It is pinned by\n        ``test_routed_tier_is_a_constant_function_of_the_declared_ceiling``\n        in ``tests/test_adepthood_contract_models.py``. **If that test ever\n        fails, remove this field — do not relax the test.** A\n        ``routed_tier`` that varies with content is a one-bit tier oracle\n        over the whole corpus.\n    notes: The margin notes; empty when ``status`` is ``empty``.\n    essay: Optional free prose. Ungrounded by construction.\n    essay_grounded: Required, and only ``False`` is admissible at 0.2.\n    inference_source: The route that answered, one of ``pool:creek``,\n        ``pool:attested:<vendor>``, ``request_key:<vendor>`` or ``local``\n        (ADR-0016 Decision 1 item 11). Since contract 0.19, and omitted\n        for a caller declaring an earlier minor. Also omitted — rather\n        than guessed — on an answer this vocabulary does not label, which\n        today is an operator's own cloud key on a self-hosted vault or an\n        attested enclave (unreadable, and still off-device). The\n        consumer's use for the field is to notice a route it did not\n        expect, so a label the server cannot stand behind would be worse\n        than none.\n    voice: Which voice the notes were written in (#2126): ``owner`` when\n        the owner's own style shaped them, ``higher_self`` otherwise.\n        Since contract 0.35, and omitted for a caller declaring an earlier\n        minor.\n    related_threads: At most two :class:`RelatedThread` the entry belongs\n        to (#2127). Absent when none qualifies, and for a caller declaring\n        a minor below :data:`RELATED_SURFACES_SINCE_MINOR`.",
+        "description": "Margin notes for one entry.\n\nAttributes:\n    status: ``ok`` or ``empty``. ``escalate`` arrives as a\n        :class:`CareEscalationResponse` instead.\n    tier_ceiling: The caller's own declared ceiling, echoed.\n    routed_tier: The tier the model call was keyed with. **Safe to expose,\n        and provably so:** for every ceiling ``/v1`` permits and every\n        :class:`~creek.models.PrivacyTier` that ceiling admits,\n        ``routing_tier(ceiling, tier)`` equals\n        ``CEILING_ROUTING_TIER[ceiling]``. It is a constant function of the\n        caller's *own declared ceiling*, so it carries zero bits about the\n        content's tier — the caller learns only what they themselves\n        supplied. The invariant holds because ``routing_tier`` takes the\n        more sensitive of the ceiling-derived tier and the content tier,\n        and an admitted tier is by definition no more sensitive than its\n        ceiling. It is pinned by\n        ``test_routed_tier_is_a_constant_function_of_the_declared_ceiling``\n        in ``tests/test_adepthood_contract_models.py``. **If that test ever\n        fails, remove this field — do not relax the test.** A\n        ``routed_tier`` that varies with content is a one-bit tier oracle\n        over the whole corpus.\n    notes: The margin notes; empty when ``status`` is ``empty``.\n    essay: Optional free prose. Ungrounded by construction.\n    essay_grounded: Required, and only ``False`` is admissible at 0.2.\n    inference_source: The route that answered, one of ``pool:creek``,\n        ``pool:attested:<vendor>``, ``request_key:<vendor>`` or ``local``\n        (ADR-0016 Decision 1 item 11). Since contract 0.19, and omitted\n        for a caller declaring an earlier minor. Also omitted — rather\n        than guessed — on an answer this vocabulary does not label, which\n        today is an operator's own cloud key on a self-hosted vault or an\n        attested enclave (unreadable, and still off-device). The\n        consumer's use for the field is to notice a route it did not\n        expect, so a label the server cannot stand behind would be worse\n        than none.\n    voice: Which voice the notes were written in (#2126): ``owner`` when\n        the owner's own style shaped them, ``higher_self`` otherwise.\n        Since contract 0.35, and omitted for a caller declaring an earlier\n        minor.\n    related_threads: At most two :class:`RelatedThread` the entry belongs\n        to (#2127). Absent when none qualifies, and for a caller declaring\n        a minor below :data:`RELATED_SURFACES_SINCE_MINOR`.\n    past_notes_unavailable: ``true`` when the vault could not look up past\n        notes this time, so having none says nothing about the vault.\n        Absent otherwise, and for a caller declaring a minor below\n        :data:`PAST_NOTES_SINCE_MINOR`.",
         "properties": {
           "status": {
             "description": "ok or empty; escalate is CareEscalationResponse instead.",
@@ -7725,6 +7820,20 @@
             ],
             "default": null,
             "description": "owner when the owner's own style shaped the text, else higher_self. Since contract 0.35."
+          },
+          "past_notes_unavailable": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "True when past notes could not be looked up; else absent.",
+            "title": "Past Notes Unavailable"
           }
         },
         "required": [

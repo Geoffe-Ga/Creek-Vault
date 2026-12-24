@@ -1302,7 +1302,7 @@ def _ground(
     grounding = _Grounding(
         lines=list(starmap(_past_line, enumerate(past.notes, start=1))),
         line_ids=[[note.fragment_id] for note in past.notes],
-        entry_ids=entry_ids,
+        entry_ids=entry_ids if past.entry_id is None else [past.entry_id],
         notes=past.notes,
         ready=past.ready,
     )
@@ -1450,6 +1450,7 @@ def reflect_tool(
     llm_factory: _LLMFactory,
     content: str | None = None,
     entry_ref: str | None = None,
+    content_sources: Sequence[str] = (),
     retrieve: Callable[[str, Path, PrivacyTierOverride], list[str]] | None = None,
     related_lookup: (
         Callable[[Sequence[str], Path, TierCeiling], RelatedCompiled] | None
@@ -1471,6 +1472,11 @@ def reflect_tool(
             *content* wins when both are given.
         entry_ref: A fragment id whose body is the entry, when *content* is
             absent.
+        content_sources: The source keys (``source.origin_key``) the vault may
+            hold *content* under, first match wins. They only inform the choice
+            of past notes: the entry is never read beside itself, its saved
+            labels place it, and its saved tier caps them. A key that names
+            nothing, or an entry above the ceiling, changes nothing.
         retrieve: ``(query, vault, override) -> grounding lines`` source. The
             default grounds in the owner's own past notes (:func:`_ground`). An
             injected callable *replaces* the default outright: it places the
@@ -1583,14 +1589,14 @@ def reflect_tool(
         )
 
     tier = _routing_tier(privacy_tier_ceiling, entry_tier)
-    own_id = entry_ref if entry_tier is not None else None
+    own_id = None if entry_tier is None else entry_ref
 
     def llm(max_tokens: int) -> _LLM:
         return llm_factory(tier, max_tokens=max_tokens)
 
     try:
         grounding, position = _ground(
-            Entry(entry, own_id, entry_tier),
+            Entry(entry, own_id, entry_tier, tuple(content_sources)),
             vault_path=vault_path,
             ceiling=privacy_tier_ceiling,
             llm=llm,
