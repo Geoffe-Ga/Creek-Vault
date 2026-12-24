@@ -9,6 +9,45 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A link planted in the vault cannot carry outside text out of it (#1797).**
+  The voice samples, profiles and style fingerprint, the tag garden, the
+  compost and unnamed notes, cluster names, the review queue, the pages a
+  reflection names and the lint checks that quote a note all followed a symlink
+  out of the vault. They now skip it and log a warning, as the draft, state and
+  mining readers already did. A vault with no such link reads exactly as before.
+- **A compiled page says how private it is (#1282).** `creek compile` writes the
+  strictest `privacy_tier` among the page's sources and the notes they were
+  split from. A re-compile can raise it and never lowers it. A page with no
+  level still reads as `intimate`.
+- **Another author's note cannot be found or tombed by id, by decision
+  (#1424).** A test now pins that `find_fragment` and `tomb_fragment` leave
+  `11-Other-Authors/` alone.
+- **Superseded thread and eddy pages can be archived (#1381).** A cluster that
+  gains a note gets a new page, and the old one stayed behind for good. The
+  link pass now takes the old page's link off its members once all of them have
+  the new one, and the new `creek archive-superseded` lists the pages no
+  fragment cites. With `--apply` it moves them to `00-Creek-Meta/Archive/`,
+  where nothing reads them as live and an erasure still reaches them. Nothing
+  is deleted. Creek now records a digest in each page it writes
+  (`generated_sha256`), so a page you edited, or one with no digest, is left
+  where it is and listed. No schedule and no other command runs it.
+- **You can name the encoding of a CSV source (#1610).** Creek cannot tell a
+  Czech or Turkish CSV in an older encoding from a Western one, so it garbled
+  some letters and logged a warning. The new `sources.encoding` setting maps a
+  folder or file to its encoding, such as `iso8859-2` or `cp1254`, and the CSV
+  files there skip detection. A file that does not decode that way is reported
+  and skipped. A name Python does not know stops the config from loading.
+  Without the setting nothing changes. Covers `creek ingest`, `creek process`
+  and the Drive sync.
+- **Redacting a large file no longer slows with the square of its size
+  (#946).** Masking compared every match with every long token in the file, so
+  a 20 MB export full of ids could take most of an hour. It now looks each
+  match up directly, reads the tokens once, and does the same for the scan on
+  every import. What is masked is unchanged, byte for byte: text joined to a
+  match by `-`, `_`, `/`, `+` or `=` is still masked with it, for every
+  pattern. The docs now say so, and warn that a `false_positive_allowlist`
+  entry naming a token with a real secret in it leaves part of that secret
+  readable.
 - **The scheduling guide says what a nightly pass sends to the cloud (#1435).**
   Behaviour is unchanged. `docs/sync-scheduling.md` now states that with
   `CREEK_CLOUD_CONSENT=1` and a cloud classifier, every scheduled Tier-B pass

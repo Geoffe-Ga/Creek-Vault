@@ -1185,6 +1185,40 @@ def test_an_unsupported_file_is_reported_rather_than_silently_dropped(
     assert _fragments(vault) == []
 
 
+def test_a_synced_csv_is_read_in_the_encoding_the_owner_named(
+    vault: Path,
+    configured: Path,
+    token_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``sources.encoding`` covers the Drive folder like any other (#1610).
+
+    Args:
+        vault: A seeded vault.
+        configured: The staging directory.
+        token_path: Where the cached credential lives.
+        monkeypatch: The active monkeypatch fixture.
+    """
+    config = configured.parent / "creek_config.yaml"
+    with config.open("a", encoding="utf-8") as handle:
+        handle.write("sources:\n  encoding:\n    drive-staging: iso8859-2\n")
+    _connect(token_path)
+    row = "Dvořáková,Plzeň"
+    _stubbed(
+        monkeypatch,
+        _StubDrive(
+            [_drive_file("id-1", "people.csv")],
+            {"id-1": f"jméno,město\n{row}\n".encode("iso8859-2")},
+        ),
+    )
+    with client(vault_path=vault) as test_client:
+        body = envelope(_sync(test_client))
+
+    assert body["fragments_created"] == 1
+    (note,) = _fragments(vault)
+    assert row.replace(",", " | ") in note.read_text(encoding="utf-8")
+
+
 # --------------------------------------------------------------------------- #
 # States: each one is reachable and each one refuses a sync
 # --------------------------------------------------------------------------- #

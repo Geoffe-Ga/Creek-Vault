@@ -1,8 +1,9 @@
 # Cleaning and purge
 
-Two adjacent command groups handle vault hygiene:
+Two adjacent command groups and one command handle vault hygiene:
 
 - **`creek clean`** — non-destructive maintenance: orphans, stale reviews, broken links, duplicates.
+- **`creek archive-superseded`** — moves the thread and eddy pages a later link pass replaced out of the way. Deletes nothing.
 - **`creek purge`** — destructive deletion (right-to-be-forgotten): fragments, sources, classifications, date ranges, the whole vault.
 
 `clean` finds problems and reports them. `purge` deletes things. They're separate tools because mistaking one for the other would be expensive.
@@ -65,6 +66,30 @@ Aggregate health summary: fragment count, orphan rate, broken-link rate, mean fa
 ```bash
 creek clean report --vault ~/Obsidian/Creek-Vault
 ```
+
+---
+
+## Archiving superseded pages
+
+A thread or eddy that gains a note gets a new page, and its old page stays behind ([linking](linking.md#stale-pages-on-a-growing-corpus)). This command finds those old pages and moves them.
+
+```bash
+creek archive-superseded --vault ~/Obsidian/Creek-Vault           # list only
+creek archive-superseded --vault ~/Obsidian/Creek-Vault --apply   # move them
+```
+
+A page is moved only when all of this holds:
+
+- It is under `03-Eddies/` or `02-Threads/{Active,Dormant,Resolved}/`.
+- Its `id` is `eddy-` or `thread-` and eight hex digits. `Eddy-Map.md` and `Thread-Index.md` are never moved.
+- No fragment in the vault names it, in `eddies:`, `threads:` or its text. If a note cannot be read, nothing is moved, since what it cites is unknown.
+- It is byte for byte what Creek wrote. Creek records a digest in each page it writes (`generated_sha256`). A page you edited is left where it is and listed. So is a page with no digest, because it was written before Creek recorded one.
+
+**Where it goes.** `00-Creek-Meta/Archive/`, under the page's own vault path, so `03-Eddies/x.md` becomes `00-Creek-Meta/Archive/03-Eddies/x.md`. Its bytes do not change, so its header still says what it said about privacy. No report, draft, skill, lint check, link index or MCP read takes an archived page for a live one, so `creek lint` reports a link to one as broken. To bring a page back, move the file back. Each move is written to `00-Creek-Meta/Processing-Log/provenance.jsonl`.
+
+**Erasure still reaches it.** A scoped purge scrubs links, ids and counts in an archived page as it does in a live one, and `creek purge vault` destroys the archive.
+
+**Decision: it never runs by itself** ([#1381](https://github.com/Geoffe-Ga/Creek-Vault/issues/1381)). `creek process`, `creek link` and the scheduled passes do not call it. Moving a page of your vault is your step to take, and a schedule should not take it. Superseded pages are archived, not deleted, because one may hold something Creek could not tell was yours.
 
 ---
 
@@ -213,6 +238,7 @@ Inverting the default is the point. An enumerated wipe-list stops being correct 
 | `Ontology/.gitkeep` | wipe | Same prefix; redeployed by `creek init`. |
 | `Templates/.gitkeep` | wipe | Same prefix; redeployed by `creek init`. |
 | `Scripts/.gitkeep` | wipe | Same prefix; redeployed by `creek init`. |
+| `Archive/03-Eddies/2023-03-01-Kiln.md` | wipe | A superseded thread or eddy page (#1381). It was compiled from fragments, so it goes with them. |
 | `embeddings.parquet` | exempt | Destroyed, but by `_delete_cache_file()`, which reports the row count it removed. Sweeping it first would silently zero that number. Exempt means "another pass owns destroying this", not "this survives". |
 | `State/ingest/markdown.jsonl` | wipe | The ingest ledger, one file per source. Maps source path → fragment id → full unsalted SHA-256 of the body. The leak #1453 was filed for. |
 | `State/ingest/upload.jsonl` | wipe | Same, for the `creek.upload` MCP tool's ledger. |

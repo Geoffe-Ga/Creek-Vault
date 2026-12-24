@@ -39,11 +39,13 @@ it, the placeholder page is removed so the named one replaces it, and
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Protocol
 
 import frontmatter
 
+from creek._containment import vault_markdown
 from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     RequestKeyRejectedError,
@@ -54,12 +56,15 @@ from creek.classify.llm.router import (
     IntimateRoutingError,
     refuses_off_device,
 )
+from creek.classify.privacy_filter import tier_sensitivity
 from creek.link import naming
 from creek.models import PrivacyTier
+from creek.vault.links import extract_wikilinks
+from creek.vault.page_digest import DIGEST_KEY
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
     from pathlib import Path
 
     from creek.classify.llm.base import LLMProvider
@@ -405,11 +410,14 @@ class ExistingPage:
         path: The page file.
         title: Its ``title``.
         needs_name: Whether it carries :data:`NEEDS_NAME_TAG`.
+        generated: Whether it carries the digest the vault writer stamps on
+            the pages a link pass writes (#1381).
     """
 
     path: Path
     title: str
     needs_name: bool
+    generated: bool = False
 
 
 def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
@@ -425,7 +433,7 @@ def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
     """
     root = vault_path / (_EDDIES_DIR if kind == "eddy" else _THREADS_DIR)
     pages: dict[str, ExistingPage] = {}
-    for path in sorted(root.rglob("*.md")) if root.is_dir() else []:
+    for path in vault_markdown(vault_path, root):
         try:
             post = frontmatter.load(path)
         except FRONTMATTER_LOAD_ERRORS as exc:
@@ -437,7 +445,12 @@ def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
         page_id, title, tags = meta.get("id"), meta.get("title"), meta.get("tags")
         if isinstance(page_id, str) and isinstance(title, str) and title:
             tagged = isinstance(tags, list) and NEEDS_NAME_TAG in tags
-            pages[page_id] = ExistingPage(path=path, title=title, needs_name=tagged)
+            pages[page_id] = ExistingPage(
+                path=path,
+                title=title,
+                needs_name=tagged,
+                generated=DIGEST_KEY in meta,
+            )
     return pages
 
 
@@ -607,3 +620,71 @@ def rename_member_links(
     """
     moved = {f"[[{old}]]": f"[[{new}]]" for old, new in renamed.values()}
     return list(dict.fromkeys(moved.get(link, link) for link in links))
+
+
+def replaced_links(
+    fragments: Sequence[Fragment],
+    pages: Mapping[str, ExistingPage],
+    *,
+    detected: Sequence[_NamedModel],
+    members: Collection[str],
+    links_field: str,
+) -> dict[str, list[Fragment]]:
+    """Return the links a link pass made redundant, with who still holds each.
+
+    A page counts as replaced only when the pass did not detect its cluster
+    and every fragment citing it is now in a cluster that has a page. A
+    fragment that fell out of all of them keeps its link, and so do the
+    others: a title is as private as the most private fragment citing it, and
+    taking the link from some would lower that.
+
+    Args:
+        fragments: The corpus as the pass loaded it.
+        pages: The pages on disk before the pass wrote any, by id.
+        detected: Every cluster the pass detected, titled.
+        members: The ids of every fragment in a cluster whose page landed.
+        links_field: ``"eddies"`` or ``"threads"``.
+
+    Returns:
+        Each replaced page's ``[[title]]``, with the fragments citing it from
+        the least private to the most.
+    """
+    replaced = _titles_no_longer_detected(pages, detected)
+    citers: dict[str, list[Fragment]] = defaultdict(list)
+    for fragment in fragments:
+        for entry in getattr(fragment, links_field):
+            title = next(iter(extract_wikilinks(entry)), entry).strip()
+            if entry != f"[[{title}]]" or fragment.id not in members:
+                replaced.discard(title)
+            citers[title].append(fragment)
+    return {
+        f"[[{title}]]": sorted(
+            citers[title], key=lambda citer: tier_sensitivity(citer.privacy_tier)
+        )
+        for title in sorted(replaced)
+        if title in citers
+    }
+
+
+def _titles_no_longer_detected(
+    pages: Mapping[str, ExistingPage], detected: Sequence[_NamedModel]
+) -> set[str]:
+    """Return the titles only pages from an earlier link pass carry.
+
+    Args:
+        pages: The pages on disk before the pass wrote any, by id.
+        detected: Every cluster the pass detected, titled.
+
+    Returns:
+        The titles of the pages Creek wrote for clusters it no longer detects,
+        less any title a detected cluster or another page also has.
+    """
+    current = {model.id for model in detected}
+    old = {
+        page_id
+        for page_id, page in pages.items()
+        if page.generated and page_id not in current
+    }
+    kept = {page.title for page_id, page in pages.items() if page_id not in old}
+    kept |= {model.title for model in detected}
+    return {pages[page_id].title for page_id in old} - kept

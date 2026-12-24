@@ -23,7 +23,7 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from creek.ingest.base import (
     Ingestor,
@@ -32,9 +32,18 @@ from creek.ingest.base import (
     file_modified_time,
     normalize_encoding,
 )
-from creek.ingest.encoding import BINARY_CHECK_SIZE, decode_bytes, looks_binary
+from creek.ingest.encoding import (
+    BINARY_CHECK_SIZE,
+    decode_as,
+    decode_bytes,
+    looks_binary,
+    pinned_codec,
+)
 from creek.models import SourcePlatform
 from creek.time import LA_TZ
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +163,18 @@ class GenericIngestor(Ingestor):
     successfully parsed content to ``01-Fragments/Unsorted/`` with
     ``source.platform: "other"``.
     """
+
+    def __init__(self, *, encodings: Mapping[Path, str] | None = None) -> None:
+        """Initialise the ingestor.
+
+        Args:
+            encodings: The encodings the owner named for some CSV sources
+                (#1610). ``creek process`` offers each CSV to this ingestor as
+                well as the spreadsheet one, so both must obey them: a file
+                the spreadsheet one refused would otherwise land here under a
+                guessed encoding.
+        """
+        self._encodings = encodings or {}
 
     def discover(self, source_path: Path) -> list[RawDocument]:
         """Find files not claimed by any specialized ingestor.
@@ -279,7 +300,8 @@ class GenericIngestor(Ingestor):
         if not raw.content:
             return []
 
-        text = _try_decode(raw.content)
+        codec = pinned_codec(raw.path, self._encodings)
+        text = decode_as(raw.content, codec) if codec else _try_decode(raw.content)
         if text is None:
             logger.info("Skipping binary file: %s", raw.path)
             return []

@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime  # noqa: TC003  # used at runtime as a parameter type
 from pathlib import Path  # noqa: TC003  # plain stdlib import; no lazy benefit
 
+from creek._containment import vault_markdown
 from creek.lint._result import CheckResult
 from creek.vault.links import read_header_meta
 
@@ -26,7 +27,7 @@ def run(vault_path: Path, *, since: datetime | None = None) -> CheckResult:
     sync_dir = vault_path.joinpath(*_SYNC_DIR)
     findings: list[str] = []
     if sync_dir.is_dir():
-        for note in sorted(sync_dir.glob("*.md")):
+        for note in vault_markdown(vault_path, sync_dir, recursive=False):
             meta = read_header_meta(note)
             if meta.get("type") != "synchronicity":
                 continue

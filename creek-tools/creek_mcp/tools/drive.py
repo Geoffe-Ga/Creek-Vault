@@ -97,7 +97,7 @@ from creek_mcp.audit import MCPAuditLog
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from creek.config import CreekConfig, GoogleDriveConfig
     from creek.ingest.gdrive import DriveClient, TokenInspection
@@ -383,6 +383,7 @@ def drive_status_tool(
 def _ingest_downloaded(
     downloaded: tuple[Path, ...],
     vault_path: Path,
+    encodings: Mapping[Path, str],
 ) -> dict[str, int] | None:
     """Ingest each freshly downloaded file, one at a time.
 
@@ -394,6 +395,8 @@ def _ingest_downloaded(
     Args:
         downloaded: The paths this run fetched, in listing order.
         vault_path: Vault root.
+        encodings: The CSV encodings the owner named, some of which may be for
+            a Drive folder (#1610).
 
     Returns:
         The four tallies, or ``None`` when the vault vanished mid-run.
@@ -422,6 +425,7 @@ def _ingest_downloaded(
                 input_path=path,
                 vault_path=vault_path,
                 ledger_source=DRIVE_LEDGER_SOURCE,
+                encodings=encodings,
             )
         except FileNotFoundError:
             return None
@@ -708,6 +712,7 @@ def _locked_download_and_ingest(
     drive: GoogleDriveConfig,
     staging: Path,
     vault_path: Path,
+    encodings: Mapping[Path, str],
 ) -> tuple[tuple[tuple[Path, ...], int, int] | None, dict[str, int] | None]:
     """Mirror Drive and ingest the result as **one** connector-locked window.
 
@@ -733,6 +738,7 @@ def _locked_download_and_ingest(
         drive: The read-only Drive configuration.
         staging: Where the mirror lives.
         vault_path: Vault root — both the ingest target and the lock's home.
+        encodings: The CSV encodings the owner named (#1610).
 
     Returns:
         ``(download outcome, ingest tally)``. The first is ``None`` when the
@@ -767,7 +773,9 @@ def _locked_download_and_ingest(
         try:
             with hold_content_mutation(vault_path):
                 tally = _ingest_downloaded(
-                    tuple(dict.fromkeys((*fetched[0], *deferred))), vault_path
+                    tuple(dict.fromkeys((*fetched[0], *deferred))),
+                    vault_path,
+                    encodings,
                 )
         except ContentMutationBusyError:
             # Acquisition only: the ingest never started, so every file this
@@ -883,6 +891,7 @@ def drive_sync_tool(
             drive=drive,
             staging=config.source_drive / drive.staging_dir,
             vault_path=vault_path,
+            encodings=config.pinned_encodings(),
         )
     except _SyncLockBusyError:
         # Logged without the vault path: the refusal itself is constant, and

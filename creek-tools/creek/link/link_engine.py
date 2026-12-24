@@ -27,12 +27,14 @@ import logging
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeAlias, TypeVar
 
 import frontmatter
 
 from creek._fsio import atomic_rewrite_text
+from creek.classify.privacy_filter import tier_sensitivity
 from creek.embedding_text import embedding_hash
 from creek.link.cluster_names import (
     ClusterNamer,
@@ -41,6 +43,7 @@ from creek.link.cluster_names import (
     existing_pages,
     name_clusters,
     rename_member_links,
+    replaced_links,
 )
 from creek.link.eddies import EddyDetector
 from creek.link.edge_memo import (
@@ -82,7 +85,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
     from contextlib import AbstractContextManager
 
     import numpy as np
@@ -859,7 +862,9 @@ def _name_write_and_stamp(
 
     Materialise first, then stamp: a member must never cite a page a failed
     write left absent from the vault (#1382). A placeholder page a model named
-    this pass is replaced, and its members' links move to the new name.
+    this pass is replaced, and its members' links move to the new name. Last,
+    a page the pass replaced whole loses its members' links (#1381), so
+    ``creek archive-superseded`` can tell that nothing cites it.
 
     The naming calls run with the content lock let go (#2202). Once it is
     taken back, a cluster with a member withdrawn or edited meanwhile is
@@ -896,16 +901,23 @@ def _name_write_and_stamp(
         )
     kept, outcome = _still_whole(models, members_by_id, outcome, stage)
     outcome = drop_placeholder_pages(kept, outcome, pages)
+    field = kind.links_field
     written = _materialise_link_models(
         kept, vault_path, kind=kind.name, write=kind.write
     )
-    updated = _renamed_links(
-        kind.assign(fragments, written), outcome, written, kind.links_field
-    )
-    field = kind.links_field
+    updated = _renamed_links(kind.assign(fragments, written), outcome, written, field)
     fragments_updated = _persist_fragment_link_updates(
         original=fragments, updated=updated, stage=stage, links_field=field
     )
+    replaced = replaced_links(
+        fragments,
+        pages,
+        detected=models,
+        members={fid for model in written for fid in members_by_id[model.id]},
+        links_field=field,
+    )
+    live = {f"[[{model.title}]]" for model in written}
+    _drop_replaced_links(replaced, live=live, stage=stage, links_field=field)
     return written, fragments_updated, outcome.pending
 
 
@@ -1086,7 +1098,8 @@ def _persist_fragment_link_updates(
 
     The rewrites go :data:`LINK_REWRITE_BATCH_SIZE` at a time with the content
     lock let go between batches (#2202), the pass's pacer consulted while it
-    is (#2192), and each is re-checked first: a
+    is (#2192). The first batch cites every page the pass wrote, however many
+    (#1381), and each is re-checked first: a
     fragment rewritten or withdrawn since the pass loaded it is left as it is
     now, because the stamp was computed from the copy that no longer exists
     (and would carry that copy's other fields back with it).
@@ -1101,21 +1114,55 @@ def _persist_fragment_link_updates(
     Returns:
         Number of fragment files that were successfully rewritten.
     """
-    pending = [
-        after
-        for before, after in zip(original, updated, strict=True)
-        if getattr(before, links_field) != getattr(after, links_field)
-    ]
-    written = 0
     size = LINK_REWRITE_BATCH_SIZE
-    for start in range(0, len(pending), size):
+    leading, pending = _one_citer_each(original, updated, links_field)
+    first = max(size, len(leading))
+    written = 0
+    for start, end in pairwise([0, *range(first, len(pending), size), len(pending)]):
         if start:
             stage.between_batches()
         written += sum(
             _rewrite_member(after, stage.seen.get(after.id), links_field)
-            for after in pending[start : start + size]
+            for after in pending[start:end]
         )
     return written
+
+
+def _one_citer_each(
+    original: list[Fragment], updated: list[Fragment], links_field: str
+) -> tuple[list[Fragment], list[Fragment]]:
+    """Order the changed fragments so every new link is stamped once first.
+
+    The first batch then leaves no page this pass wrote uncited when the lock
+    is let go, where ``creek archive-superseded`` would take it for a
+    superseded one (#1381). The most private fragments go first: a title is as
+    private as the most private fragment citing it, so it has its full tier
+    from its first citation on.
+
+    Args:
+        original: Fragments as loaded from disk.
+        updated: The same fragments, as the detector assigned them.
+        links_field: ``"eddies"`` or ``"threads"``.
+
+    Returns:
+        The fragments that each bring a link no earlier one brought, then all
+        the changed fragments with those in front.
+    """
+    leading: list[Fragment] = []
+    rest: list[Fragment] = []
+    stamped: set[str] = set()
+    pairs = sorted(
+        zip(original, updated, strict=True),
+        key=lambda pair: -tier_sensitivity(pair[0].privacy_tier),
+    )
+    for before, after in pairs:
+        links = getattr(after, links_field)
+        if links == getattr(before, links_field):
+            continue
+        new = set(links).difference(getattr(before, links_field), stamped)
+        (leading if new else rest).append(after)
+        stamped |= new
+    return leading, [*leading, *rest]
 
 
 def _reload_member(
@@ -1171,8 +1218,90 @@ def _rewrite_member(after: Fragment, seen: _Seen | None, links_field: str) -> in
     record = _reload_member(md_path, after.id)
     if record is None:
         return 0
+    return int(_write_links(md_path, record, links_field, getattr(after, links_field)))
+
+
+def _drop_replaced_links(
+    replaced: Mapping[str, Sequence[Fragment]],
+    *,
+    live: Collection[str],
+    stage: _StageLock,
+    links_field: str,
+) -> None:
+    """Take each replaced page's link off the fragments that cite it (#1381).
+
+    The least private fragment lets go first, and a link stops at the first
+    one that cannot let go. A thread or eddy title is as private as the most
+    private fragment citing it, so a pass stopped part-way leaves the title
+    at the tier it had. The next pass takes up what is left.
+
+    Args:
+        replaced: From :func:`~creek.link.cluster_names.replaced_links`.
+        live: The links this pass stamped.
+        stage: The pass's hold and what it loaded.
+        links_field: ``"eddies"`` or ``"threads"``.
+    """
+    done = 0
+    for link, citers in replaced.items():
+        for citer in citers:
+            if done and done % LINK_REWRITE_BATCH_SIZE == 0:
+                stage.between_batches()
+            done += 1
+            path = stage.seen[citer.id][0]
+            if not _drop_link(path, citer.id, link, live, links_field):
+                break
+
+
+def _drop_link(
+    md_path: Path,
+    fragment_id: str,
+    link: str,
+    live: Collection[str],
+    links_field: str,
+) -> bool:
+    """Take *link* off one fragment that carries the link replacing it.
+
+    Args:
+        md_path: The fragment's file.
+        fragment_id: Its id, for the log line.
+        link: The replaced page's wiki-link.
+        live: The links this pass stamped; the file must hold one.
+        links_field: ``"eddies"`` or ``"threads"``.
+
+    Returns:
+        Whether the fragment no longer cites the page.
+    """
+    record = _reload_member(md_path, fragment_id)
+    if record is None:
+        return False
+    links: list[str] = getattr(record[0], links_field)
+    if link not in links:
+        return True
+    if not any(entry in live for entry in links):
+        return False
+    kept = [entry for entry in links if entry != link]
+    return _write_links(md_path, record, links_field, kept)
+
+
+def _write_links(
+    md_path: Path,
+    record: tuple[Fragment, str, dict[str, object]],
+    links_field: str,
+    links: list[str],
+) -> bool:
+    """Rewrite one fragment's file with *links* as its *links_field* list.
+
+    Args:
+        md_path: The fragment's file.
+        record: The file as just read by :func:`_reload_member`.
+        links_field: ``"eddies"`` or ``"threads"``.
+        links: The list to write.
+
+    Returns:
+        Whether the write landed.
+    """
     fragment, body, raw = record
-    stamped = fragment.model_copy(update={links_field: getattr(after, links_field)})
+    stamped = fragment.model_copy(update={links_field: links})
     metadata = raw.copy()
     metadata.update(stamped.model_dump(mode="json"))
     post = frontmatter.Post(content=body)
@@ -1183,12 +1312,12 @@ def _rewrite_member(after: Fragment, seen: _Seen | None, links_field: str) -> in
     except OSError as exc:
         logger.warning(
             "Failed to rewrite fragment %s at %s: %s",
-            after.id,
+            fragment.id,
             md_path,
             type(exc).__name__,
         )
-        return 0
-    return 1
+        return False
+    return True
 
 
 def _run_embeddings(

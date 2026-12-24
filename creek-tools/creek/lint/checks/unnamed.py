@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime  # noqa: TC003  # used at runtime as a parameter type
 from pathlib import Path  # noqa: TC003  # plain stdlib import; no lazy benefit
 
+from creek._containment import vault_markdown
 from creek.lint._result import CheckResult
 from creek.models import Frequency
 from creek.vault.reader import iter_vault_fragments
@@ -59,7 +60,7 @@ def _unnamed_folder_paths(vault_path: Path) -> list[Path]:
         return []
     return [
         md
-        for md in unnamed_dir.rglob("*.md")
+        for md in vault_markdown(vault_path, unnamed_dir)
         if _DIGESTS_FOLDER not in md.relative_to(unnamed_dir).parts
     ]
 

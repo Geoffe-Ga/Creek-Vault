@@ -304,7 +304,7 @@ redaction:
 | `enabled`                   | `true`                 | Master switch. |
 | `dry_run`                   | `false`                | When `true`, `--apply` plans but doesn't write. |
 | `custom_patterns`           | `{}`                   | Extra regex name → pattern map merged with built-ins. |
-| `false_positive_allowlist`  | `[]`                   | Substrings that, when present in the surrounding context, suppress a match. |
+| `false_positive_allowlist`  | `[]`                   | Exact strings to leave alone. An entry must equal the whole match or the whole token around it. Never list a token that holds a real secret: part of it would stay readable. See [redaction.md](./redaction.md#before-you-add-to-false_positive_allowlist). |
 | `supported_extensions`      | (text)                 | File extensions the scanner walks. |
 | `exclude_patterns`          | (vcs)                  | Path globs to skip. |
 | `min_confidence`            | `0.6`                  | Threshold for the generic high-entropy detector; range `[0.0, 1.0]`. Higher demands more entropy before flagging. |
@@ -441,6 +441,38 @@ sources:
 ```
 
 These are **relative to `source_drive`**. `creek process` walks them in order. Override on the CLI with `--input` for one-off runs.
+
+### `sources.encoding` — when you know how a CSV file was written
+
+Creek detects a CSV file's encoding. It cannot tell Czech, Turkish and other
+Latin-script files in an older encoding from a Western one, so it reads them
+as `cp1252`, garbles some letters and logs a warning. If you know the
+encoding, name it for the folder or file:
+
+```yaml
+sources:
+  encoding:
+    exports/czech/: iso8859-2
+    exports/turkish/people.csv: cp1254
+```
+
+- **Every CSV file under the folder is read that way**, with no detection. The
+  closest entry wins, so a file or a subfolder can have its own. A UTF-8 file
+  in a folder set to `iso8859-2` comes out garbled, so keep such files apart.
+- **A relative entry starts at `source_drive`.** An absolute path or `~` also
+  works, for a folder you pass to `--input`.
+- **The name is any [encoding Python knows](https://docs.python.org/3/library/codecs.html#standard-encodings).**
+  A name it does not know stops the config from loading.
+- **A file that does not decode is reported as an error and skipped.** Creek
+  does not try another encoding.
+- **Only CSV files are affected.** Other text files are still detected, and an
+  `.xlsx` file carries its own encoding.
+- **A note you already imported keeps its text.** Delete the garbled note, then
+  import the file again.
+
+It applies to `creek ingest`, `creek process` and the Google Drive sync. The
+MCP tools `creek.ingest` and `creek.upload`, and `POST /v1/uploads`, still
+detect the encoding.
 
 ## Seeding: what is and is not configurable
 

@@ -76,7 +76,8 @@ from creek.vault.index import (
     index_fragment_scrubbed,
     index_fragment_written,
 )
-from creek.vault.links import page_names, read_header_meta
+from creek.vault.links import ARCHIVE_RELPARTS, page_names, read_header_meta
+from creek.vault.page_digest import restamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -3277,7 +3278,7 @@ class PurgeEngine:
             prov_pattern,
         )
         if wiki_count or md_count or prov_count:
-            self._persist_scrub(md_file, scrubbed)
+            self._persist_scrub(md_file, restamp(data, scrubbed))
         return wiki_count, md_count, prov_count
 
     def _scrub_input_bytes(self, md_file: Path) -> bytes | None:
@@ -3354,7 +3355,7 @@ class PurgeEngine:
         subfolder: str,
         ids: list[str],
     ) -> int:
-        """Decrement ``fragment_count`` on thread/eddy files.
+        """Decrement ``fragment_count`` on thread/eddy files, archived ones too.
 
         The engine's **third** vault walk, and the one with the sharpest
         edge (#1454 follow-up): a match here ends in
@@ -3380,12 +3381,17 @@ class PurgeEngine:
         """
         if not ids:
             return 0
-        folder = self.vault_path / subfolder
-        if not folder.is_dir():
-            return 0
         id_set = set(ids)
         updated = 0
-        for md_file in _contained_md_files(folder, vault_path=self.vault_path):
+        archive = self.vault_path.joinpath(*ARCHIVE_RELPARTS)
+        for md_file in (
+            page
+            for root in (self.vault_path, archive)
+            if (root / subfolder).is_dir()
+            for page in _contained_md_files(
+                root / subfolder, vault_path=self.vault_path
+            )
+        ):
             meta = read_header_meta(md_file)
             if meta.get("id") not in id_set:
                 continue
@@ -3433,7 +3439,7 @@ class PurgeEngine:
         if spliced is None:
             return self._reserialise_fragment_count(md_file, new_count)
         if not self.dry_run:
-            atomic_rewrite_bytes(md_file, spliced)
+            atomic_rewrite_bytes(md_file, restamp(data, spliced))
         return True
 
     def _reserialise_fragment_count(self, md_file: Path, new_count: int) -> bool:
@@ -3471,7 +3477,8 @@ class PurgeEngine:
         )
         post["fragment_count"] = new_count
         if not self.dry_run:
-            atomic_rewrite_text(md_file, frontmatter.dumps(post))
+            rewritten = frontmatter.dumps(post).encode("utf-8")
+            atomic_rewrite_bytes(md_file, restamp(md_file.read_bytes(), rewritten))
         return True
 
     def _reset_classifications(self, post: frontmatter.Post) -> bool:

@@ -1505,6 +1505,18 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
             seeded=True,
         ),
     ),
+    "archive-superseded": Surface(
+        shape=Shape.REPORTS,
+        why="#1381: an archive wired to nothing moves nothing and exits 0",
+        derived_from=("creek.link.superseded:archive_superseded_pages",),
+        argv=("--vault", "{vault}", "--apply"),
+        effect=Effect(prints=("page(s) moved to",)),
+        contrast=Contrast(
+            why="without --apply it must only list, never report a move",
+            argv=("--vault", "{vault}"),
+            seeded=True,
+        ),
+    ),
     "purge classifications": Surface(
         shape=Shape.REPORTS,
         why=(

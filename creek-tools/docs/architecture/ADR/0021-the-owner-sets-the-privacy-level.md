@@ -33,7 +33,8 @@ where they are, because the vault never recorded who set a level.
 
 **A missing level reads as `personal` on a note only.** A compiled page or a
 report with no level may quote an `intimate` note, so it still reads as
-`intimate`. So does a level nobody can read, such as a typo.
+`intimate`. So does a level nobody can read, such as a typo. `creek compile`
+writes the strictest level among a page's sources on it (#1282).
 
 **Every note is scanned after it is parsed and before it is written.** Keys,
 passwords, card numbers and Social Security numbers are masked in the note. Email

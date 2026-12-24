@@ -44,12 +44,14 @@ creek lint --since 7d                       # include semantic checks
 Deterministic (always run by default):
 
 - `broken-links` — wiki-links / relative links that do not resolve.
-  Surveys every `*.md` in the vault except two directories holding
+  Surveys every live `*.md` in the vault except two directories holding
   Creek's own machine-written documents *about* the vault:
   `00-Creek-Meta/Processing-Log/` and `00-Creek-Meta/State/` both
   render findings back as vault content — three successive `creek
   lint` runs over a vault holding ONE genuine broken link reported 1,
-  then 2, then 3. Nothing else is withheld:
+  then 2, then 3. Superseded pages under `00-Creek-Meta/Archive/` are
+  not live, so they are neither surveyed nor a page a link can
+  resolve to (#1381). Nothing else is withheld:
   `00-Creek-Meta/Tag-Garden.md` stays surveyed, since it emits real
   `[[fragment-id]]` links. A link written inside a code span or a
   fenced block is a syntax example and is never reported (#1460).

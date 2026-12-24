@@ -59,9 +59,10 @@ ISO-8859-2 Czech and cp1254 Turkish both round-trip incorrectly
 through the ``cp1252`` fallback, and admitting them would mean
 admitting cp850-for-``5µg`` too, which corrupts a Western file that is
 correct today. That trade is taken deliberately, and #1610 carries
-the measured table behind it. The recoverable route is a better
-detector or an operator-pinned per-source encoding, not a change to
-this rule.
+the measured table behind it. The way out is the ``sources.encoding``
+setting, not a change to this rule: an owner who knows how a folder's
+CSV files were written names the codec, and those files skip detection
+(:func:`pinned_codec`, :func:`decode_as`).
 
 UTF-16 and UTF-32 are deliberately **absent** from
 :data:`MULTIBYTE_CODECS`. They are multi-byte, but they are detected at
@@ -75,8 +76,13 @@ import codecs
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 import chardet
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
 
 __all__ = [
     "BINARY_CHECK_SIZE",
@@ -86,9 +92,11 @@ __all__ = [
     "PLACEMENT_SAMPLE_SIZE",
     "DecodedText",
     "UndecodableBytesError",
+    "decode_as",
     "decode_bytes",
     "is_multibyte_codec",
     "looks_binary",
+    "pinned_codec",
 ]
 
 DEFAULT_CONFIDENCE_THRESHOLD: float = 0.7
@@ -590,3 +598,51 @@ def decode_bytes(
         raise UndecodableBytesError(msg)
 
     return _decode_by_fallback(raw, detected, confidence)
+
+
+def pinned_codec(path: Path, encodings: Mapping[Path, str]) -> str | None:
+    """Return the codec the owner named for the CSV file at *path* (#1610).
+
+    Args:
+        path: The file about to be read.
+        encodings: ``CreekConfig.pinned_encodings()``: a resolved folder or
+            file to the codec of the CSV files there.
+
+    Returns:
+        The codec of the closest entry that holds *path*, or ``None`` when no
+        entry does or the file is not a CSV.
+    """
+    if not encodings or path.suffix.lower() != ".csv":
+        return None
+    resolved = path.resolve()
+    closest_first = (resolved, *resolved.parents)
+    return next((encodings[at] for at in closest_first if at in encodings), None)
+
+
+def decode_as(raw: bytes, codec: str) -> str:
+    """Decode *raw* with the codec the owner named, and with no other.
+
+    A binary file is still refused, because a single-byte codec decodes any
+    byte at all. A byte order mark at the start is dropped, as detection does.
+
+    Args:
+        raw: The file's bytes.
+        codec: The codec set for the file's source.
+
+    Returns:
+        The decoded text.
+
+    Raises:
+        UndecodableBytesError: When the bytes are not valid in *codec*, or
+            decode to something that is not text.
+    """
+    setting = f"{codec}, the encoding sources.encoding sets for it"
+    try:
+        text = raw.decode(codec)
+    except UnicodeError as exc:
+        msg = f"the file is not {setting}: {exc}"
+        raise UndecodableBytesError(msg) from exc
+    if looks_binary(text.encode("utf-8", errors="surrogatepass")):
+        msg = f"the file is binary, not text in {setting}"
+        raise UndecodableBytesError(msg)
+    return text.removeprefix("\ufeff")
