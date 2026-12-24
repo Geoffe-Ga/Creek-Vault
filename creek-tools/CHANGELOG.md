@@ -48,6 +48,29 @@ to locate the originating commit for any reference below.
   pattern. The docs now say so, and warn that a `false_positive_allowlist`
   entry naming a token with a real secret in it leaves part of that secret
   readable.
+- **The scheduling guide says what a nightly pass sends to the cloud (#1435).**
+  Behaviour is unchanged. `docs/sync-scheduling.md` now states that with
+  `CREEK_CLOUD_CONSENT=1` and a cloud classifier, every scheduled Tier-B pass
+  sends the text of every note it classifies unless the note is marked
+  `intimate`, unmarked journals and recovery writing included, and that marking a note `intimate` keeps it out.
+- **A ceiling now limits what `creek.classify` shows a cloud model (#1748).** A
+  fragment whose recorded tier is above the caller's ceiling is no longer sent
+  to a cloud provider or the shared pool. It is skipped, not judged by a rule
+  and not marked as classified, so a pass at a higher ceiling still picks it up.
+  The result counts the skipped ones in `withheld_above_ceiling`, and the stage
+  log records the pass `partial`. The default ceiling is `open`, so an agent
+  that wants `personal` notes classified by a cloud model must ask for
+  `personal`. A local classifier is still shown every tier, and a fragment with
+  no recorded tier is still sent. `/v1` classification jobs go through the same
+  tool, so one declared at `open` is held to it too and reads `complete: false`.
+  The CLI, `creek process`, `creek sync` and `creek fill` are unchanged.
+- **A remote agent runs one whole-vault pass at a time (#1606).** On the network
+  transport `creek.classify` and `creek.link` share one slot. A second call is
+  refused while a pass is running, a `/v1` job in the same process included,
+  with one fixed reason, and is audited as refused. The slot is freed when the
+  pass ends or fails. `stdio` is unchanged. `creek.classify`'s `errors` used to
+  quote file paths, which are note titles; each entry is now one fixed sentence,
+  and `creek classify` in the terminal still names the files.
 - **A note's privacy level is yours, and every import is scanned (#1228,
   ADR-0021).** What you bring in is `personal` unless you mark it: with
   `privacy_tier` in the file's own front matter, or for a whole import with the

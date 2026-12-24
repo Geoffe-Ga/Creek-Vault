@@ -33,6 +33,7 @@ _LEFTOVER_KEYS: Final[tuple[str, ...]] = (
     "names_pending",
     "oversized_discarded",
     "skipped_materialisation",
+    "withheld_above_ceiling",
 )
 """Result keys whose truthy value means the pass left work for a retry."""
 

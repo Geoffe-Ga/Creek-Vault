@@ -709,6 +709,21 @@ def test_provider_retry_exhaustion_makes_the_durable_job_incomplete(
     }
 
 
+def test_a_job_that_withheld_a_fragment_is_incomplete(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that skipped a note for its tier never certifies the corpus (#1748)."""
+    result = {**_llm_success(), "withheld_above_ceiling": 1}
+    monkeypatch.setattr(pipeline_module, "classify_tool", lambda **_kwargs: result)
+
+    terminal = classify_over_v1(api)
+
+    assert terminal["state"] == "succeeded"
+    assert isinstance(terminal["result"], dict)
+    assert terminal["result"]["complete"] is False
+    assert "withheld_above_ceiling" not in terminal["result"]
+
+
 def test_a_consumer_cannot_fan_out_inflight_pipeline_jobs(
     api: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

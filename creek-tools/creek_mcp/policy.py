@@ -468,6 +468,26 @@ over the network, whatever you hold".
 """
 
 
+WHOLE_VAULT_PASS_TOOLS: Final[frozenset[str]] = frozenset(
+    {"creek.classify", "creek.link"}
+)
+"""The tools a network server runs one at a time, between them (#1606).
+
+Each reads and rewrites the whole vault, with no deadline over MCP. The owner
+decided on 2026-12-23 that a remote caller may start one, but only one at a
+time. A tool outside this set is never refused for a running pass.
+"""
+
+VAULT_PASS_RUNNING_REASON: Final[str] = (
+    "a whole-vault pass is already running; try again when it has finished"
+)
+"""The single reason a remote caller is refused a second pass (#1606).
+
+A constant, on the #1090 rule: it does not say which pass is running, who
+started it or what it has read.
+"""
+
+
 def served_remotely(identity: CallerIdentity, tool_name: str) -> Admission | Refusal:
     """Decide whether a tool *identity* was granted is served to it (#2006).
 
