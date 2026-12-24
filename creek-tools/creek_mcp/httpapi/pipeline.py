@@ -40,6 +40,11 @@ consumer. A second long-method request receives the contract's static
 ``unavailable`` response until the accepted worker completes, preventing a
 caller from turning cheap ``202`` requests into unbounded full-vault work.
 
+The declared ceiling limits one thing: a fragment *recorded* above it is not
+sent to an off-device classifier (#1748). ``unclassified`` content still is, so
+the argument above holds: nothing is left unclassified and in reach that a
+classification would have moved.
+
 The LLM path preserves the existing egress boundary rather than inventing one:
 ``classify_tool`` reaches ``ModelRouter._enforce_local_for_intimate``, so an
 intimate fragment is routed to the local provider even when the classification
@@ -79,7 +84,9 @@ abandoned call followed by a retry converges rather than duplicating.
 ``complete`` on the classification response is the client's signal for which of
 the two it is looking at. It is false for both file-processing errors and LLM
 calls that exhausted their retries, because either condition leaves work for
-the resumable pass to retry.
+the resumable pass to retry. It is also false when ``classify_tool`` withheld a
+fragment recorded above the declared ceiling from an off-device model (#1748);
+that work is left for a pass at a higher ceiling, not for a repeat of this one.
 """
 
 from __future__ import annotations
@@ -580,7 +587,10 @@ def _classification_model(
         retiered=int(result["retiered"]),
         praxis_marked=int(result["praxis_marked"]),
         tags_extracted=int(result["tags_extracted"]),
-        complete=not result["errors"] and int(result["llm_call_failed"]) == 0,
+        # ``.get`` for the third: a record written before #1748 lacks it.
+        complete=not result["errors"]
+        and int(result["llm_call_failed"]) == 0
+        and not result.get("withheld_above_ceiling"),
         # ``.get`` rather than ``[]``, unlike every count above: a job record
         # written before contract 0.19 carries no such key, and reclaiming one
         # must not become a server fault.

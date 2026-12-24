@@ -73,6 +73,20 @@ call it:
   ``--force`` included. Until 2026-12-23 a pass also raised tiers from a word
   list and from the model's reading of the voice; the owner ended that.
 
+The caller's ceiling (issue #1748)
+----------------------------------
+
+A caller that declares a ceiling (``creek.classify`` over MCP, ``/v1``) never
+has a more private fragment sent off the device for it. A fragment whose
+*recorded* tier is above the ceiling, and whose classifier is not local, is
+withheld: no model is asked, no verdict or stamp is written, and it is counted
+on :attr:`ClassifySummary.withheld_above_ceiling`, so a later pass that may
+send it finds it unclassified. A local classifier is still asked, because
+nothing leaves the device then. A fragment with no recorded tier goes through:
+nobody has marked it, and skipping it would keep it unclassified for no gain.
+The CLI, ``creek process``, ``creek sync`` and ``creek fill`` declare no
+ceiling, so nothing is withheld from them.
+
 Praxis (issues #877, #2158)
 ---------------------------
 
@@ -155,7 +169,7 @@ import logging
 import threading
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
 from itertools import islice
@@ -177,6 +191,7 @@ from creek.classify.constants import (
 )
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.pool_boundary import declared_pool_request, pool_wire_tier
+from creek.classify.llm.providers import provider_intimate_eligible
 from creek.classify.llm.router import NON_INTIMATE_ROUTE, IntimateRoutingError
 from creek.classify.pass_scope import (
     PassScope,
@@ -184,7 +199,7 @@ from creek.classify.pass_scope import (
     record_completed_pass,
 )
 from creek.classify.praxis_writer import PraxisWriteSummary, write_praxis_pages
-from creek.classify.privacy_filter import tier_of
+from creek.classify.privacy_filter import tier_of, tier_within_override
 from creek.classify.privacy_pass import (
     PRIVACY_TIER_KEY,
     assign_tier,
@@ -237,6 +252,7 @@ if TYPE_CHECKING:
 
     from creek._pacing import CpuPacer
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.privacy_filter import PrivacyTierOverride
     from creek.config import ClassificationConfig, CreekConfig, LLMConfig
 
 logger = logging.getLogger(__name__)
@@ -419,6 +435,11 @@ class ClassifySummary:
             INTIMATE route instead of the configured ``classification`` stage
             (#1921). What was dialled, not what was configured: ``False`` when
             the vault has such a route and no fragment needed it.
+        withheld_above_ceiling: Fragments no model was asked about, because
+            their recorded tier is above the caller's ceiling and their
+            classifier is off the device (#1748). Not a failure and not a
+            verdict: each keeps the classification it had. Always ``0`` for a
+            caller that declares no ceiling.
     """
 
     total: int
@@ -435,6 +456,7 @@ class ClassifySummary:
     healed_unearned_llm: int = 0
     praxis_written: int = 0
     split_route: bool = False
+    withheld_above_ceiling: int = 0
 
 
 @dataclass
@@ -454,6 +476,7 @@ class _RunCounts:
     praxis_marked: int = 0
     tags_extracted: int = 0
     healed_unearned_llm: int = 0
+    withheld_above_ceiling: int = 0
     changed_mid_pass: int = 0
     unreadable: int = 0
     """Files that could not be read; each is also one entry in :attr:`errors`."""
@@ -514,19 +537,58 @@ class TierClassifiers:
     ``llm_call_failed``) instead of refusing the writer's whole pass. Nothing
     INTIMATE is ever sent to the writer's provider either way.
     """
+    ceiling: PrivacyTierOverride | None = None
+    """The caller's declared ceiling (#1748), or ``None`` when it has none."""
 
-    def for_tier(self, tier: PrivacyTier) -> LLMClassifier:
+    def for_tier(
+        self, tier: PrivacyTier, *, recorded: bool = True
+    ) -> LLMClassifier | None:
         """Return the classifier for *tier* — the local one for INTIMATE.
+
+        Args:
+            tier: The fragment's privacy tier.
+            recorded: Whether *tier* was on the fragment before this run.
+                ``False`` for one the run filled in, which the ceiling does
+                not gate (#1748).
+
+        Returns:
+            The classifier, or ``None`` when the fragment is withheld: its
+            recorded tier is above :attr:`ceiling` and the classifier is off
+            the device. Never ``None`` without a ceiling.
 
         Raises:
             IntimateRoutingError: For an INTIMATE fragment when the config has no
                 local backend to route it to (the deferred build-time error).
         """
         if tier is not PrivacyTier.INTIMATE:
-            return self.non_intimate
-        if self.intimate is None:
+            classifier = self.non_intimate
+        elif self.intimate is None:
             raise self._deferred_routing_error()
-        return self.intimate
+        else:
+            classifier = self.intimate
+        if recorded and self._withholds(tier, classifier):
+            return None
+        return classifier
+
+    def _withholds(self, tier: PrivacyTier, classifier: LLMClassifier) -> bool:
+        """Whether :attr:`ceiling` keeps *tier* content from *classifier* (#1748).
+
+        "Off the device" is the router's own test,
+        :func:`~creek.classify.llm.providers.provider_intimate_eligible`: every
+        cloud vendor and the shared inference pool.
+
+        Args:
+            tier: The fragment's recorded tier.
+            classifier: The classifier that tier routes to.
+
+        Returns:
+            ``True`` for a concrete tier above the ceiling bound off the device.
+        """
+        if self.ceiling is None or tier is PrivacyTier.UNCLASSIFIED:
+            return False
+        return not tier_within_override(
+            tier, self.ceiling
+        ) and not provider_intimate_eligible(classifier.config.provider)
 
     def distinct(self) -> tuple[LLMClassifier, ...]:
         """The unique classifiers to availability-check before iterating.
@@ -584,6 +646,7 @@ class RequestScopedClassifier:
 def build_tier_classifiers(
     config: CreekConfig,
     request_scoped: RequestScopedClassifier | None = None,
+    ceiling: PrivacyTierOverride | None = None,
 ) -> TierClassifiers:
     """Build the per-tier classifiers via the ModelRouter chokepoint (#666).
 
@@ -606,12 +669,17 @@ def build_tier_classifiers(
     Args:
         config: The loaded Creek configuration (carrying the model router).
         request_scoped: A writer's request-scoped provider, or ``None``.
+        ceiling: The caller's declared ceiling, which
+            :meth:`TierClassifiers.for_tier` holds every off-device classifier
+            to (#1748), or ``None`` for a caller that has none.
 
     Returns:
         The :class:`TierClassifiers` for this run.
     """
     if request_scoped is not None:
-        return _request_scoped_tier_classifiers(config, request_scoped)
+        return replace(
+            _request_scoped_tier_classifiers(config, request_scoped), ceiling=ceiling
+        )
     router = config.model_router
     non_intimate = LLMClassifier(
         config=router.resolve("classification", NON_INTIMATE_ROUTE)
@@ -620,7 +688,10 @@ def build_tier_classifiers(
         intimate_cfg = router.resolve("classification", PrivacyTier.INTIMATE)
     except IntimateRoutingError as exc:
         return TierClassifiers(
-            non_intimate=non_intimate, intimate=None, routing_error=exc
+            non_intimate=non_intimate,
+            intimate=None,
+            routing_error=exc,
+            ceiling=ceiling,
         )
     intimate = (
         non_intimate
@@ -628,7 +699,10 @@ def build_tier_classifiers(
         else LLMClassifier(config=intimate_cfg)
     )
     return TierClassifiers(
-        non_intimate=non_intimate, intimate=intimate, routing_error=None
+        non_intimate=non_intimate,
+        intimate=intimate,
+        routing_error=None,
+        ceiling=ceiling,
     )
 
 
@@ -680,6 +754,7 @@ def run_classify(
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
+    ceiling: PrivacyTierOverride | None = None,
 ) -> ClassifySummary:
     """Classify a vault in batches, each inside the shared mutation boundary.
 
@@ -708,6 +783,9 @@ def run_classify(
             through the vault's id index *inside* the content lock, so the
             rest of the corpus is never listed or parsed, and an id a
             withdrawal removed first is simply absent.
+        ceiling: The caller's declared ceiling: a fragment recorded above it is
+            withheld from an off-device classifier (#1748). ``None`` for a
+            caller that has none, as every CLI command.
 
     Returns:
         A :class:`ClassifySummary` reporting per-method counts.
@@ -735,6 +813,7 @@ def run_classify(
             request_scoped=request_scoped,
             pacer=pacer,
             fragment_ids=fragment_ids,
+            ceiling=ceiling,
             hold=hold,
         )
 
@@ -777,6 +856,7 @@ def _run_classify_with_content_lock_held(
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
+    ceiling: PrivacyTierOverride | None = None,
     hold: ContentMutationHold,
 ) -> ClassifySummary:
     """Implement :func:`run_classify`, entered with its content lock held.
@@ -793,6 +873,7 @@ def _run_classify_with_content_lock_held(
         request_scoped: See :func:`run_classify`.
         pacer: See :func:`run_classify`.
         fragment_ids: See :func:`run_classify`.
+        ceiling: See :func:`run_classify`.
         hold: The pass's content-lock hold, taken.
 
     Returns:
@@ -814,7 +895,7 @@ def _run_classify_with_content_lock_held(
     # to a local provider by the ModelRouter chokepoint (Intimate-never-cloud,
     # #647). Resolving here also fails the run loudly (IntimateRoutingError) when
     # classification is cloud and no local default exists to route Intimate to.
-    tier_classifiers = build_tier_classifiers(config, request_scoped)
+    tier_classifiers = build_tier_classifiers(config, request_scoped, ceiling)
     scope = _pass_scope(vault_path, fragment_ids, widen=force)
     files = scope.files
     _require_classifiers(tier_classifiers, files, pacer=pacer, hold=hold)
@@ -901,6 +982,7 @@ def _run_classify_with_content_lock_held(
         healed_unearned_llm=counts.healed_unearned_llm,
         praxis_written=praxis.written,
         split_route=tier_classifiers.split(),
+        withheld_above_ceiling=counts.withheld_above_ceiling,
     )
 
 
@@ -1629,9 +1711,10 @@ def _prepare_fragment(
 
     Returns:
         The :class:`_PreparedFragment` to classify, or ``None`` when the
-        file is not a Creek fragment, is unreadable, or was preserved by
+        file is not a Creek fragment, is unreadable, was preserved by
         the resume short-circuit (in which case any newly-assigned tier
-        has already been persisted here).
+        has already been persisted here), or is withheld from its
+        classifier by the caller's ceiling (#1748).
     """
     record = _load_classifiable_fragment(md_file=md_file, counts=counts)
     if record is None:
@@ -1648,8 +1731,9 @@ def _prepare_fragment(
     # Per-tier routing (#666): pick the classifier for this fragment's
     # privacy tier. ``tier_of`` fails closed to INTIMATE for an unrecognised
     # tier, so an unknown fragment is classified locally rather than risking
-    # cloud egress.
-    llm = tier_classifiers.for_tier(tier_of(fragment))
+    # cloud egress. ``None`` is a fragment the caller's ceiling withholds
+    # (#1748); a tier filled in just above is not one the owner recorded.
+    llm = tier_classifiers.for_tier(tier_of(fragment), recorded=not owns_tier)
 
     # Skip fragments whose previous run already settled the classification.
     # Tracked on distinct counters so the CLI summary can label "manual
@@ -1675,7 +1759,7 @@ def _prepare_fragment(
             counts=counts,
         )
         return None
-    return _PreparedFragment(
+    prepared = _PreparedFragment(
         fragment=fragment,
         body=body,
         raw=raw,
@@ -1691,6 +1775,11 @@ def _prepare_fragment(
         owns_tier=owns_tier,
         healed=counts.healed_unearned_llm != healed_before,
     )
+    if llm is None:
+        counts.withheld_above_ceiling += 1
+        _leave_unjudged(md_file, prepared, counts)
+        return None
+    return prepared
 
 
 def _stage_file(md_file: Path, context: _PassContext) -> _Staged | None:
@@ -1703,8 +1792,9 @@ def _stage_file(md_file: Path, context: _PassContext) -> _Staged | None:
     Returns:
         The fragment staged for the model, or ``None`` when there is nothing
         to judge: the file is gone (withdrawn since the pass listed it), is
-        not a Creek fragment, is unreadable, or was preserved by the resume
-        short-circuit (whose narrow writes have already landed).
+        not a Creek fragment, is unreadable, was preserved by the resume
+        short-circuit, or is withheld by the caller's ceiling (the narrow
+        writes of both have already landed).
     """
     if not md_file.exists():
         return None
@@ -1801,7 +1891,9 @@ def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
             root_fragment=new_fragment,
             body=prepared.body,
             # #1877: resolved from the tier being written, never assumed.
-            llm=_reatomize_classifier_for(context.tier_classifiers, new_fragment),
+            llm=_reatomize_classifier_for(
+                context.tier_classifiers, new_fragment, recorded=not prepared.owns_tier
+            ),
             classification_config=context.classification_config,
             vault_writer=context.vault_writer,
             counts=counts,
@@ -1841,6 +1933,23 @@ def _record_failed_call(
         counts: Mutable per-run counters; mutated in place.
     """
     counts.llm_call_failed += 1
+    _leave_unjudged(md_file, prepared, counts)
+
+
+def _leave_unjudged(
+    md_file: Path, prepared: _PreparedFragment, counts: _RunCounts
+) -> None:
+    """Write what needs no model to a fragment that got no verdict.
+
+    Shared by a failed model call (#2156) and a fragment the caller's ceiling
+    withheld (#1748). Neither is stamped as classified, and an unearned stamp
+    (#1357) is cleared, so a later pass picks the fragment up.
+
+    Args:
+        md_file: The fragment's file.
+        prepared: The fragment as loaded and tiered.
+        counts: Mutable per-run counters; mutated in place.
+    """
     _note_praxis_candidate(md_file, prepared.raw.get("praxis_potential"), counts)
     metadata = prepared.raw
     if prepared.healed:
@@ -1870,9 +1979,9 @@ _UNEARNED_STAMP_KEYS: Final[frozenset[str]] = frozenset(
 def _without_unearned_stamp(
     md_file: Path, prepared: _PreparedFragment, counts: _RunCounts
 ) -> dict[str, object]:
-    """Clear an unearned ``llm`` stamp when the healing call itself failed.
+    """Clear an unearned ``llm`` stamp when no verdict replaced it.
 
-    A healed fragment's call failing is the one case where "write no verdict"
+    A healed fragment getting no verdict is the one case where "write no verdict"
     is not "leave the frontmatter alone": what is on disk is the false claim
     "an LLM classified this" plus a fabricated all-zero profile (#1357).
     Before #2156 the rules verdict overwrote both; now the claim is removed
@@ -1903,6 +2012,8 @@ def _without_unearned_stamp(
 def _reatomize_classifier_for(
     tier_classifiers: TierClassifiers,
     fragment: Fragment,
+    *,
+    recorded: bool,
 ) -> LLMClassifier | None:
     """Re-resolve the classifier for re-atomizing *fragment* at its final tier.
 
@@ -1918,13 +2029,15 @@ def _reatomize_classifier_for(
     Args:
         tier_classifiers: The run's per-tier classifiers.
         fragment: The fragment as classified.
+        recorded: Whether its tier was on record before this run, as
+            :meth:`TierClassifiers.for_tier` was asked for the fragment itself.
 
     Returns:
         The classifier for the fragment's final tier, or ``None`` when no
         route may serve it.
     """
     try:
-        return tier_classifiers.for_tier(tier_of(fragment))
+        return tier_classifiers.for_tier(tier_of(fragment), recorded=recorded)
     except IntimateRoutingError:
         return None
 

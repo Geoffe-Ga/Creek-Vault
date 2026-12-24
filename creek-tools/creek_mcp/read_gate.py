@@ -200,13 +200,12 @@ than none.
 
 **``creek.classify`` is a known prompt-channel egress outside both probe
 manifests.** Its posture is ``METADATA_ONLY`` on a rationale about its
-*response* — "Returns counts only … the ceiling is audited for the trail, not
-enforced" — and ``creek_mcp/tools/classify.py`` says the same in its own
-words: the ceiling "is recorded for the audit trail; it does not gate
-execution". Both are true of the envelope and beside the point on this
-channel. With ``method="llm"`` the whole corpus, every tier of it, goes
-through a provider. Three controls stand between it and a cloud endpoint,
-and **none of them is the caller's ceiling**:
+*response*, which is counts only at every ceiling. That is true of the envelope
+and beside the point on this channel, where the whole corpus goes through a
+provider. Since #1748 the caller's ceiling is one of the controls on it: a
+fragment *recorded* above the ceiling is not shown to an off-device provider
+(``TierClassifiers.for_tier`` answers ``None``), and is counted in the result.
+Three more stand between the corpus and a cloud endpoint:
 :class:`creek.classify.llm.router.ModelRouter`'s Intimate-never-cloud gate —
 which ``creek/classify/classify_engine.py`` reaches by resolving a second,
 intimate-only classifier config, and which is never even *asked* about
@@ -228,8 +227,8 @@ absence from the prompt manifest is a fact about its posture and its
 signature, not a finding about its safety — and it is no longer an
 unrecorded one: see :data:`_CLASSIFY_PROMPT_CHANNEL_RATIONALE` for the
 per-tool statement and
-``tests/test_mcp_read_gate.py::test_classify_hands_every_tier_to_the_provider_its_router_resolves``
-for the probe that executes it (#1274).
+``tests/test_mcp_read_gate.py::test_classify_holds_off_device_prompts_to_the_ceiling``
+for the probe that executes it (#1274, #1748).
 """
 
 from __future__ import annotations
@@ -346,12 +345,16 @@ _CLASSIFY_PROMPT_CHANNEL_RATIONALE = (
     "METADATA_ONLY is a claim about the RESPONSE envelope only, and on that "
     "channel it holds: classify returns counts, never fragment text, and "
     "rewrites frontmatter in place rather than producing new tiered content, "
-    "so the ceiling is audited for the trail and not enforced. The prompt "
-    "channel is a different question and the answer is different. With "
-    "method='llm', creek.classify.classify_engine.run_classify walks every "
-    "'.md' under 01-Fragments -- every tier of it, at every ceiling including "
-    "open -- and hands each fragment's TITLE AND BODY to the configured "
-    "classification provider. Both, not just the body: "
+    "so any ceiling may start a pass. The prompt channel is a different "
+    "question, and there the ceiling is enforced (#1748). "
+    "creek.classify.classify_engine.run_classify walks every '.md' under "
+    "01-Fragments, every tier of it, and hands a fragment's TITLE AND BODY to "
+    "its classification provider, unless the fragment's recorded tier is above "
+    "the caller's ceiling and that provider is off the device. Such a fragment "
+    "is withheld: no model and no rule judges it, it is not stamped, so a "
+    "later pass that may send it still finds it, and the result counts it in "
+    "withheld_above_ceiling without naming it. Title and body both, not just "
+    "the body: "
     "build_classification_prompt interpolates title= and content= alike, each "
     "passed through _sanitise_for_prompt, which neutralises YAML/HTML-comment "
     "injection vectors and caps EACH at _MAX_PROMPT_CONTENT_CHARS (8192). The "
@@ -362,32 +365,34 @@ _CLASSIFY_PROMPT_CHANNEL_RATIONALE = (
     "fragment filenames being slugified titles. A statement of this channel "
     "that said 'body' and stopped would understate it in exactly the dimension "
     "this file has already decided is load-bearing. "
-    "The caller's ceiling is not one of the controls on that walk. Three "
-    "things are. (1) ModelRouter._enforce_local_for_intimate (#647/#666) "
+    "The gate is TierClassifiers.for_tier, which answers None for a withheld "
+    "fragment. It compares by tier_within_override, and reads 'off the device' "
+    "from provider_intimate_eligible, the router's own test: every cloud "
+    "vendor and the shared pool. A local provider is still asked at any "
+    "ceiling, because nothing leaves the device then. "
+    "Three other controls stand on that walk. "
+    "(1) ModelRouter._enforce_local_for_intimate (#647/#666) "
     "redirects an INTIMATE fragment to the local default or raises "
-    "IntimateRoutingError. It is the only tier gate, and the split it sits "
+    "IntimateRoutingError, at every ceiling. The split it sits "
     "behind is BINARY, decided in the engine rather than in the router: "
     "build_tier_classifiers asks the router exactly twice -- once for "
     "NON_INTIMATE_ROUTE (a fixed non-INTIMATE tier) "
     "and once for PrivacyTier.INTIMATE -- and TierClassifiers.for_tier is "
-    "'if tier is not PrivacyTier.INTIMATE: return self.non_intimate'. So "
-    "PERSONAL is never presented to the router at all; it takes the shared "
-    "non-INTIMATE "
-    "classifier and reaches the configured cloud provider unchanged. Widening "
-    "the router's redirect to cover PERSONAL would therefore be INERT -- "
-    "verified by mutation, and the reason any real fix has to move for_tier "
-    "and build_tier_classifiers, not just _enforce_local_for_intimate. "
+    "'if tier is not PrivacyTier.INTIMATE'. So PERSONAL is never presented to "
+    "the router at all, and widening the router's redirect to cover it would "
+    "be INERT -- verified by mutation, and the reason the ceiling gate lives "
+    "in for_tier and build_tier_classifiers. "
     "(2) creek.classify.llm.consent.has_cloud_consent, folded in by "
     "AnthropicProvider.available. (3) _assert_classifiers_available, which "
     "refuses before a single fragment is read. (2) and (3) are HOST-OPERATOR "
     "gates: they answer 'may this machine talk to a cloud at all', never 'may "
     "this caller, at this ceiling'. Executed by "
-    "test_classify_hands_every_tier_to_the_provider_its_router_resolves. "
-    "Gating the walk on the caller's ceiling is deliberately NOT done: "
-    "creek_mcp/httpapi/pipeline.py records that _TIER_RANK ranks unclassified "
-    "equal to personal, so refusing to classify above the ceiling would leave "
-    "those fragments unclassified and still inside a personal consumer's "
-    "reach -- preserving an exposure rather than preventing one (#1274)."
+    "test_classify_holds_off_device_prompts_to_the_ceiling. "
+    "A fragment with NO recorded tier is deliberately not gated, though it "
+    "reads as personal: creek_mcp/httpapi/pipeline.py records that _TIER_RANK "
+    "ranks unclassified equal to personal, so skipping it would leave it "
+    "unclassified and still inside a personal consumer's reach -- preserving "
+    "an exposure rather than preventing one (#1274, #1748)."
 )
 
 _PURGE_RATIONALE = (
