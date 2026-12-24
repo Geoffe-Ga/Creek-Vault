@@ -28,17 +28,29 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 META_RELDIR: Final[str] = "00-Creek-Meta"
 """The vault folder this module sweeps."""
+
+JOB_LOCK_RELPATH: Final[Path] = Path(META_RELDIR, "State", "jobs.lock")
+"""Serialises every read-then-write of a ``/v1`` job record, from the vault root.
+
+:mod:`creek_mcp.httpapi.jobs` takes it for each transition, and a whole-vault
+purge holds it over the sweep, so a worker cannot read a record before the
+sweep removes it and write it back after. Named here because ``creek`` never
+imports ``creek_mcp``.
+
+Not on :data:`META_PURGE_KEEP`, unlike the locks there: a waiter left on the
+deleted file and a newcomer on a fresh one can only meet after the records are
+gone, and a transition whose record is gone writes nothing.
+"""
 
 
 @dataclass(frozen=True)
@@ -452,6 +464,10 @@ def sweep_unkept_meta(
             skipped so a preview does not count it twice.
         remove: Destroys one file. Called with a file the sweep has
             decided against; in a dry run the caller makes this a no-op.
+            A ``FileNotFoundError`` from it means the file's own owner
+            removed it first, as the staged-upload drain does with a
+            finished upload: the file is gone, so the sweep goes on, and
+            it is not counted because this operation did not destroy it.
         breaks_link: Reports whether the caller's own operation destroys
             what a ``00-Creek-Meta/`` symlink points at. Defaults to
             "nothing", which is right for every caller that is not also
@@ -473,7 +489,10 @@ def sweep_unkept_meta(
     for path in _sweep_candidates(meta_root, meta_root, breaks_link=breaks_link):
         if skip(path):
             continue
-        remove(path)
+        try:
+            remove(path)
+        except FileNotFoundError:
+            continue
         removed += 1
     return removed
 

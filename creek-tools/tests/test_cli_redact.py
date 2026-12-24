@@ -324,7 +324,7 @@ def test_redact_apply_partial_io_failure_preserves_integrity(
         real_replace(src, dst)
 
     monkeypatch.setattr(
-        "creek.redact.cli_commands.os.replace",
+        "creek._fsio.os.replace",
         flaky_replace,
     )
 
@@ -340,8 +340,7 @@ def test_redact_apply_partial_io_failure_preserves_integrity(
     # Second file is exactly as it started — not empty, not partial.
     assert notes.read_text(encoding="utf-8") == original_notes
     # No stray temp files left in the source directory.
-    assert not list(source.glob("*.redact-tmp"))
-    assert not list(source.glob(".*.redact-tmp"))
+    assert not list(source.glob(".*.tmp"))
 
 
 def test_redact_apply_verbose_lists_matches(tmp_path: Path) -> None:

@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from creek._fsio import atomic_replace_path
 from creek._fslock import vault_lock
+from creek.purge.meta import JOB_LOCK_RELPATH
 from creek_mcp.api.models import (
     ClassificationResponse,
     JobFailureCode,
@@ -54,7 +55,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _JOB_DIRECTORY: Final[tuple[str, ...]] = ("00-Creek-Meta", "State", "jobs")
-_JOB_LOCK_NAME: Final[str] = "jobs.lock"
 _NS_PER_SECOND: Final[int] = 1_000_000_000
 
 WORKER_LOST: Final[str] = "worker_lost"
@@ -196,7 +196,7 @@ def _directory(vault: Path) -> Path:
 
 def _lock_path(vault: Path) -> Path:
     """Return the lock serialising every job-record transition."""
-    return _directory(vault).parent / _JOB_LOCK_NAME
+    return vault / JOB_LOCK_RELPATH
 
 
 def _path(vault: Path, job_id: str) -> Path:

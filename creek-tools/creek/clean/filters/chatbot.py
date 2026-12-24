@@ -10,6 +10,22 @@ before fragment extraction. Handles:
 - **Short human turns**: Skipped when below configurable character threshold.
 - **Code-only responses**: Flagged when >threshold% of content is code blocks.
 
+**Nothing runs this by default (#1427).** Both chat ingestors accept a
+``chatbot_filter``, but no CLI command and no MCP tool passes one, so it acts
+only for a caller that constructs an ingestor with it. When it does run it runs
+*before* turn pairing, so what it drops decides which messages look adjacent
+afterwards. Two rules keep it from inventing a conversation nobody had:
+
+- A regeneration is two assistant messages adjacent **in the export**. Two that
+  became adjacent because this filter dropped what stood between them are two
+  real responses, and both survive.
+- The length threshold judges a human **turn**, not one message. A person who
+  sends "ok" and then the question made one turn, which
+  :func:`creek.ingest.turns.merge_turn_texts` joins, so the "ok" stays with it.
+  A turn that is short as a whole is still dropped rather than merged into a
+  neighbour: its neighbours are the model's words or another question, and
+  joining it to either would attribute text to a turn it was not part of.
+
 :class:`ChatbotFilterConfig` is imported from :mod:`creek.config` rather
 than declared here (#1519). It used to be declared in both places under
 two different sets of field names -- ``cleaning.chatbot`` said
@@ -25,6 +41,7 @@ object it always did.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -93,6 +110,9 @@ _TOOL_ROLES: frozenset[str] = frozenset({"tool", "tool_result"})
 _ASSISTANT_ROLES: frozenset[str] = frozenset({"assistant"})
 """Roles that represent assistant messages."""
 
+_IndexedMessage = tuple[int, dict[str, Any]]
+"""A message with its position in the export, which outlives the filtering."""
+
 
 # ---------------------------------------------------------------------------
 # ChatbotFilter
@@ -153,15 +173,20 @@ class ChatbotFilter:
         flagged = 0
         reasons: list[str] = []
 
-        # Phase 1: Filter system prompts, tool outputs, short human turns
-        phase1: list[dict[str, Any]] = []
-        for msg in messages:
+        # Phase 1: Filter system prompts and tool outputs, then short human
+        # turns. Positions are kept so phase 2 can tell the export's own
+        # adjacencies from the ones made here.
+        phase1: list[_IndexedMessage] = []
+        for position, msg in enumerate(messages):
             verdict = self._evaluate_message(msg, platform)
             if verdict.action == "skip":
                 skipped += 1
                 reasons.append(verdict.reason)
             else:
-                phase1.append(msg)
+                phase1.append((position, msg))
+        phase1, short_reasons = self._drop_short_human_turns(phase1, platform)
+        skipped += len(short_reasons)
+        reasons.extend(short_reasons)
 
         # Phase 2: Collapse regenerations
         if self.config.collapse_regenerations:
@@ -169,7 +194,7 @@ class ChatbotFilter:
             skipped += regen_skipped
             reasons.extend(regen_reasons)
         else:
-            phase2 = phase1
+            phase2 = [msg for _, msg in phase1]
 
         # Phase 3: Flag code-only responses
         for msg in phase2:
@@ -227,67 +252,102 @@ class ChatbotFilter:
                     reason="Tool-definition preamble in system message",
                 )
 
-        # Short human turn filtering
-        if role in _HUMAN_ROLES:
-            text = _extract_text(msg, platform)
-            min_len = self.config.min_human_turn_length
-            if len(text) < min_len:
-                return MessageVerdict(
-                    action="skip",
-                    reason=f"Short human turn ({len(text)} chars < {min_len})",
-                )
-
         return MessageVerdict(action="keep", reason="Passed all filters")
+
+    # ---- Short human turns ----
+
+    def _drop_short_human_turns(
+        self,
+        messages: list[_IndexedMessage],
+        platform: str,
+    ) -> tuple[list[_IndexedMessage], list[str]]:
+        """Drop every human turn whose sends add up to too few characters.
+
+        A turn is every human message between two assistant messages, which is
+        the run :func:`creek.ingest.turns.group_turn_runs` pairs; a system or
+        tool message in between does not split it there or here.
+
+        Args:
+            messages: The messages the noise filters kept, with positions.
+            platform: The source platform identifier.
+
+        Returns:
+            Tuple of (remaining messages, one reason per dropped message).
+        """
+        turn_of: dict[int, int] = {}
+        lengths: Counter[int] = Counter()
+        turn = 0
+        for position, msg in messages:
+            role = msg.get("role", "")
+            if role in _ASSISTANT_ROLES:
+                turn += 1
+            elif role in _HUMAN_ROLES:
+                turn_of[position] = turn
+                lengths[turn] += len(_extract_text(msg, platform))
+
+        min_len = self.config.min_human_turn_length
+        result: list[_IndexedMessage] = []
+        reasons: list[str] = []
+        for position, msg in messages:
+            if position in turn_of and lengths[turn_of[position]] < min_len:
+                length = lengths[turn_of[position]]
+                reasons.append(f"Short human turn ({length} chars < {min_len})")
+            else:
+                result.append((position, msg))
+        return result, reasons
 
     # ---- Regeneration collapse ----
 
     def _collapse_regenerations(
         self,
-        messages: list[dict[str, Any]],
+        messages: list[_IndexedMessage],
     ) -> tuple[list[dict[str, Any]], int, list[str]]:
-        """Collapse consecutive assistant messages, keeping only the last.
+        """Collapse assistant messages adjacent in the export to the last one.
 
         Args:
-            messages: Pre-filtered message list.
+            messages: Pre-filtered messages, each with its position in the
+                export. A gap between two positions means something was
+                dropped there, so the two are not drafts of one response.
 
         Returns:
             Tuple of (collapsed messages, skip count, reasons).
         """
-        if not messages:
-            return [], 0, []
-
         result: list[dict[str, Any]] = []
         skipped = 0
         reasons: list[str] = []
-        i = 0
+        run_length = 0
 
-        while i < len(messages):
-            role = messages[i].get("role", "")
-
-            if role in _ASSISTANT_ROLES:
-                # Collect consecutive assistant messages
-                run_start = i
-                while (
-                    i < len(messages)
-                    and messages[i].get("role", "") in _ASSISTANT_ROLES
-                ):
-                    i += 1
-                run_end = i
-                run_length = run_end - run_start
-
-                # Keep only the last one
-                result.append(messages[run_end - 1])
-                if run_length > 1:
-                    collapsed_count = run_length - 1
-                    skipped += collapsed_count
-                    reasons.append(
-                        f"Collapsed {collapsed_count} regenerated assistant response(s)"
-                    )
-            else:
-                result.append(messages[i])
-                i += 1
+        for index, (position, msg) in enumerate(messages):
+            if msg.get("role", "") not in _ASSISTANT_ROLES:
+                result.append(msg)
+                continue
+            run_length += 1
+            if self._is_regenerated(messages, index, position):
+                continue
+            result.append(msg)
+            if run_length > 1:
+                skipped += run_length - 1
+                reasons.append(
+                    f"Collapsed {run_length - 1} regenerated assistant response(s)"
+                )
+            run_length = 0
 
         return result, skipped, reasons
+
+    @staticmethod
+    def _is_regenerated(
+        messages: list[_IndexedMessage],
+        index: int,
+        position: int,
+    ) -> bool:
+        """Return whether the export's very next message is another draft."""
+        if index + 1 >= len(messages):
+            return False
+        next_position, following = messages[index + 1]
+        return (
+            next_position == position + 1
+            and following.get("role", "") in _ASSISTANT_ROLES
+        )
 
     # ---- Code-only detection ----
 

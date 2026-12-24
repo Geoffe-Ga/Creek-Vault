@@ -32,13 +32,10 @@ what keeps a killed ``creek link`` from destroying an
 ``embeddings.parquet`` that cost a corpus-wide embed to produce
 (#1441).
 
-Near-identical private implementations already exist at
-``creek/vault/writer.py:476`` (``_atomic_write_text``) and
-``creek/redact/cli_commands.py:597`` (``_atomic_write``). Converging
-them onto this helper is deliberate follow-up work, not part of #1312:
-each carries call-site-specific behaviour (a ``mkdir`` in the former, a
-symlink-materialisation contract in the latter) that has to be unpicked
-against its own tests.
+The vault writer and ``creek redact`` overwrite through
+:func:`atomic_write_text` as well (#1405); each used to carry a private
+copy of it. None of these helpers creates a directory: a caller that may
+be first into one makes it itself.
 
 Stdlib-only by design: this module sits underneath the writers and must
 not drag any of the package in behind it.
@@ -171,19 +168,23 @@ def atomic_write_text(path: Path, content: str) -> None:
     ``Path.write_text``, which truncates the target *before* it writes
     and so turns any interruption into permanent data loss.
 
-    Two consequences of ``mkstemp`` + ``os.replace`` that callers must
-    know about, both measured rather than assumed:
+    Three consequences of ``mkstemp`` + ``os.replace`` that callers must
+    know about, all measured rather than assumed:
 
     - The resulting file mode is **0o600**, inherited from
       :func:`tempfile.mkstemp` and deliberately tighter than this
-      module's ``_NEW_FILE_MODE`` (0o644). The first consumer is an
-      operator-private audit record naming source paths and operator
-      identity, so owner-only is the right default; ``write_text``
-      would have produced 0o644.
+      module's ``_NEW_FILE_MODE`` (0o644). The callers rewrite an
+      operator-private audit record, vault notes and their id index, and
+      redacted source files, so owner-only is the right answer for all
+      of them. There is deliberately no ``mode`` parameter: a default of
+      0o644 would widen every one of those files (#1405).
     - ``os.replace`` does *not* preserve the target's existing mode, so
       a file that was 0o644 tightens to 0o600 on its next write through
       this helper. The change is a one-way narrowing — it can never
-      widen a file that was already private.
+      widen a file that was already private. A pass that must leave a
+      note's mode alone uses :func:`atomic_rewrite_text`.
+    - A *path* that is a symlink is replaced by a regular file; the
+      link's target is left alone.
 
     Deliberately does not ``mkdir``: as with :func:`create_exclusive`,
     the parent directory must already exist. The stage file has to live

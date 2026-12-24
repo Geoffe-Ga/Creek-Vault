@@ -24,11 +24,8 @@ import frontmatter
 from pydantic import BaseModel, Field
 
 from creek.time import ensure_aware
-from creek.vault.links import (
-    WIKILINK_PATTERN,
-    build_link_index,
-    iter_link_sources,
-)
+from creek.vault.links import build_link_index, extract_wikilinks, iter_link_sources
+from creek.vault.markdown_code import finditer_outside_code
 
 logger = logging.getLogger(__name__)
 
@@ -149,12 +146,6 @@ def _parse_datetime(value: object) -> datetime | None:
     return None
 
 
-#: Re-exported from :mod:`creek.vault.links`, which owns the pattern now
-#: (#1518). It was defined here and copied verbatim into two other modules;
-#: a copy is how #835's anchor bug reached a second call site in the first
-#: place. The name is kept so this module's existing references still read.
-_WIKILINK_PATTERN = WIKILINK_PATTERN
-
 _RELATIVE_LINK_PATTERN: re.Pattern[str] = re.compile(
     r"\[([^\]]*)\]\((?!#)([^)]+)\)",
 )
@@ -196,22 +187,6 @@ def _list_all_md_files(vault_path: Path) -> list[Path]:
     return sorted(vault_path.rglob("*.md"))
 
 
-def _extract_wikilinks(content: str) -> list[str]:
-    """Extract wiki-link targets from markdown content.
-
-    Targets are the file portions only: heading anchors and aliases are
-    stripped by the pattern, and same-file anchor links (``[[#Heading]]``)
-    yield no target (issue #835).
-
-    Args:
-        content: Raw markdown text.
-
-    Returns:
-        List of wiki-link target strings (file portions only).
-    """
-    return _WIKILINK_PATTERN.findall(content)
-
-
 def is_external_target(target: str) -> bool:
     """Determine whether a link target points outside the local filesystem.
 
@@ -245,7 +220,8 @@ def _extract_relative_links(content: str) -> list[str]:
     target that is empty after stripping names no file, so it is skipped
     (issue #835). External targets (URLs with a scheme, or protocol-relative
     ``//host`` targets) are excluded, since they are not local file
-    references.
+    references. So are links written inside code, which are syntax examples
+    rather than links (#1460).
 
     Args:
         content: Raw markdown text.
@@ -255,10 +231,14 @@ def _extract_relative_links(content: str) -> list[str]:
         external URLs removed.
     """
     targets: list[str] = []
-    for match in _RELATIVE_LINK_PATTERN.findall(content):
+    for match in finditer_outside_code(
+        _RELATIVE_LINK_PATTERN,
+        content,
+        target_group=2,
+    ):
         # A markdown link target may be ``path "optional title"``; the URL
         # is the first whitespace-delimited token, cut at any anchor/query.
-        target = match[1].strip().split(maxsplit=1)[0] if match[1].strip() else ""
+        target = match[2].strip().split(maxsplit=1)[0] if match[2].strip() else ""
         target = target.partition("#")[0].partition("?")[0]
         if not target or is_external_target(target):
             continue
@@ -358,7 +338,7 @@ class OrphanScanner:
             content = md_file.read_text(encoding="utf-8", errors="replace")
             resolved = {
                 page
-                for target in _extract_wikilinks(content)
+                for target in extract_wikilinks(content)
                 if (page := link_index.resolve(target)) is not None
             }
             outgoing[md_file] = resolved
@@ -567,14 +547,14 @@ class BrokenLinkScanner:
     """Scan the vault for wiki-links and relative links to nonexistent files.
 
     The survey is :func:`creek.vault.links.iter_link_sources`: the whole vault
-    minus Creek's own report folders (``00-Creek-Meta/Processing-Log/``,
-    ``00-Creek-Meta/State/``, ``00-Creek-Meta/Ontology/``). Scanning
-    ``01-Fragments`` alone — the behaviour before #1344 — made a dangling link
-    on a thread, praxis or decision page invisible while ``creek lint``
-    published the count as a whole-vault verdict. Scanning the *literal* whole
-    vault is the other failure: the lint report renders every finding as
-    ``- `src` → `[[target]]` ``, so three successive runs over a vault holding
-    ONE genuine broken link reported 1, then 2, then 3.
+    minus Creek's own report folders (``00-Creek-Meta/Processing-Log/`` and
+    ``00-Creek-Meta/State/``). Scanning ``01-Fragments`` alone — the behaviour
+    before #1344 — made a dangling link on a thread, praxis or decision page
+    invisible while ``creek lint`` published the count as a whole-vault
+    verdict. Scanning the *literal* whole vault is the other failure: the lint
+    report renders every finding as ``- `src` → `[[target]]` ``, so three
+    successive runs over a vault holding ONE genuine broken link reported 1,
+    then 2, then 3.
 
     Wiki-links resolve through :func:`creek.vault.links.build_link_index`,
     which knows every name a page can be linked by — filename stem,
@@ -648,7 +628,7 @@ class BrokenLinkScanner:
         content = source_file.read_text(encoding="utf-8", errors="replace")
         broken: list[str] = [
             f"[[{target}]]"
-            for target in _extract_wikilinks(content)
+            for target in extract_wikilinks(content)
             if target not in link_index
         ]
 
