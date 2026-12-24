@@ -38,7 +38,7 @@ passes still land on it, through the same narrow writers the resume
 short-circuit uses — the privacy tier and the hashtag backfill. A pass whose
 classifier cannot run at all refuses with
 :class:`LLMProviderUnavailableError`, and before it does it runs that same
-escalate-only tier pass over the files it would have visited, so the privacy
+tier pass over the files it would have visited, so the privacy
 gate never depends on a model being present.
 
 Privacy-tier pass (issue #876)
@@ -68,39 +68,10 @@ call it:
   vault is entirely ``llm``-stamped, so gating this behind ``--force``
   would mean re-paying for 35k cloud calls to fix a bug that needs
   zero.)
-* **Escalate-only, never auto-downgrade.** ``--force`` may raise a tier
-  that is too light, and the post-classification reassess may raise one
-  the classifier just hardened, but neither ever lowers a tier —
-  lowering is the one direction that leaks content.
-* **A settled tier moves only on new evidence** (#1105). A concrete
-  non-``unclassified`` tier on disk survives a non-``--force`` run
-  *assignment* untouched — :func:`~creek.classify.privacy_pass.apply_tier`
-  will not overwrite it. The post-classification reassess can still raise
-  it, but only when *this run's* classification made the privacy
-  heuristic strictly more restrictive than it was on the fragment as
-  loaded (:attr:`_PreparedFragment.tier_baseline`). So a re-run over
-  unchanged evidence never disturbs a tier the operator chose, while a
-  freshly-revealed INTIMATE signal is no longer discarded just because
-  some tier was already on record. A fragment the resume short-circuit
-  preserves is not reassessed at all: this run produced no evidence
-  about it.
-* **``--retier``: the one case the two rules above leave stranded**
-  (#1106). A vault processed before #974 holds fragments whose tier is
-  *concrete but too weak* — self-authored confessional content stamped
-  ``personal``. ``needs_tier`` is ``False`` for them, so no assignment
-  happens; the reassess gate is ``False`` for them too, because the voice
-  signal that would justify raising the tier is already on disk, so this
-  run learns nothing new (correctly — that is what gives the operator a
-  durable override). ``--retier`` is the explicit, opt-in third door:
-  :func:`_should_retier` re-reads
-  :attr:`_PreparedFragment.tier_baseline` — already computed, so free —
-  and hands the fragment to the *same* narrow
-  :func:`_write_tier_only` path the bullet two up describes. It is not
-  ``--force``: it does not enter the short-circuit's condition, so
-  ``classification_method`` is never re-stamped and no cloud call is
-  re-paid. And because it selects through
-  :func:`~creek.classify.privacy_pass.escalate`, it is raise-only like
-  everything else here.
+* **A recorded tier is never touched.** The tier is the owner's to set, so a
+  pass fills in a missing one with ``personal`` and leaves every other alone,
+  ``--force`` included. Until 2026-12-23 a pass also raised tiers from a word
+  list and from the model's reading of the voice; the owner ended that.
 
 Praxis (issues #877, #2158)
 ---------------------------
@@ -175,32 +146,6 @@ process`` path, and a second call there would be pure duplication.
 
 :attr:`ClassifySummary.tags_extracted` reports how many fragments the run
 actually gained a tag on, on both paths.
-
-Known residual (not fixable by ordering)
-----------------------------------------
-
-One class of fragment still reaches the cloud once before it is known to
-be intimate: a self-authored, non-journal fragment carrying no recovery
-keyword whose INTIMATE status is revealed *only* by a confessional +
-conviction voice register — because that register is produced by the
-very LLM call in question.
-:meth:`~creek.classify.privacy.PrivacyClassifier._is_high_confidence_confessional`
-needs inputs that do not exist before the call, so no single-pass
-ordering can prevent that first egress. The escalation still prevents
-every *future* egress for that fragment (re-runs, ``draft``, ``mine``,
-voice-proxy generation, the Writing Desk), which is a strict improvement
-on the prior behaviour where 100% of intimate content routed to the
-cloud, every time. Fixing the residual properly needs a local
-pre-classification pass, which is out of scope here.
-
-That "once, not every time" promise was true only of the single-pick
-path until #1309. The weighted path could not keep it: it had no
-author-stance axis to detect ``conviction`` with, and it overwrote
-``voice.confidence`` with ``None`` on every run — so the escalation
-never fired, and even a tier escalated by some other route lost the
-evidence explaining it. Both paths now reach the same tier for the
-same model verdict, and both leave the evidence in place across
-re-runs, so the residual above is genuinely one egress on either.
 """
 
 from __future__ import annotations
@@ -239,14 +184,11 @@ from creek.classify.pass_scope import (
     record_completed_pass,
 )
 from creek.classify.praxis_writer import PraxisWriteSummary, write_praxis_pages
-from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
 from creek.classify.privacy_pass import (
     PRIVACY_TIER_KEY,
-    apply_tier,
+    assign_tier,
     needs_tier,
-    outranks_recorded_tier,
-    reassess,
 )
 from creek.classify.provenance_pass import has_unearned_llm_stamp
 from creek.classify.reatomize import (
@@ -432,13 +374,8 @@ class ClassifySummary:
             written. Non-zero means the corpus is under-classified and the
             run is worth repeating.
         errors: Human-readable error messages (one per failure).
-        privacy_tiers_assigned: Fragments whose privacy tier this run
-            owned and (re-)derived — i.e. the frontmatter carried no
-            tier (or an explicit ``unclassified``), or ``--force`` was
-            passed (issue #876), or ``--retier`` found the recorded tier
-            weaker than today's verdict (issue #1106, also counted on
-            :attr:`retiered`). A fragment carrying a deliberate operator
-            tier that the run left alone is **not** counted.
+        privacy_tiers_assigned: Fragments that carried no privacy tier (or an
+            explicit ``unclassified``) and were given one (issue #876).
             This counts the decision, not the bytes: a fragment whose
             subsequent write fails is counted here *and* reported on
             :attr:`errors`.
@@ -466,16 +403,6 @@ class ClassifySummary:
             :attr:`privacy_tiers_assigned` this counts the decision, not
             the bytes — a fragment whose write then fails is counted here
             *and* reported on :attr:`errors`.
-        retiered: Fragments this run raised to a **stricter** privacy tier
-            because the recorded one was weaker than the heuristic's
-            verdict today (issue #1106) — the pre-#974 mis-stamp. Only
-            ``--retier`` produces a non-zero value here, and only for
-            fragments that already carried a concrete tier: an untiered
-            fragment is :attr:`privacy_tiers_assigned`'s population, and
-            counting it twice would hide the one this exists to surface.
-            Escalate-only, so a second run over an unchanged vault reports
-            ``0``. Like :attr:`privacy_tiers_assigned` this counts the
-            decision, not the bytes.
         healed_unearned_llm: Fragments this run refused to preserve because
             their ``classification_method: llm`` was written by the pre-#1358
             weighted soft-failure path and no LLM ever ran (issue #1357).
@@ -504,7 +431,6 @@ class ClassifySummary:
     privacy_tiers_assigned: int = 0
     praxis_marked: int = 0
     tags_extracted: int = 0
-    retiered: int = 0
     llm_call_failed: int = 0
     healed_unearned_llm: int = 0
     praxis_written: int = 0
@@ -527,7 +453,6 @@ class _RunCounts:
     privacy_tiers_assigned: int = 0
     praxis_marked: int = 0
     tags_extracted: int = 0
-    retiered: int = 0
     healed_unearned_llm: int = 0
     changed_mid_pass: int = 0
     unreadable: int = 0
@@ -752,7 +677,6 @@ def run_classify(
     config: CreekConfig,
     method: str,
     force: bool,
-    retier: bool = False,
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
@@ -775,7 +699,6 @@ def run_classify(
             refused with :class:`ValueError`; the keyword ``rules`` method
             was deleted.
         force: Whether to overwrite preserved classifications.
-        retier: Whether to apply the opt-in escalate-only retiering pass.
         request_scoped: A writer's request-scoped provider for OPEN/PERSONAL
             fragments (ADR-0015), or ``None`` for the configured routing.
         pacer: Consulted after every fragment to hold the pass to a CPU duty
@@ -809,7 +732,6 @@ def run_classify(
             config=config,
             method=method,
             force=force,
-            retier=retier,
             request_scoped=request_scoped,
             pacer=pacer,
             fragment_ids=fragment_ids,
@@ -833,7 +755,7 @@ def _pass_scope(
     Args:
         vault_path: Vault root.
         fragment_ids: The ids to visit, or ``None`` for all.
-        widen: ``force`` or ``retier``: a whole-corpus pass visits every
+        widen: ``force``: a whole-corpus pass visits every
             fragment.
 
     Returns:
@@ -852,7 +774,6 @@ def _run_classify_with_content_lock_held(
     config: CreekConfig,
     method: str,
     force: bool,
-    retier: bool = False,
     request_scoped: RequestScopedClassifier | None = None,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
@@ -869,15 +790,6 @@ def _run_classify_with_content_lock_held(
         method: ``"llm"``; :func:`run_classify` refused anything else.
         force: When ``True``, overwrite ``classification_method:
             manual`` decisions.
-        retier: When ``True``, also re-derive the privacy tier of
-            fragments that already carry a concrete one, and persist it
-            when — and only when — the new verdict is *stricter* (issue
-            #1106). Deliberately opt-in and deliberately not ``--force``:
-            it rides the preserved short-circuit's narrow tier-only
-            writer, so ``classification_method`` provenance and manual
-            curation survive and no LLM call is made. It is not the
-            default because re-deriving a tier the operator settled by
-            hand is a decision only the operator can take.
         request_scoped: See :func:`run_classify`.
         pacer: See :func:`run_classify`.
         fragment_ids: See :func:`run_classify`.
@@ -903,11 +815,9 @@ def _run_classify_with_content_lock_held(
     # #647). Resolving here also fails the run loudly (IntimateRoutingError) when
     # classification is cloud and no local default exists to route Intimate to.
     tier_classifiers = build_tier_classifiers(config, request_scoped)
-    scope = _pass_scope(vault_path, fragment_ids, widen=force or retier)
+    scope = _pass_scope(vault_path, fragment_ids, widen=force)
     files = scope.files
-    _require_classifiers(
-        tier_classifiers, files, force=force, retier=retier, pacer=pacer, hold=hold
-    )
+    _require_classifiers(tier_classifiers, files, pacer=pacer, hold=hold)
     counts = _RunCounts(
         total=scope.settled_llm + scope.settled_manual,
         preserved_llm=scope.settled_llm,
@@ -946,10 +856,6 @@ def _run_classify_with_content_lock_held(
     context = _PassContext(
         method=method,
         force=force,
-        retier=retier,
-        # Issue #876: stateless and read-only for the duration of the
-        # run, so one instance is safe to share across worker threads.
-        privacy=PrivacyClassifier(),
         tier_classifiers=tier_classifiers,
         classification_config=config.classification,
         counts=counts,
@@ -991,7 +897,6 @@ def _run_classify_with_content_lock_held(
         privacy_tiers_assigned=counts.privacy_tiers_assigned,
         praxis_marked=counts.praxis_marked,
         tags_extracted=counts.tags_extracted,
-        retiered=counts.retiered,
         llm_call_failed=counts.llm_call_failed,
         healed_unearned_llm=counts.healed_unearned_llm,
         praxis_written=praxis.written,
@@ -1232,26 +1137,20 @@ def _require_classifiers(
     tier_classifiers: TierClassifiers,
     files: list[Path],
     *,
-    force: bool,
-    retier: bool,
     pacer: CpuPacer | None,
     hold: ContentMutationHold,
 ) -> None:
     """Refuse a pass no classifier can run, after running the privacy gate (#2156).
 
     The refusal is :func:`_assert_classifiers_available`'s, unchanged. What
-    this adds is the escalate-only tier pass over *files* before it
-    propagates: the tier is not a model judgment, so it must not wait for a
-    model. Before #2156 a managed vault answered a modelless ``llm`` job with
-    a whole ``rules`` pass, and that pass is what tiered an untiered fragment;
-    without it, recovery prose would sit at ``unclassified`` for as long as
-    the vault has no model. Nothing else is written: no verdict, no stamp.
+    this adds is the tier pass over *files* before it propagates: the tier is
+    not a model judgment, so it must not wait for a model, and without this an
+    untiered fragment would sit at ``unclassified`` for as long as the vault has
+    none. Nothing else is written: no verdict, no stamp.
 
     Args:
         tier_classifiers: The run's classifiers.
         files: The fragment files the pass would have visited.
-        force: The run's ``--force``, the tier merge's switch.
-        retier: The run's ``--retier``.
         pacer: The run's CPU pacer, or ``None``.
         hold: The pass's content-lock hold, let go while the pacer is
             consulted (#2337).
@@ -1262,7 +1161,7 @@ def _require_classifiers(
     try:
         _assert_classifiers_available(tier_classifiers)
     except LLMProviderUnavailableError:
-        _tier_files(files, force=force, retier=retier, pacer=pacer, hold=hold)
+        _tier_files(files, pacer=pacer, hold=hold)
         raise
 
 
@@ -1270,11 +1169,10 @@ def tier_without_classifying(
     *,
     vault_path: Path,
     force: bool,
-    retier: bool = False,
     pacer: CpuPacer | None = None,
     fragment_ids: Collection[str] | None = None,
 ) -> None:
-    """Run only the escalate-only privacy-tier pass, under the content lock (#2156).
+    """Run only the privacy-tier pass, under the content lock (#2156).
 
     For a caller that refuses an ``llm`` pass before :func:`run_classify` can
     — :mod:`creek_mcp.tools.classify`'s model-pin check — so its refusal keeps
@@ -1283,8 +1181,7 @@ def tier_without_classifying(
 
     Args:
         vault_path: Vault root.
-        force: The refused pass's ``force``, the tier merge's switch.
-        retier: The refused pass's ``retier``.
+        force: The refused pass's ``force``: visit every fragment.
         pacer: Consulted after every file, or ``None``.
         fragment_ids: The refused pass's scope, or ``None`` for every fragment.
 
@@ -1296,15 +1193,13 @@ def tier_without_classifying(
     with hold_content_mutation_in_batches(vault_path) as hold:
         if not fragments_root.exists():
             return
-        scope = _pass_scope(vault_path, fragment_ids, widen=force or retier)
-        _tier_files(scope.files, force=force, retier=retier, pacer=pacer, hold=hold)
+        scope = _pass_scope(vault_path, fragment_ids, widen=force)
+        _tier_files(scope.files, pacer=pacer, hold=hold)
 
 
 def _tier_files(
     files: list[Path],
     *,
-    force: bool,
-    retier: bool,
     pacer: CpuPacer | None,
     hold: ContentMutationHold,
 ) -> None:
@@ -1316,19 +1211,11 @@ def _tier_files(
 
     Args:
         files: The fragment files.
-        force: Whether the merge may raise a concrete tier.
-        retier: Whether ``--retier`` re-derives a concrete tier.
         pacer: Consulted after every file, or ``None``.
         hold: The pass's content-lock hold.
     """
     counts = _RunCounts()
-    tier_one = partial(
-        _tier_only,
-        force=force,
-        retier=retier,
-        privacy=PrivacyClassifier(),
-        counts=counts,
-    )
+    tier_one = partial(_tier_only, counts=counts)
     _dispatch_files(files, _paced(tier_one, pacer, hold=hold), workers=1)
     if counts.errors:
         # A count only: each entry names a vault path.
@@ -1341,9 +1228,6 @@ def _tier_files(
 def _tier_only(
     md_file: Path,
     *,
-    force: bool,
-    retier: bool,
-    privacy: PrivacyClassifier,
     counts: _RunCounts,
 ) -> None:
     """Persist the tier :func:`_prepare_fragment` would assign, and nothing else.
@@ -1355,9 +1239,6 @@ def _tier_only(
 
     Args:
         md_file: The fragment file.
-        force: Whether the merge may raise a concrete tier.
-        retier: Whether ``--retier`` re-derives a concrete tier.
-        privacy: The privacy heuristic.
         counts: Mutable counters; read failures and write failures land on
             :attr:`_RunCounts.errors`.
     """
@@ -1365,11 +1246,7 @@ def _tier_only(
     if record is None:
         return
     fragment, body, raw = record
-    baseline = privacy.classify_tier(fragment, content=body)
-    retierable = _should_retier(fragment, raw=raw, retier=retier, baseline=baseline)
-    tiered = apply_tier(
-        fragment, body, raw=raw, force=force or retierable, classifier=privacy
-    )
+    tiered = assign_tier(fragment, raw)
     if tiered.privacy_tier == fragment.privacy_tier:
         return
     _persist_tier_only(
@@ -1399,8 +1276,6 @@ class _PassContext:
     Attributes:
         method: ``"llm"``.
         force: Whether to overwrite settled classifications.
-        retier: Whether to re-derive a concrete tier (issue #1106).
-        privacy: The shared, stateless :class:`PrivacyClassifier`.
         tier_classifiers: Per-tier classifiers (#666).
         classification_config: The FEAT-023-aware classification config.
         counts: Mutable per-run counters; only ever mutated with the content
@@ -1413,8 +1288,6 @@ class _PassContext:
 
     method: str
     force: bool
-    retier: bool
-    privacy: PrivacyClassifier
     tier_classifiers: TierClassifiers
     classification_config: ClassificationConfig
     counts: _RunCounts
@@ -1447,7 +1320,7 @@ class _Verdict:
 
     Attributes:
         staged: The fragment as loaded.
-        new_fragment: The classified, tagged and reassessed fragment.
+        new_fragment: The classified and tagged fragment.
         outcome: How the model call went.
         reasoning: The routed reasoning trace.
         tags_before: The fragment's tags before the hashtag merge.
@@ -1704,12 +1577,6 @@ class _PreparedFragment:
         raw: Its frontmatter exactly as read from disk (non-Fragment
             keys are preserved through the rewrite).
         llm: The classifier the fragment's tier resolved to.
-        tier_baseline: The privacy heuristic's verdict on the fragment
-            **as loaded**, taken before this run classified anything.
-            :func:`~creek.classify.privacy_pass.reassess` compares its
-            own verdict against this to answer the only question that
-            licenses touching a settled tier: did *this run* make the
-            heuristic stricter? (#1105)
         pool_tier: The tier this fragment may be declared as on the shared
             inference pool's wire, or ``None`` when the pool contract has no
             spelling for it — which is every INTIMATE and unclassified
@@ -1731,70 +1598,15 @@ class _PreparedFragment:
     body: str
     raw: dict[str, object]
     llm: LLMClassifier | None
-    tier_baseline: PrivacyTier
     pool_tier: str | None = None
     owns_tier: bool = False
     healed: bool = False
-
-
-def _should_retier(
-    fragment: Fragment,
-    *,
-    raw: dict[str, object],
-    retier: bool,
-    baseline: PrivacyTier,
-) -> bool:
-    """Decide whether ``--retier`` owns this fragment's tier (issue #1106).
-
-    Three conditions, and each one is load-bearing.
-
-    *The flag.* Re-deriving a tier that is already concrete is opt-in.
-    A tier on disk may be an operator's deliberate call — the frontmatter
-    records no provenance, so the engine cannot tell — and overruling one
-    silently on every run would destroy the durable override #1105 was
-    careful to preserve.
-
-    *Not untiered.* An untiered fragment is :func:`needs_tier`'s
-    population (#876): ``apply_tier`` assigns it a tier on the very next
-    line and :attr:`_RunCounts.privacy_tiers_assigned` already reports it.
-    Since ``tier_of`` reads ``unclassified`` for those and
-    ``_ESCALATION_RANK`` puts that below ``open``, they would *all*
-    satisfy the escalate check, so omitting this clause would make
-    ``retiered`` a second, louder copy of a count that already exists —
-    35,330 of 35,330 on the demo vault — and hide the population this
-    exists to surface.
-
-    *Strictly stricter.* :func:`~creek.classify.privacy_pass.outranks_recorded_tier`
-    merges through ``escalate``, which ranks by restrictiveness, so it is
-    ``True`` only when the recomputed tier is **higher** than the recorded
-    one. A fragment whose verdict got *weaker* is never selected, and
-    ``privacy_tier`` therefore keeps its one-way-ratchet guarantee.
-
-    *baseline* is the verdict on the fragment **as loaded**, captured
-    before any mutation this run makes, so the decision is free (no second
-    classify call) and cannot be contaminated by this run's own output.
-
-    Args:
-        fragment: The fragment as loaded from disk.
-        raw: Its frontmatter exactly as read.
-        retier: The ``--retier`` flag for this run.
-        baseline: :attr:`_PreparedFragment.tier_baseline` — the
-            heuristic's verdict on the fragment as loaded.
-
-    Returns:
-        ``True`` when this run should raise the fragment's recorded tier.
-    """
-    if not retier or needs_tier(raw):
-        return False
-    return outranks_recorded_tier(fragment, baseline)
 
 
 def _prepare_fragment(
     *,
     md_file: Path,
     force: bool,
-    retier: bool,
-    privacy: PrivacyClassifier,
     tier_classifiers: TierClassifiers,
     counts: _RunCounts,
 ) -> _PreparedFragment | None:
@@ -1809,28 +1621,9 @@ def _prepare_fragment(
     ``llm``/``manual``-stamped fragments that make up a mature vault can
     acquire a tier without ``--force`` re-paying for their classification.
 
-    One more ordering is load-bearing (issue #1105):
-    :attr:`_PreparedFragment.tier_baseline` is captured *first of all*, on
-    the fragment exactly as loaded. It is the reference point
-    :func:`~creek.classify.privacy_pass.reassess` needs to judge whether
-    this run learned anything new about the fragment's privacy, so any
-    mutation taken before it — the tier stamp here, the classifier's voice
-    verdict later — would fold this run's own output back into the
-    baseline and blind the gate to it.
-
     Args:
         md_file: The file to consider.
-        force: Whether to re-derive settled classifications and tiers.
-        retier: Whether to re-derive an already-concrete tier and keep the
-            result when it is stricter (issue #1106). Unlike *force* it
-            widens nothing else — it does not enter the preserved
-            short-circuit's condition below — so a ``manual``/``llm``
-            fragment still short-circuits and reaches only the narrow
-            tier-only writer, keeping its provenance and costing no
-            provider call. A fragment the short-circuit does not preserve
-            takes the ordinary classification path it would have taken
-            anyway, carrying the raised tier with it.
-        privacy: Shared :class:`PrivacyClassifier`.
+        force: Whether to re-derive settled classifications. Never the tier.
         tier_classifiers: Per-tier :class:`LLMClassifier` set.
         counts: Mutable per-run counters; mutated in place.
 
@@ -1845,43 +1638,12 @@ def _prepare_fragment(
         return None
     fragment, body, raw = record
 
-    # #1105: record the heuristic's verdict on the fragment as loaded, BEFORE
-    # ``apply_tier`` (and the classifier below) change anything it reads. The
-    # post-classification reassess needs this to tell "the model just revealed
-    # something new" from "the model echoed what was already on disk"; only the
-    # former licenses raising a tier that is already on record.
-    tier_baseline = privacy.classify_tier(fragment, content=body)
-
-    # #876: stamp a real tier before anything else looks at one. ``force``
-    # merges escalate-only, so an existing ``intimate`` is never lowered.
-    #
-    # Since #1105 this answers only "did this run *assign* the tier?", and its
-    # two remaining consumers are the ``privacy_tiers_assigned`` counter just
-    # below and the preserved-path :func:`_persist_tier_only` write. It no
-    # longer gates the post-classification reassess — ``tier_baseline`` does
-    # that — because "a tier is already on record" turned out to say nothing
-    # about whether a *person* put it there.
-    # #1106: a fragment mis-stamped by the pre-#974 pipeline carries a tier
-    # that is *concrete but too weak*, so neither ``needs_tier`` nor the #1105
-    # reassess will ever revisit it. ``--retier`` re-opens exactly that case,
-    # reading the baseline captured above rather than re-classifying.
-    retierable = _should_retier(
-        fragment, raw=raw, retier=retier, baseline=tier_baseline
-    )
-    owns_tier = needs_tier(raw) or force or retierable
-    # ``force=`` here is the *merge* switch inside ``apply_tier``, not the CLI
-    # flag: with a concrete tier on disk it takes ``escalate(tier_of(fragment),
-    # candidate)``, which by construction can only raise. Nothing about the
-    # preserved short-circuit below is affected — that still tests the real
-    # ``force`` — so a re-tiered fragment keeps its ``classification_method``
-    # and costs no provider call.
-    fragment = apply_tier(
-        fragment, body, raw=raw, force=force or retierable, classifier=privacy
-    )
+    # #876: a missing tier is filled in before anything else looks at one. A
+    # recorded tier is the owner's, so nothing here changes it, ``force`` or not.
+    owns_tier = needs_tier(raw)
+    fragment = assign_tier(fragment, raw)
     if owns_tier:
         counts.privacy_tiers_assigned += 1
-    if retierable:
-        counts.retiered += 1
 
     # Per-tier routing (#666): pick the classifier for this fragment's
     # privacy tier. ``tier_of`` fails closed to INTIMATE for an unrecognised
@@ -1918,7 +1680,6 @@ def _prepare_fragment(
         body=body,
         raw=raw,
         llm=llm,
-        tier_baseline=tier_baseline,
         # ADR-0016 Decision 1 item 4: the shared pool's closed request shape
         # carries the declared tier, and ``pool_wire_tier`` has no spelling
         # for ``intimate`` or ``unclassified`` — so a fragment routed to the
@@ -1950,8 +1711,6 @@ def _stage_file(md_file: Path, context: _PassContext) -> _Staged | None:
     prepared = _prepare_fragment(
         md_file=md_file,
         force=context.force,
-        retier=context.retier,
-        privacy=context.privacy,
         tier_classifiers=context.tier_classifiers,
         counts=context.counts,
     )
@@ -1995,15 +1754,6 @@ def _judge(staged: _Staged, context: _PassContext) -> _Verdict:
         # #878: extract the body's hashtags into ``tags``; a union, so it is
         # order-independent with respect to everything around it.
         new_fragment = apply_tags(new_fragment, prepared.body)
-        # #876/#1105: classification may have hardened the voice signals the
-        # pre-pass could not see; take the stricter verdict, escalate-only and
-        # gated on the baseline taken before this run changed anything.
-        new_fragment = reassess(
-            new_fragment,
-            prepared.body,
-            baseline=prepared.tier_baseline,
-            classifier=context.privacy,
-        )
     return _Verdict(
         staged=staged,
         new_fragment=new_fragment,
@@ -2050,7 +1800,7 @@ def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
         _maybe_reatomize_and_persist(
             root_fragment=new_fragment,
             body=prepared.body,
-            # #1877: the tier may have risen since ``llm`` was picked.
+            # #1877: resolved from the tier being written, never assumed.
             llm=_reatomize_classifier_for(context.tier_classifiers, new_fragment),
             classification_config=context.classification_config,
             vault_writer=context.vault_writer,
@@ -2156,20 +1906,18 @@ def _reatomize_classifier_for(
 ) -> LLMClassifier | None:
     """Re-resolve the classifier for re-atomizing *fragment* at its final tier.
 
-    The fragment's classifier was chosen from the tier it had *before* it was
-    classified, and ``reassess`` may since have raised that tier to INTIMATE.
-    Splitting it and handing its children to the classifier that served it as
-    PERSONAL — the cloud one, on a request-scoped run — would send INTIMATE
-    content to a vendor (#1877). So the tier is read again here, through the
-    same :meth:`TierClassifiers.for_tier` gate. When the INTIMATE route does
-    not exist the fragment is not re-atomized at all (``None``): its children
-    would have no model to classify them (#2157), and raising the deferred
-    routing error mid-run would abort the whole pass over one fragment the
-    router would never have let reach the cloud anyway.
+    The children go to the model the fragment's own tier allows, read again
+    here so an INTIMATE fragment's text can never reach the classifier that
+    serves PERSONAL ones (#1877), through the same
+    :meth:`TierClassifiers.for_tier` gate. When the INTIMATE route does not
+    exist the fragment is not re-atomized at all (``None``): its children would
+    have no model to classify them (#2157), and raising the deferred routing
+    error mid-run would abort the whole pass over one fragment the router would
+    never have let reach the cloud anyway.
 
     Args:
         tier_classifiers: The run's per-tier classifiers.
-        fragment: The fragment as classified and reassessed.
+        fragment: The fragment as classified.
 
     Returns:
         The classifier for the fragment's final tier, or ``None`` when no

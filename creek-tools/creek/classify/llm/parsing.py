@@ -773,11 +773,9 @@ def _apply_voice(
     Rebuilding the whole block from the response nulls whichever axis
     the model was silent about: a response carrying ``voice:
     {voice_register: confessional}`` and no ``confidence`` used to erase
-    a persisted ``conviction`` — half of the INTIMATE trigger read by
-    :meth:`~creek.classify.privacy.PrivacyClassifier._is_high_confidence_confessional`
-    — so the escalation that evidence should unlock never fired. That is
-    a fail-open, and it is the single-pick LLM path's copy of the defect
-    #1331 fixed in the (since-deleted, #2157) keyword classifier.
+    a persisted ``conviction``, which the voice profile reads. It is the
+    single-pick LLM path's copy of the defect #1331 fixed in the
+    (since-deleted, #2157) keyword classifier.
 
     Unlike the wavelength axes there is no FEAT-017 gating question
     here: ``voice_register`` and ``confidence`` are not in

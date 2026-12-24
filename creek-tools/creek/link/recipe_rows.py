@@ -55,8 +55,8 @@ from creek.embedding_text import (
 )
 from creek.link.embeddings import content_hash_for_text, recipe_for_route
 from creek.link.vector_matrix import GrowingMatrix
-from creek.models import PrivacyTier
 from creek.vault.index import read_fragment_text
+from creek.vault.tier_reading import DEFAULT_TIER
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 
     from creek.link.embeddings import EmbeddingLinker
     from creek.link.vector_matrix import CacheRowMeta
-    from creek.models import Fragment
+    from creek.models import Fragment, PrivacyTier
 
 _NEEDS_INDEX_ROWS = (
     "the title-and-body recipe needs the index rows and the vault to read bodies from"
@@ -308,10 +308,10 @@ _TIER_KEY = "privacy_tier"
 
 
 def declared_tier(fragment: Fragment) -> PrivacyTier:
-    """Return the tier *fragment*'s file declared, failing closed (#2312).
+    """Return the tier *fragment*'s file declared, or the default (#2312).
 
     The index row's ``declared_tier`` for a fragment loaded whole: a file that
-    never wrote its tier down counts as INTIMATE. The model defaults a missing
+    never wrote its tier down counts as PERSONAL. The model defaults a missing
     tier to ``unclassified``, so the rule reads whether the tier was among the
     fields the file set. Pinned equal to the index's reading by
     ``tests/test_embedding_recipe_readers.py``.
@@ -320,10 +320,10 @@ def declared_tier(fragment: Fragment) -> PrivacyTier:
         fragment: A fragment validated from its file's front matter.
 
     Returns:
-        Its own tier when its file set one, INTIMATE otherwise.
+        Its own tier when its file set one, the default otherwise.
     """
     if _TIER_KEY not in fragment.model_fields_set:
-        return PrivacyTier.INTIMATE
+        return DEFAULT_TIER
     return fragment.privacy_tier
 
 

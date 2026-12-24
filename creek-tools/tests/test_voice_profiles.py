@@ -504,36 +504,6 @@ _PROF_DECLARED_INTIMATE_ID = "prof-tier-declared-intimate"
 """A fragment that says ``intimate`` out loud, for the serialisation contract."""
 
 
-def test_stream_into_refuses_a_file_with_no_privacy_tier_key(vault: Path) -> None:
-    """The streaming walk keeps an untiered fragment out of the spool (#1212 AC1).
-
-    ``_stream_into`` is the third walk over ``01-Fragments/``, independent of
-    both collector walks, and it is the one feeding ``report --type voice``
-    profiles and ``report --type rhetorical-patterns``. Asserting the gate on
-    the collector's two walks would leave it entirely uncovered.
-
-    The assertion is on the JSONL spool rather than on a rendered note because
-    the notes downstream are aggregates — averages, counts, a handful of quoted
-    passages — and an admitted fragment can contribute to them without leaving
-    a string anyone can grep for. The open control is asserted by **equality**
-    so a vault the walk never reached cannot pass this vacuously.
-    """
-    _write_fragment_file(
-        vault,
-        _make_fragment(_PROF_OPEN_CONTROL_ID, "Control", privacy=PrivacyTier.OPEN),
-        "The tide turns and I turn with it. I said what I meant to say.",
-    )
-    _write_untiered_fragment_file(
-        vault,
-        _make_fragment(_PROF_KEYLESS_CANARY_ID, "Canary", privacy=PrivacyTier.OPEN),
-        "Zarquon vitrifies the perambulating quotidian. Zarquon persists.",
-    )
-
-    payloads = _streamed_fragment_payloads(VoiceProfileGenerator(), vault)
-
-    assert sorted(payloads) == [_PROF_OPEN_CONTROL_ID]
-
-
 def test_streamed_payload_serialises_the_tier_as_its_value(vault: Path) -> None:
     """The spooled JSONL carries tier *values*, not enum reprs (#1212).
 

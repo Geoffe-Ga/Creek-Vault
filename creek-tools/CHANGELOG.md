@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A note's privacy level is yours, and every import is scanned (#1228,
+  ADR-0021).** What you bring in is `personal` unless you mark it: with
+  `privacy_tier` in the file's own front matter, or for a whole import with the
+  new `creek ingest --tier`. Creek no longer raises a note to `intimate` for
+  being a journal, holding a recovery word or sounding confessional, nor lowers
+  an essay to `open`, and neither an edit nor `--force` changes a level on
+  record. A note with no level reads as `personal`; a compiled page with none,
+  or a level nobody can read, still reads as `intimate`. `creek classify
+  --retier` is gone, and `retier` over MCP and `/v1` is accepted and ignored.
+  Every import also masks keys, passwords, card and Social Security numbers in
+  the note (`masked:`) and names the emails, phone numbers and IP addresses it
+  leaves (`contains:`). The imported file is unchanged.
 - **A reflection that cannot be grounded no longer reads the whole vault.**
   The managed vault image has no local embedding model, and a reflection paid
   by the writer's own key takes the local route. Every such reflection, and
@@ -190,6 +202,37 @@ to locate the originating commit for any reference below.
   jargon check and the retired quality scorer shipped earlier for #2162
   (#2330).
 
+- **`creek ingest --refresh-dates` finds sources outside the vault again
+  (#1595).** Since fragments stopped recording the host path, a source outside
+  the vault was always reported as missing, which is every `creek sync` journal.
+  It and `--pin-source-ids` now match the recorded digest against the folders
+  the vault's config names: `source_drive` and the `sources:` in it. The path
+  is never written back, and a source under none of them is still reported as
+  missing.
+- **A link inside a code example is not a link (#1460).** `creek lint`, `creek
+  clean broken-links`, `creek clean orphans` and the markdown filter skip
+  inline code and fenced blocks, so documented `[[syntax]]` is not reported as
+  broken and does not count as linking a page. `00-Creek-Meta/Ontology/` was
+  left out of the scan only for its one such example and is now scanned.
+  `creek purge` still removes a purged name wherever it stands, code included.
+- **The chatbot filter keeps answers it used to drop (#1427).** Two responses
+  on either side of a dropped short message or tool call were taken for a
+  regeneration, and the first was discarded; now only responses adjacent in
+  the export collapse. `min_human_turn_length` measures the whole turn, so an
+  "ok" sent just before the question stays. No CLI command or MCP tool runs
+  this filter by default.
+- **A move that cannot remove its source leaves no hidden copy (#1325).** When
+  tombing or restoring a fragment failed at its last step, the new copy stayed
+  on disk with no index entry. It is now taken back while the source is still
+  there, and kept when it is the only copy left.
+- **Erasing a whole vault no longer stops when an upload finishes beside it.** A
+  waiting upload's file could be discarded just as the purge reached it, and
+  the erasure then ended partway with later files still on disk. It now goes
+  on, and still stops for a file it could not remove. A worker finishing a job
+  at that moment can no longer write its content-free record back afterwards.
+- **The vault writer and `creek redact` share one atomic write (#1405).** Their
+  private copies are gone. File permissions do not change: a rewritten note,
+  index or redacted file is still readable by its owner alone.
 - **The control plane converges a release on its own (#2208).** A new vault
   image or runtime config no longer leaves every vault answering `503` until
   an operator converges each Machine over `fly ssh console`. The pilot's

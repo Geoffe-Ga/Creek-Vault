@@ -22,28 +22,10 @@ meaningless. The deterministic ``no_llm=True`` / ``--method rules`` scenario
 this module was first written around was deleted with the keyword pass
 (#2157).
 
-**The scope gap, and how it was closed (#974 → #1107).** The claim above
-that this module "fails automatically on a fourth instance" was for a long
-time true only of the deterministic path: precondition 1 scoped every
-assertion to ``no_llm=True`` / ``--method rules``, and the fourth instance —
-``creek process`` not calling :func:`creek.classify.privacy_pass.reassess`,
-so an LLM verdict of ``confessional`` + ``conviction`` never escalated the
-tier the way ``creek classify`` does — could not manifest with no LLM in the
-run, so it went uncaught here.
-
-Two things have changed since that paragraph was written, and both matter to
-a reader deciding what this module does and does not cover.
-
-*The #974 defect itself is fixed.* ``creek process`` now calls ``reassess``
-last and escalate-only at ``creek/pipeline.py:1001``, mirroring
-``classify_engine.py:1297``. The comment there names the issue.
-
-*The scope gap is closed too.* The LLM-path scenario at the foot of this
-module (#1107) runs the same parity comparison with one stubbed model driving
-both orchestrators, so an axis wired into only one of them **behind an LLM
-verdict** now fails here rather than escaping to
-``tests/test_pipeline.py::TestPipelinePrivacyReassess``, which remains the
-narrower unit-level pin on the reassess behaviour itself.
+**The model path is covered too (#1107).** The scenario at the foot of this
+module runs the same comparison with one stubbed model driving both
+orchestrators, so an axis wired into only one of them behind a model verdict
+fails here (#974 was the case that escaped the older, model-free scope).
 
 The comparison is over the whole parsed frontmatter dict minus a small
 documented exclusion set, never a hand-enumerated list of axes. That is
@@ -232,12 +214,9 @@ def _stub_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     :class:`~creek.classify.llm.LLMProviderUnavailableError` for an
     unavailable classifier before any call is made.
 
-    The verdict is ``confessional`` + ``conviction``: on a self-authored
-    fragment that is ``PrivacyClassifier.classify_tier``'s third INTIMATE
-    trigger (``creek/classify/privacy.py:265-274``), so it drives the
-    escalate-only ``reassess`` pass both orchestrators run last. That is the
-    exact axis #974 was about, and the reason this scenario is worth having
-    rather than any arbitrary stub.
+    The verdict is ``confessional`` + ``conviction``, the one that raised a
+    fragment to ``intimate`` until 2026-12-23, so a tier that moved in either
+    orchestrator would show here.
 
     Args:
         monkeypatch: Pytest's patching fixture.
@@ -320,11 +299,7 @@ def test_llm_classify_after_llm_process_changes_no_fragment_field(
             f"so this scenario compares nothing: {meta}"
         )
         assert meta["voice"]["voice_register"] == VoiceRegister.CONFESSIONAL.value
-        assert meta["privacy_tier"] == PrivacyTier.INTIMATE.value, (
-            f"{frag_id}: confessional + conviction on a self-authored fragment "
-            "did not escalate the tier, so the reassess pass #974 added to "
-            f"creek process is not running: {meta}"
-        )
+        assert meta["privacy_tier"] == PrivacyTier.PERSONAL.value
 
     summary = run_classify(
         vault_path=vault_path,
@@ -357,15 +332,10 @@ def test_llm_classify_converges_in_one_pass_on_an_untiered_vault(
 ) -> None:
     """A second identical ``classify --method llm --force`` changes nothing.
 
-    This binds the ENGINE's convergence specifically, which the
-    process↔classify parity scenario above cannot: by the time that scenario
-    runs ``run_classify``, ``creek process`` has already written ``intimate``
-    to disk.
-
-    Here the vault is written **untiered**, so this run's own ``reassess`` is
-    what escalates. Anything computed from the superseded tier (the #1689
-    case was the audience score, deleted in #2158) would make the next
-    identical pass, reading the escalated tier off disk, answer differently.
+    This binds the engine's convergence, which the parity scenario above
+    cannot: here the vault is written **untiered**, so the first run is the one
+    that files the tier, and anything it computed from the tier before would
+    make the second run answer differently.
 
     Args:
         vault_path: Minimal vault scaffold.
@@ -381,11 +351,7 @@ def test_llm_classify_converges_in_one_pass_on_an_untiered_vault(
         PipelineResult(),
     )
 
-    seeded = _snapshot(vault_path)["frag-converge01"]
-    assert seeded.get("privacy_tier") != PrivacyTier.INTIMATE.value, (
-        "the vault was seeded already-intimate, so this run's own reassess "
-        f"cannot be what escalates and the test proves nothing: {seeded}"
-    )
+    assert _snapshot(vault_path)["frag-converge01"]["privacy_tier"] == "unclassified"
 
     run_classify(
         vault_path=vault_path,
@@ -395,10 +361,7 @@ def test_llm_classify_converges_in_one_pass_on_an_untiered_vault(
     )
     first = _snapshot(vault_path)
 
-    assert first["frag-converge01"]["privacy_tier"] == PrivacyTier.INTIMATE.value, (
-        "this pass did not escalate the tier, so the second pass cannot "
-        f"prove convergence after an escalation: {first}"
-    )
+    assert first["frag-converge01"]["privacy_tier"] == "personal"
 
     run_classify(
         vault_path=vault_path,

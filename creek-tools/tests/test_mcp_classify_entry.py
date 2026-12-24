@@ -512,29 +512,25 @@ def test_an_unresolvable_entry_ref_is_not_found_at_the_intimate_ceiling(
     }
 
 
-def test_a_fragment_with_no_privacy_tier_key_fails_closed_to_intimate(
+def test_a_fragment_with_an_unreadable_tier_fails_closed_to_intimate(
     tmp_path: Path,
 ) -> None:
-    """A *missing* key ranks INTIMATE, distinctly from an explicit unclassified.
+    """A value nobody can read ranks INTIMATE, distinctly from ``unclassified``.
 
-    This is #1033, and it is the whole reason the gate goes through
-    ``fragment_tier`` on the raw frontmatter rather than reading
-    ``fragment.privacy_tier`` off the validated model — which defaults to
-    ``unclassified`` (rank 1) and therefore fails **open** at
-    ``ceiling=personal``. The contrast below is what makes that non-vacuous:
-    the same fragment, differing only in whether the key is present, must be
-    refused in one case and admitted in the other at the identical ceiling.
+    The gate goes through ``fragment_tier`` on the raw frontmatter (#1033). The
+    same fragment, differing only in that value, must be refused in one case and
+    admitted in the other at the identical ceiling.
     """
     vault = _vault(tmp_path)
-    missing_id = _ingest(vault, content=_UNCLASSIFIABLE, external_id="nokey-1")
-    _rewrite_metadata(_fragment_path(vault, missing_id), privacy_tier=None)
+    typo_id = _ingest(vault, content=_UNCLASSIFIABLE, external_id="typo-1")
+    _rewrite_metadata(_fragment_path(vault, typo_id), privacy_tier="privat")
 
     explicit_id = _ingest(vault, content=_UNCLASSIFIABLE, external_id="explicit-1")
     _rewrite_metadata(_fragment_path(vault, explicit_id), privacy_tier="unclassified")
 
-    missing = entry_classification_tool(
+    typo = entry_classification_tool(
         vault_path=vault,
-        entry_ref=missing_id,
+        entry_ref=typo_id,
         privacy_tier_ceiling=TierCeiling.PERSONAL,
     )
     explicit = entry_classification_tool(
@@ -543,20 +539,10 @@ def test_a_fragment_with_no_privacy_tier_key_fails_closed_to_intimate(
         privacy_tier_ceiling=TierCeiling.PERSONAL,
     )
 
-    assert missing["status"] == "refused"
-    assert missing["reason"] == GENERIC_ABOVE_CEILING_REASON
+    assert typo["status"] == "refused"
+    assert typo["reason"] == GENERIC_ABOVE_CEILING_REASON
     assert explicit["status"] == "ok"
     assert explicit["privacy_tier"] == "unclassified"
-
-    # And the missing-key fragment IS reachable at intimate, reporting the
-    # fail-closed reading rather than the model's open-failing default.
-    at_intimate = entry_classification_tool(
-        vault_path=vault,
-        entry_ref=missing_id,
-        privacy_tier_ceiling=TierCeiling.INTIMATE,
-    )
-    assert at_intimate["status"] == "ok"
-    assert at_intimate["privacy_tier"] == "intimate"
 
 
 # The exhaustive ceiling matrix: 3 declared ceilings x 4 persisted fragment

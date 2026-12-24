@@ -45,8 +45,8 @@ from creek.ingest.documents import (
 from creek.ingest.html import extract_html_authored_at
 from creek.ingest.images import _extract_exif_authored_at
 from creek.ingest.markdown import _extract_authored_at_from_frontmatter
-from creek.ingest.pipeline import resolve_recorded_source
 from creek.ingest.presentations import _extract_pptx_authored_at
+from creek.ingest.source_roots import SourceRoots
 from creek.ingest.spreadsheets import _extract_xlsx_authored_at
 from creek.ingest.turns import (
     CONVERSATION_PLATFORMS,
@@ -230,16 +230,20 @@ def refresh_authored_dates(vault_path: Path) -> RefreshDatesResult:
 
     Returns:
         A :class:`RefreshDatesResult` summarising what changed.
+
+    A source outside the vault is found under the source folders the vault's
+    own config names (:mod:`creek.ingest.source_roots`).
     """
     result = RefreshDatesResult()
     fragments_root = vault_path / "01-Fragments"
     if not fragments_root.exists():
         return result
+    sources = SourceRoots.for_vault(vault_path)
 
     for md_file in sorted(fragments_root.rglob("*.md")):
         result.scanned += 1
         try:
-            _process_fragment(md_file, result, vault_path)
+            _process_fragment(md_file, result, sources)
         except Exception as exc:  # per-fragment isolation
             logger.exception("Backfill failed for %s", md_file)
             result.errors.append(f"{md_file}: {exc}")
@@ -247,7 +251,7 @@ def refresh_authored_dates(vault_path: Path) -> RefreshDatesResult:
 
 
 def _process_fragment(
-    md_file: Path, result: RefreshDatesResult, vault_path: Path
+    md_file: Path, result: RefreshDatesResult, sources: SourceRoots
 ) -> None:
     """Inspect one fragment file, update its ``authored_at`` if possible.
 
@@ -257,7 +261,7 @@ def _process_fragment(
     Args:
         md_file: The fragment file to inspect.
         result: The run summary, mutated in place.
-        vault_path: Vault root, used to anchor the recorded source path.
+        sources: Resolver for the recorded source path.
     """
     record = try_load_fragment(md_file)
     if record is None:
@@ -281,10 +285,10 @@ def _process_fragment(
     # stores, and what a vault ingested from its own root has stored all
     # along — resolves against the current working directory, so the backfill
     # answered a different question depending on where it was invoked from.
-    # An out-of-vault source stores ``external/<digest>/<name>``, which names
-    # nothing on disk by design; it lands in ``missing_source``, which is the
-    # counter built for exactly this reported downgrade.
-    source_path = resolve_recorded_source(source_path_str, vault_path)
+    # An out-of-vault source stores ``external/<digest>/<name>``, which the
+    # configured source folders answer to (#1595); under none of them it lands
+    # in ``missing_source``, the counter built for exactly that downgrade.
+    source_path = sources.locate(source_path_str)
     if not source_path.exists():
         result.missing_source += 1
         return

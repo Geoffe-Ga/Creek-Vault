@@ -30,11 +30,11 @@ The simplest viable v1 is to ask the human: `creek save --target {thread|eddy|pr
 
 Privacy tiers come from spec §13.2 and gate what `creek save` will write. The defaults:
 
-| Tier | Sources (examples) | Auto-save default |
+| Tier | What it holds | Auto-save default |
 |---|---|---|
-| **Open** | Published essays, public Discord messages | Full save (title + body + frontmatter). |
-| **Personal** | Chatbot conversations, private Discord messages | Title + summary only by default. Body saves only when the human passes `--full-body` per call. |
-| **Intimate** | Journal entries, recovery-related content | **Never auto-saves.** Human must invoke save explicitly with `--tier intimate` per call; otherwise the operation refuses. Never enters voice-proxy generation. |
+| **Open** | What the human marked public | Full save (title + body + frontmatter). |
+| **Personal** | Everything the human hasn't marked | Title + summary only by default. Body saves only when the human passes `--full-body` per call. |
+| **Intimate** | What the human marked intimate | **Never auto-saves.** Human must invoke save explicitly with `--tier intimate` per call; otherwise the operation refuses. Never enters voice-proxy generation. |
 
 `--tier` is **required** on every `creek save` / `creek.save` call — there is no default and no automatic inheritance. The doctrine still holds that a derived note should carry the most-restrictive tier of its sources, but the agent must determine that tier itself (the most-restrictive tier among the conversation's contributing fragments) and pass it explicitly as `--tier`. A call that omits `--tier` is refused outright, never defaulted.
 

@@ -213,7 +213,7 @@ def test_empty_vault_yields_an_empty_index(vault: Path) -> None:
 # successive ``creek lint`` runs over a vault with ONE genuine broken link
 # reported 1, then 2, then 3, because ``lint-<date>.md`` renders every finding
 # as ``- `src` → `[[target]]` ``. This is the one definition of the surveyed
-# set, and of the three prefixes it withholds.
+# set, and of the two prefixes it withholds.
 
 
 def _relative(vault: Path, paths: list[Path]) -> list[str]:
@@ -257,18 +257,6 @@ def test_iter_link_sources_excludes_state(vault: Path) -> None:
     """``creek state`` echoes findings into ``latest.md``; same feedback loop."""
     _page(vault, "01-Fragments/Notes/f.md")
     _page(vault, "00-Creek-Meta/State/latest.md")
-
-    assert _relative(vault, iter_link_sources(vault)) == ["01-Fragments/Notes/f.md"]
-
-
-def test_iter_link_sources_excludes_ontology(vault: Path) -> None:
-    """The deployed spec documents wiki-link syntax rather than linking pages.
-
-    Its ``[[note-name]]`` example is the only finding a whole-vault scan
-    produces on a fresh 32-file ``creek init`` vault.
-    """
-    _page(vault, "01-Fragments/Notes/f.md")
-    _page(vault, "00-Creek-Meta/Ontology/creek_ontology_agent_prompt.md")
 
     assert _relative(vault, iter_link_sources(vault)) == ["01-Fragments/Notes/f.md"]
 

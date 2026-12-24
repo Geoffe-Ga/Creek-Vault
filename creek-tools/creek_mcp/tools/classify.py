@@ -130,14 +130,13 @@ def _require_pinned_or_tier(
     *,
     vault_path: Path,
     force: bool,
-    retier: bool,
     pacer: CpuPacer | None,
     fragment_ids: Collection[str] | None,
 ) -> None:
     """Refuse an unpinned ``llm`` pass, after running the privacy gate (#2156).
 
     :func:`_require_pinned_classifier` refuses before the engine runs, so
-    without this the refusal would skip the escalate-only tier pass the
+    without this the refusal would skip the tier pass the
     engine's own refusal runs: the tier is not a model judgment and must not
     wait for a model.
 
@@ -145,7 +144,6 @@ def _require_pinned_or_tier(
         config: The classified vault's own configuration.
         vault_path: Vault root.
         force: The pass's ``force``.
-        retier: The pass's ``retier``.
         pacer: The pass's CPU pacer, or ``None``.
         fragment_ids: The pass's scope, or ``None``.
 
@@ -158,7 +156,6 @@ def _require_pinned_or_tier(
         tier_without_classifying(
             vault_path=vault_path,
             force=force,
-            retier=retier,
             pacer=pacer,
             fragment_ids=fragment_ids,
         )
@@ -330,7 +327,7 @@ def classify_tool(
         vault_path: Vault root to classify.
         method: ``"llm"``, the only method; anything else is refused.
         force: Overwrite ``classification_method: manual`` decisions.
-        retier: Re-derive concrete tiers, escalate-only.
+        retier: Accepted for older callers; changes nothing.
         privacy_tier_ceiling: Recorded for the audit trail.
         consumer: Who is calling, for the audit trail.
         request_key: A writer's request-scoped key, or ``None``.
@@ -407,13 +404,10 @@ def _classify_pass(
         vault_path: Vault root to classify.
         method: ``"llm"``, the only method; anything else is refused.
         force: Overwrite ``classification_method: manual`` decisions.
-        retier: Re-derive the privacy tier of fragments that already
-            carry a concrete one, persisting it only when the new
-            verdict is *stricter* (issue #1106). Surfaced here because
-            it is the only setting under which a caller who declared the
-            wrong tier at write time can be corrected — a case
-            ``POST /v1/uploads`` makes routine, since it requires an
-            explicit tier and never re-derives it (#1497).
+        retier: Accepted so an older caller's request still validates, and
+            recorded in the audit log. It changes nothing since the owner
+            ended automatic raising (2026-12-23): a tier already on record is
+            theirs to change.
         privacy_tier_ceiling: Recorded for the audit trail.
         consumer: Who is calling, for the audit trail.
         request_key: A writer's request-scoped key (ADR-0015), or ``None``.
@@ -446,7 +440,6 @@ def _classify_pass(
                 config,
                 vault_path=vault_path,
                 force=force,
-                retier=retier,
                 pacer=pacer,
                 fragment_ids=fragment_ids,
             )
@@ -455,7 +448,6 @@ def _classify_pass(
             config=config,
             method=method,
             force=force,
-            retier=retier,
             request_scoped=request_scoped,
             pacer=pacer,
             fragment_ids=fragment_ids,
@@ -528,12 +520,9 @@ def _classify_pass(
         # tier. Surfaced separately from ``classified`` because the tier
         # pass also runs on fragments the resume short-circuit preserved.
         "privacy_tiers_assigned": summary.privacy_tiers_assigned,
-        # Issue #1106 / #1570: the subset of the above where an
-        # already-recorded tier was replaced by a stricter one. Reported
-        # separately because ``privacy_tiers_assigned`` alone cannot tell
-        # "this fragment had no tier" from "this fragment had the wrong
-        # one", and only the second is evidence that ``retier`` did work.
-        "retiered": summary.retiered,
+        # Always 0 since 2026-12-23: Creek no longer replaces a recorded tier.
+        # Kept because the published result has the field (#1570).
+        "retiered": 0,
         # Issue #877: how many fragments this run raised to a stronger
         # praxis potential. Surfaced for the same reason as the tier count
         # — the field previously had no producer at all, and a silent

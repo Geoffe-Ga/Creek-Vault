@@ -285,11 +285,11 @@ def test_the_page_inherits_its_source_tier(tmp_path: Path, tier: PrivacyTier) ->
     assert frontmatter.load(str(page)).metadata["privacy_tier"] == tier.value
 
 
-def test_an_untiered_source_fails_closed_to_intimate(tmp_path: Path) -> None:
-    """A source with no ``privacy_tier`` key is treated as intimate."""
+def test_an_intimate_source_makes_an_intimate_page(tmp_path: Path) -> None:
+    """The page takes its source's tier."""
     path = _seed(tmp_path, _fragment())
     post = frontmatter.load(str(path))
-    del post["privacy_tier"]
+    post["privacy_tier"] = "intimate"
     path.write_text(frontmatter.dumps(post), encoding="utf-8")
 
     write_praxis_pages(tmp_path)

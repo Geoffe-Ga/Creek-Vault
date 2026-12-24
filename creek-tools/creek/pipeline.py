@@ -17,7 +17,7 @@ vault.
 The pipeline runs in three named passes (FEAT-005):
 
 * **Pass 1 (deterministic, local):** redaction scan, ingestion, the
-  escalate-only privacy-tier pass, frontmatter generation. No network
+  privacy-tier pass, frontmatter generation. No network
   egress.
 * **Pass 2 (local model-based):** embeddings, OCR, future Whisper. Local
   model inference; still no network egress.
@@ -49,9 +49,8 @@ from creek.classify.classify_engine import TierClassifiers, build_tier_classifie
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.router import IntimateRoutingError
 from creek.classify.praxis_writer import write_praxis_pages
-from creek.classify.privacy import PrivacyClassifier
 from creek.classify.privacy_filter import tier_of
-from creek.classify.privacy_pass import PRIVACY_TIER_KEY, apply_tier, reassess
+from creek.classify.privacy_pass import PRIVACY_TIER_KEY, assign_tier
 from creek.classify.review import ReviewQueueGenerator
 from creek.config import CreekConfig
 from creek.consent import ConsentManager
@@ -62,6 +61,7 @@ from creek.ingest.base import (
     ParsedFragment,
     assemble_ingested_fragment,
 )
+from creek.ingest.intake import SecretScan, take_in
 from creek.ingest.ledger import LedgerRecord
 from creek.ingest.pipeline import record_source_provenance, run_ingestor
 from creek.ingest.routing import SKIPPED_DIRECTORY_NAMES, Arbitration, arbitrate
@@ -474,7 +474,6 @@ class Pipeline:
         # Issue #876: a freshly-ingested fragment is always ``unclassified``,
         # so without this the per-tier router below saw "not INTIMATE" for
         # every fragment and shipped journal entries to the cloud.
-        self.privacy_classifier = PrivacyClassifier()
         # Per-tier routing (#666/#706): each fragment is classified by the
         # provider its privacy tier resolves to — Intimate stays local even when
         # ``classification`` is cloud. Building here is safe with any config:
@@ -861,11 +860,12 @@ class Pipeline:
         arbitration = arbitrate(claims)
         self._record_source_coverage(source_path, claims, arbitration, result)
 
+        scan = SecretScan(self.config.redaction)
         ingested: list[IngestedFragment] = []
         for name, fragments in arbitration.winners.items():
             for parsed in fragments:
                 try:
-                    assembled = assemble_ingested_fragment(parsed)
+                    assembled = take_in(assemble_ingested_fragment(parsed), scan)
                     record_source_provenance(parsed, assembled.fragment, vault_path)
                     ingested.append(assembled)
                 except (KeyError, ValueError) as exc:
@@ -975,18 +975,6 @@ class Pipeline:
         The praxis-potential and audience axes are judgments, so only the
         model writes them (#2158).
 
-        Every fragment then gets one more privacy look, and that look is
-        the last mutation before the write (#974): the pre-pass has to
-        precede the model for the router's sake, so it cannot see the voice
-        axes the model fills in, and self-authored + confessional +
-        conviction is ``classify_tier``'s third INTIMATE trigger. The look
-        is escalate-only (:func:`~creek.classify.privacy_pass.escalate`) and
-        carries its own gate (#1105): it acts only when *this run's*
-        classification made the heuristic strictly more restrictive than it
-        was on the fragment as ingested, which ``baseline`` records before
-        anything else runs — mirroring the classify engine's
-        ``_prepare_fragment``.
-
         Classification operates on the inner :class:`Fragment`; the body
         is preserved unchanged on the returned :class:`IngestedFragment`.
 
@@ -1012,33 +1000,12 @@ class Pipeline:
             )
         classified: list[IngestedFragment] = []
         for item in ingested:
-            # Issue #1105: the heuristic's verdict on the fragment as ingested,
-            # taken before ANY of this run's classification touches the axes it
-            # reads. Mirrors the point at which the classify engine takes its
-            # own baseline.
-            baseline = self.privacy_classifier.classify_tier(
-                item.fragment,
-                content=item.body,
-            )
-            # Issue #876: assign a real privacy tier BEFORE ``for_tier`` picks
-            # a provider, or an Intimate fragment routes to the cloud on the
-            # very run meant to classify it (Intimate-never-cloud, ADR-0003).
+            # Issue #876: a real privacy tier is needed BEFORE ``for_tier``
+            # picks a provider (Intimate-never-cloud, ADR-0003). Intake has
+            # normally filed one already; a recorded tier is never changed.
             raw: dict[str, object] = {PRIVACY_TIER_KEY: item.fragment.privacy_tier}
-            frag = apply_tier(
-                item.fragment,
-                item.body,
-                raw=raw,
-                force=False,
-                classifier=self.privacy_classifier,
-            )
+            frag = assign_tier(item.fragment, raw)
             frag = self._model_verdict(frag, item.body, result, available=available)
-            # Issue #974/#1105: last, escalate-only, gated on ``baseline``.
-            frag = reassess(
-                frag,
-                item.body,
-                baseline=baseline,
-                classifier=self.privacy_classifier,
-            )
             # ``extra_frontmatter`` is carried through, not rebuilt: it is
             # provenance the ingestor already resolved (#1392).
             classified.append(

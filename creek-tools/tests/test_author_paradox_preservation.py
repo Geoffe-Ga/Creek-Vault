@@ -233,16 +233,16 @@ def test_no_paradox_asks_nothing_and_reports_nothing(
 @pytest.mark.parametrize(
     "tiers",
     [
-        {"frag-a": None, "frag-b": "open"},
+        {"frag-a": "privat", "frag-b": "open"},
         {"frag-a": "open", "frag-b": "intimate"},
         {"frag-a": "open"},
     ],
-    ids=["untiered-cited", "intimate-paradox-side", "missing-paradox-side"],
+    ids=["unreadable-cited", "intimate-paradox-side", "missing-paradox-side"],
 )
 def test_a_draft_standing_on_intimate_text_never_reaches_a_cloud_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tiers: dict[str, str | None]
 ) -> None:
-    """A missing tier, an intimate side or an unknown id fails closed."""
+    """An unreadable tier, an intimate side or an unknown id fails closed."""
     _seed(tmp_path, tiers)
     model = FakeVoiceModel(flatten=_flatten_all)
     install_configured_model(monkeypatch, model, provider_name="anthropic")

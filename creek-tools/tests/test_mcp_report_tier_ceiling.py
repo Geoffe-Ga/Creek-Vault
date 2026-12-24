@@ -464,7 +464,7 @@ def _build_eddy_vault(root: Path) -> Path:
 
 
 def _build_untiered_vault(root: Path) -> Path:
-    """Seed a fragment with **no** ``privacy_tier`` key beside an ``open`` one.
+    """Seed a fragment whose ``privacy_tier`` nobody can read beside an ``open`` one.
 
     Args:
         root: Directory the vault is created inside.
@@ -490,7 +490,7 @@ def _build_untiered_vault(root: Path) -> Path:
         _fragment_metadata(
             frag_id="frag-notier",
             title="Untiered note",
-            privacy_tier=None,
+            privacy_tier="privat",
             tags=[_NOTIER_CANARY],
         ),
         "Untiered body.",
@@ -988,32 +988,22 @@ def test_tag_history_does_not_compare_growth_across_ceilings(
     ],
     ids=["open", "personal", "intimate"],
 )
-def test_fragment_with_no_privacy_tier_key_fails_closed_to_intimate(
+def test_a_fragment_with_an_unreadable_tier_fails_closed_to_intimate(
     tmp_path: Path,
     ceiling: TierCeiling,
     admitted: bool,
 ) -> None:
-    """A fragment with no ``privacy_tier`` key at all ranks as ``intimate``.
+    """A fragment whose ``privacy_tier`` nobody can read ranks as ``intimate``.
 
-    **The ``personal`` row is the load-bearing one, and it is why this test
-    exists.** ``Fragment`` defaults a *missing* ``privacy_tier`` to
-    ``unclassified``, and ``unclassified`` ranks with ``personal`` (#876/#961) —
-    so an implementation that read the tier off the validated model instead of
-    the raw front matter would refuse this fragment at ``open`` and *admit* it at
-    ``personal``. Both implementations pass an ``open``-only assertion. Only the
-    ``personal`` row tells them apart.
-
-    A file with no key at all carries less assurance than a pipeline-written one
-    that at least says ``unclassified`` out loud, which is why the raw read has
-    to fail all the way closed rather than to ``personal``.
-
-    The ``open``-tier fragment is present at every ceiling as the positive
-    control, so "excluded" cannot be satisfied by an empty garden.
+    The ``personal`` row is the load-bearing one: it is where a reader that
+    treated a typo like a missing tier would admit the fragment. The
+    ``open``-tier fragment is present at every ceiling as the positive control,
+    so "excluded" cannot be satisfied by an empty garden.
 
     Args:
         tmp_path: pytest's per-test temporary directory.
         ceiling: The ceiling the report is run at.
-        admitted: Whether the untiered fragment's tag should appear.
+        admitted: Whether the fragment's tag should appear.
     """
     vault = _build_untiered_vault(tmp_path)
     report_tool(
@@ -1024,10 +1014,10 @@ def test_fragment_with_no_privacy_tier_key_fails_closed_to_intimate(
     garden = (vault / "00-Creek-Meta" / "Tag-Garden.md").read_text(encoding="utf-8")
     assert _OPEN_CANARY in garden
     assert (_NOTIER_CANARY in garden) is admitted, (
-        "a fragment with no privacy_tier key was "
+        "a fragment with an unreadable privacy_tier was "
         f"{'excluded from' if admitted else 'admitted to'} the tag garden at "
-        f"ceiling={ceiling.value!r}. A missing key must fail closed to "
-        "intimate, not default to the model's 'unclassified'.\n\n" + garden
+        f"ceiling={ceiling.value!r}. It must fail closed to "
+        "intimate.\n\n" + garden
     )
 
 
@@ -1342,9 +1332,9 @@ def test_raw_and_model_tier_readers_agree_on_every_fragment(
     assumed, fragment by fragment, over the shared vault loader both would
     actually see.
 
-    The no-key fragment is checked separately and explicitly: it is the one case
-    where agreeing on ``INTIMATE`` is the whole point, and where a reader that
-    consulted the model would answer ``unclassified`` instead.
+    The no-key fragment is checked separately and explicitly: both must answer
+    the default, where a reader that consulted the model would answer
+    ``unclassified`` instead.
 
     Args:
         tmp_path: pytest's per-test temporary directory.
@@ -1369,8 +1359,8 @@ def test_raw_and_model_tier_readers_agree_on_every_fragment(
             f"says {fragment_tier(fragment, raw)!r}"
         )
     nokey_fragment, nokey_raw = by_id["frag-nokey"]
-    assert raw_privacy_tier(nokey_raw) is PrivacyTier.INTIMATE
-    assert fragment_tier(nokey_fragment, nokey_raw) is PrivacyTier.INTIMATE
+    assert raw_privacy_tier(nokey_raw) is PrivacyTier.PERSONAL
+    assert fragment_tier(nokey_fragment, nokey_raw) is PrivacyTier.PERSONAL
 
 
 @pytest.mark.parametrize(

@@ -1793,7 +1793,7 @@ class TestConcurrentWrites:
 
 
 class TestAtomicWriteHardening:
-    """Regression tests for `_atomic_write_text` / `_atomic_create` review notes."""
+    """Regression tests for `atomic_write_text` / `_atomic_create` review notes."""
 
     def test_atomic_write_uses_unique_temp_filename(
         self,
@@ -1810,12 +1810,12 @@ class TestAtomicWriteHardening:
         # Now hammer the index path with parallel atomic writes — if a
         # fixed-name temp file were used, the second writer would race
         # the first's rename and could leave behind a corrupt JSON.
-        from creek.vault.writer import _atomic_write_text
+        from creek._fsio import atomic_write_text
 
         target = tmp_path / "atomic-target.json"
 
         def _write(i: int) -> None:
-            _atomic_write_text(target, f'{{"value": {i}}}')
+            atomic_write_text(target, f'{{"value": {i}}}')
 
         with ThreadPoolExecutor(max_workers=8) as ex:
             list(ex.map(_write, range(50)))
@@ -3567,7 +3567,7 @@ class TestIndexWritesTakeTheDirectoryLock:
 
         The writer #1621's own text does not know about: with no
         ``.id-index.jsonl`` present, a *read-only* ``find_fragment`` rebuilt
-        the mapping by scan and persisted it with ``_atomic_write_text`` —
+        the mapping by scan and persisted it with ``atomic_write_text`` —
         a temp-file rename into place, holding only ``self._lock``.
         """
         seed = VaultWriter(vault_path=vault_path)

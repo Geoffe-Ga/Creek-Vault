@@ -1,6 +1,6 @@
 """The refused-classify tier pass lets the content lock go while it paces (#2337).
 
-A classify pass that no model can run still runs the escalate-only privacy-tier
+A classify pass that no model can run still runs the privacy-tier
 pass (#2156), file by file and consulting the managed pacer after each one. It
 did so holding the content-mutation lock across every pacer sleep, so an upload
 arriving meanwhile was refused ``busy`` for the whole paced pass — the shape
@@ -62,14 +62,14 @@ class _ProbingPacer(CpuPacer):
 
 
 def _seeded(vault: Path) -> list[Path]:
-    """Seed three recovery fragments the tier pass reads as intimate."""
+    """Seed three untiered fragments for the tier pass."""
     return [_seed(vault, f"frag-0000recov{i:03d}", _RECOVERY_BODY) for i in range(3)]
 
 
 def _assert_tiered(files: list[Path]) -> None:
-    """Every file was tiered intimate: pacing changed nothing written."""
+    """Every file was tiered: pacing changed nothing written."""
     assert [_meta(md)["privacy_tier"] for md in files] == [
-        PrivacyTier.INTIMATE.value
+        PrivacyTier.PERSONAL.value
     ] * _FRAGMENTS
 
 

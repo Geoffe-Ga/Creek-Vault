@@ -677,15 +677,8 @@ are run against the same vault with `--vault /tmp/creek-demo`.
 network-seeded vault, and it is not a failure. `POST /v1/uploads` requires an
 explicit `tier` and refuses without one, so an uploaded fragment already
 carries the tier its caller declared and the classification pass does not own
-it. Only `{"retier": true}` re-opens that case, and it can only tighten: a
-recorded tier is replaced when — and only when — today's verdict is
-*stricter*. Nothing on this surface can make a fragment less private.
-
-That direction matters more than it first looks. `unclassified` ranks *with*
-`personal` (see [Privacy of seeded content](#privacy-of-seeded-content)), so
-an unclassified fragment is already served to a `personal` consumer.
-Classification is what can move genuinely-intimate content **out** of reach —
-so declining to classify preserves an exposure rather than preventing one.
+it. No pass changes a recorded tier: `retier` is still accepted, and does
+nothing ([ADR-0021](architecture/ADR/0021-the-owner-sets-the-privacy-level.md)).
 
 Published at contract minor `0.10` as the `pipeline` capability. A client
 pinned to `0.9` or below is neither told these routes exist nor served them,
@@ -863,17 +856,18 @@ undecomposed fragment**. For code, prefer the CLI.
 This section states what the writer actually did, checked by reading the
 bytes it wrote — not what the pipeline intends.
 
-### A CLI-seeded fragment is `unclassified`, and its body is in cleartext
+### A CLI-seeded fragment is `personal`, and its body is in cleartext
 
-`creek ingest` has **no tier or privacy flag at all** — grepping its `--help`
-for `tier` or `privacy` returns nothing. Every fragment it writes is stamped
-`privacy_tier: unclassified`, with the source text verbatim after the
-frontmatter. This is `01-Fragments/Notes/2026-08-21-Morning-Note.md` as it
-sits on disk after the markdown run above:
+Every fragment `creek ingest` writes is stamped `privacy_tier: personal`, with
+the source text after the frontmatter. `--tier open` or `--tier intimate` marks
+the whole import, and `privacy_tier` in a file's own front matter marks that
+file; when both speak, the more private one holds. This is
+`01-Fragments/Notes/2026-08-21-Morning-Note.md` as it sits on disk after the
+markdown run above:
 
 ```yaml
 id: frag-2b29e5ee28f8
-privacy_tier: unclassified
+privacy_tier: personal
 source:
   origin_key: external/d261fde4abdb50a7/note.md
   original_file: external/d261fde4abdb50a7/note.md
@@ -886,10 +880,11 @@ The creek runs low in August. I keep coming back to silt.
 
 Three things to take from that:
 
-1. **The tier is `unclassified`, not `open` and not `personal`.** Nothing has
-   read your content yet.
-2. **The body is not encrypted and not redacted.** It is the file's prose,
-   in the clear, inside the vault.
+1. **The tier is `personal` whatever the note is about.** Creek doesn't guess;
+   marking a note `open` or `intimate` is yours to do.
+2. **The body is not encrypted.** It is the file's prose, in the clear, inside
+   the vault, with [any key, password, card or Social Security number
+   masked](redaction.md#what-happens-on-every-import).
 3. **`source.original_file` no longer records your absolute path** (#1575).
    It records the same vault key `origin_key` uses: the vault-relative path
    for a source under your vault root, and `external/<digest>/<filename>` for
@@ -901,17 +896,15 @@ Three things to take from that:
    either spelling, so a right-to-be-forgotten request keyed to your real
    path keeps working across both.
 
-   One capability was traded for this: `creek ingest --refresh-dates` can no
-   longer reopen a source that lives **outside** the vault, because
-   `external/<digest>/<filename>` deliberately names nothing on disk. It
-   reports those fragments as `missing_source` rather than failing. Sources
-   inside the vault are unaffected, and in fact resolve more reliably than
-   before.
+   `creek ingest --refresh-dates` and `--pin-source-ids` still find a source
+   that lives **outside** the vault, as long as it is under a folder your
+   config names: `source_drive`, or one of the `sources:` folders in it. They
+   match the digest against those folders and never write the path back
+   (#1595). A source anywhere else is reported as missing rather than failing.
 
-### `unclassified` is not `open` — a fresh vault is fail-closed
+### `personal` is not `open`: a fresh vault is fail-closed
 
-The reassuring half, also checked by executing the ranking rather than
-reading intent. `unclassified` ranks **with `personal`**, not with `open`:
+An older fragment may still say `unclassified`, which ranks **with `personal`**:
 
 ```python
 {PrivacyTier.OPEN: 0, PrivacyTier.UNCLASSIFIED: 1,
@@ -921,27 +914,24 @@ reading intent. `unclassified` ranks **with `personal`**, not with `open`:
 and admission at each ceiling:
 
 ```
-ceiling open      -> unclassified admitted: False
-ceiling personal  -> unclassified admitted: True
-ceiling intimate  -> unclassified admitted: True
-ceiling all       -> unclassified admitted: True
+ceiling open      -> personal admitted: False
+ceiling personal  -> personal admitted: True
+ceiling intimate  -> personal admitted: True
+ceiling all       -> personal admitted: True
 ```
 
 So a freshly seeded vault is **fail-closed against the default `open`
-ceiling**: a reader over MCP or `/v1` at the default ceiling sees none of it.
-Seeding is safe in the sense that nothing egresses. It is *not* safe in the
-sense of being classified or encrypted at rest. Run `creek classify` before
-treating any tier as meaningful — see
-[classification.md](./classification.md).
+ceiling**: a reader over MCP or `/v1` at the default ceiling sees none of it
+unless you marked it `open`. It is *not* encrypted at rest, and `personal` text
+may be sent to a cloud model if you configured one.
 
 One sharp edge worth knowing: `unclassified` carries **two opposite
 orderings** in the codebase. In the read-ceiling ranking above it means
-"handle carefully" and ranks high; in the escalate-only privacy merge it
-means "no claim was made" and ranks lowest. Do not assume one from the other.
+"handle carefully" and ranks high; where two declared tiers meet it means
+"no claim was made" and ranks lowest. Do not assume one from the other.
 
-`privacy_tier` is a **one-way ratchet** — it only ever escalates. "Reset
-everything to the most restrictive tier" is not a cleanup step you can undo;
-it is permanent.
+No command lowers a `privacy_tier`. To lower one, edit it in the fragment's
+frontmatter.
 
 ### An uploaded fragment carries the tier you declared
 
@@ -959,8 +949,8 @@ declared tier is genuinely stamped on disk — after the runs above:
 
 | What | Where | Redacted? |
 |------|-------|-----------|
-| The fragment | `<vault>/01-Fragments/<folder>/<date>-<title>.md` | No — body verbatim |
-| Staged upload bytes | `<vault>/00-Creek-Meta/adepthood/uploads/` | **No** — the original file sits there in the clear until purged ([#1228](https://github.com/Geoffe-Ga/Creek-Vault/issues/1228)) |
+| The fragment | `<vault>/01-Fragments/<folder>/<date>-<title>.md` | Secrets masked, personal details named; the rest verbatim |
+| Staged upload bytes | `<vault>/00-Creek-Meta/adepthood/uploads/` | **No** — the original file sits there in the clear until purged; only the fragment made from it is masked |
 | Unpacked archive contents | `<vault>/00-Creek-Meta/adepthood/archive-unpack/` | Cleaned up — verified **empty** after a `.zip` upload |
 
 **Only two directories are staging roots, and `archive-unpack/` is not one

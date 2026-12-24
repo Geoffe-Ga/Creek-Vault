@@ -14,7 +14,7 @@ tests hand the pass ``TITLE_AND_BODY`` as a value and pin:
 * the row records the hash of the text actually embedded;
 * the edge memo fingerprints each row's recorded hash, byte for byte today's
   under ``TITLE``;
-* an INTIMATE or untiered fragment's body is never read for a non-local route;
+* an INTIMATE fragment's body is never read for a non-local route;
 * the extra memory for body text is bounded by one batch.
 """
 
@@ -555,10 +555,10 @@ def test_the_row_records_the_hash_of_the_text_embedded(title_cached: Path) -> No
 # ---- tiers -----------------------------------------------------------------
 
 
-def test_an_intimate_or_untiered_body_is_never_read_for_a_hosted_route(
+def test_an_intimate_or_unmarked_body_is_never_read_for_a_hosted_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under the body recipe, a refused tier's file is not opened, nor sent."""
+    """An intimate file is not opened, nor sent; one nobody marked is personal."""
     vault = tmp_path / "vault"
     write_fragment_file(vault=vault, fragment=_fragment(0), body=_body(0))
     write_fragment_file(
@@ -566,12 +566,12 @@ def test_an_intimate_or_untiered_body_is_never_read_for_a_hosted_route(
         fragment=_fragment(1, PrivacyTier.INTIMATE),
         body="the intimate secret",
     )
-    untiered = write_fragment_file(
-        vault=vault, fragment=_fragment(2), body="the untiered secret"
+    unmarked = write_fragment_file(
+        vault=vault, fragment=_fragment(2), body="an unmarked day"
     )
-    post = frontmatter.load(untiered)
+    post = frontmatter.load(unmarked)
     del post["privacy_tier"]
-    untiered.write_text(frontmatter.dumps(post), encoding="utf-8")
+    unmarked.write_text(frontmatter.dumps(post), encoding="utf-8")
     fragments, _seen, sources = link_engine._load_fragments(vault)
     spy = _ReadSpy(monkeypatch)
     route = _Route()
@@ -586,15 +586,15 @@ def test_an_intimate_or_untiered_body_is_never_read_for_a_hosted_route(
         ),
     )
 
-    assert spy.opened == ["frag-recipe-0000.md"]
+    assert spy.opened == ["frag-recipe-0000.md", "frag-recipe-0002.md"]
     sent = [text for call in route.sent for text in call]
     assert not any("secret" in text for text in sent)
-    # The untiered fragment is still embedded from its title, as today; the
-    # INTIMATE one is refused, as today.
     assert sorted(sent) == sorted(
         [
             embedding_text("messages", _body(0), EmbeddingRecipe.TITLE_AND_BODY),
-            "messages",
+            embedding_text(
+                "messages", "an unmarked day", EmbeddingRecipe.TITLE_AND_BODY
+            ),
         ]
     )
     assert set(served.vectors) == {"frag-recipe-0000", "frag-recipe-0002"}
@@ -861,24 +861,6 @@ def test_the_cli_line_names_due_vectors_only_when_there_are_some(
         assert "due" not in rendered
     else:
         assert f"2 vector(s) computed; {clause}, 0 similar pair(s)" in rendered
-
-
-def test_an_untiered_fragment_settles_on_its_title_for_a_hosted_route(
-    tmp_path: Path,
-) -> None:
-    """Its title vector is its target there, so the next pass embeds nothing."""
-    vault = tmp_path / "vault"
-    untiered = write_fragment_file(vault=vault, fragment=_fragment(0), body="text")
-    post = frontmatter.load(untiered)
-    del post["privacy_tier"]
-    untiered.write_text(frontmatter.dumps(post), encoding="utf-8")
-    _pass(vault, EmbeddingRecipe.TITLE_AND_BODY, _Route())
-
-    again = _pass(vault, EmbeddingRecipe.TITLE_AND_BODY, _Route())
-
-    assert again.computed == 0
-    assert again.reused == 1
-    assert _cached_hashes(vault) == {"frag-recipe-0000": _title_hash()}
 
 
 def test_overwriting_a_row_that_is_not_filled_is_refused() -> None:

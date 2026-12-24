@@ -281,7 +281,7 @@ _MULTI_PARAGRAPH_BODY: Final[str] = (
 
 
 def _raised_to_intimate(fragment: Fragment, *_: Any, **__: Any) -> Fragment:
-    """Stand-in for ``reassess`` finding new INTIMATE evidence in the verdict."""
+    """Stand-in for any step after the verdict that leaves the fragment INTIMATE."""
     return fragment.model_copy(update={"privacy_tier": PrivacyTier.INTIMATE})
 
 
@@ -291,7 +291,7 @@ def test_a_fragment_raised_to_intimate_is_reatomized_off_the_cloud(
     """Children of a newly-INTIMATE fragment never reach the writer's provider.
 
     The root is classified by the request-scoped (cloud) classifier while it is
-    PERSONAL; ``reassess`` then raises it to INTIMATE. Every classification the
+    PERSONAL, and is INTIMATE by the time it is split. Every classification the
     re-atomization makes after that must resolve through the INTIMATE route.
     """
     vault = tmp_path / "vault"
@@ -314,7 +314,7 @@ def test_a_fragment_raised_to_intimate_is_reatomized_off_the_cloud(
             LLMClassifier, "available", new_callable=PropertyMock, return_value=True
         ),
         patch.object(LLMClassifier, "classify_with_reasoning", _classify),
-        patch.object(classify_engine, "reassess", _raised_to_intimate),
+        patch.object(classify_engine, "apply_tags", _raised_to_intimate),
     ):
         run_classify(
             vault_path=vault,
@@ -363,7 +363,7 @@ def test_a_raised_fragment_with_no_intimate_route_reatomizes_by_rules(
             LLMClassifier, "available", new_callable=PropertyMock, return_value=True
         ),
         patch.object(LLMClassifier, "classify_with_reasoning", _classify),
-        patch.object(classify_engine, "reassess", _raised_to_intimate),
+        patch.object(classify_engine, "apply_tags", _raised_to_intimate),
     ):
         summary = run_classify(
             vault_path=vault,

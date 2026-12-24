@@ -1,10 +1,25 @@
 # Redaction
 
-`creek redact` is the **first** thing you run on any new export. It scans for secrets, API keys, and PII before they enter your vault — and once they've entered, it can scrub them out.
+`creek redact` cleans an export before it reaches your vault. Every import is also scanned on its own, as the next section says; run `creek redact` first when you want the export itself cleaned, or want to review each finding.
 
 > Redaction is one defensive layer; it does not encrypt the vault and it cannot detect every secret format. Read the [threat model](security/threat-model.md) for the full picture of what Creek does and does not protect against.
 
 This page covers the `creek redact` CLI. For the read-only MCP tool version of the scan (`creek.redact.scan`, the one CrawDad's Discord safety pass calls), see [mcp.md](mcp.md).
+
+## What happens on every import
+
+Whatever brings a note in (`creek ingest`, `creek sync`, `creek process`, Drive, Discord capture, or an upload or journal entry over MCP or `/v1`), its text is scanned after it is parsed and before the note is written:
+
+| Found | In the note | In its front matter |
+|-------|-------------|---------------------|
+| A key, token, password, private key, card number or Social Security number, or a match for one of your `custom_patterns` | Replaced with `[REDACTED:<kind>]` | `masked:` lists the kinds |
+| An email address, phone number, IP address or random-looking string | Left as written | `contains:` lists the kinds |
+
+The imported file is never changed, and neither is a staged upload's original. The run says how many notes held each kind, never what they said. `redaction.enabled: false` turns the scan off, and `redaction.dry_run: true` lists the kinds under `contains:` and masks nothing. Notes already in the vault are not scanned again until their source is re-imported with a change.
+
+`creek process` is stricter: it still refuses an export that holds any unresolved match, [as described below](#how-creek-process-interacts-with-redaction).
+
+The scan matches patterns, so it can miss a secret in a shape it doesn't know.
 
 ## The three modes
 
@@ -284,7 +299,7 @@ governs the next run. `false_positive_allowlist` entries were the one class
 of value it could never touch — the allowlist check is exact-string
 membership, so the scanner declines the match before the redactor sees it —
 but `exclude_patterns` tokens, custom `patterns`, paths and comments were
-all in scope. An entry like `backups-AKIAIOSFODNN7EXAMPLE` became
+all in scope. An entry like `backups-` followed by an access key became
 `[REDACTED:high_entropy_string]`, and losing an exclusion *widens* what the
 next run walks.
 

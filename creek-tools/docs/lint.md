@@ -44,19 +44,16 @@ creek lint --since 7d                       # include semantic checks
 Deterministic (always run by default):
 
 - `broken-links` — wiki-links / relative links that do not resolve.
-  Surveys every `*.md` in the vault except three directories holding
+  Surveys every `*.md` in the vault except two directories holding
   Creek's own machine-written documents *about* the vault:
   `00-Creek-Meta/Processing-Log/` and `00-Creek-Meta/State/` both
   render findings back as vault content — three successive `creek
   lint` runs over a vault holding ONE genuine broken link reported 1,
-  then 2, then 3 — and `00-Creek-Meta/Ontology/` (the deployed spec,
-  whose line 746 *documents* wiki-link syntax with a backticked
-  `[[note-name]]` example: the one finding a whole-vault scan produces
-  on a fresh 32-file `creek init` vault; #1460 tracks the code-span-
-  aware fix that would let this prefix be dropped). Nothing else is
-  withheld — `00-Creek-Meta/Tag-Garden.md` stays surveyed, since it
-  emits real `[[fragment-id]]` links. `creek clean broken-links`
-  shares this same scanner and scope.
+  then 2, then 3. Nothing else is withheld:
+  `00-Creek-Meta/Tag-Garden.md` stays surveyed, since it emits real
+  `[[fragment-id]]` links. A link written inside a code span or a
+  fenced block is a syntax example and is never reported (#1460).
+  `creek clean broken-links` shares this same scanner and scope.
 - `unparseable` — corpus files whose frontmatter will not load, reported
   with their path and the exception class that stopped them. These are the
   files every other pass *silently skips*: the reader, purge, hygiene and

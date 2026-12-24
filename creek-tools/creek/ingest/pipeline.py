@@ -29,6 +29,7 @@ from creek.ingest.base import (
 )
 from creek.ingest.documents import DocumentIngestor
 from creek.ingest.images import ImageIngestor
+from creek.ingest.intake import IntakeTally, SecretScan, findings_of, take_in
 from creek.ingest.source_unit import compose_source_unit
 
 logger = logging.getLogger(__name__)
@@ -159,7 +160,7 @@ would make every key unreadable for no additional safety.
 
 
 _DERIVED_OUT_OF_VAULT_KEY_RE: Final = re.compile(
-    rf"^{_OUT_OF_VAULT_PREFIX}/[0-9a-f]{{{_PATH_DIGEST_CHARS}}}/[^/]+$",
+    rf"^{_OUT_OF_VAULT_PREFIX}/([0-9a-f]{{{_PATH_DIGEST_CHARS}}})/([^/]+)$",
 )
 """Matches a string this module already minted as an out-of-vault key (#1575).
 
@@ -175,6 +176,33 @@ the writer cannot drift apart. An in-vault directory genuinely named
 ``external/<16 hex>/`` is unaffected: the vault-relative arm produces exactly
 this string for it, so returning early is the same answer by a shorter route.
 """
+
+
+def directory_digest(directory: Path) -> str:
+    """Return the digest an out-of-vault key carries for *directory* (#953).
+
+    Args:
+        directory: An already-resolved directory path.
+
+    Returns:
+        The first :data:`_PATH_DIGEST_CHARS` hex characters of its SHA-256.
+    """
+    encoded = directory.as_posix().encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:_PATH_DIGEST_CHARS]
+
+
+def split_out_of_vault_key(source_key: str) -> tuple[str, str] | None:
+    """Split an out-of-vault key into its directory digest and filename.
+
+    Args:
+        source_key: A recorded ``source.original_file`` or ledger key.
+
+    Returns:
+        ``(digest, filename)``, or ``None`` when *source_key* is not spelled
+        the way :func:`derive_source_key` spells an out-of-vault source.
+    """
+    match = _DERIVED_OUT_OF_VAULT_KEY_RE.match(source_key)
+    return None if match is None else (match[1], match[2])
 
 
 def derive_source_key(source_path: str, vault_path: Path) -> str:
@@ -227,16 +255,14 @@ def derive_source_key(source_path: str, vault_path: Path) -> str:
     Returns:
         The vault-relative POSIX path, or the namespaced out-of-vault key.
     """
-    if _DERIVED_OUT_OF_VAULT_KEY_RE.match(source_path):
+    if split_out_of_vault_key(source_path) is not None:
         return source_path
     candidate = resolve_recorded_source(source_path, vault_path)
     try:
         return candidate.resolve().relative_to(vault_path.resolve()).as_posix()
     except ValueError:
         resolved = candidate.resolve()
-        digest = hashlib.sha256(
-            resolved.parent.as_posix().encode("utf-8"),
-        ).hexdigest()[:_PATH_DIGEST_CHARS]
+        digest = directory_digest(resolved.parent)
         return f"{_OUT_OF_VAULT_PREFIX}/{digest}/{resolved.name}"
 
 
@@ -402,35 +428,6 @@ def resolve_ledger(
     from creek.ingest.ledger import SourceLedger
 
     return SourceLedger.load(vault_path, source=ledger_source)
-
-
-def stamp_declared_tier(fragment: Fragment, declared: PrivacyTier | None) -> None:
-    """Merge a caller-declared privacy tier onto *fragment* (#1023).
-
-    This is the *only* out-of-band tier channel into an ingested fragment:
-    no ingestor in :mod:`creek.ingest` emits ``privacy_tier``, and a staged
-    binary document (``.docx`` / ``.pdf`` / ``.xlsx``) has no frontmatter
-    to carry one, so without this every uploaded document would land at
-    ``unclassified``.
-
-    The merge is :func:`creek.classify.privacy_pass.escalate` — never a
-    plain assignment. A source that already declares a *higher* tier (an
-    uploaded ``.md`` whose own frontmatter says ``privacy_tier:
-    intimate``) must never be lowered to the caller's declared tier, and
-    an assignment would do exactly that. In the other direction
-    ``UNCLASSIFIED`` ranks below every real tier, so a declared ``open``
-    still supersedes the ingest default.
-
-    Args:
-        fragment: The assembled fragment, before it is written.
-        declared: The caller's declared tier, or ``None`` to declare nothing.
-    """
-    if declared is None:
-        return
-    # Deferred import: creek.classify pulls heavy deps; keep import light.
-    from creek.classify.privacy_pass import escalate
-
-    fragment.privacy_tier = escalate(fragment.privacy_tier, declared)
 
 
 def record_source_provenance(
@@ -818,6 +815,7 @@ def restore_tombed(
     body: str,
     new_hash: str,
     reclassify_threshold: float,
+    findings: dict[str, object] | None = None,
 ) -> Path | None:
     """Un-tomb a re-appeared source unit and apply its body (#674).
 
@@ -834,7 +832,10 @@ def restore_tombed(
     if new_hash == record.content_hash:
         return restored
     updated = writer.update_fragment(
-        fragment, body, reclassify_threshold=reclassify_threshold
+        fragment,
+        body,
+        reclassify_threshold=reclassify_threshold,
+        findings=findings,
     )
     return updated if updated is not None else restored
 
@@ -881,8 +882,8 @@ def write_fragment_idempotent(
             fragment for re-classification.
         extra_frontmatter: Unmodelled frontmatter keys to write alongside the
             model fields (#1392). Only the ``write_fragment`` branches need
-            it; the ``update_fragment`` branches rewrite the body of a file
-            whose frontmatter already carries these keys and preserves them.
+            it whole; the ``update_fragment`` branches keep what the file
+            already carries and refresh only what the scan found.
 
     Returns:
         ``"created"``, ``"updated"`` or ``"unchanged"``.
@@ -901,7 +902,13 @@ def write_fragment_idempotent(
     new_hash = ledger_body_hash(body)
     if record.tombed:
         restored = restore_tombed(
-            writer, fragment, record, body, new_hash, reclassify_threshold
+            writer,
+            fragment,
+            record,
+            body,
+            new_hash,
+            reclassify_threshold,
+            findings_of(extra_frontmatter),
         )
         if restored is None:
             # Tombstone lost out of band: recreate under the preserved id.
@@ -911,7 +918,10 @@ def write_fragment_idempotent(
         return "updated"
     if record.content_hash != new_hash:
         updated = writer.update_fragment(
-            fragment, body, reclassify_threshold=reclassify_threshold
+            fragment,
+            body,
+            reclassify_threshold=reclassify_threshold,
+            findings=findings_of(extra_frontmatter),
         )
         if updated is None:
             # File gone out of band: recreate under the preserved id.
@@ -2100,6 +2110,8 @@ def run_ingest(
     from creek.vault.writer import VaultWriter
 
     writer = VaultWriter(vault_path=vault_path)
+    scan = SecretScan.for_vault(vault_path)
+    tally = IntakeTally()
 
     ingest_result = run_ingestor(ingestor_cls, input_path, ocr=ocr)
     ledger = resolve_ledger(source_type, vault_path, ledger_source)
@@ -2173,7 +2185,7 @@ def run_ingest(
                 f"{parsed.source_path}: {exc}",
             )
             continue
-        stamp_declared_tier(assembled.fragment, privacy_tier)
+        assembled = take_in(assembled, scan, privacy_tier)
         # Record every key as seen BEFORE any incremental skip, so an
         # unchanged unit is never mistaken for a deleted one and tombed
         # (#674/#677) — and so a unit's pre-#953 key is never read as one
@@ -2213,6 +2225,11 @@ def run_ingest(
         # derived rather than the one the vault now holds (#1329).
         fragment_ids.append(assembled.fragment.id)
         counts[action] = counts.get(action, 0) + 1
+        if action != "unchanged":
+            tally.add(assembled)
+
+    for found in tally.advisories():
+        warn(found, ceiling_safe=found)
 
     tombed = tomb_missing_units(
         ledger,

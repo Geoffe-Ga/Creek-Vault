@@ -22,15 +22,13 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 from datetime import UTC, date, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 import frontmatter
 
-from creek._fsio import create_exclusive, write_all
+from creek._fsio import atomic_write_text, create_exclusive, write_all
 from creek._fslock import vault_lock
 from creek.audit import AuditLog
 from creek.models import (
@@ -46,9 +44,11 @@ from creek.vault.authors import (
 )
 from creek.vault.index import index_fragment_removed, index_fragment_written
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
+from creek.vault.tier_reading import DEFAULT_TIER
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
     from pydantic import BaseModel
 
@@ -496,30 +496,36 @@ def _index_locks(*lock_paths: Path) -> Iterator[None]:
         yield
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    """Atomically write *content* to *path* via a unique tempfile + ``os.replace``.
+def _unlink_moved_source(source: Path, copy: Path) -> None:
+    """Remove *source* once *copy* holds its content, or take *copy* back.
 
-    The temp file is created with ``tempfile.NamedTemporaryFile`` in
-    *path*'s directory so two concurrent writers (in-process or
-    cross-process) do not collide on a fixed sidecar name. The rename
-    is atomic on POSIX once both files share a filesystem.
+    A failure here would otherwise strand *copy*: it is written but not yet
+    indexed, so no lookup would ever find it again (#1325). It is only removed
+    while *source* is seen to still exist. When *source* is already gone,
+    *copy* is the only one left and the move has in effect happened, so this
+    returns and the caller finishes it. When *source* cannot even be looked
+    at, both are kept: a stray duplicate is recoverable, a lost note is not.
+
+    Args:
+        source: The file being moved away.
+        copy: Its finished copy at the destination.
+
+    Raises:
+        OSError: From the unlink, when *source* was not removed.
     """
-    target_dir = path.parent
-    target_dir.mkdir(parents=True, exist_ok=True)
-    tmp_fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=str(target_dir),
-    )
     try:
-        with os.fdopen(tmp_fd, "w", encoding="utf-8") as fp:
-            fp.write(content)
-        os.replace(tmp_name, path)
-    finally:
-        tmp_path = Path(tmp_name)
-        if tmp_path.exists():
+        source.unlink()
+    except OSError:
+        try:
+            source.lstat()
+        except FileNotFoundError:
+            return
+        except OSError:
+            logger.warning("Kept both copies of a half-moved note: %s", copy)
+        else:
             with contextlib.suppress(OSError):
-                tmp_path.unlink()
+                copy.unlink()
+        raise
 
 
 _ID_SCAN_HEAD_BYTES: Final[int] = 8192
@@ -1108,153 +1114,32 @@ def _tier_on_disk(raw: object) -> PrivacyTier:
         return PrivacyTier.INTIMATE
 
 
-def _retier_after_rewrite(
-    post: frontmatter.Post,
-    fragment: Fragment,
-    body: str,
-    *,
-    old_body: str,
-) -> None:
-    """Re-derive ``privacy_tier`` from the *new* body after a material edit (#922).
+def _settle_tier_after_rewrite(post: frontmatter.Post, fragment: Fragment) -> None:
+    """Leave a materially rewritten fragment with a real, recognised tier.
 
-    :func:`_clear_classification` drops the classification keys so the next
-    pass revisits the fragment, but ``privacy_tier`` is not one of them — it
-    would keep describing the body that was just overwritten. A fragment
-    rewritten from an essay into recovery content therefore kept its ``open``
-    tier and stayed admissible to an OPEN-ceiling MCP caller until someone
-    happened to re-run a privacy pass.
-
-    The policy mirrors :func:`creek.classify.privacy_pass.reassess` — "act
-    only on new evidence" — expressed in frontmatter terms rather than model
-    terms, **plus** one disjunct ``reassess`` does not need. It is no longer a
-    mirror of :func:`~creek.classify.privacy_pass.apply_tier`, which merges
-    unconditionally; see the ratchet note below (#1136):
-
-    * The candidate comes from
-      :class:`~creek.classify.privacy.PrivacyClassifier`, which is pure
-      keyword/platform heuristics — no LLM call, no network, no config — so
-      re-tiering on every material edit is free.
-    * When the frontmatter still owes a tier
-      (:func:`~creek.classify.privacy_pass.needs_tier`: key absent, or present
-      but ``unclassified``) the candidate is taken outright; there is no
-      decision to escalate against.
-    * Otherwise the candidate is merged
-      :func:`~creek.classify.privacy_pass.escalate`-only against the tier **on
-      disk**, so an operator's ``intimate`` survives a benign rewrite. The
-      merge base must be the on-disk value, *not* ``tier_of(fragment)``: the
-      fragment the ingest pipeline hands us is freshly constructed and still
-      carries the model's ``unclassified`` default, which ranks *below*
-      ``open`` in ``privacy_pass._ESCALATION_RANK`` — escalating against it
-      would silently discard the operator's decision.
-    * **And that merge happens only when the edit brought new evidence**
-      (:func:`~creek.classify.privacy_pass.edit_added_evidence`, #1136).
-      Escalate-only protects a tier the operator made *more* restrictive; it
-      does nothing for one they made *less* restrictive, and a self-authored
-      journal entry classifies ``intimate`` on the platform axis alone, for
-      any body whatsoever. So every material edit to such a fragment used to
-      overwrite a hand-written ``open`` with ``intimate`` — permanently, since
-      nothing in the package lowers ``privacy_tier`` again. The gate asks what
-      *this edit* introduced instead, which is why it needs *old_body*.
-
-      The divergence from ``reassess`` is deliberate and load-bearing. That
-      function's gate compares only the *aggregate* verdict, which is
-      sufficient there because its input body never changes. Here the body is
-      the thing that changed, and on the saturated journal case the aggregate
-      is pinned at ``intimate`` before and after — so an aggregate-only gate
-      would never fire, and a rewrite that genuinely *added* recovery
-      material to an operator-``open`` journal entry would silently stay
-      readable at an OPEN ceiling. ``edit_added_evidence`` carries a second
-      disjunct over
-      :meth:`~creek.classify.privacy.PrivacyClassifier.body_evidence_tier`
-      for exactly that case, so this stays fail-closed.
-    * The tier is stamped on **both** branches, not only the escalating one.
-      The skip path writes the parsed on-disk tier back, which is what keeps
-      an unrecognised spelling normalising to ``intimate`` via
-      :func:`_tier_on_disk` rather than surviving verbatim in the frontmatter.
-    * ``voice_proxy_eligible`` is recomputed from the merged tier and the
-      fragment's authorship. It is a *derived* field
-      (:attr:`creek.models.Fragment.voice_proxy_eligible`, BUG-009) whose
-      on-disk copy is only a serialised snapshot, so leaving it alone would
-      strand a stale ``true`` on a now-intimate fragment and feed it straight
-      into voice-proxy generation.
-
-    Why re-derive, rather than either cheaper move that suggests itself:
-
-    * **Stamping a blanket ``intimate`` on every material rewrite is
-      permanent.** :func:`~creek.classify.privacy_pass.needs_tier` returns
-      ``False`` for any explicit non-``unclassified`` tier, so no ordinary
-      classify pass revisits it, and even ``creek classify --force`` merges
-      through :func:`~creek.classify.privacy_pass.escalate`, which never
-      lowers a tier. Nothing in the package downgrades ``privacy_tier`` at
-      all, so a blanket stamp would bury every edited fragment at
-      ``intimate`` forever, with a hand edit of the frontmatter the only way
-      back out. (This used to claim "the purge engine explicitly excludes the
-      key". It does not, and there is no such exclusion anywhere in
-      :mod:`creek.purge` — ``purge/meta.py``'s ``creek_config.yaml`` keep-entry
-      says in as many words that the ratchet is *not* there, because the tier
-      is per-fragment frontmatter destroyed along with its fragment. The
-      conclusion stands on the simpler ground stated above: no code path
-      lowers the key.)
-    * **Resetting to ``unclassified`` would silently narrow exposure rather
-      than describe the new body.** Since #961, ``creek_mcp.tier_ceiling``
-      ranks ``UNCLASSIFIED`` with ``PERSONAL`` (#876), so a reset fragment
-      would need an operator to re-run ``creek classify`` before an
-      OPEN-ceiling MCP caller could read it again — correct as a side
-      effect of the ranking, but the wrong tool for the job: a reset says
-      nothing about what the *edited* body actually contains, whereas
-      re-deriving keeps the tier truthful about it.
-
-    Re-deriving avoids both: the tier always describes the current body, and
-    the gated escalate-only merge preserves operator curation in *both*
-    directions rather than only the restrictive one.
+    The tier is the owner's, so an edit never changes one that is on record,
+    whatever the new body says. Two things are tidied: a missing or
+    ``unclassified`` tier becomes ``personal``, and an unrecognised spelling is
+    written back as the ``intimate`` it is already read as
+    (:func:`_tier_on_disk`). ``voice_proxy_eligible`` is the serialised copy of
+    a derived field (:attr:`creek.models.Fragment.voice_proxy_eligible`,
+    BUG-009), so it is recomputed with the tier rather than left to go stale.
 
     Args:
-        post: Loaded frontmatter of the file being rewritten. Its metadata is
-            mutated in place; the caller writes the post back.
-        fragment: The fragment being re-ingested, supplying the platform and
-            authorship axes the classifier keys on. Never mutated.
-        body: The new markdown body, scanned for recovery keywords.
-        old_body: The body currently on disk, i.e. what *body* replaces. The
-            new-evidence gate needs both to tell what the edit introduced from
-            what the fragment's unchanged axes were always going to say.
+        post: Loaded frontmatter of the file being rewritten, changed in place;
+            the caller writes the post back.
+        fragment: The fragment being re-ingested, for its authorship.
     """
     # Deferred import for the same load-time cycle documented on
     # `_clear_classification`: `creek.classify.classify_engine` imports
     # `VaultWriter` from this module.
-    from creek.classify.privacy import PrivacyClassifier
-    from creek.classify.privacy_pass import (
-        PRIVACY_TIER_KEY,
-        edit_added_evidence,
-        escalate,
-        needs_tier,
-    )
+    from creek.classify.privacy_pass import PRIVACY_TIER_KEY, needs_tier
 
-    classifier = PrivacyClassifier()
-    # Assign outright when nothing is on record; otherwise hold the on-disk
-    # decision unless the edit itself brought evidence (#1136). Both branches
-    # fall through to the stamp below: writing the parsed on-disk tier back on
-    # the hold path is what normalises an unrecognised spelling to `intimate`
-    # via `_tier_on_disk`, instead of leaving the raw value in the frontmatter.
-    if needs_tier(post.metadata):
-        tier = classifier.classify_tier(fragment, content=body)
-    else:
-        tier = _tier_on_disk(post.metadata[PRIVACY_TIER_KEY])
-        if edit_added_evidence(
-            fragment,
-            old_body=old_body,
-            new_body=body,
-            classifier=classifier,
-        ):
-            merged = escalate(tier, classifier.classify_tier(fragment, content=body))
-            if merged is not tier:
-                logger.info(
-                    "Re-tiering fragment %s after a material rewrite: %s -> %s "
-                    "(the edit introduced new privacy evidence).",
-                    fragment.id,
-                    tier.value,
-                    merged.value,
-                )
-            tier = merged
+    tier = (
+        DEFAULT_TIER
+        if needs_tier(post.metadata)
+        else _tier_on_disk(post.metadata[PRIVACY_TIER_KEY])
+    )
     post.metadata[PRIVACY_TIER_KEY] = tier.value
     post.metadata[_VOICE_PROXY_ELIGIBLE_KEY] = (
         tier is not PrivacyTier.INTIMATE
@@ -1491,6 +1376,7 @@ class VaultWriter:
         body: str,
         *,
         reclassify_threshold: float = 0.0,
+        findings: dict[str, object] | None = None,
     ) -> Path | None:
         """Rewrite an existing fragment's body in place, or return ``None``.
 
@@ -1509,20 +1395,13 @@ class VaultWriter:
         trivial edit (ratio at/above the threshold) preserves classifications.
         The default ``0.0`` never flags — every edit preserves.
 
-        A material change also re-derives ``privacy_tier`` (and the
-        ``voice_proxy_eligible`` flag computed from it) from the **new** body
-        via :func:`_retier_after_rewrite` (#922). Unlike the classification
-        keys, the tier cannot simply be cleared and left for the next pass:
-        while it is stale it still governs read-side admission, so a fragment
-        rewritten into intimate content would stay visible at an OPEN ceiling
-        in the meantime. The re-derivation is escalate-only against the tier
-        already on disk, so it never lowers an operator's decision — and since
-        #1136 it only *raises* one when the edit itself introduced privacy
-        evidence the previous body lacked. Without that gate, escalate-only
-        protected a tier the operator had made more restrictive while
-        overwriting one they had made less restrictive: a self-authored
-        journal entry classifies ``intimate`` on its platform alone, so every
-        material edit buried a hand-written ``open``, permanently.
+        A material change never moves ``privacy_tier``: the tier is the
+        owner's (:func:`_settle_tier_after_rewrite`), so only a missing one is
+        filled in.
+
+        *findings* is what the scan said about the **new** body
+        (:func:`creek.ingest.intake.findings_of`); a ``None`` value removes that
+        key, so an edit that takes a secret out also takes its label off.
 
         Returns ``None`` when no file is mapped to ``fragment.id`` (e.g. the
         file was removed out of band), and also when the mapped file exists
@@ -1571,14 +1450,15 @@ class VaultWriter:
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
-            # Hoisted before the assignment below: `_retier_after_rewrite`
-            # needs the body being replaced, not the one replacing it.
-            old_body = post.content
-            if _is_material_change(old_body, body, reclassify_threshold):
+            if _is_material_change(post.content, body, reclassify_threshold):
                 _clear_classification(post)
-                _retier_after_rewrite(post, fragment, body, old_body=old_body)
+                _settle_tier_after_rewrite(post, fragment)
+            for key, value in (findings or {}).items():
+                post.metadata.pop(key, None)
+                if value is not None:
+                    post.metadata[key] = value
             post.content = body
-            _atomic_write_text(existing, frontmatter.dumps(post))
+            atomic_write_text(existing, frontmatter.dumps(post))
             # The sidecar index (#2199) follows the file inside the same lock.
             index_fragment_written(existing)
             # Record the in-place edit in the provenance log too, so the audit
@@ -1857,7 +1737,7 @@ class VaultWriter:
         after = len(rendered.encode("utf-8"))
         if after >= before:
             return 0
-        _atomic_write_text(index_path, rendered)
+        atomic_write_text(index_path, rendered)
         # This writer knows immediately that its cached mapping described the
         # replaced inode, so discard it eagerly. Separate live writers detect
         # the same replacement through the device/inode generation stored in
@@ -1905,9 +1785,9 @@ class VaultWriter:
           create-first means both escape with the source file fully
           intact. The worst case is a recoverable duplicate, never a
           fragment that exists nowhere. The mirror case — a create that
-          succeeded followed by an ``unlink`` that failed — leaks an
-          unindexed copy at the destination for the same reason, which
-          is the same safe direction and is tracked in #1325.
+          succeeded followed by an ``unlink`` that failed — takes the
+          new copy back, provided the source is still there to keep
+          (:func:`_unlink_moved_source`, #1325).
         - The origin's in-memory entry is dropped **after** the unlink and
           **before** the destination entry is set. ``self._dir_indexes``
           is keyed by :class:`~pathlib.Path`, so were origin and
@@ -1941,13 +1821,14 @@ class VaultWriter:
         Raises:
             RuntimeError: If a unique filename cannot be allocated within
                 :data:`_MAX_FILENAME_COLLISION_RETRIES` attempts.
-            OSError: If the destination cannot be written, or its index
-                entry cannot be appended.
+            OSError: If the destination cannot be written, if the source
+                cannot be removed, or if the destination's index entry
+                cannot be appended.
         """
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = self._atomic_create(dest_dir, existing.stem, frontmatter.dumps(post))
         origin_dir = existing.parent
-        existing.unlink()
+        _unlink_moved_source(existing, dest)
         # The sidecar index (#2199) follows both ends of the move under the
         # same locks; a tombstone lands outside the corpus and is not indexed.
         index_fragment_removed(existing)
@@ -2001,10 +1882,11 @@ class VaultWriter:
 
         The ``RuntimeError`` and ``OSError`` propagate from
         :meth:`_relocate_fragment_locked`.
-        :func:`creek.ingest.pipeline.tomb_missing_units` catches only
+        :func:`creek.ingest.pipeline._tomb_one_unit` catches only
         ``(OSError, KeyError)`` around this call, so the exhaustion
-        ``RuntimeError`` aborts the whole ingest run — deliberately loud, and
-        out of scope to widen here. Tracked in #1325.
+        ``RuntimeError`` aborts the whole ingest run. That is deliberate: ten
+        thousand collisions on one stem is a broken directory, not a bad unit
+        (#1325).
         """
         orphan_dir = self.vault_path.joinpath(*_ORPHANED_RELPARTS)
         # Locate first, *outside* any vault lock, and take the locks only once
@@ -2088,8 +1970,7 @@ class VaultWriter:
         :func:`creek.ingest.pipeline.restore_tombed` wraps this call in no
         handler at all — and the sibling tomb path catches only ``(OSError,
         KeyError)`` — so the exhaustion ``RuntimeError`` aborts the ingest
-        run. That is deliberately loud, and out of scope to widen here.
-        Tracked in #1325.
+        run, deliberately, for the reason given there (#1325).
         """
         orphan_dir = self.vault_path.joinpath(*_ORPHANED_RELPARTS)
         target_dir = self._fragment_target_dir(fragment)
@@ -3133,7 +3014,7 @@ class VaultWriter:
             index: The mapping to serialise.
         """
         target_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(
+        atomic_write_text(
             target_dir / INDEX_FILENAME,
             VaultWriter._render_index(index),
         )

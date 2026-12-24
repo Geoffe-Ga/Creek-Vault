@@ -829,20 +829,14 @@ def test_draft_routes_a_sourceless_seed_by_the_ceiling_alone(
     assert factory.tiers == [PrivacyTier.OPEN]
 
 
-def test_draft_fails_closed_when_a_source_fragment_has_no_privacy_tier(
+def test_draft_routes_a_source_fragment_nobody_marked_as_personal(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A source whose frontmatter omits ``privacy_tier`` routes INTIMATE.
+    """A source whose frontmatter omits ``privacy_tier`` routes PERSONAL.
 
-    :class:`~creek.models.Fragment` defaults a *missing* ``privacy_tier`` to
-    ``unclassified``, which since #961 ranks alongside ``personal`` — so
-    reading the tier off the validated model alone would route the file nobody
-    can vouch for (a hand-edited or legacy fragment) as ``personal``, i.e.
-    cloud-eligible, rather than local-only. The raw frontmatter is the only
-    place the two cases are still distinguishable, which is why the shared
-    ``fragment_tier`` consults it; draft must agree with compile rather than
-    route the same file two different ways.
+    Draft must agree with compile rather than route the same file two different
+    ways, so both read the raw frontmatter through ``fragment_tier``.
     """
     metadata = {
         "type": "fragment",
@@ -870,7 +864,7 @@ def test_draft_fails_closed_when_a_source_fragment_has_no_privacy_tier(
     )
 
     assert result["status"] == "ok"
-    assert factory.tiers == [PrivacyTier.INTIMATE]
+    assert factory.tiers == [PrivacyTier.PERSONAL]
 
 
 def test_draft_refuses_when_the_router_has_no_local_backend(

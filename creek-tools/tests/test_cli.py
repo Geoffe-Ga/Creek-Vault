@@ -2280,20 +2280,15 @@ def test_report_decisions_archives_a_complete_decision(tmp_path: Path) -> None:
     )
 
 
-def test_report_decisions_withholds_a_fragment_with_no_privacy_tier_key(
+def test_report_decisions_withholds_a_hand_written_intimate_note(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A keyless fragment is withheld, and the withholding is announced (#1431).
+    """A hand-written intimate note is withheld, and the CLI says so (#1431).
 
     The decisions screen reads
     :func:`creek.classify.privacy_filter.raw_privacy_tier`, which fails closed:
-    a note whose front matter has no ``privacy_tier:`` key ranks ``intimate``
-    rather than the model's ``unclassified``. That is the same answer
-    ``tests/test_mcp_report_tier_ceiling.py``'s
-    ``test_fragment_with_no_privacy_tier_key_fails_closed_to_intimate`` already
-    pins for report artifacts, and picking the model reader instead would leave
-    the #1431 filename leak reproducible for exactly this fragment shape.
+    a note marked ``intimate`` never gives a decision its title.
 
     The consequence is deliberately made loud rather than silent. ``creek
     report`` otherwise prints "no new decision candidates found", which for a
@@ -2316,6 +2311,7 @@ def test_report_decisions_withholds_a_fragment_with_no_privacy_tier_key(
     frags.mkdir(parents=True)
     (frags / "frag-notier.md").write_text(
         '---\ntype: fragment\nid: frag-notier\ntitle: "Should I move to the coast"\n'
+        "privacy_tier: intimate\n"
         "source:\n  platform: journal\n  author: self\n---\nbody\n",
         encoding="utf-8",
     )
@@ -2397,16 +2393,11 @@ def _seed_intimate_decision_vault(tmp_path: Path, *, with_open: bool = True) -> 
     return vault
 
 
-def _write_keyless_decision_fragment(vault: Path, frag_id: str, title: str) -> Path:
-    """Write a hand-authored decision fragment with **no** ``privacy_tier:`` key.
+def _write_intimate_decision_fragment(vault: Path, frag_id: str, title: str) -> Path:
+    """Write a decision fragment marked ``intimate``.
 
-    This shape cannot be produced by dumping a :class:`~creek.models.Fragment`
-    — ``VaultWriter._write_model`` serialises ``model_dump(mode="json")`` and
-    therefore always states the key — so it is written literally. It is the
-    fragment shape the #1487 report actually meets in a hand-written or legacy
-    vault: ``raw_privacy_tier`` fails closed to ``intimate``, the fragment is
-    withheld, and before the fix the operator was told "no new decision
-    candidates found".
+    The fragment is withheld, and before #1487 the operator was told "no new
+    decision candidates found".
 
     Args:
         vault: Vault root (must already exist).
@@ -2423,6 +2414,7 @@ def _write_keyless_decision_fragment(vault: Path, frag_id: str, title: str) -> P
     path.write_text(
         f"---\ntype: fragment\nid: {frag_id}\n"
         f'title: "{title}"\n'
+        "privacy_tier: intimate\n"
         "source:\n  platform: journal\n  author: self\n---\nbody\n",
         encoding="utf-8",
     )
@@ -2602,13 +2594,12 @@ def test_report_decisions_announces_the_withheld_count_on_stdout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A keyless-only vault says so on stdout, not just in the log (#1487).
+    """A vault of intimate notes says so on stdout, not just in the log (#1487).
 
-    The reported defect, exactly: one hand-authored fragment with no
-    ``privacy_tier:`` key, the fail-closed screen refuses it, and stdout says
-    "no new decision candidates found" — a false statement, because there *was*
-    a candidate and the report simply could not read it. The count reached
-    ``logger.warning`` and died there.
+    The reported defect: the fail-closed screen refuses one hand-authored
+    ``intimate`` fragment, and stdout says "no new decision candidates found",
+    which is false, because there *was* a candidate and the report could not
+    read it. The count reached ``logger.warning`` and died there.
 
     Kills three mutants:
 
@@ -2628,7 +2619,7 @@ def test_report_decisions_announces_the_withheld_count_on_stdout(
     """
     vault = tmp_path / "vault"
     (vault / "00-Creek-Meta").mkdir(parents=True)
-    _write_keyless_decision_fragment(
+    _write_intimate_decision_fragment(
         vault,
         "frag-notier",
         f"Should I leave my marriage with {_INTIMATE_DECISION_CANARY}",
@@ -2725,7 +2716,7 @@ def test_report_decisions_withheld_notice_states_the_real_count(
     claiming ``1``.
 
     The two withheld fragments are deliberately different shapes — one
-    explicitly ``privacy_tier: intimate``, one keyless and failing closed —
+    explicitly ``privacy_tier: intimate``, one hand-written —
     because the count must span both refusal reasons the notice names.
 
     Args:
@@ -2733,7 +2724,7 @@ def test_report_decisions_withheld_notice_states_the_real_count(
         monkeypatch: Pytest monkeypatch fixture.
     """
     vault = _seed_intimate_decision_vault(tmp_path, with_open=False)
-    _write_keyless_decision_fragment(
+    _write_intimate_decision_fragment(
         vault,
         "frag-notier",
         "Should I sell the house",
@@ -2911,29 +2902,18 @@ def test_report_rhetorical_patterns_generates(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("voice_model")
-def test_report_rhetorical_patterns_refuses_an_untiered_fragment(
+def test_report_rhetorical_patterns_refuses_an_unreadable_fragment(
     tmp_path: Path,
 ) -> None:
-    """A fragment with no ``privacy_tier`` key produces no patterns (#1212 AC1).
+    """A fragment whose ``privacy_tier`` nobody can read makes no patterns (#1212).
 
-    AC1 names ``rhetorical-patterns`` explicitly, and this is the surface as
-    the operator meets it: a bare ``creek report --type rhetorical-patterns``,
-    with no ``--include-tier``, which the CLI resolves to
-    ``PrivacyTierOverride.ALL``. At that ceiling the raw-frontmatter gate
-    short-circuits to "admit", leaving only the model-reading consent gate —
-    which sees Pydantic's ``unclassified`` default and cannot tell that the
-    file said nothing at all.
-
-    Both arms run, over two vaults identical but for that one frontmatter
-    line, because the negative arm alone is worthless: ``No rhetorical
-    patterns written`` is also what a vault the walk never reached would
-    print, and what a mis-typed fixture, a bad body, or an unqualifying
-    confidence would print. The positive arm is what proves the refusal is
-    about the tier.
+    Both arms run, over two vaults identical but for that one frontmatter line,
+    because the negative arm alone is worthless: ``No rhetorical patterns
+    written`` is also what a vault the walk never reached would print.
     """
-    untiered = _seed_rhetorical_patterns_vault(
-        tmp_path / "untiered-vault",
-        tier_line="",
+    unreadable = _seed_rhetorical_patterns_vault(
+        tmp_path / "unreadable-vault",
+        tier_line="privacy_tier: privat\n",
     )
     tiered = _seed_rhetorical_patterns_vault(
         tmp_path / "tiered-vault",
@@ -2942,7 +2922,7 @@ def test_report_rhetorical_patterns_refuses_an_untiered_fragment(
 
     refused = runner.invoke(
         app,
-        ["report", "--type", "rhetorical-patterns", "--vault", str(untiered)],
+        ["report", "--type", "rhetorical-patterns", "--vault", str(unreadable)],
     )
     admitted = runner.invoke(
         app,
@@ -2951,14 +2931,14 @@ def test_report_rhetorical_patterns_refuses_an_untiered_fragment(
 
     assert admitted.exit_code == 0, admitted.output
     assert "Rhetorical patterns written" in admitted.output, (
-        "the tiered arm wrote nothing, so the untiered arm's silence says "
+        "the tiered arm wrote nothing, so the unreadable arm's silence says "
         f"nothing about the tier. output={admitted.output!r}"
     )
     assert (tiered / "07-Voice" / "Rhetorical-Patterns" / "confessional.md").is_file()
 
     assert refused.exit_code == 0, refused.output
     assert "No rhetorical patterns written" in refused.output
-    assert not (untiered / "07-Voice" / "Rhetorical-Patterns").exists()
+    assert not (unreadable / "07-Voice" / "Rhetorical-Patterns").exists()
 
 
 def test_report_mode_profiles_no_data_is_friendly(tmp_path: Path) -> None:
@@ -3277,30 +3257,17 @@ def test_report_voice_register_samples_honour_the_tier_ceiling(
 
 
 @pytest.mark.usefixtures("voice_model")
-def test_report_voice_register_samples_fail_closed_on_an_absent_tier(
+def test_report_voice_register_samples_fail_closed_on_an_unreadable_tier(
     tmp_path: Path,
 ) -> None:
-    """A fragment with no ``privacy_tier`` key at all is never copied.
+    """A fragment whose ``privacy_tier`` nobody can read is never copied.
 
-    The ceiling is asked of the **raw** frontmatter
-    (``privacy_filter.within_ceiling`` → ``raw_privacy_tier``), which
-    fails closed to ``intimate`` when the key is absent — a hand-edited or
-    legacy note carries less assurance than a pipeline-written one that
-    says ``unclassified`` out loud.
-
-    ``personal`` is the ceiling that makes this discriminating, and it is
-    the only one that does. A raw read ranks the untiered file with
-    ``intimate`` (rank 2) and excludes it; reading the tier through the
-    validated ``Fragment`` instead would apply the model's
-    ``unclassified`` default, which ranks with ``personal`` (rank 1,
-    #876) and would let it straight through. At ``--include-tier open``
-    both readings exclude it, so that ceiling proves nothing here. The
-    file is therefore written with the key genuinely stripped rather than
-    via ``model_dump``, which always emits one.
+    ``personal`` is the ceiling that makes this discriminating: it is where a
+    reader that treated a typo like a missing tier would let the file through.
     """
     vault = _voice_vault(tmp_path)
     _write_voice_fragment(vault, "frag-personal-ctl", tier="personal")
-    _write_voice_fragment(vault, "frag-untiered", tier=None)
+    _write_voice_fragment(vault, "frag-unreadable", tier="privat")
 
     _run_report_voice(vault, "--include-tier", "personal")
 

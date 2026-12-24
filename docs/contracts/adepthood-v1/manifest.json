@@ -1007,14 +1007,14 @@
       "capability": null,
       "model": "ClassificationRequest",
       "path": "schemas/ClassificationRequest.schema.json",
-      "sha256": "6bd6a6bf06db3fe6d2d21624717d98cadda1a2b360b27c950ba58fb8995bdc50",
+      "sha256": "1b2da0dfdb0b9b2d28131848060a4f4d4d50ad68b82ce6bc8d49864b6a06d737",
       "state": null
     },
     {
       "capability": null,
       "model": "ClassificationResponse",
       "path": "schemas/ClassificationResponse.schema.json",
-      "sha256": "71156740f17f69e07b239dca39f4201a356068fd3b6ad85751b4f298d4cb8d24",
+      "sha256": "c0f794396b4fdbd2746213f7d9cbd871b7da017ff7b6ea7f3f0eff5521371963",
       "state": null
     },
     {
@@ -1105,7 +1105,7 @@
       "capability": null,
       "model": "JobStatusResponse",
       "path": "schemas/JobStatusResponse.schema.json",
-      "sha256": "138bc0cc806cae08cc1cff9410351f8a10efcf278faae1ad768a2e699dc307be",
+      "sha256": "86c54afaff709aca4f26e90fd691f5ec8a995261d1b538bae0a6b97c1531b61a",
       "state": null
     },
     {

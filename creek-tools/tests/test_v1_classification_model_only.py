@@ -234,7 +234,7 @@ def test_a_pin_mode_refusal_still_tiers(
     assert result["status"] == "refused"
     assert result["reason"] == LLM_PROVIDER_UNAVAILABLE_REASON
     metadata = frontmatter.load(str(recovery)).metadata
-    assert metadata["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert metadata["privacy_tier"] == PrivacyTier.PERSONAL.value
     assert "classification_method" not in metadata
 
 
@@ -249,7 +249,7 @@ def test_a_managed_vault_llm_job_fails_inference_unavailable(
     """The keyless job a managed vault used to answer with keywords now fails.
 
     Nothing is classified or stamped, and the untiered recovery fragment is
-    still tiered ``intimate`` by the refusal's own tier pass.
+    still tiered by the refusal's own tier pass.
     """
     monkeypatch.setenv(MANAGED_VAULT_ENV, "1")
     signal = _write_fragment(vault, "signal")
@@ -273,7 +273,7 @@ def test_a_managed_vault_llm_job_fails_inference_unavailable(
         assert _frequency_of(path) == Frequency.UNCLASSIFIED.value
         assert "classification_method" not in frontmatter.load(str(path)).metadata
     recovered = frontmatter.load(str(recovery)).metadata
-    assert recovered["privacy_tier"] == PrivacyTier.INTIMATE.value
+    assert recovered["privacy_tier"] == PrivacyTier.PERSONAL.value
 
 
 @pytest.mark.parametrize("minor", ["0.42", "0.41", "0.14", "0.10"])

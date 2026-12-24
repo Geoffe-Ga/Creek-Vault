@@ -21,7 +21,6 @@ import frontmatter
 import pytest
 
 from creek.classify.privacy_filter import PrivacyTierOverride
-from creek.config import VoiceAudienceWeightingConfig
 from creek.generate.voice import (
     DEFAULT_MAX_PER_REGISTER,
     DEFAULT_MIN_PER_REGISTER,
@@ -30,7 +29,6 @@ from creek.generate.voice import (
     _eligible_register,
     _is_other_authors_path,
     _is_safe_sample_stem,
-    audience_authority,
 )
 from creek.generate.voice_judge import VoiceJudge, VoiceJudgmentRefusedError
 from creek.models import (
@@ -1656,7 +1654,7 @@ _OPEN_CONTROL_ID = "frag-tier-open-control"
 _KEYLESS_CANARY_ID = "frag-tier-keyless-canary"
 """The fragment whose ``privacy_tier`` key is absent from the file on disk."""
 
-_DECLARED_INTIMATE_ID = "frag-tier-declared-intimate"
+_DECLARED_PERSONAL_ID = "frag-tier-declared-personal"
 """The comparator the canary's admission must track exactly (AC3)."""
 
 _EXPLICIT_UNCLASSIFIED_ID = "frag-tier-explicit-unclass"
@@ -1719,93 +1717,14 @@ def _write_keyless_canary(vault_path: Path) -> Path:
     )
 
 
-class TestUntieredFragmentsAreRefused:
-    """A file with no ``privacy_tier`` key must not seed the voice corpus (#1212).
+class TestUnmarkedFragmentsArePersonal:
+    """A file with no ``privacy_tier`` key joins the corpus as ``personal``.
 
-    Two additive gates guard the corpus, and they read the tier from two
-    different places. The ceiling gate
-    (:func:`~creek.classify.privacy_filter.within_ceiling`) reads the **raw
-    frontmatter** and fails closed to ``INTIMATE`` when the key is absent. The
-    consent gate (``_eligible_register``) reads the **validated model**, where
-    an absent key has already become Pydantic's ``unclassified`` default.
-
-    At :attr:`~creek.classify.privacy_filter.PrivacyTierOverride.ALL` — the
-    collector's constructor default, and what a bare ``creek report`` resolves
-    to — the ceiling gate short-circuits to ``True``. Only the model-reading
-    gate is left, and it sees ``unclassified``, so a file that never said
-    anything about its own privacy walks into the voice corpus, into the
-    lexicon, into the rhetorical-patterns counts, and — worst — is copied
-    verbatim into ``07-Voice/Register-Samples/``.
-
-    Every test here carries a positive control identical to the canary in
-    every respect but its id and its ``privacy_tier`` line, and asserts the
-    admitted set by **equality**. ``_load_fragment_with_body`` returns
-    ``None`` for any file whose ``type`` is not ``fragment``, so a vault that
-    seeds nothing the walk recognises walks zero fragments and passes a
-    "canary not in admitted" assertion vacuously. An earlier audit of this
-    very defect did exactly that.
+    Two gates guard the corpus: the ceiling gate reads the raw frontmatter, the
+    consent gate the validated model (#1212). Both must place an unmarked file
+    where a declared ``personal`` one goes. The open control is asserted too, so
+    a walk that reached nothing cannot pass.
     """
-
-    def test_collect_exemplars_refuses_a_file_with_no_privacy_tier_key(
-        self,
-        vault: Path,
-        collector: VoiceExemplarCollector,
-    ) -> None:
-        """The register-bucket walk admits the control alone (AC1)."""
-        _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
-        _write_keyless_canary(vault)
-
-        exemplars = collector.collect_exemplars(vault)
-
-        assert [f.id for f in exemplars["confessional"]] == [_OPEN_CONTROL_ID]
-
-    def test_collect_all_exemplars_refuses_a_file_with_no_privacy_tier_key(
-        self,
-        vault: Path,
-        collector: VoiceExemplarCollector,
-    ) -> None:
-        """The flat lexicon-facing walk refuses it too (AC1).
-
-        A second, independently written walk over the same directory:
-        asserting the gate on ``collect_exemplars`` alone would leave this one
-        uncovered, and it is the walk ``report --type lexicon`` consumes.
-        """
-        _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
-        _write_keyless_canary(vault)
-
-        exemplars = collector.collect_all_exemplars(vault)
-
-        assert [e.fragment.id for e in exemplars] == [_OPEN_CONTROL_ID]
-
-    def test_no_register_sample_is_copied_for_a_file_with_no_privacy_tier_key(
-        self,
-        vault: Path,
-    ) -> None:
-        """The verbatim-copy surface refuses it, asserted on disk (AC1).
-
-        This is the surface where admission is most expensive: ``creek report
-        --type voice`` ``shutil.copy2``-s the source file into the vault byte
-        for byte, so an untiered fragment admitted here becomes a durable
-        second copy of unvouched-for content sitting in ``07-Voice/``. The
-        assertion is therefore on the **directory listing**, not on the
-        mapping ``generate_register_samples`` returns: the mapping names
-        summaries, and it would look identical whether or not the canary's
-        body had been copied next to them.
-        """
-        from creek.generate.voice import generate_register_samples
-
-        _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
-        _write_keyless_canary(vault)
-
-        generate_register_samples(vault, judge=_judge())
-
-        register_dir = vault / "07-Voice" / "Register-Samples" / "confessional"
-        assert (register_dir / f"{_OPEN_CONTROL_ID}.md").is_file()
-        assert not (register_dir / f"{_KEYLESS_CANARY_ID}.md").exists()
-        assert sorted(p.name for p in register_dir.glob("*.md")) == [
-            "_Summary.md",
-            f"{_OPEN_CONTROL_ID}.md",
-        ]
 
     @pytest.mark.parametrize(
         "allow_intimate",
@@ -1823,29 +1742,15 @@ class TestUntieredFragmentsAreRefused:
             pytest.param(PrivacyTierOverride.ALL, id="ceiling-all"),
         ],
     )
-    def test_untiered_is_admitted_exactly_where_declared_intimate_is(
+    def test_unmarked_is_admitted_exactly_where_declared_personal_is(
         self,
         vault: Path,
         override: PrivacyTierOverride,
         allow_intimate: bool,
     ) -> None:
-        """``privacy_tier`` is a one-way ratchet: refuse more, never admit more (AC3).
-
-        A file with no tier carries strictly *less* assurance than one that
-        says ``intimate`` out loud, so it must be admitted in exactly the
-        cells where a declared-intimate fragment is — no fewer (that would be
-        a new refusal nobody asked for on the opt-in path) and no more (that
-        is the defect). The relation is asserted **comparatively** across the
-        whole ceiling-by-consent grid rather than against a hard-coded table,
-        so it fails in both directions and needs no maintenance when the
-        ceiling semantics change.
-
-        The open control is asserted present in every cell. Without it, a
-        vault the walk never reached would satisfy the comparison trivially —
-        ``False == False`` in all eight cells.
-        """
+        """No fewer cells and no more, across the whole ceiling-by-consent grid."""
         _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
-        _write_tier_probe(vault, _DECLARED_INTIMATE_ID, PrivacyTier.INTIMATE)
+        _write_tier_probe(vault, _DECLARED_PERSONAL_ID, PrivacyTier.PERSONAL)
         _write_keyless_canary(vault)
 
         probe = VoiceExemplarCollector(
@@ -1859,48 +1764,11 @@ class TestUntieredFragmentsAreRefused:
             f"fragment and proves nothing. admitted={sorted(admitted)}"
         )
         canary_admitted = _KEYLESS_CANARY_ID in admitted
-        declared_intimate_admitted = _DECLARED_INTIMATE_ID in admitted
-        assert canary_admitted == declared_intimate_admitted, (
-            "an untiered fragment must be admitted exactly where a declared "
-            f"intimate one is (#1212 AC3). admitted={sorted(admitted)}"
+        declared_personal_admitted = _DECLARED_PERSONAL_ID in admitted
+        assert canary_admitted == declared_personal_admitted, (
+            "an unmarked fragment must be admitted exactly where a declared "
+            f"personal one is. admitted={sorted(admitted)}"
         )
-
-    def test_the_opted_in_canary_reaches_no_cloud_model(
-        self,
-        vault: Path,
-    ) -> None:
-        """Opting in admits the canary as intimate content, at intimate's authority.
-
-        Once an untiered fragment reads as ``intimate`` at every reader, it
-        reads as ``intimate`` to :func:`~creek.generate.voice.audience_authority`
-        too (``0.0``, which since #2161 only discounts its citation habits),
-        and to the model routes: a cloud route is never shown it, while the
-        open control is ranked.
-
-        ``== 0.0`` exactly, rather than "not 0.75": ``audience_authority``
-        looks the tier up as ``.get(str(fragment.privacy_tier), 1.0)``, so if
-        ``PrivacyTier`` ever stopped being a ``StrEnum`` the lookup would miss
-        and **fail open** to ``1.0``.
-        """
-        _write_tier_probe(vault, _OPEN_CONTROL_ID, PrivacyTier.OPEN)
-        _write_keyless_canary(vault)
-        model = FakeVoiceModel()
-        probe = VoiceExemplarCollector(
-            allow_intimate=True,
-            override=PrivacyTierOverride.ALL,
-            judge=voice_judge(model, provider_name="anthropic"),
-        )
-        bucket = probe.collect_exemplars(vault)["confessional"]
-        loaded = {f.id: f for f in bucket}
-
-        assert sorted(loaded) == [_KEYLESS_CANARY_ID, _OPEN_CONTROL_ID]
-        weighting = VoiceAudienceWeightingConfig()
-        assert audience_authority(loaded[_KEYLESS_CANARY_ID], weighting) == 0.0
-        assert audience_authority(loaded[_OPEN_CONTROL_ID], weighting) == 1.5
-        ranked = probe.rank_exemplars("confessional", bucket)
-        assert [f.id for f in ranked] == [_OPEN_CONTROL_ID]
-        assert len(model.ranking_prompts) == 1
-        assert "audience: intimate" not in model.ranking_prompts[0]
 
     def test_an_explicit_unclassified_file_is_still_admitted(
         self,

@@ -6,13 +6,6 @@ already carried. :func:`creek.classify.evidence.layer_determined_over` is the
 single implementation, and the model's single-pick parse
 (``creek.classify.llm.parsing._apply_voice``) uses it for the voice block.
 
-**Why it is a privacy matter.**
-:meth:`~creek.classify.privacy.PrivacyClassifier._is_high_confidence_confessional`
-escalates to ``INTIMATE`` only when ``voice_register`` is ``confessional``
-**and** ``confidence`` is ``conviction``. A model answer that supplies one
-half must not destroy the half already on disk, or the escalation that should
-fire never does: a fail-open, not a lowered tier.
-
 These tests moved here from ``test_rules_preserves_evidence.py`` when #2157
 deleted the keyword classifier that file was mainly about; the classes below
 pinned live, model-path behaviour and are kept unchanged.
@@ -27,7 +20,6 @@ import pytest
 
 from creek.classify.evidence import layer_determined_over
 from creek.classify.llm import LLMClassifier
-from creek.classify.privacy import PrivacyClassifier
 from creek.config import LLMConfig
 from creek.models import (
     Authorship,
@@ -41,7 +33,6 @@ from creek.models import (
     Mode,
     Orientation,
     Phase,
-    PrivacyTier,
     SourcePlatform,
     VoiceClassification,
     VoiceRegister,
@@ -56,10 +47,6 @@ _TITLE: Final[str] = "A quiet note"
 
 _DESCRIPTOR: Final[str] = "Social Anxiety"
 """The persisted wavelength descriptor, a free-text axis."""
-
-_INERT_BODY: Final[str] = "A plain paragraph about gardening tools and afternoon light."
-"""A body carrying no escalation cue of its own, so ``INTIMATE`` can only
-come from the confessional+conviction rule."""
 
 
 def _seeded_fragment(
@@ -247,8 +234,7 @@ class TestSinglePickLLMVoiceMerge:
         """A partial ``voice:`` block must not null the other axis.
 
         Before #1331 the single-pick parse rebuilt the voice block from the
-        answer alone, so this returned ``confidence=None`` and the fragment
-        silently failed to escalate.
+        answer alone, so this returned ``confidence=None``.
         """
         result = self._classify(
             "voice:\n  voice_register: confessional\n",
@@ -258,10 +244,6 @@ class TestSinglePickLLMVoiceMerge:
             result,
             register=VoiceRegister.CONFESSIONAL,
             confidence=Confidence.CONVICTION,
-        )
-        assert (
-            PrivacyClassifier().classify_tier(result, content=_INERT_BODY)
-            == PrivacyTier.INTIMATE
         )
 
     def test_a_response_with_no_voice_block_is_still_a_no_op(self) -> None:

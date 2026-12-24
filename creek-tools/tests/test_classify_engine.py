@@ -1203,13 +1203,11 @@ def test_run_classify_refuses_the_deleted_rules_method(tmp_path: Path) -> None:
 
 # ---- Issue #876: `creek classify` assigns a real privacy tier ---------------
 #
-# `PrivacyClassifier` shipped fully implemented but with zero production
-# callers, so every fragment stayed `privacy_tier: unclassified` after a
-# classify run and Intimate-never-cloud routing (#666 / ADR-0003) had nothing
-# to act on. These tests pin the wire-up: the tier is assigned BEFORE the
-# per-tier router picks a provider, it survives the preserved-method
-# short-circuit, it only ever escalates, and it is never persisted as
-# `unclassified`.
+# Every fragment leaves a classify run with a real tier. The tier is the
+# owner's: a run fills in a missing one with `personal`, before the per-tier
+# router picks a provider, and never changes one that is on record. Until
+# 2026-12-23 a run also raised tiers from the platform, a word list and the
+# model's reading of the voice; the fixtures below keep those shapes on purpose.
 #
 # TEST-DESIGN RULE for every vault-level test below: ``Path.rglob`` does not
 # sort — it returns ``os.scandir`` order, which is hash-ordered on APFS. So we
@@ -1219,13 +1217,7 @@ def test_run_classify_refuses_the_deleted_rules_method(tmp_path: Path) -> None:
 # assertion can false-green against the live bug (this nearly shipped in #847).
 
 _TIER_NEUTRAL_BODY = "a plain note about the walk to the shops and the weather"
-"""Body with no confessional or conviction wording, so the tier heuristic drives.
-
-Free of confessional keywords ("confess", "shame", "bare", …) and conviction
-keywords ("absolutely", "undeniably", "truth is", …) so nothing can escalate a
-fragment to INTIMATE via the confessional+conviction branch and silently
-invalidate the expected map.
-"""
+"""A body that says nothing about how private it is."""
 
 
 def _tier_map(vault: Path) -> dict[str, str]:
@@ -1245,11 +1237,10 @@ def _tier_map(vault: Path) -> dict[str, str]:
 
 
 def _seed_tier_corpus(vault: Path) -> None:
-    """Seed five fragments whose expected tiers cover the whole ladder.
+    """Seed five untiered fragments a run once tiered three different ways.
 
-    One per branch of :meth:`PrivacyClassifier.classify_tier`: journal
-    self-authored, recovery keyword, Discord public channel, Discord DM,
-    and a published essay.
+    A journal entry, a recovery note, a Discord channel, a Discord DM and a
+    published essay.
     """
     from creek.models import Authorship
 
@@ -1318,24 +1309,22 @@ def _seed_tier_corpus(vault: Path) -> None:
 
 
 _EXPECTED_TIER_MAP = {
-    "frag-tier-journal": "intimate",
-    "frag-tier-recovry": "intimate",
-    "frag-tier-general": "open",
+    "frag-tier-journal": "personal",
+    "frag-tier-recovry": "personal",
+    "frag-tier-general": "personal",
     "frag-tier-dm0001": "personal",
-    "frag-tier-essay01": "open",
+    "frag-tier-essay01": "personal",
 }
-"""The exact id→tier map ``_seed_tier_corpus`` must produce (AC-2)."""
+"""The id to tier map a run over ``_seed_tier_corpus`` must produce."""
 
 
-def test_run_classify_assigns_the_exact_privacy_tier_per_fragment(
+def test_run_classify_files_every_untiered_fragment_as_personal(
     tmp_path: Path,
 ) -> None:
-    """``creek classify`` stamps the right tier on each fragment.
+    """Neither the source nor the words decide how private a fragment is.
 
-    AC-2 for issue #876. Five fragments, five deliberate outcomes across
-    three distinct tiers, asserted as one exact ``{id: tier}`` mapping read
-    back off disk. Before the fix every value in this map was
-    ``unclassified``.
+    Read back off disk. Before #876 every value in this map was
+    ``unclassified``, and until 2026-12-23 it held three different tiers.
     """
     vault = tmp_path / "vault"
     _seed_tier_corpus(vault)
@@ -1404,7 +1393,7 @@ def test_run_classify_never_persists_unclassified_tier(tmp_path: Path) -> None:
     assert len(tiers) == 6
     assert "unclassified" not in tiers.values()
     assert "<absent>" not in tiers.values()
-    assert tiers["frag-tier-nokey01"] == "intimate"
+    assert tiers["frag-tier-nokey01"] == "personal"
 
 
 def test_preserved_llm_and_manual_fragments_still_get_a_tier(
@@ -1466,10 +1455,10 @@ def test_preserved_llm_and_manual_fragments_still_get_a_tier(
         force=False,
     )
 
-    # The tiers actually landed, distinct per fragment, read back off disk.
+    # The tiers actually landed, read back off disk.
     assert _tier_map(vault) == {
-        "frag-presrv-llm01": "intimate",
-        "frag-presrv-man01": "open",
+        "frag-presrv-llm01": "personal",
+        "frag-presrv-man01": "personal",
     }
     assert summary.privacy_tiers_assigned == 2
 
@@ -1491,7 +1480,7 @@ def test_preserved_llm_and_manual_fragments_still_get_a_tier(
 
     # ``voice_proxy_eligible`` is derived from the tier (BUG-009), so the
     # tier-only write must carry it along or the two fall out of sync.
-    assert frontmatter.load(str(llm_path)).metadata["voice_proxy_eligible"] is False
+    assert frontmatter.load(str(llm_path)).metadata["voice_proxy_eligible"] is True
     assert frontmatter.load(str(manual_path)).metadata["voice_proxy_eligible"] is True
 
 
@@ -1499,22 +1488,15 @@ def test_router_sees_the_real_tier_on_first_classification(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A journal fragment routes LOCAL on its FIRST classify (#666 / ADR-0003).
+    """The owner's Intimate mark keeps a fragment off the cloud (#666, ADR-0003).
 
-    The security payload of issue #876. The per-tier router reads
-    ``tier_of(fragment)`` to pick a provider; with the fragment still at
-    ``unclassified`` on disk, that resolved to "not INTIMATE" and the
-    journal entry was shipped to the configured CLOUD provider on the very
-    run that was supposed to classify it. The tier pre-pass therefore has
-    to run BEFORE ``tier_classifiers.for_tier(...)``, not after.
-
-    Asserted on the recorded ``{fragment_id: provider}`` map (the
-    ``_FakeClassifier`` / ``_CALLS`` shape from
-    ``tests/test_classify_tier_routing.py``), not on a return value — so a
-    regression that leaks Intimate content to the cloud fails here.
+    The router reads the tier to pick a provider, so the tier has to be
+    settled before ``tier_classifiers.for_tier(...)``. Two journal entries,
+    alike but for the mark, are asserted on the recorded ``{fragment_id:
+    provider}`` map rather than on a return value, so a leak fails here.
     """
     from creek.config import LLMConfig, LLMRoutingConfig
-    from creek.models import Authorship
+    from creek.models import Authorship, PrivacyTier
 
     calls: dict[str, str] = {}
 
@@ -1549,23 +1531,23 @@ def test_router_sees_the_real_tier_on_first_classification(
     )
 
     vault = tmp_path / "vault"
-    for frag_id, platform in (
-        ("frag-route-journl", SourcePlatform.JOURNAL),
-        ("frag-route-essay1", SourcePlatform.ESSAY),
+    for frag_id, tier in (
+        ("frag-route-marked", PrivacyTier.INTIMATE),
+        ("frag-route-nomark", PrivacyTier.UNCLASSIFIED),
     ):
         _write_fragment(
             vault=vault,
             fragment=Fragment(
                 id=frag_id,
                 title="A note",
-                source=FragmentSource(platform=platform, author=Authorship.SELF),
+                source=FragmentSource(
+                    platform=SourcePlatform.JOURNAL, author=Authorship.SELF
+                ),
+                privacy_tier=tier,
             ),
             body=_TIER_NEUTRAL_BODY,
         )
-    # Precondition: both fragments start at ``unclassified`` on disk, so this
-    # really is the FIRST classification, not a re-run over an already-tiered
-    # vault (which would pass even with the bug present).
-    assert set(_tier_map(vault).values()) == {"unclassified"}
+    assert _tier_map(vault)["frag-route-nomark"] == "unclassified"
 
     config = CreekConfig(
         llm=LLMRoutingConfig(
@@ -1577,209 +1559,73 @@ def test_router_sees_the_real_tier_on_first_classification(
     run_classify(vault_path=vault, config=config, method="llm", force=False)
 
     assert calls == {
-        "frag-route-journl": "ollama",  # Intimate → redirected to local
-        "frag-route-essay1": "anthropic",  # non-Intimate → configured cloud
+        "frag-route-marked": "ollama",  # the owner's mark keeps it local
+        "frag-route-nomark": "anthropic",  # filed as personal, so the cloud may
     }
 
 
-def test_classification_signals_escalate_the_tier(tmp_path: Path) -> None:
-    """A confessional+conviction verdict lifts the persisted tier to intimate.
+@pytest.mark.parametrize("force", [False, True])
+def test_a_run_never_changes_a_recorded_tier(
+    tmp_path: Path,
+    force: bool,
+) -> None:
+    """A tier on record is the owner's, whatever the run learns (2026-12-23).
 
-    The pre-pass runs before the classifier, so it can only see the axes
-    already on the fragment. When classification then *hardens* the
-    signal — a self-authored, non-journal fragment coming back
-    ``confessional`` + ``conviction`` — the escalate-only reassess after
-    ``audience.classify_and_enforce`` has to raise ``personal`` to
-    ``intimate`` before the write, or the harder signal is thrown away.
-
-    Three fragments with three distinct expected tiers, so the assertion
-    cannot pass by accidentally escalating everything.
+    Three journal entries at the three tiers, each given by the model the
+    confessional, convinced voice that used to make a fragment ``intimate``.
+    ``--force`` re-asks the model; it does not reopen the tier.
     """
-    from creek.models import Authorship, Confidence, VoiceClassification, VoiceRegister
+    from creek.models import (
+        Authorship,
+        Confidence,
+        PrivacyTier,
+        VoiceClassification,
+        VoiceRegister,
+    )
 
     vault = tmp_path / "vault"
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-escal-conf01",
-            title="A hard thing",
-            source=FragmentSource(
-                platform=SourcePlatform.MARKDOWN,
-                author=Authorship.SELF,
+    recorded = {
+        "frag-record-intim": PrivacyTier.INTIMATE,
+        "frag-record-perso": PrivacyTier.PERSONAL,
+        "frag-record-open1": PrivacyTier.OPEN,
+    }
+    for frag_id, tier in recorded.items():
+        _write_fragment(
+            vault=vault,
+            fragment=Fragment(
+                id=frag_id,
+                title="Morning pages",
+                source=FragmentSource(
+                    platform=SourcePlatform.JOURNAL, author=Authorship.SELF
+                ),
+                privacy_tier=tier,
             ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-escal-essay1",
-            title="On public transit",
-            source=FragmentSource(
-                platform=SourcePlatform.ESSAY,
-                author=Authorship.SELF,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-escal-dm0001",
-            title="Scheduling",
-            source=FragmentSource(
-                platform=SourcePlatform.DISCORD,
-                author=Authorship.SELF,
-                channel="dm",
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-
+            body="ninety days of sobriety today",
+        )
     confessional = VoiceClassification(
         voice_register=VoiceRegister.CONFESSIONAL,
         confidence=Confidence.CONVICTION,
     )
 
-    def _harden(fragment: Fragment, content: str = "") -> LLMClassificationResult:
-        """Return the confessional+conviction verdict for the target fragment."""
+    def _confess(fragment: Fragment, content: str = "") -> LLMClassificationResult:
+        """Return the verdict that used to raise a tier."""
         _ = content
-        if fragment.id != "frag-escal-conf01":
-            return LLMClassificationResult(fragment=fragment, reasoning="")
         return LLMClassificationResult(
             fragment=fragment.model_copy(update={"voice": confessional}),
             reasoning="",
         )
 
-    config = CreekConfig()
-
     with patch(
         "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
-        side_effect=_harden,
+        side_effect=_confess,
     ):
-        run_classify(vault_path=vault, config=config, method="llm", force=False)
-
-    assert _tier_map(vault) == {
-        "frag-escal-conf01": "intimate",  # escalated by the LLM's verdict
-        "frag-escal-essay1": "open",
-        "frag-escal-dm0001": "personal",
-    }
-
-
-@pytest.mark.parametrize("force", [False, True])
-def test_an_existing_intimate_tier_is_never_lowered(
-    tmp_path: Path,
-    force: bool,
-) -> None:
-    """An essay stamped ``intimate`` stays intimate — even under ``--force``.
-
-    The converse of the escalate test: the heuristic would call these
-    essay-platform fragments ``open``, but the tier already on disk is the
-    stricter one. Auto-lowering is the one direction that leaks content, so
-    both the pre-pass merge and the post-classification reassess must be
-    escalate-only. Three fragments with distinct expected tiers keep the
-    assertion honest.
-    """
-    from creek.models import Authorship, PrivacyTier
-
-    vault = tmp_path / "vault"
-    for frag_id, tier, platform, channel in (
-        ("frag-nolow-intim1", PrivacyTier.INTIMATE, SourcePlatform.ESSAY, None),
-        ("frag-nolow-person", PrivacyTier.PERSONAL, SourcePlatform.ESSAY, None),
-        ("frag-nolow-open01", PrivacyTier.OPEN, SourcePlatform.ESSAY, None),
-    ):
-        _write_fragment(
-            vault=vault,
-            fragment=Fragment(
-                id=frag_id,
-                title="On public transit",
-                source=FragmentSource(
-                    platform=platform,
-                    author=Authorship.SELF,
-                    channel=channel,
-                ),
-                privacy_tier=tier,
-            ),
-            body=_TIER_NEUTRAL_BODY,
+        summary = run_classify(
+            vault_path=vault, config=CreekConfig(), method="llm", force=force
         )
 
-    run_classify(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="llm",
-        force=force,
-    )
-
-    assert _tier_map(vault) == {
-        "frag-nolow-intim1": "intimate",
-        "frag-nolow-person": "personal",
-        "frag-nolow-open01": "open",
-    }
-
-
-def test_manual_tier_override_survives_a_non_force_run(tmp_path: Path) -> None:
-    """An explicit ``privacy_tier: open`` is untouched by a non-force pass.
-
-    The operator's deliberate decision outranks the heuristic: the
-    heuristic would call this journal fragment ``intimate``. Two contrast
-    fragments (one untiered journal, one Discord DM) prove the run really
-    did do tier work — otherwise a no-op implementation would pass.
-    """
-    from creek.models import Authorship, PrivacyTier
-
-    vault = tmp_path / "vault"
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-manual-open1",
-            title="Morning pages",
-            source=FragmentSource(
-                platform=SourcePlatform.JOURNAL,
-                author=Authorship.SELF,
-            ),
-            privacy_tier=PrivacyTier.OPEN,
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-manual-jrnl1",
-            title="Morning pages",
-            source=FragmentSource(
-                platform=SourcePlatform.JOURNAL,
-                author=Authorship.SELF,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-manual-dm001",
-            title="Scheduling",
-            source=FragmentSource(
-                platform=SourcePlatform.DISCORD,
-                author=Authorship.SELF,
-                channel="dm",
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-
-    summary = run_classify(
-        vault_path=vault,
-        config=CreekConfig(),
-        method="llm",
-        force=False,
-    )
-
-    assert _tier_map(vault) == {
-        "frag-manual-open1": "open",  # operator's call, kept
-        "frag-manual-jrnl1": "intimate",
-        "frag-manual-dm001": "personal",
-    }
-    assert summary.privacy_tiers_assigned == 2  # the override was NOT re-assigned
+    assert _tier_map(vault) == {key: tier.value for key, tier in recorded.items()}
+    assert summary.privacy_tiers_assigned == 0
+    assert summary.classified == 3
 
 
 def test_second_classify_run_assigns_no_tiers_and_changes_none(
@@ -1823,8 +1669,7 @@ def test_reatomized_children_carry_a_concrete_tier(tmp_path: Path) -> None:
     write path the root fragment never travels. If the children inherit the
     pre-tier root (or are minted fresh), the split silently re-introduces
     ``privacy_tier: unclassified`` rows into a vault the classify run just
-    finished cleaning — and the parent here is a journal entry, so those
-    rows would be intimate content sitting at the open tier.
+    finished cleaning.
     """
     from creek.models import Authorship
 
@@ -1858,7 +1703,7 @@ def test_reatomized_children_carry_a_concrete_tier(tmp_path: Path) -> None:
     assert children, "FEAT-023 splitter wrote no child fragments to assert on"
     assert "unclassified" not in children.values()
     assert "<absent>" not in children.values()
-    assert tiers[root.id] == "intimate"
+    assert tiers[root.id] == "personal"
 
 
 def test_tier_only_write_failure_lands_on_errors_without_aborting(
@@ -1919,422 +1764,6 @@ def test_tier_only_write_failure_lands_on_errors_without_aborting(
     assert "frag-tierio-fail1" in summary.errors[0]
     # The run continued: the other fragment still got its real tier.
     assert _tier_map(vault)["frag-tierio-ok001"] == "personal"
-
-
-# ---- Post-classification reassess on an already-tiered vault (issue #1105) --
-#
-# ``_prepare_fragment`` gated the post-classification reassess on ``owns_tier``
-# (``needs_tier(raw) or force``), which is ``False`` for every fragment that
-# already carries a concrete tier. A mature vault is *entirely* such fragments,
-# so on a non-``--force`` LLM run the second look never ran: a fragment stamped
-# ``personal`` whose LLM verdict came back ``confessional`` + ``conviction``
-# stayed ``personal`` and — because ``voice_proxy_eligible`` is derived from the
-# tier — stayed a legitimate input to voice-proxy generation.
-#
-# The replacement predicate is "did THIS run's classification make the privacy
-# heuristic **strictly more restrictive** than it was on the fragment as
-# loaded?". Strictly, not merely-differently: a weakened verdict must not raise
-# an operator's tier either. The tests below pin both halves plus the two
-# guarantees the old proxy was standing in for (an operator tier survives a
-# signal-free run; a preserved fragment is not re-tiered at all).
-
-
-def _field_map(vault: Path, key: str) -> dict[str, object]:
-    """Return ``{fragment_id: frontmatter[key]}`` read back off disk.
-
-    The sibling of :func:`_tier_map` for the other frontmatter keys these
-    tests assert on (``voice_proxy_eligible``, ``classification_method``),
-    kept separate so ``_tier_map``'s ``dict[str, str]`` contract — which
-    several existing tests compare against string literals — is untouched.
-    Reads EVERY markdown file under ``01-Fragments`` and keys the result by
-    fragment id, never by ``rglob`` position.
-
-    Args:
-        vault: Vault root to read back.
-        key: Frontmatter key to project.
-
-    Returns:
-        Mapping of fragment id to that key's value, ``"<absent>"`` when the
-        key is missing.
-    """
-    out: dict[str, object] = {}
-    for path in (vault / "01-Fragments").rglob("*.md"):
-        meta = frontmatter.load(str(path)).metadata
-        if meta.get("type") != "fragment":
-            continue
-        out[str(meta["id"])] = meta.get(key, "<absent>")
-    return out
-
-
-def test_a_confessional_verdict_escalates_an_already_tiered_fragment(
-    tmp_path: Path,
-) -> None:
-    """An LLM verdict hardens the tier of a fragment that already had one.
-
-    The #1105 reproduction. Both fragments are pre-stamped
-    ``privacy_tier: personal`` — the shape of every fragment in a vault
-    that has been classified once — and neither carries a
-    ``classification_method``, so the OPS-001 preserved short-circuit does
-    not fire and both really do reach the model on this non-``--force``
-    run. One comes back ``confessional`` + ``conviction``, which is
-    ``PrivacyClassifier.classify_tier``'s third INTIMATE trigger; before
-    #1105 the reassess was gated on "does this run own the tier?", which
-    is false here, so that verdict was silently discarded and the fragment
-    stayed ``personal`` / ``voice_proxy_eligible: true``.
-
-    ``voice_proxy_eligible`` is asserted alongside the tier because it is
-    the actual cost: it is what admits a confessional fragment into
-    voice-proxy generation, where private material can be echoed back out
-    in generated prose.
-
-    The second fragment — same starting tier, an ``analytical`` /
-    ``musing`` verdict — must stay ``personal``, so an implementation that
-    escalates every already-tiered fragment fails here rather than passing
-    the reproduction by accident.
-    """
-    from creek.models import (
-        Authorship,
-        Confidence,
-        PrivacyTier,
-        VoiceClassification,
-        VoiceRegister,
-    )
-
-    vault = tmp_path / "vault"
-    for frag_id in ("frag-owned-conf01", "frag-owned-calm01"):
-        _write_fragment(
-            vault=vault,
-            fragment=Fragment(
-                id=frag_id,
-                title="A hard thing",
-                source=FragmentSource(
-                    platform=SourcePlatform.MARKDOWN,
-                    author=Authorship.SELF,
-                ),
-                privacy_tier=PrivacyTier.PERSONAL,
-            ),
-            body=_TIER_NEUTRAL_BODY,
-        )
-    # Precondition: the tier really is on record before the run, so this is
-    # the already-tiered path and not a first classification.
-    assert _tier_map(vault) == {
-        "frag-owned-conf01": "personal",
-        "frag-owned-calm01": "personal",
-    }
-
-    verdicts = {
-        "frag-owned-conf01": VoiceClassification(
-            voice_register=VoiceRegister.CONFESSIONAL,
-            confidence=Confidence.CONVICTION,
-        ),
-        "frag-owned-calm01": VoiceClassification(
-            voice_register=VoiceRegister.ANALYTICAL,
-            confidence=Confidence.MUSING,
-        ),
-    }
-
-    def _verdict(fragment: Fragment, content: str = "") -> LLMClassificationResult:
-        """Return this test's scripted voice verdict for *fragment*."""
-        _ = content
-        return LLMClassificationResult(
-            fragment=fragment.model_copy(update={"voice": verdicts[fragment.id]}),
-            reasoning="",
-        )
-
-    config = CreekConfig()
-
-    with patch(
-        "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
-        side_effect=_verdict,
-    ):
-        run_classify(vault_path=vault, config=config, method="llm", force=False)
-
-    assert _tier_map(vault) == {
-        "frag-owned-conf01": "intimate",  # the LLM's verdict hardened the tier
-        "frag-owned-calm01": "personal",  # a light verdict moves nothing
-    }
-    assert _field_map(vault, "voice_proxy_eligible") == {
-        "frag-owned-conf01": False,
-        "frag-owned-calm01": True,
-    }
-    # The verdicts really landed, so the tiers above cannot be passing for
-    # want of an LLM call.
-    assert _field_map(vault, "classification_method") == {
-        "frag-owned-conf01": "llm",
-        "frag-owned-calm01": "llm",
-    }
-
-
-def test_an_operator_tier_survives_when_the_run_produces_no_new_signal(
-    tmp_path: Path,
-) -> None:
-    """A deliberate tier is not raised by a signal that was already on disk.
-
-    The guarantee the deleted ``owns_tier`` gate was standing in for, and
-    the reason #1105 is not fixed by reassessing unconditionally. This
-    journal fragment already reads INTIMATE to the heuristic *as loaded*
-    (self-authored journal, and confessional + conviction already in its
-    frontmatter), and the operator nonetheless set ``privacy_tier: open``.
-    The model returns exactly the verdict already on disk, so this run
-    hardened nothing — and a tier the operator chose may only be relaxed
-    or tightened by the operator, never by a re-run over unchanged
-    evidence.
-
-    The contrast fragment is an untiered journal entry: it must acquire
-    ``intimate`` on the same run, so a "never touch any tier" regression
-    cannot pass this test.
-    """
-    from creek.models import (
-        Authorship,
-        Confidence,
-        PrivacyTier,
-        VoiceClassification,
-        VoiceRegister,
-    )
-
-    confessional = VoiceClassification(
-        voice_register=VoiceRegister.CONFESSIONAL,
-        confidence=Confidence.CONVICTION,
-    )
-    vault = tmp_path / "vault"
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-opertr-open1",
-            title="Morning pages",
-            source=FragmentSource(
-                platform=SourcePlatform.JOURNAL,
-                author=Authorship.SELF,
-            ),
-            privacy_tier=PrivacyTier.OPEN,
-            voice=confessional,
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-opertr-fresh",
-            title="Morning pages",
-            source=FragmentSource(
-                platform=SourcePlatform.JOURNAL,
-                author=Authorship.SELF,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-
-    def _echo(fragment: Fragment, content: str = "") -> LLMClassificationResult:
-        """Return the fragment with the confessional verdict it already had."""
-        _ = content
-        return LLMClassificationResult(
-            fragment=fragment.model_copy(update={"voice": confessional}),
-            reasoning="",
-        )
-
-    config = CreekConfig()
-
-    with patch(
-        "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
-        side_effect=_echo,
-    ):
-        run_classify(vault_path=vault, config=config, method="llm", force=False)
-
-    assert _tier_map(vault) == {
-        "frag-opertr-open1": "open",  # the operator's call, kept
-        "frag-opertr-fresh": "intimate",  # a fresh fragment still gets tiered
-    }
-    # Both fragments really went through the model, so "open" above is a
-    # decision the pass made, not a fragment it never looked at.
-    assert _field_map(vault, "classification_method") == {
-        "frag-opertr-open1": "llm",
-        "frag-opertr-fresh": "llm",
-    }
-
-
-def test_a_weakened_verdict_does_not_raise_an_operator_tier(tmp_path: Path) -> None:
-    """A verdict that softens the signal may not raise a tier either.
-
-    The engine-level companion to
-    ``TestReassess.test_declines_when_the_candidate_weakened_from_the_baseline``:
-    it separates the decided "strictly more restrictive" predicate from a
-    naive "merely different" one. This markdown fragment is loaded looking
-    INTIMATE to the heuristic (confessional + conviction in its
-    frontmatter) with an operator tier of ``open``; the model then answers
-    ``analytical`` / ``musing``, so the post-classification candidate is
-    ``personal`` — different from the baseline, but different downwards.
-    Acting on that difference would raise the operator's ``open`` to
-    ``personal`` on evidence that pointed the other way, and a
-    flip-flopping model would ratchet a vault tighter every run.
-
-    The contrast fragment (untiered markdown, same weakened verdict) must
-    still land ``personal``, so this cannot pass by never tiering anything.
-    """
-    from creek.models import (
-        Authorship,
-        Confidence,
-        PrivacyTier,
-        VoiceClassification,
-        VoiceRegister,
-    )
-
-    vault = tmp_path / "vault"
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-weaken-open1",
-            title="A hard thing",
-            source=FragmentSource(
-                platform=SourcePlatform.MARKDOWN,
-                author=Authorship.SELF,
-            ),
-            privacy_tier=PrivacyTier.OPEN,
-            voice=VoiceClassification(
-                voice_register=VoiceRegister.CONFESSIONAL,
-                confidence=Confidence.CONVICTION,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-weaken-fresh",
-            title="A hard thing",
-            source=FragmentSource(
-                platform=SourcePlatform.MARKDOWN,
-                author=Authorship.SELF,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-
-    analytical = VoiceClassification(
-        voice_register=VoiceRegister.ANALYTICAL,
-        confidence=Confidence.MUSING,
-    )
-
-    def _soften(fragment: Fragment, content: str = "") -> LLMClassificationResult:
-        """Return a verdict weaker than the one already on the fragment."""
-        _ = content
-        return LLMClassificationResult(
-            fragment=fragment.model_copy(update={"voice": analytical}),
-            reasoning="",
-        )
-
-    config = CreekConfig()
-
-    with patch(
-        "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
-        side_effect=_soften,
-    ):
-        run_classify(vault_path=vault, config=config, method="llm", force=False)
-
-    assert _tier_map(vault) == {
-        "frag-weaken-open1": "open",  # weakened evidence raises nothing
-        "frag-weaken-fresh": "personal",
-    }
-    # The weakened verdict really was written, so the tier above is the
-    # pass's decision about it and not a fragment the model never saw.
-    assert _field_map(vault, "voice") == {
-        "frag-weaken-open1": {
-            "voice_register": "analytical",
-            "confidence": "musing",
-        },
-        "frag-weaken-fresh": {
-            "voice_register": "analytical",
-            "confidence": "musing",
-        },
-    }
-
-
-def test_a_preserved_fragment_is_not_retiered(tmp_path: Path) -> None:
-    """The OPS-001 short-circuit still means "this run did not look".
-
-    A fragment carrying ``classification_method: llm`` from a prior paid
-    run is skipped before any classifier sees it, so this run produces no
-    new signal about it at all — even though the confessional voice
-    already in its frontmatter means the heuristic *would* answer
-    ``intimate`` if asked. #1105 widens when the reassess runs, and the
-    risk is that it widens into this path and starts silently re-tiering
-    the whole of a mature vault off evidence no run of this command
-    produced. The preserved counter is asserted alongside the tier so the
-    test cannot pass by the fragment being skipped for the wrong reason.
-
-    The contrast fragment is an untiered journal entry that does classify
-    normally on the same run.
-    """
-    from creek.models import (
-        Authorship,
-        Confidence,
-        PrivacyTier,
-        VoiceClassification,
-        VoiceRegister,
-    )
-
-    vault = tmp_path / "vault"
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-presrv-conf1",
-            title="A hard thing",
-            source=FragmentSource(
-                platform=SourcePlatform.MARKDOWN,
-                author=Authorship.SELF,
-            ),
-            privacy_tier=PrivacyTier.PERSONAL,
-            voice=VoiceClassification(
-                voice_register=VoiceRegister.CONFESSIONAL,
-                confidence=Confidence.CONVICTION,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-        method="llm",
-    )
-    _write_fragment(
-        vault=vault,
-        fragment=Fragment(
-            id="frag-presrv-fresh",
-            title="Morning pages",
-            source=FragmentSource(
-                platform=SourcePlatform.JOURNAL,
-                author=Authorship.SELF,
-            ),
-        ),
-        body=_TIER_NEUTRAL_BODY,
-    )
-
-    seen: list[str] = []
-
-    def _record(fragment: Fragment, content: str = "") -> LLMClassificationResult:
-        """Record which fragments reached the model; echo them back unchanged."""
-        _ = content
-        seen.append(fragment.id)
-        return LLMClassificationResult(fragment=fragment, reasoning="")
-
-    config = CreekConfig()
-
-    with patch(
-        "creek.classify.classify_engine.LLMClassifier.classify_with_reasoning",
-        side_effect=_record,
-    ):
-        summary = run_classify(
-            vault_path=vault,
-            config=config,
-            method="llm",
-            force=False,
-        )
-
-    assert summary.preserved_llm == 1
-    assert seen == ["frag-presrv-fresh"]  # the preserved fragment never ran
-    assert _tier_map(vault) == {
-        "frag-presrv-conf1": "personal",  # untouched: this run never looked
-        "frag-presrv-fresh": "intimate",
-    }
-    assert _field_map(vault, "voice_proxy_eligible") == {
-        "frag-presrv-conf1": True,
-        "frag-presrv-fresh": False,
-    }
 
 
 # ---- Praxis-potential pass (issue #877) ------------------------------------
@@ -2556,7 +1985,7 @@ def test_preserved_fragment_gets_praxis_only_under_force(
     )
 
     assert _praxis_map(vault) == {"frag-praxis-prsv1": expected_praxis}
-    assert _tier_map(vault) == {"frag-praxis-prsv1": "intimate"}
+    assert _tier_map(vault) == {"frag-praxis-prsv1": "personal"}
     assert summary.praxis_marked == expected_marked
     assert summary.preserved_llm == (0 if force else 1)
 
@@ -2578,7 +2007,7 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
     gone).
     """
     from creek.config import LLMConfig, LLMRoutingConfig
-    from creek.models import Authorship
+    from creek.models import Authorship, PrivacyTier
 
     calls: dict[str, str] = {}
 
@@ -2622,6 +2051,7 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
                 platform=SourcePlatform.JOURNAL,
                 author=Authorship.SELF,
             ),
+            privacy_tier=PrivacyTier.INTIMATE,
         ),
         body=_PRAXIS_SIGNAL_BODY,
     )
@@ -2637,8 +2067,6 @@ def test_praxis_pass_runs_after_the_router_reads_the_tier(
         ),
         body=_TIER_NEUTRAL_BODY,
     )
-    # Precondition: this really is the FIRST pass over both fragments.
-    assert set(_tier_map(vault).values()) == {"unclassified"}
     assert set(_praxis_map(vault).values()) == {"none"}
 
     config = CreekConfig(
