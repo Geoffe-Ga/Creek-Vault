@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from creek.classify.llm.providers import PROVIDER_CALL_FAILURES
-from creek.classify.structured import complete_json, object_schema
+from creek.classify.structured import complete_json, object_schema, text_schema
 from creek.link.cluster_names import NamingRoute, stage_routes
 
 if TYPE_CHECKING:
@@ -180,7 +180,7 @@ class _Verdict:
 
     def schema(self, number: int) -> JSONSchema:
         """Return the shape of candidate *number*'s entry."""
-        text: JSONSchema = {"type": "string"}
+        text = text_schema(MAX_REASON_CHARS)
         judgment: JSONSchema = (
             {"type": "string", "enum": list(self.kinds)}
             if self.kinds

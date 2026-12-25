@@ -45,7 +45,7 @@ from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     RequestKeyRejectedError,
 )
-from creek.classify.structured import complete_json, object_schema
+from creek.classify.structured import complete_json, object_schema, text_schema
 from creek.link.cluster_names import NamingRoute, stage_routes
 
 if TYPE_CHECKING:
@@ -155,7 +155,8 @@ MAX_FINDINGS: Final[int] = 8
 MAX_FINDING_QUOTES: Final[int] = 4
 """Quotations, or figurative expressions, one entry may list."""
 
-_TEXT: Final[JSONSchema] = {"type": "string"}
+_LABEL: Final[JSONSchema] = text_schema(MAX_LABEL_CHARS)
+_GLOSS: Final[JSONSchema] = text_schema(MAX_GLOSS_CHARS)
 
 
 def _array(items: JSONSchema, most: int) -> JSONSchema:
@@ -164,7 +165,9 @@ def _array(items: JSONSchema, most: int) -> JSONSchema:
 
 
 _QUOTES: Final[JSONSchema] = _array(
-    object_schema({"note": {"type": "integer"}, "sentence": _TEXT}),
+    object_schema(
+        {"note": {"type": "integer"}, "sentence": text_schema(MAX_QUOTE_CHARS)}
+    ),
     MAX_FINDING_QUOTES,
 )
 
@@ -177,11 +180,11 @@ def _findings(**fields: JSONSchema) -> JSONSchema:
 EXTRACT_SCHEMA: Final[JSONSchema] = object_schema(
     {
         "metaphor_families": _findings(
-            domain=_TEXT, expressions=_array(_TEXT, MAX_FINDING_QUOTES)
+            domain=_LABEL, expressions=_array(_LABEL, MAX_FINDING_QUOTES)
         ),
-        "rhetorical_moves": _findings(name=_TEXT, description=_TEXT),
-        "coinages": _findings(term=_TEXT, gloss=_TEXT),
-        "borrowed_terms": _findings(term=_TEXT, tradition=_TEXT),
+        "rhetorical_moves": _findings(name=_LABEL, description=_GLOSS),
+        "coinages": _findings(term=_LABEL, gloss=_GLOSS),
+        "borrowed_terms": _findings(term=_LABEL, tradition=_LABEL),
     }
 )
 """The shape :data:`EXTRACT_PROMPT` describes (#2432)."""
