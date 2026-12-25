@@ -75,11 +75,13 @@ from creek.ingest.images import (
     join_ocr_languages,
     resolve_ocr_engine,
 )
+from creek.ingest.kept_originals import kept_relpath
 from creek.ingest.pipeline import (
     _SCANNED_PDF_OCR_DECLINED_ADVISORY,
     _SUPERSEDED_SCAN_SAFE_TEMPLATE,
     IngestRunResult,
     build_ingestor,
+    derive_source_key,
     ocr_is_disabled,
     run_ingest,
 )
@@ -883,8 +885,10 @@ class TestAScannedPdfIsRoutedToOcr:
         # its own ``#page=N`` embed rather than every page embedding the
         # whole document. That embed branch in ``ImageIngestor`` was dead
         # production code before this route existed.
+        kept = kept_relpath(derive_source_key(str(pdf), vault))
+        assert kept is not None
         assert _fragment_bodies(vault) == sorted(
-            f"![[{pdf.name}#page={number}]]\n\n{text}"
+            f"![[{kept.name}#page={number}]]\n\n{text}"
             for number, text in enumerate(SCAN_PAGES, start=1)
         )
 

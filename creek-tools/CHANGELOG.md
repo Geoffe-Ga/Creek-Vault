@@ -138,6 +138,12 @@ to locate the originating commit for any reference below.
   profiles and leaves `07-Voice/Register-Samples` as it is, now on purpose. It may
   see fewer notes than you do, and saving samples removes the ones a run didn't
   choose. `creek report --type voice` saves them (#1204).
+- **A picture's note shows the picture.** Creek copies each picture and scanned PDF
+  it imports to `01-Fragments/Images/Originals`, because Obsidian shows only what
+  the vault holds and these notes opened with a missing file. The copies take up
+  space, and `creek purge` erases one with its note. Import your pictures again and
+  the notes you have get theirs. `creek lint` no longer calls a link to a picture
+  or PDF in the vault broken (#2436).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
