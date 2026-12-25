@@ -98,8 +98,6 @@ def test_template_vault_has_full_topology() -> None:
     """Every documented vault subdirectory has a ``.gitkeep`` in the template."""
     expected_leaves = (
         "00-Creek-Meta/Ontology",
-        "00-Creek-Meta/Scripts",
-        "00-Creek-Meta/Templates",
         "00-Creek-Meta/Processing-Log",
         "01-Fragments/Conversations",
         "02-Threads/Active",
@@ -116,6 +114,20 @@ def test_template_vault_has_full_topology() -> None:
     for relpath in expected_leaves:
         keep = vault_template / relpath / ".gitkeep"
         assert keep.is_file(), f"Missing .gitkeep in template: {relpath}"
+
+
+def test_the_scaffold_has_no_meta_folder_nothing_fills() -> None:
+    """``Templates`` and ``Scripts`` stayed empty for good in every vault (#2423)."""
+    meta = TEMPLATES_DIR / "vault" / "00-Creek-Meta"
+    assert {path.name for path in meta.iterdir()} == {
+        "Ontology",
+        "Processing-Log",
+        "Skills",
+        "State",
+    }
+    ontology = (TEMPLATES_DIR / "creek_ontology_agent_prompt.md").read_text("utf-8")
+    assert "── Templates/" not in ontology
+    assert "── Scripts/" not in ontology
 
 
 def test_canonical_skill_files_are_present() -> None:

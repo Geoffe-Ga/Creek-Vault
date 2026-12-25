@@ -2784,9 +2784,9 @@ def generate_register_samples(
 
     Only :func:`run_voice_pass` calls this, for
     ``creek report --type voice`` and the ``/v1`` voice-profiles job (#2153).
-    The ``report_type="voice"`` MCP tool still writes profiles alone; that
-    divergence is a recorded decision tracked in issue #1204, not an
-    oversight to tidy up by wiring the MCP surface here.
+    The ``report_type="voice"`` MCP tool writes profiles alone, on purpose
+    (#1204): saving samples also removes the ones this walk didn't choose, and
+    an assistant's walk may see less of the vault than the owner's did.
 
     Args:
         vault_path: Root of the Obsidian vault.

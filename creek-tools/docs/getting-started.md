@@ -40,7 +40,7 @@ The scaffold materialises the canonical folder topology, copies the ontology spe
 
 ```
 ~/Obsidian/Creek-Vault/
-├── 00-Creek-Meta/{Ontology,Skills,Templates,Scripts,Processing-Log,creek_config.yaml}
+├── 00-Creek-Meta/{Ontology,Skills,State,Processing-Log,creek_config.yaml}
 ├── 01-Fragments/                  # One MD per ingested unit
 ├── 02-Threads/, 03-Eddies/, 04-Praxis/, 05-Wavelength/
 ├── 06-Frequencies/, 07-Voice/, 08-Decisions/, 09-Reference/, 10-Liminal/

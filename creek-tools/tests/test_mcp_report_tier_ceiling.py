@@ -878,6 +878,40 @@ def test_rhetorical_patterns_are_identical_across_ceilings(
 # ---------------------------------------------------------------------------
 
 
+def test_an_assistants_voice_report_leaves_the_owners_samples_alone(
+    tmp_path: Path,
+) -> None:
+    """Saving samples is the owner's to do, at the terminal (#1204).
+
+    A run that sees fewer notes saves fewer samples and removes the rest. The
+    owner's run below sees the ``personal`` note and the assistant's doesn't.
+
+    Args:
+        tmp_path: pytest's per-test temporary directory.
+    """
+    vault = _build_voice_vault(tmp_path)
+    owners = runner.invoke(
+        app,
+        ["report", "--type", "voice", "--vault", str(vault)],
+        catch_exceptions=False,
+    )
+    assert owners.exit_code == 0, owners.output
+    samples = _artifact_files(vault, ("07-Voice/Register-Samples",))
+    assert "frag-personal-voice" in {sample.stem for sample in samples}
+    before = _snapshot(vault)
+
+    result = report_tool(
+        vault_path=vault,
+        report_type="voice",
+        privacy_tier_ceiling=TierCeiling.OPEN,
+    )
+
+    assert result["status"] == "ok"
+    changed = _changed_files(vault, before)
+    assert not [path for path in changed if "Register-Samples" in path.parts]
+    assert _artifact_files(vault, ("07-Voice/Register-Samples",)) == samples
+
+
 def _read_history(vault: Path) -> tuple[str, list[dict[str, Any]]]:
     """Return the raw text and parsed entries of ``tag-history.json``.
 
