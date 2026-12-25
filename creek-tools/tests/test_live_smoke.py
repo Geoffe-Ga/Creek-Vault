@@ -33,7 +33,13 @@ from creek.classify.llm.providers import (
     OllamaProvider,
     OpenAIProvider,
 )
+from creek.compile.engine import _parse_llm_payload, default_llm
 from creek.config import LLMConfig
+from creek.generate.liminal_judge import LiminalJudge, Passage
+from creek.generate.voice import Exemplar
+from creek.generate.voice_judge import VoiceJudge
+from creek.link.cluster_names import NamingRoute
+from creek.models import Fragment, FragmentSource, SourcePlatform
 
 if TYPE_CHECKING:
     from creek.classify.llm.completion import Completion
@@ -121,3 +127,63 @@ def test_ollama_live_smoke() -> None:
     completion = provider.complete(_PROMPT, max_tokens=16)
     _assert_live_completion(completion)
     assert completion.usage is None
+
+
+@pytest.fixture
+def ollama() -> OllamaProvider:
+    """The local model, or a skip when there isn't one."""
+    provider = OllamaProvider(_smoke_config("ollama"))
+    if not provider.available:
+        pytest.skip("Ollama endpoint not reachable")
+    return provider
+
+
+def _passages() -> list[Passage]:
+    """Three made-up notes. Each is longer than a model needs to say yes or no."""
+    source = FragmentSource(platform=SourcePlatform.JOURNAL)
+    bodies = [
+        "I have decided to sell the boat before winter, and to keep the oars.",
+        "The herons came back this morning, and the river is low again.",
+        "I will never sell the boat. It is the one thing I would carry out.",
+    ]
+    return [
+        Passage(Fragment(id=f"frag-{n}", title=f"Note {n}", source=source), body)
+        for n, body in enumerate(bodies)
+    ]
+
+
+def test_ollama_live_verdicts_are_whole(ollama: OllamaProvider) -> None:
+    """Ollama accepts ``const`` and ``prefixItems``, the keywords that hold it.
+
+    An answer that skips a candidate, repeats one or stops early raises
+    (#2432, #2440). What the model decided isn't judged here.
+    """
+    judge = LiminalJudge.of(NamingRoute(provider=ollama, provider_name="ollama"))
+    notes = _passages()
+
+    judge.decisions(notes)
+    judge.contradictions([(notes[0], notes[2]), (notes[0], notes[1])])
+
+    assert judge.judged == {note.fragment.id for note in notes}
+
+
+def test_ollama_live_voice_answers_are_whole(ollama: OllamaProvider) -> None:
+    """Both of the voice judge's questions come back in the shape it reads."""
+    judge = VoiceJudge.of(NamingRoute(provider=ollama, provider_name="ollama"))
+    exemplars = [Exemplar(note.fragment, note.body) for note in _passages()]
+
+    ranked = judge.rank("raw", exemplars, 2)
+    assert all(exemplar in exemplars for exemplar in ranked)
+    judge.extract(exemplars)
+
+
+def test_ollama_live_compile_answer_is_whole(ollama: OllamaProvider) -> None:
+    """``creek compile`` asks for a deeper shape, with no ceiling on its length."""
+    del ollama
+    answer = default_llm(_smoke_config("ollama"))(
+        "List each claim in this note as JSON with claims (id, text, "
+        "fragment_ids) and paradoxes (description, fragment_ids).\n\n"
+        "frag-0: I have decided to sell the boat before winter."
+    )
+
+    assert set(_parse_llm_payload(answer)) >= {"claims", "paradoxes"}
