@@ -1485,24 +1485,21 @@ class CleaningConfig(BaseModel):
 class CompostConfig(BaseModel):
     """Compost detection configuration (FEAT-018).
 
-    Replaces the legacy five-phrase abandonment keyword regex with a
-    two-stage pipeline: an embedding-similarity gate against curated
-    exemplars (``creek/generate/exemplars/compost.yaml``), followed by
-    an optional LLM verifier that returns ``yes`` / ``no`` /
-    ``ambiguous``. Ambiguous verdicts route to a review queue rather
-    than the canonical compost folder.
+    A model reads each note and answers whether it is about something its
+    writer gave up (#2479). Without one, a similarity gate against curated example
+    passages (``creek/generate/exemplars/compost.yaml``) stands in, and what
+    it finds goes to a review queue, as a note the model answers both ways
+    about does.
     """
 
     embedding_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
-    """Cosine-similarity floor above which a fragment is sent to the
-    verifier. Deliberately wide-net (0.6) — the verifier owns precision.
-    Tighten once a calibration set exists for your real corpus.
+    """How close to an example passage a note must come to be found without a
+    model. Not read when a model judges.
     """
 
     llm_verification: bool = True
-    """When ``True``, candidates that pass the embedding gate are sent
-    to the LLM verifier. When ``False``, the embedding gate alone
-    decides acceptance (faster + offline, but more false positives).
+    """When ``True``, a model is asked about every note. When ``False``, the
+    similarity gate alone looks for them: offline, but it misses most.
     """
 
     review_queue_relpath: str = "10-Liminal/Compost/Review"
@@ -1526,8 +1523,7 @@ class CompostConfig(BaseModel):
     exemplars_relpath: str | None = None
     """Vault-relative path to a custom exemplars YAML. When ``None``,
     the packaged default (``creek/generate/exemplars/compost.yaml``)
-    is used. Override only after running ``creek compost calibrate``
-    against your corpus has shown the defaults under-recall.
+    is used. Read only without a model.
     """
 
 

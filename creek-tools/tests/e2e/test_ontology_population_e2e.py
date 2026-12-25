@@ -227,23 +227,27 @@ class _Completion:
 
 
 class _VerdictProvider:
-    """A compost-verifier provider answering ``yes`` for the abandoned project."""
+    """A compost-verifier provider that settles only the abandoned project."""
 
     available: bool = True
 
     def complete(self, prompt: str, **_kwargs: object) -> _Completion:
-        """Return a verdict in the verifier's three-line format.
+        """Return a verdict in the shape the verifier asks for.
 
         Args:
             prompt: The verifier's prompt, which quotes the fragment's title.
             **_kwargs: Provider options, unread.
 
         Returns:
-            ``yes`` for :data:`corpus.COMPOST_TITLE`, ``ambiguous`` otherwise —
-            so both the canonical folder and the review queue receive a note.
+            An answer that settles :data:`corpus.COMPOST_TITLE` as given up,
+            and one that points both ways otherwise — so both the canonical
+            folder and the review queue receive a note.
         """
-        verdict = "yes" if corpus.COMPOST_TITLE in prompt else "ambiguous"
-        return _Completion(f"VERDICT: {verdict}\nREASONING: fixture verdict.")
+        going_back = "no" if corpus.COMPOST_TITLE in prompt else "yes"
+        return _Completion(
+            '{"plan": "a project", "happened": "fixture verdict", "finished": "no", '
+            f'"going_back": "{going_back}", "dropped": "yes"}}'
+        )
 
 
 @dataclass

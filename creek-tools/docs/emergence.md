@@ -66,17 +66,17 @@ Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score,
 `CompostTracker` surfaces threads, fragments, and projects that have died or been abandoned and writes a compost note that **preserves** rather than deletes. Three detection paths:
 
 1. **Thread dormancy** — a `Thread.status` is `resolved`, or `last_seen` is older than `dormancy_days` (180 by default).
-2. **Fragment abandonment (FEAT-018)** — an embedding-similarity gate against curated exemplars (`creek/generate/exemplars/compost.yaml`) followed by an optional LLM verifier. Replaces the legacy five-phrase `_ABANDONMENT_KEYWORDS` regex with a semantic surface diverse enough to recognize abandonment in the operator's own voice. The verifier returns `yes` / `no` / `ambiguous`; ambiguous verdicts route to `10-Liminal/Compost/Review/` for manual triage rather than the canonical compost folder.
+2. **A plan given up (FEAT-018, #2479)** — a model reads each note and answers plain questions about it: which plan it is about, whether that was finished, whether the writer means to go back to it, and whether it was dropped. Dropped, unfinished and not going back files it; answers that point both ways send it to `10-Liminal/Compost/Review/` for you to decide. Without a model, a similarity gate against example passages (`creek/generate/exemplars/compost.yaml`) stands in, and everything it finds goes to that review folder. The gate used to choose what the model read, and let through almost nothing: of twelve made-up notes about abandoned plans the closest scored 0.38 against a floor of 0.6.
 3. **Project silence** — a tag appears in at least `project_min_fragments` fragments but has not been mentioned for more than `project_gap_days`.
 
-Privacy: intimate-tier fragments are skipped by default (never sent to the embedding gate or the verifier), respecting the same policy as `creek.classify.privacy_filter`. Fragments carrying `paradox` in `emotional_texture` are skipped too — paradoxes are contradiction-holding notes by design, not compost candidates. Since [#1210](https://github.com/Geoffe-Ga/Creek-Vault/issues/1210) that is the only field consulted: `emotional_texture` is where the ontology spec puts the marker and where the classifier writes it, so a bare `paradox` entry in `tags` no longer withholds a fragment.
+Privacy: intimate-tier fragments are skipped by default (never sent to the model or the similarity gate), respecting the same policy as `creek.classify.privacy_filter`. Fragments carrying `paradox` in `emotional_texture` are skipped too — paradoxes are contradiction-holding notes by design, not compost candidates. Since [#1210](https://github.com/Geoffe-Ga/Creek-Vault/issues/1210) that is the only field consulted: `emotional_texture` is where the ontology spec puts the marker and where the classifier writes it, so a bare `paradox` entry in `tags` no longer withholds a fragment.
 
 Configuration lives under `compost:` in `creek_config.yaml`:
 
 ```yaml
 compost:
-  embedding_threshold: 0.6       # cosine floor for verifier handoff
-  llm_verification: true         # set false for embedding-only acceptance
+  embedding_threshold: 0.6       # without a model: how close to an example
+  llm_verification: true         # false: never use a model for this
   review_queue_relpath: "10-Liminal/Compost/Review"
   skip_paradox: true
   exemplars_relpath: null        # null → packaged default
@@ -85,22 +85,22 @@ compost:
 The compost note records:
 
 - **What the idea was** — title plus one-paragraph summary.
-- **Why it composted** — the verifier's one-sentence reasoning (or the embedding similarity, when the verifier is disabled).
+- **Why it composted** — the model's one-sentence reason (or the similarity, when no model is used).
 - **What energy / insight it contained that may still be alive** — unresolved questions, active frequencies.
 - **Links to referencing fragments** — wiki-links so the compost stays reachable.
 - **Verifier metadata** — `embedding_similarity` and `verifier_reasoning` round-trip into frontmatter so the operator can audit decisions later.
 
 Output: `10-Liminal/Compost/<date>-<sanitised-title>[-N].md` (canonical) or the same filename under `10-Liminal/Compost/Review/` (ambiguous, awaiting triage). `[-N]` is a collision ordinal, present only on the second and later notes that want the same name; a title is not an identity, so the path is resolved by ownership — `-1`, `-2`, … are probed until one is free or already records this candidate's source — and a note recording a different source is never overwritten. The ordinal is a bare integer on purpose: a project candidate's source id *is* its tag, which can be intimate-derived, and no identity-derived string belongs on the filesystem.
 
-Detection (#882): `creek compost scan [--vault PATH] [--no-llm] [--dry-run] [--embedding-threshold 0.7]`. The production entry point — runs the embedding gate over the vault, prints the candidate counts and the resulting LLM-call estimate *before* verifying so the cost is refusable, then files confirmed candidates canonically and ambiguous ones to the review queue. `--no-llm` runs the gate alone and files every hit to the review queue: an embedding match on its own is a suspicion, not a finding, so it is never asserted as canonical compost. Without `--no-llm` an unavailable provider is a hard refusal rather than a silent downgrade, because this command writes to the vault. Intimate-tier fragments are dropped before the gate and never reach a provider. Re-scanning is idempotent — sources already carrying a compost note are skipped and reported, spending no LLM calls.
+Detection (#882): `creek compost scan [--vault PATH] [--no-llm] [--dry-run] [--yes]`. It counts what there is to read and says how many calls that is, one for each note, then asks before the first one if you are at the keyboard. `--dry-run` stops after the count. Each note is filed as it is judged, and a note the model says no about is remembered by a digest of its text (`00-Creek-Meta/State/compost-judgments.json`), so a second scan reads only what is new or changed and a scan you stop carries on where it was. A note the model gives no usable answer about is counted and asked about next time; three in a row stop the scan. With `--no-llm` everything found goes to the review folder: a resemblance is a suspicion, not a finding. Without `--no-llm` a missing model is a refusal, because this command writes to the vault. Intimate notes never reach a model.
 
-Config: `compost.llm_verification: false` is the standing form of `--no-llm`, and `compost.exemplars_relpath` (vault-relative, like `compost.review_queue_relpath`) points the gate at a custom exemplar set — override it only after `creek compost calibrate` shows the packaged defaults under-recall on your corpus.
+Config: `compost.llm_verification: false` is the standing form of `--no-llm`. `compost.embedding_threshold` (or `--embedding-threshold`) and `compost.exemplars_relpath` (vault-relative, like `compost.review_queue_relpath`) shape the search without a model and are not read with one.
 
 Cleaning older notes (#1403): `creek compost rewrite [--vault PATH] [--apply] [--yes]`. Scans before #1311 could name intimate and paradox fragments in a note's filename, frontmatter and body, and no later scan repairs one, because its source already counts as composted. This command lists what is wrong in `10-Liminal/Compost/` and the review queue, and changes it only with `--apply`: a note that would not be written today is removed, one that names a fragment it should not is rebuilt from the others, one whose source was retitled is renamed, and the report is brought up to date. A note you edited is listed and never changed, and so is one whose source or fragments are no longer in the vault. No model or embedding runs.
 
 `creek fill --with-compost` then regenerates `10-Liminal/Compost/_Compost-Report.md`, the Dataview overview across whatever the scan filed.
 
-Calibration (FEAT-028): `creek compost calibrate [--fixture FIXTURE.yaml] [--json PATH] [--floor-recall 0.8] [--floor-precision 0.85] [--no-verifier] [--vault PATH]`. `--vault` picks whose `creek_config.yaml` names the models; without it, the working directory's. Runs the two-stage detector against a hand-labelled fixture (default: `tests/fixtures/compost-calibration.yaml`, 20+ positives × 20+ false-positive-risk negatives) and reports recall, precision, F1, false-positive rate, and per-stage hit counts (embedding-passed / verifier-yes / verifier-no / routed-to-review). `--floor-recall` and `--floor-precision` exit non-zero on a regression so a CI job can gate on detector quality. `--no-verifier` runs embedding-only for offline calibration.
+Calibration (FEAT-028): `creek compost calibrate [--fixture FIXTURE.yaml] [--json PATH] [--floor-recall 0.8] [--floor-precision 0.85] [--no-verifier] [--vault PATH]`. `--vault` picks whose `creek_config.yaml` names the models; without it, the working directory's. Puts each entry to the model, as a scan does, or with `--no-verifier` to the similarity gate, against a hand-labelled fixture (default: `tests/fixtures/compost-calibration.yaml`, 20+ positives × 20+ false-positive-risk negatives) and reports recall, precision, F1, false-positive rate, and per-stage hit counts (embedding-passed / verifier-yes / verifier-no / routed-to-review). `--floor-recall` and `--floor-precision` exit non-zero on a regression so a CI job can gate on detector quality. `--no-verifier` runs embedding-only for offline calibration.
 
 ---
 

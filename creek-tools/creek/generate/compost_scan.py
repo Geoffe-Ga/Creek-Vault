@@ -1,22 +1,19 @@
-"""Vault-scanning compost detection — the engine behind ``creek compost scan``.
+"""Vault-scanning compost detection: the engine behind ``creek compost scan``.
 
-FEAT-018 built a two-stage compost detector (embedding gate → LLM verifier)
-and #266 gave it a scoring harness, but no command ever pointed it at a
-vault: ``creek compost`` exposed only ``calibrate``, which reads a labelled
-YAML fixture. ``10-Liminal/Compost/`` was consequently unreachable — on the
-35,330-fragment demo vault, with every command run, it held only
-``.gitkeep``. This module closes that gap (issue #882).
-
-Three invariants shape the design, and each is pinned by a test in
+Four invariants shape the design, and each is pinned by a test in
 ``tests/test_compost_scan.py``:
 
-**The embedding gate never gets the last word.** ``CompostTracker`` treats a
-``None`` verifier as "the gate alone accepts", which is right for calibration
-but wrong for a command that writes to the vault. Here a fragment that clears
-the gate but was not verified routes to the operator review queue, never to
-canonical compost. An embedding hit is a suspicion, not a finding.
+**A model reads the notes.** Whether a note is about something its writer gave
+up is a judgment, so with a model every admitted fragment is asked about
+(#2479). Until then a similarity gate chose which to ask about, and it let
+through almost none: twelve made-up notes about abandoned plans scored 0.17 to
+0.38 against its floor of 0.6, and ordinary notes scored the same.
 
-**Intimate content never reaches the verifier — or the vault.**
+**The similarity gate never gets the last word.** It is what is left without a
+model (``--no-llm``), and all it finds goes to the operator review queue,
+never to canonical compost. An embedding hit is a suspicion, not a finding.
+
+**Intimate content never reaches the verifier, or the vault.**
 ``skip_intimate`` is forced on rather than plumbed through
 :class:`~creek.config.CompostConfig`, so no config edit or flag can send
 intimate fragment bodies to a cloud provider. ``creek/cli.py``'s
@@ -30,16 +27,19 @@ tier from raw frontmatter, so a note that declares no tier at all fails
 closed to ``intimate`` instead of inheriting the model's ``unclassified``
 default.
 
-**Costs are quoted before they are incurred.** Detection runs gate-only
-first, so the candidate count — and therefore the LLM call count — is known
-and printable before a single verification request goes out.
+**Costs are quoted before they are incurred, and paid once.** The number of
+calls is known, and can be refused, before the first one goes out. A note the
+model said no about is remembered by its text
+(:mod:`creek.generate.judged_ledger`) and not asked about again until it
+changes. What has been judged is kept as it goes, so a scan that is stopped
+picks up where it left off.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import frontmatter
@@ -53,7 +53,8 @@ from creek.generate.compost import (
     _recorded_compost_source,
     _unwrap_source_id,
 )
-from creek.generate.compost_verifier import CompostVerdict
+from creek.generate.compost_verifier import CompostNotJudgedError, CompostVerdict
+from creek.generate.judged_ledger import read_ledger, text_digest, write_ledger
 from creek.models import Thread
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
 
@@ -75,17 +76,28 @@ _FRAGMENTS_RELDIR: str = "01-Fragments"
 _THREADS_RELDIR: str = "02-Threads"
 """Vault-relative folder the scan reads threads from."""
 
+_JUDGED_LEDGER: str = "compost-judgments.json"
+"""The ledger of fragments a model said are not given up (#2479)."""
+
+MAX_FAILURES_IN_A_ROW: int = 3
+"""How many notes in a row may go unanswered before a scan stops.
+
+One slow note is worth skipping. Three in a row is a model that isn't there,
+and a vault's worth of timeouts would take days.
+"""
+
 
 @dataclass(frozen=True)
 class CompostScanPlan:
     """Pre-flight estimate of the work a scan will do.
 
-    Produced from the gate-only detection pass, before any verification
-    request is made, so an operator can see the cost and bail.
+    Produced before any verification request is made, so an operator can see
+    the cost and bail.
 
     Attributes:
-        fragment_candidates: Fragments that cleared the embedding gate and
-            are not already composted.
+        fragment_candidates: Fragments to ask the model about or, without
+            one, those that cleared the embedding gate. Fragments already
+            composted, or already answered about, are not counted.
         thread_candidates: Dormant or resolved threads found.
         project_candidates: Tagged projects that have fallen silent.
         llm_calls: Verification requests the scan will issue — equal to
@@ -110,12 +122,18 @@ class CompostScanResult:
         review_queued: Paths of notes written to the review queue.
         skipped_existing: Candidates dropped because the vault already
             holds a compost note for that source — the idempotency count.
+        skipped_judged: Fragments not asked about again, because the model
+            already said no and they have not changed.
+        unread: Fragments the model gave no usable answer about. Nothing is
+            recorded of them, so the next scan asks again.
     """
 
     plan: CompostScanPlan
-    composted: list[Path]
-    review_queued: list[Path]
-    skipped_existing: int
+    composted: list[Path] = field(default_factory=list)
+    review_queued: list[Path] = field(default_factory=list)
+    skipped_existing: int = 0
+    skipped_judged: int = 0
+    unread: int = 0
 
 
 def _safe_post(md_file: Path) -> frontmatter.Post | None:
@@ -178,8 +196,8 @@ def load_composted_source_ids(
 def _load_fragments(vault_path: Path) -> tuple[list[Fragment], dict[str, str]]:
     """Load every fragment under ``01-Fragments`` plus its body text.
 
-    The bodies matter: the embedding gate scores ``title + body``, and the
-    verifier is shown both. :func:`creek.vault.reader.iter_vault_fragments`
+    The bodies matter: the verifier is shown ``title`` and ``body``, and the
+    embedding gate scores both. :func:`creek.vault.reader.iter_vault_fragments`
     is the only loader that returns them alongside the validated model.
 
     Each fragment's ``privacy_tier`` is re-derived from its **raw**
@@ -246,8 +264,8 @@ def _build_plan(
     """Summarise *candidates* into a pre-flight plan.
 
     Args:
-        candidates: Gate-only candidates, already filtered against the
-            idempotency index.
+        candidates: What is left once the sources already dealt with are
+            taken out.
         verifying: Whether a verifier is wired. Drives ``llm_calls``.
 
     Returns:
@@ -263,124 +281,162 @@ def _build_plan(
     )
 
 
-def _verified_reason(candidate: CompostCandidate, reasoning: str | None) -> str:
-    """Compose the note's reason line from the verifier's explanation.
-
-    Mirrors the format ``CompostTracker._verify_fragment_candidate``
-    produces, so a note written by the scan is indistinguishable from one
-    written by an in-tracker verification.
-    """
-    if reasoning is None or candidate.similarity is None:
-        return candidate.reason
-    return f"{reasoning} (similarity {candidate.similarity:.2f})"
+def _judged_text(candidate: CompostCandidate, bodies: Mapping[str, str]) -> str:
+    """Return the text a model reads of *candidate*, for the ledger to name."""
+    return f"{candidate.title}\n{bodies.get(candidate.source_id, '')}"
 
 
-def _route(
+def _not_judged_before(
     candidates: Sequence[CompostCandidate],
-    *,
-    verifier: SupportsVerifyCompost | None,
+    ledger: Mapping[str, str],
     bodies: Mapping[str, str],
 ) -> list[CompostCandidate]:
-    """Decide each candidate's destination folder.
-
-    Thread and project candidates pass through untouched — their reasons are
-    arithmetic (dormancy windows, silence gaps), so there is nothing for an
-    LLM to confirm and nothing for an operator to triage.
-
-    Fragment candidates depend on the verifier:
-
-    * no verifier (``--no-llm``) → ``for_review=True``, review queue. The
-      gate alone is a suspicion, and filing a suspicion as canonical compost
-      is the dishonesty #882 exists to remove;
-    * ``yes`` → canonical compost;
-    * ``ambiguous`` → review queue;
-    * ``no`` → dropped.
+    """Drop the fragments the model already said no about, as they stand now.
 
     Args:
-        candidates: Fresh (not already composted) gate-only candidates.
-        verifier: The LLM verifier, or ``None`` under ``--no-llm``.
-        bodies: ``{fragment_id: body}`` for the verifier prompt.
+        candidates: Candidates no compost note records.
+        ledger: Fragment id to the digest of the text it was judged by.
+        bodies: ``{fragment_id: body}``.
 
     Returns:
-        Candidates to write, each with ``for_review`` set correctly.
+        The candidates still to be judged. Threads and projects always are:
+        a model never judges those.
     """
-    routed: list[CompostCandidate] = []
-    for candidate in candidates:
-        if candidate.source_type != "fragment":
-            routed.append(candidate)
-            continue
-        if verifier is None:
-            routed.append(replace(candidate, for_review=True))
-            continue
-        result = verifier.verify(
-            title=candidate.title,
-            body=bodies.get(candidate.source_id, ""),
-        )
-        if result.verdict == CompostVerdict.NO:
-            continue
-        routed.append(
-            replace(
-                candidate,
-                reason=_verified_reason(candidate, result.reasoning),
-                verifier_reasoning=result.reasoning,
-                for_review=result.verdict == CompostVerdict.AMBIGUOUS,
-            ),
-        )
-    return routed
+    return [
+        candidate
+        for candidate in candidates
+        if candidate.source_type != "fragment"
+        or ledger.get(candidate.source_id)
+        != text_digest(_judged_text(candidate, bodies))
+    ]
 
 
-def _write_notes(
-    candidates: Sequence[CompostCandidate],
-    *,
-    tracker: CompostTracker,
-    vault_path: Path,
-    review_queue_relpath: str,
-) -> tuple[list[Path], list[Path]]:
-    """Write each routed candidate's note and split the paths by destination.
+@dataclass
+class _Filing:
+    """Judge candidates one at a time and file each before the next.
 
-    Args:
-        candidates: Routed candidates, each with ``for_review`` already set.
+    Filing as it goes is what lets a stopped scan keep what it paid for.
+
+    Attributes:
         tracker: The tracker whose clock datestamps the notes.
         vault_path: Root of the Obsidian vault.
         review_queue_relpath: Vault-relative review-queue path.
-
-    Returns:
-        ``(composted, review_queued)`` — the paths written to each folder.
+        verifier: The model, or ``None`` under ``--no-llm``.
+        bodies: ``{fragment_id: body}`` for the verifier.
+        ledger: The fragments the model said no about, updated here.
+        composted: Notes written to the canonical folder.
+        review_queued: Notes written to the review queue.
+        unread: Fragments the model gave no usable answer about, those it was
+            never asked about because the scan stopped among them.
     """
-    composted: list[Path] = []
-    review_queued: list[Path] = []
-    for candidate in candidates:
-        note_path = tracker.create_compost_note(
-            candidate,
-            vault_path,
-            review_queue_relpath=review_queue_relpath,
+
+    tracker: CompostTracker
+    vault_path: Path
+    review_queue_relpath: str
+    verifier: SupportsVerifyCompost | None
+    bodies: Mapping[str, str]
+    ledger: dict[str, str]
+    composted: list[Path] = field(default_factory=list)
+    review_queued: list[Path] = field(default_factory=list)
+    unread: int = 0
+
+    def file_all(self, candidates: Sequence[CompostCandidate]) -> None:
+        """File every candidate, stopping when the model stops answering.
+
+        Threads and projects are filed as they are. Their reasons are
+        arithmetic (dormancy windows, silence gaps), so there is nothing for a
+        model to confirm. They come first, since nothing can stop them.
+
+        Args:
+            candidates: Candidates neither filed nor judged before.
+        """
+        fragments = [c for c in candidates if c.source_type == "fragment"]
+        for candidate in candidates:
+            if candidate.source_type != "fragment":
+                self._write(candidate)
+        try:
+            self._file_fragments(fragments)
+        finally:
+            if self.verifier is not None:
+                write_ledger(self.vault_path, _JUDGED_LEDGER, self.ledger)
+
+    def _file_fragments(self, fragments: Sequence[CompostCandidate]) -> None:
+        """File each fragment, until several in a row go unanswered."""
+        failures = 0
+        for done, candidate in enumerate(fragments):
+            if failures == MAX_FAILURES_IN_A_ROW:
+                self.unread += len(fragments) - done
+                return
+            failures = 0 if self._file_fragment(candidate) else failures + 1
+
+    def _file_fragment(self, candidate: CompostCandidate) -> bool:
+        """File one fragment where its verdict says; report whether it has one.
+
+        * no verifier (``--no-llm``) → review queue. The gate alone is a
+          suspicion, and filing a suspicion as canonical compost is the
+          dishonesty #882 exists to remove;
+        * ``yes`` → canonical compost;
+        * ``ambiguous`` → review queue;
+        * ``no`` → nowhere, and the ledger remembers it.
+        """
+        if self.verifier is None:
+            self._write(replace(candidate, for_review=True))
+            return True
+        body = self.bodies.get(candidate.source_id, "")
+        try:
+            result = self.verifier.verify(title=candidate.title, body=body)
+        except CompostNotJudgedError:
+            self.unread += 1
+            return False
+        if result.verdict == CompostVerdict.NO:
+            self.ledger[candidate.source_id] = text_digest(
+                _judged_text(candidate, self.bodies)
+            )
+            return True
+        self._write(
+            replace(
+                candidate,
+                reason=result.reasoning,
+                verifier_reasoning=result.reasoning,
+                for_review=result.verdict == CompostVerdict.AMBIGUOUS,
+            )
         )
-        target = review_queued if candidate.for_review else composted
+        return True
+
+    def _write(self, candidate: CompostCandidate) -> None:
+        """Write *candidate*'s note and record which folder it went to."""
+        note_path = self.tracker.create_compost_note(
+            candidate,
+            self.vault_path,
+            review_queue_relpath=self.review_queue_relpath,
+        )
+        target = self.review_queued if candidate.for_review else self.composted
         target.append(note_path)
-    return composted, review_queued
 
 
 def run_compost_scan(
     vault_path: Path,
     *,
-    similarity_fn: Callable[[str], float],
+    similarity_fn: Callable[[str], float] | None,
     config: CompostConfig,
     verifier: SupportsVerifyCompost | None = None,
     now: datetime | None = None,
-    dry_run: bool = False,
     will_verify: bool | None = None,
+    approve: Callable[[CompostScanPlan], bool] | None = None,
 ) -> CompostScanResult:
     """Scan *vault_path* for compost candidates and write their notes.
 
     Runs in two phases so the cost is quotable before it is spent:
 
-    1. **Gate.** ``CompostTracker`` runs with ``verifier=None``, producing
-       thread, fragment, and project candidates. Candidates whose source
-       already has a compost note are dropped here and counted in
-       ``skipped_existing`` — which is what makes a re-scan idempotent and
-       keeps a second run from re-spending LLM calls.
-    2. **Verify and write.** Survivors are routed by :func:`_route` and
-       written via
+    1. **Plan.** Threads and projects are found by their dates. Fragments are
+       every one the screen admits when a model will judge them, and those
+       *similarity_fn* scores high enough when none will. A source that
+       already has a compost note is dropped and counted in
+       ``skipped_existing``, and a fragment the model already said no about,
+       unchanged since, in ``skipped_judged``. That is what makes a re-scan
+       idempotent and keeps a second run from re-spending LLM calls.
+    2. **Judge and write.** Each survivor is judged and filed by
+       :class:`_Filing` through
        :meth:`~creek.generate.compost.CompostTracker.create_compost_note`,
        which already handles canonical-vs-review-queue placement, and which
        since #1334 gives two sources sharing a title two files instead of
@@ -403,67 +459,72 @@ def run_compost_scan(
         similarity_fn: Text → max cosine similarity against the compost
             exemplars (see
             :func:`creek.generate.compost_embedding.make_similarity_fn`).
+            Read only when no model will judge; ``None`` then finds no
+            fragments at all.
         config: Compost settings — embedding floor, paradox skipping, and
             the review-queue path.
         verifier: LLM verifier, or ``None`` for a gate-only (``--no-llm``)
             run in which no fragment content leaves the device.
         now: Reference clock for dormancy maths and note datestamps.
             Defaults to :func:`creek.time.now_la` via ``CompostTracker``.
-        dry_run: When ``True``, return the plan and write nothing. No
-            verification request is issued either.
         will_verify: Whether a real run *would* verify, for ``llm_calls``.
             Defaults to ``verifier is not None``, which is right whenever the
             verifier was actually built. A dry run deliberately skips building
             one — so an operator with no credentials can still get an estimate
             — and must pass this explicitly, or the plan would quote 0 calls
             for a run that will make many.
+        approve: Shown the plan before anything is spent or written; a
+            ``False`` stops the scan there. That is all a dry run is.
 
     Returns:
         A :class:`CompostScanResult` describing what was planned and written.
     """
     fragments, bodies = _load_fragments(vault_path)
-    threads = _load_threads(vault_path)
-
+    verifying = (verifier is not None) if will_verify is None else will_verify
     tracker = CompostTracker(
         now=now,
-        similarity_fn=similarity_fn,
+        similarity_fn=None if verifying else similarity_fn,
         verifier=None,
         embedding_threshold=config.embedding_threshold,
         skip_paradox=config.skip_paradox,
         skip_intimate=True,
     )
     candidates = tracker.detect_compost_candidates(
-        threads,
+        _load_threads(vault_path),
         fragments,
         fragment_bodies=bodies,
     )
+    ledger: dict[str, str] = {}
+    if verifying:
+        candidates += tracker.unjudged_fragments(fragments)
+        ledger = read_ledger(vault_path, _JUDGED_LEDGER)
 
     seen = load_composted_source_ids(
         vault_path,
         review_queue_relpath=config.review_queue_relpath,
     )
-    fresh = [c for c in candidates if c.source_id not in seen]
-    skipped_existing = len(candidates) - len(fresh)
-    verifying = (verifier is not None) if will_verify is None else will_verify
-    plan = _build_plan(fresh, verifying=verifying)
+    unfiled = [c for c in candidates if c.source_id not in seen]
+    fresh = _not_judged_before(unfiled, ledger, bodies)
+    planned = CompostScanResult(
+        plan=_build_plan(fresh, verifying=verifying),
+        skipped_existing=len(candidates) - len(unfiled),
+        skipped_judged=len(unfiled) - len(fresh),
+    )
+    if approve is not None and not approve(planned.plan):
+        return planned
 
-    if dry_run:
-        return CompostScanResult(
-            plan=plan,
-            composted=[],
-            review_queued=[],
-            skipped_existing=skipped_existing,
-        )
-
-    composted, review_queued = _write_notes(
-        _route(fresh, verifier=verifier, bodies=bodies),
+    filing = _Filing(
         tracker=tracker,
         vault_path=vault_path,
         review_queue_relpath=config.review_queue_relpath,
+        verifier=verifier,
+        bodies=bodies,
+        ledger=ledger,
     )
-    return CompostScanResult(
-        plan=plan,
-        composted=composted,
-        review_queued=review_queued,
-        skipped_existing=skipped_existing,
+    filing.file_all(fresh)
+    return replace(
+        planned,
+        composted=filing.composted,
+        review_queued=filing.review_queued,
+        unread=filing.unread,
     )

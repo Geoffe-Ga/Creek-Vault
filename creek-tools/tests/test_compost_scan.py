@@ -32,7 +32,11 @@ from creek.generate.compost_scan import (
     load_composted_source_ids,
     run_compost_scan,
 )
-from creek.generate.compost_verifier import CompostVerdict, CompostVerifierResult
+from creek.generate.compost_verifier import (
+    CompostNotJudgedError,
+    CompostVerdict,
+    CompostVerifierResult,
+)
 from creek.models import (
     Fragment,
     FragmentSource,
@@ -51,6 +55,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.generate.compost_scan import CompostScanResult
+    from creek.generate.compost_verifier import SupportsVerifyCompost
 
 _NOW = datetime(2026, 4, 1, 12, 0, 0)
 """Deterministic reference clock for every scan in this module."""
@@ -316,22 +321,184 @@ def test_rejected_fragment_writes_no_note_anywhere(vault: Path) -> None:
     assert _notes_in(vault, config.review_queue_relpath) == []
 
 
-def test_below_threshold_fragment_is_never_a_candidate(vault: Path) -> None:
-    """The embedding gate still filters — a low-similarity fragment is skipped."""
-    _write_fragment(vault, frag_id="frag-low", title="Groceries")
-    verifier = _StubVerifier()
+def test_a_note_like_no_example_is_still_read(vault: Path) -> None:
+    """THE HEADLINE (#2479): what a note resembles decides nothing.
+
+    Twelve made-up notes about abandoned plans scored 0.17 to 0.38 against the
+    example passages, whose floor is 0.6, so not one was ever read.
+    """
+    _write_fragment(
+        vault, frag_id="frag-boat", title="The boat", body="I sold the timber to Marc."
+    )
+    verifier = _StubVerifier(default=CompostVerdict.YES)
 
     result = run_compost_scan(
         vault,
-        similarity_fn=_similarity_by_title({"Groceries": 0.1}),
+        similarity_fn=_never_similar,
         verifier=verifier,
         config=CompostConfig(),
         now=_NOW,
     )
 
-    assert verifier.calls == []
-    assert result.plan.llm_calls == 0
-    assert result.composted == []
+    assert verifier.calls == [("The boat", "I sold the timber to Marc.")]
+    assert result.plan.llm_calls == 1
+    (note,) = result.composted
+    post = frontmatter.load(str(note))
+    assert post.get("reason") == "stub reasoning"
+    assert post.get("verifier_reasoning") == "stub reasoning"
+    assert "embedding_similarity" not in post.metadata
+
+
+def test_a_model_needs_no_similarity_function(vault: Path) -> None:
+    """With a model the examples aren't read, so they needn't be loaded."""
+    _write_fragment(vault, frag_id="frag-any", title="The boat")
+
+    result = run_compost_scan(
+        vault,
+        similarity_fn=None,
+        verifier=_StubVerifier(),
+        config=CompostConfig(),
+        now=_NOW,
+    )
+
+    assert len(result.composted) == 1
+
+
+# ---- What the model already read (#2479) ----
+
+
+def _scan_with(vault_path: Path, verifier: SupportsVerifyCompost) -> CompostScanResult:
+    """Run one scan that puts every note to *verifier*."""
+    return run_compost_scan(
+        vault_path,
+        similarity_fn=None,
+        verifier=verifier,
+        config=CompostConfig(),
+        now=_NOW,
+    )
+
+
+def test_a_note_the_model_said_no_about_is_not_asked_about_again(vault: Path) -> None:
+    """Every note is read, so a second scan would otherwise cost as much again."""
+    _write_fragment(vault, frag_id="frag-no", title="Supper", body="We ate late.")
+    verifier = _StubVerifier(default=CompostVerdict.NO)
+
+    first = _scan_with(vault, verifier)
+    second = _scan_with(vault, verifier)
+
+    assert len(verifier.calls) == 1
+    assert (first.skipped_judged, first.plan.llm_calls) == (0, 1)
+    assert (second.skipped_judged, second.plan.llm_calls) == (1, 0)
+    ledger = vault / "00-Creek-Meta" / "State" / "compost-judgments.json"
+    assert "frag-no" in ledger.read_text(encoding="utf-8")
+    assert "ate late" not in ledger.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("title", "body"),
+    [("Supper", "I gave up on supper."), ("Supper, the end", "We ate late.")],
+)
+def test_a_note_that_changed_is_asked_about_again(
+    vault: Path, title: str, body: str
+) -> None:
+    """The model reads the title and the text, so a change to either is new."""
+    _write_fragment(vault, frag_id="frag-no", title="Supper", body="We ate late.")
+    verifier = _StubVerifier(default=CompostVerdict.NO)
+    _scan_with(vault, verifier)
+
+    _write_fragment(vault, frag_id="frag-no", title=title, body=body)
+    _scan_with(vault, verifier)
+
+    assert verifier.calls[1:] == [(title, body)]
+
+
+def test_a_scan_without_a_model_records_no_judgment(vault: Path) -> None:
+    """Falling short of an example is not a model's no."""
+    _write_fragment(vault, frag_id="frag-low", title="Groceries")
+
+    result = run_compost_scan(
+        vault,
+        similarity_fn=_never_similar,
+        verifier=None,
+        config=CompostConfig(),
+        now=_NOW,
+    )
+    verifier = _StubVerifier()
+    _scan_with(vault, verifier)
+
+    assert result.plan.fragment_candidates == 0
+    assert len(verifier.calls) == 1
+
+
+class _FlakyVerifier(_StubVerifier):
+    """A verifier that gives no usable answer about the titles it is told."""
+
+    def __init__(self, unread: set[str]) -> None:
+        """Remember which titles go unanswered; the rest are a no."""
+        super().__init__(default=CompostVerdict.NO)
+        self.unread = unread
+
+    def verify(self, *, title: str, body: str) -> CompostVerifierResult:
+        """Record the call, then fail or answer."""
+        result = super().verify(title=title, body=body)
+        if title in self.unread:
+            raise CompostNotJudgedError("the call failed: ReadTimeout")
+        return result
+
+
+def test_a_note_with_no_answer_is_counted_and_asked_about_next_time(
+    vault: Path,
+) -> None:
+    """One slow note costs neither the scan nor its own turn."""
+    for name in ("a", "b", "c"):
+        _write_fragment(vault, frag_id=f"frag-{name}", title=name)
+
+    first = _scan_with(vault, _FlakyVerifier({"b"}))
+    again = _StubVerifier(default=CompostVerdict.NO)
+    second = _scan_with(vault, again)
+
+    assert first.unread == 1
+    assert first.composted == []
+    assert first.review_queued == []
+    assert [title for title, _body in again.calls] == ["b"]
+    assert second.unread == 0
+
+
+def test_a_scan_stops_when_the_model_stops_answering(vault: Path) -> None:
+    """Three failures in a row is a model that is gone, not three slow notes."""
+    names = ("a", "b", "c", "d", "e", "f", "g")
+    for name in names:
+        _write_fragment(vault, frag_id=f"frag-{name}", title=name)
+    verifier = _FlakyVerifier({"a", "b", "d", "e", "f", "g"})
+
+    result = _scan_with(vault, verifier)
+
+    # Two failures, an answer, then three in a row; the last is never asked.
+    assert [title for title, _body in verifier.calls] == list(names[:-1])
+    assert result.unread == 6
+
+
+def test_a_scan_that_is_interrupted_keeps_what_it_judged(vault: Path) -> None:
+    """Stopping a long scan by hand must not cost what it already read."""
+
+    class _Interrupted(_StubVerifier):
+        def verify(self, *, title: str, body: str) -> CompostVerifierResult:
+            if title == "c":
+                raise KeyboardInterrupt
+            return super().verify(title=title, body=body)
+
+    for name in ("a", "b", "c"):
+        _write_fragment(vault, frag_id=f"frag-{name}", title=name)
+    with pytest.raises(KeyboardInterrupt):
+        _scan_with(
+            vault,
+            _Interrupted({"a": CompostVerdict.YES, "b": CompostVerdict.NO}),
+        )
+
+    again = _StubVerifier()
+    _scan_with(vault, again)
+
+    assert [title for title, _body in again.calls] == ["c"]
 
 
 # ---- --no-llm: never egress, never file unverified as canonical ----
@@ -900,7 +1067,7 @@ def test_load_composted_source_ids_is_empty_for_a_fresh_vault(vault: Path) -> No
 
 
 def test_plan_reports_llm_calls_before_any_call_is_made(vault: Path) -> None:
-    """The estimate counts gate survivors, so an operator can bail on cost."""
+    """The estimate counts the notes to read, so an operator can bail on cost."""
     for idx in range(3):
         _write_fragment(vault, frag_id=f"frag-{idx}", title=f"Released project {idx}")
 
@@ -917,7 +1084,7 @@ def test_plan_reports_llm_calls_before_any_call_is_made(vault: Path) -> None:
 
 
 def test_dry_run_estimates_without_writing_or_verifying(vault: Path) -> None:
-    """``--dry-run`` produces the plan and stops — no egress, no vault writes."""
+    """Refusing the plan stops the scan: no egress, no vault writes."""
     _write_fragment(vault, frag_id="frag-dry", title="Released the zine")
     verifier = _StubVerifier(default=CompostVerdict.YES)
 
@@ -927,7 +1094,7 @@ def test_dry_run_estimates_without_writing_or_verifying(vault: Path) -> None:
         verifier=verifier,
         config=CompostConfig(),
         now=_NOW,
-        dry_run=True,
+        approve=lambda _plan: False,
     )
 
     assert result.plan.llm_calls == 1
@@ -956,17 +1123,15 @@ def test_scan_on_an_empty_vault_reports_an_empty_plan(vault: Path) -> None:
 def test_embedding_threshold_from_config_is_honoured(vault: Path) -> None:
     """A tightened floor rejects a candidate the default would have admitted."""
     _write_fragment(vault, frag_id="frag-mid", title="Middling signal")
-    verifier = _StubVerifier()
 
     result = run_compost_scan(
         vault,
         similarity_fn=_similarity_by_title({"Middling signal": 0.7}),
-        verifier=verifier,
+        verifier=None,
         config=CompostConfig(embedding_threshold=0.9),
         now=_NOW,
     )
 
-    assert verifier.calls == []
     assert result.plan.fragment_candidates == 0
 
 
@@ -1206,28 +1371,27 @@ def test_a_fragment_and_a_project_sharing_an_id_get_separate_notes(
             tags=["Portland"],
             created=_BACK_DATED,
         )
-    verifier = _StubVerifier(default=CompostVerdict.YES)
+    verifier = _StubVerifier({"Portland": CompostVerdict.YES}, CompostVerdict.NO)
 
     result = run_compost_scan(
         vault,
-        similarity_fn=_similarity_by_title({"Portland": 0.95}),
+        similarity_fn=None,
         verifier=verifier,
         config=CompostConfig(),
         now=_NOW,
     )
 
     # Anti-vacuity: both candidate kinds must genuinely have been produced.
-    assert result.plan.fragment_candidates == 1
+    assert result.plan.fragment_candidates == 3
     assert result.plan.project_candidates == 1
     assert result.plan.thread_candidates == 0
-    assert len(verifier.calls) == 1
     assert len(result.composted) == 2
     assert result.review_queued == []
 
     notes = _notes_in(vault, _CANONICAL_RELDIR)
     assert {path.name: _compost_identity(path) for path in notes} == {
-        f"{_STAMP}-Portland.md": ("original_fragment", "Portland"),
-        f"{_STAMP}-Portland-1.md": ("original_project", "Portland"),
+        f"{_STAMP}-Portland.md": ("original_project", "Portland"),
+        f"{_STAMP}-Portland-1.md": ("original_fragment", "Portland"),
     }
 
 

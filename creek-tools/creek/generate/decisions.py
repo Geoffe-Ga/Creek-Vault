@@ -15,8 +15,6 @@ LiminalJudgmentRefusedError`) and writes nothing.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -30,6 +28,7 @@ from creek.classify.privacy_filter import (
     raw_privacy_tier,
     within_ceiling,
 )
+from creek.generate.judged_ledger import read_ledger, text_digest, write_ledger
 from creek.generate.liminal_judge import (
     LiminalJudgmentRefusedError,
     Passage,
@@ -102,17 +101,10 @@ Compared against ``line.strip().lower()``, so a note that capitalises the
 heading differently still identifies itself.
 """
 
-_JUDGED_LEDGER: tuple[str, str, str] = (
-    "00-Creek-Meta",
-    "State",
-    "decision-judgments.json",
-)
-"""Where the fragments a model judged *not* a decision are recorded (#2160).
+_JUDGED_LEDGER: str = "decision-judgments.json"
+"""The ledger of fragments a model judged *not* a decision (#2160).
 
-One entry per fragment id: the SHA-256 of the body the model read. A fragment
-whose body is unchanged is not sent again; an edited one is. Only the noes are
-kept: a yes becomes a note, and the note is the record. The ledger names
-fragment ids and digests, never prose.
+See :mod:`creek.generate.judged_ledger`.
 """
 
 _MAX_FILENAME_ORDINALS: int = 10_000
@@ -907,45 +899,6 @@ def _admitted_decision_fragments(
     return admitted, withheld
 
 
-def _digest(body: str) -> str:
-    """Return the ledger fingerprint of a passage body."""
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def _read_ledger(vault_path: Path) -> dict[str, str]:
-    """Return the fragments a model already judged not a decision, by id.
-
-    A missing or unreadable ledger is empty: the cost is asking again, never
-    skipping a fragment nobody judged.
-
-    Args:
-        vault_path: Root of the Obsidian vault.
-
-    Returns:
-        Fragment id to the digest of the body the model read.
-    """
-    path = vault_path.joinpath(*_JUDGED_LEDGER)
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(loaded, dict):
-        return {}
-    return {str(k): str(v) for k, v in loaded.items()}
-
-
-def _write_ledger(vault_path: Path, ledger: dict[str, str]) -> None:
-    """Persist the not-a-decision ledger.
-
-    Args:
-        vault_path: Root of the Obsidian vault.
-        ledger: Fragment id to body digest.
-    """
-    path = vault_path.joinpath(*_JUDGED_LEDGER)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(ledger, indent=2, sort_keys=True), encoding="utf-8")
-
-
 @dataclass(frozen=True, slots=True)
 class DecisionsReport:
     """What one :func:`generate_decisions` run wrote, and what it refused.
@@ -1124,12 +1077,12 @@ def generate_decisions(
     if notice is not None:
         logger.warning("%s", notice)
     already = _existing_decision_fragment_ids(vault_path)
-    ledger = _read_ledger(vault_path)
+    ledger = read_ledger(vault_path, _JUDGED_LEDGER)
     pending = [
         passage
         for passage in passages
         if passage.fragment.id not in already
-        and ledger.get(passage.fragment.id) != _digest(passage.body)
+        and ledger.get(passage.fragment.id) != text_digest(passage.body)
     ]
     written: tuple[Path, ...] = ()
     if pending:
@@ -1174,9 +1127,9 @@ def _write_judged(
     )
     decided = {candidate.fragment_id for candidate in candidates}
     ledger.update(
-        (p.fragment.id, _digest(p.body))
+        (p.fragment.id, text_digest(p.body))
         for p in pending
         if p.fragment.id in judge.judged and p.fragment.id not in decided
     )
-    _write_ledger(vault_path, ledger)
+    write_ledger(vault_path, _JUDGED_LEDGER, ledger)
     return written

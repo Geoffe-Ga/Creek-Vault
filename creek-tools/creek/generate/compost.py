@@ -6,11 +6,12 @@ explicitly abandoned, writes ``10-Liminal/Compost/`` notes preserving what
 each idea was, why it faded, and what energy may still be alive, and
 generates an overview report cross-referencing active threads.
 
-FEAT-018 replaced the five-phrase ``ABANDONMENT_KEYWORDS`` regex with a
-two-stage detection: an embedding-similarity gate against curated
-exemplars (:mod:`creek.generate.compost_embedding`) followed by an
-optional LLM verifier (:mod:`creek.generate.compost_verifier`) whose
-``ambiguous`` verdicts route to a vault-relative review queue.
+Whether a fragment is about something its writer gave up is a model's
+judgment (:mod:`creek.generate.compost_verifier`). ``creek compost scan`` asks
+it about every fragment it may read (#2479); a verdict of ``ambiguous`` goes to
+a review queue. The similarity gate against example passages
+(:mod:`creek.generate.compost_embedding`) is what a scan without a model falls
+back to, and everything it finds goes to that queue.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -584,6 +585,26 @@ class CompostTracker:
         project_candidates = self._detect_disappeared_projects(admitted)
         return [*thread_candidates, *fragment_candidates, *project_candidates]
 
+    def unjudged_fragments(self, fragments: list[Fragment]) -> list[CompostCandidate]:
+        """Return every fragment detection may see, for a model to judge (#2479).
+
+        :meth:`detect_compost_candidates` offers only the fragments that score
+        close to an example passage, and hardly any note about a plan its
+        writer gave up does. This leaves the whole question to whoever asks
+        the model. The same screen applies: a withheld fragment is not here.
+
+        Args:
+            fragments: Every fragment loaded for this pass.
+
+        Returns:
+            One candidate per admitted fragment, in input order, each with an
+            empty reason for the model's to replace.
+        """
+        return [
+            self._fragment_candidate(fragment, reason="")
+            for fragment in self._screen(fragments).fragments
+        ]
+
     def is_withheld(self, fragment: Fragment) -> bool:
         """Return whether *fragment* is excluded from compost detection.
 
@@ -764,23 +785,30 @@ class CompostTracker:
             reasoning = result.reasoning
             if verdict == CompostVerdict.NO:
                 return None
-        is_energetic = _fragment_is_energetic(fragment)
         reason = (
             f"Embedding-similarity {similarity:.2f}"
             if reasoning is None
             else f"{reasoning} (similarity {similarity:.2f})"
         )
+        return replace(
+            self._fragment_candidate(fragment, reason=reason),
+            similarity=similarity,
+            verifier_reasoning=reasoning,
+            for_review=verdict == CompostVerdict.AMBIGUOUS,
+        )
+
+    @staticmethod
+    def _fragment_candidate(fragment: Fragment, *, reason: str) -> CompostCandidate:
+        """Return *fragment* as a candidate, with the energy it still holds."""
+        energetic = [fragment] if _fragment_is_energetic(fragment) else []
         return CompostCandidate(
             source_type="fragment",
             source_id=fragment.id,
             title=fragment.title,
             reason=reason,
             fragment_ids=[fragment.id],
-            energy_fragment_ids=[fragment.id] if is_energetic else [],
-            energy_excerpts=[fragment.title] if is_energetic else [],
-            similarity=similarity,
-            verifier_reasoning=reasoning,
-            for_review=verdict == CompostVerdict.AMBIGUOUS,
+            energy_fragment_ids=[frag.id for frag in energetic],
+            energy_excerpts=[frag.title for frag in energetic],
         )
 
     def _detect_disappeared_projects(
