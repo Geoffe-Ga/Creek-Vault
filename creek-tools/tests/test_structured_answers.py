@@ -163,6 +163,7 @@ def test_a_classification_is_held_to_its_values(
     assert result.fragment.frequency.primary == "F1"
     assert result.fragment.voice.confidence == "musing"
     assert result.fragment.praxis_potential == "none"
+    assert result.fragment.praxis_type is None
 
 
 def test_no_prompt_shows_an_answer_to_copy() -> None:

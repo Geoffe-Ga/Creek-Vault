@@ -107,6 +107,11 @@ to locate the originating commit for any reference below.
   Creek now shows blanks to fill, holds a local model to each dimension's own
   values, and asks what kind of note or pair it's reading. A small model still
   finds some paradoxes that aren't there; a larger one finds fewer (#2456).
+- **A note that only says what happened files no practice.** A small model found
+  a practice in every note, three days on the couch included, because every
+  answer it was offered was one. Creek now asks first what the note is: an
+  event, a feeling, an idea, a habit, a commitment or an insight. The smallest
+  models still find one in about half of such notes (#2464).
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no

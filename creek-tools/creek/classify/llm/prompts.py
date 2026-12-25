@@ -241,17 +241,18 @@ __FREQUENCY_COLOR_BLOCK__
     direct message); ``mixed`` when it is both. Judge the writing itself, not
     where it was stored.
 
-11. **Praxis Potential**: none, latent, explicit — could a reader take a
-    practice from this fragment and do it again? Use ``none`` for what only
-    happened, was felt or was noticed, which is most fragments; ``latent`` when
-    a practice is implied but never stated outright; ``explicit`` when the
-    fragment itself states a practice, an insight to act on or a pledge. When it is
-    ``explicit`` or ``latent``, also give its **type**: ``habit`` for a
-    practice repeated on a daily rhythm, ``commitment`` for a pledge held
-    over a season or longer, ``insight`` for a realisation to act on when a
-    situation calls for it. Judge what the practice is, not the words used to
-    describe it ("I committed a fix this morning" is neither a pledge nor a
-    habit). Use ``null`` for the type when the potential is ``none``.
+11. **Praxis**: could a reader take a practice from this fragment and do it
+    again? First its **type**, what the fragment gives them: ``event`` for
+    something that happened, ``feeling`` for how the author felt, ``idea``
+    for something noticed, thought or worked out, ``habit`` for a practice
+    repeated on a daily rhythm, ``commitment`` for a pledge held over a season
+    or longer, ``insight`` for a realisation to act on when a situation calls
+    for it. Most fragments are one of the first three. Judge what it is, not
+    the words used to describe it ("I committed a fix this morning" is an
+    event, not a pledge). Then its **potential**: ``none`` for an event, a
+    feeling or an idea; ``explicit`` when the fragment itself states the
+    practice, the pledge or the realisation; ``latent`` when one is implied
+    but never stated outright.
 
 12. **Emotional Texture**: up to three short tags naming how this fragment
     *feels*, not what it is about. Prefer this seed vocabulary, so that tags
@@ -303,8 +304,8 @@ confidence_scores:
   orientation: <0.0 to 1.0>
   dosage: <0.0 to 1.0>
 praxis:
+  type: <type>
   potential: <potential>
-  type: <type or null>
 texture:
   emotional: [<up to three tags>]
 ```
