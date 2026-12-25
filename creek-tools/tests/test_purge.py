@@ -1614,6 +1614,29 @@ def test_an_origin_key_outside_every_staging_root_is_skipped(tmp_path: Path) -> 
     assert _UPLOAD_SECRET in decoy.read_bytes()
 
 
+@pytest.mark.parametrize(
+    ("origin_key", "warned"),
+    [("external/c8873bd5e5cf9a17/podcast.md", False), ("03-Eddies/kept.md", True)],
+)
+def test_only_a_key_that_names_a_file_is_worth_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, origin_key: str, warned: bool
+) -> None:
+    """Every note filed from outside the vault has a key that names none (#2446)."""
+    vault = _make_vault(tmp_path)
+    kept = vault / "03-Eddies" / "kept.md"
+    kept.write_text("Kept.", encoding="utf-8")
+    source = f"source:\n  platform: markdown\n  origin_key: {origin_key}\n"
+    note = vault / "01-Fragments" / "podcast.md"
+    note.write_text(f"---\nid: frag-c0ffee\n{source}---\nWords.\n", "utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="creek.purge.engine"):
+        PurgeEngine(vault).purge_fragment("frag-c0ffee")
+
+    assert ("origin_key" in caplog.text) is warned
+    assert kept.is_file()
+    assert not note.exists()
+
+
 def test_a_subdirectory_in_a_staging_dir_does_not_abort_a_vault_purge(
     tmp_path: Path,
 ) -> None:

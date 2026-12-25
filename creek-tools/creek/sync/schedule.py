@@ -31,16 +31,19 @@ explicit refusal. launchd is unaffected: ``StartInterval`` is exact seconds.
 from __future__ import annotations
 
 import html
+import os
+import shutil
+import sys
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import Final
 
-if TYPE_CHECKING:
-    from pathlib import Path
+_SCAN_TOOLS: Final = ("tesseract", "pdftoppm")
+"""What Creek runs to read a picture or a scan."""
 
-# The scheduled command. ``creek`` is expected on PATH (or the operator edits
-# the absolute path into the emitted unit — noted in docs/sync-scheduling.md).
-_CREEK = "creek"
+_SYSTEM_PATH: Final = ("/usr/local/bin", "/usr/bin", "/bin")
+"""Where a scheduler finds everything a computer comes with."""
 
 _MINUTES_PER_HOUR = 60
 _HOURS_PER_DAY = 24
@@ -227,14 +230,62 @@ def _require_positive_cadence(minutes: int) -> None:
         raise ValueError(message)
 
 
-def _tier_args(vault: Path, tier: str) -> list[str]:
+@dataclass(frozen=True)
+class Launch:
+    """How a scheduled job starts Creek the way its owner's terminal does (#2444).
+
+    launchd, systemd and cron start a job with almost no ``PATH`` and in a
+    folder that isn't the owner's. A job that only says ``creek`` never finds
+    the one the installer put in ``~/.local/bin``.
+
+    Attributes:
+        creek: The command that starts Creek.
+        folder: The folder to start it from, where a relative ``source_drive``
+            or ``credentials_file`` in the vault's settings is read from.
+        path: The folders to look in for the programs Creek itself starts.
+    """
+
+    creek: str = "creek"
+    folder: Path | None = None
+    path: tuple[str, ...] = ()
+
+    @classmethod
+    def here(cls) -> Launch:
+        """Describe the Creek that is running, in the folder it was run from.
+
+        Returns:
+            The launch that repeats this one. ``creek`` stays a bare name only
+            when the running program isn't Creek and none is on the ``PATH``.
+        """
+        running = sys.argv[0] if Path(sys.argv[0]).stem == "creek" else "creek"
+        creek = shutil.which(running)
+        found = (shutil.which(tool) for tool in _SCAN_TOOLS)
+        folders = (str(Path(tool).parent) for tool in found if tool is not None)
+        return cls(
+            creek=os.path.abspath(creek) if creek else "creek",
+            folder=Path.cwd(),
+            path=tuple(dict.fromkeys((*folders, *_SYSTEM_PATH))),
+        )
+
+    @property
+    def search_path(self) -> str:
+        """The ``PATH`` value."""
+        return ":".join(self.path)
+
+
+_BARE: Final = Launch()
+"""A launch that leaves finding Creek to the scheduler."""
+
+
+def _tier_args(vault: Path, tier: str, launch: Launch = _BARE) -> list[str]:
     """Return the ``creek sync`` argv for *tier* (path kept as one token)."""
-    return [_CREEK, "sync", "--tier", tier, "--vault", str(vault)]
+    return [launch.creek, "sync", "--tier", tier, "--vault", str(vault)]
 
 
-def _tier_command_quoted(vault: Path, tier: str) -> str:
-    """Return the ``creek sync`` command line with the vault path quoted."""
-    return f'{_CREEK} sync --tier {tier} --vault "{vault}"'
+def _tier_command_quoted(vault: Path, tier: str, launch: Launch) -> str:
+    """Return the ``creek sync`` command line with its paths quoted."""
+    creek = f'"{launch.creek}"' if " " in launch.creek else launch.creek
+    return f'{creek} sync --tier {tier} --vault "{vault}"'
 
 
 @dataclass(frozen=True)
@@ -259,6 +310,23 @@ class SystemdUnits:
     tier_a_timer_filename: str = "creek-sync-tier-a.timer"
     tier_b_service_filename: str = "creek-sync-tier-b.service"
     tier_b_timer_filename: str = "creek-sync-tier-b.timer"
+
+
+def _launchd_surroundings(launch: Launch) -> str:
+    """Render the folder and ``PATH`` launchd starts a job with."""
+    xml = ""
+    if launch.folder is not None:
+        folder = html.escape(str(launch.folder))
+        xml += f"    <key>WorkingDirectory</key>\n    <string>{folder}</string>\n"
+    if launch.path:
+        xml += (
+            "    <key>EnvironmentVariables</key>\n"
+            "    <dict>\n"
+            "      <key>PATH</key>\n"
+            f"      <string>{html.escape(launch.search_path)}</string>\n"
+            "    </dict>\n"
+        )
+    return xml
 
 
 def _plist(label: str, args: list[str], schedule_xml: str) -> str:
@@ -295,6 +363,7 @@ def render_launchd_plists(
     vault: Path,
     tier_a_minutes: int = 30,
     tier_b_hour: int = 3,
+    launch: Launch = _BARE,
 ) -> LaunchdPlists:
     """Render the Tier-A and Tier-B launchd plists for *vault*.
 
@@ -312,6 +381,7 @@ def render_launchd_plists(
     tier_a_schedule = (
         f"    <key>StartInterval</key>\n    <integer>{tier_a_minutes * 60}</integer>\n"
     )
+    surroundings = _launchd_surroundings(launch)
     tier_b_schedule = (
         "    <key>StartCalendarInterval</key>\n"
         "    <dict>\n"
@@ -324,24 +394,27 @@ def render_launchd_plists(
     return LaunchdPlists(
         tier_a=_plist(
             "com.creek.sync.tier-a",
-            _tier_args(vault, "A"),
-            tier_a_schedule,
+            _tier_args(vault, "A", launch),
+            surroundings + tier_a_schedule,
         ),
         tier_b=_plist(
             "com.creek.sync.tier-b",
-            _tier_args(vault, "B"),
-            tier_b_schedule,
+            _tier_args(vault, "B", launch),
+            surroundings + tier_b_schedule,
         ),
     )
 
 
-def _service(description: str, command: str) -> str:
+def _service(description: str, command: str, launch: Launch) -> str:
     """Render a oneshot systemd service that runs *command*."""
+    folder = "" if launch.folder is None else f"WorkingDirectory={launch.folder}\n"
+    path = f'Environment="PATH={launch.search_path}"\n' if launch.path else ""
     return (
         "[Unit]\n"
         f"Description={description}\n\n"
         "[Service]\n"
         "Type=oneshot\n"
+        f"{folder}{path}"
         f"ExecStart={command}\n"
     )
 
@@ -433,6 +506,7 @@ def render_systemd_units(
     vault: Path,
     tier_a_minutes: int = 30,
     tier_b_hour: int = 3,
+    launch: Launch = _BARE,
 ) -> SystemdUnits:
     """Render the Tier-A/B systemd service + timer units for *vault*.
 
@@ -449,7 +523,8 @@ def render_systemd_units(
     return SystemdUnits(
         tier_a_service=_service(
             "Creek sync (Tier A: pull/ingest)",
-            _tier_command_quoted(vault, "A"),
+            _tier_command_quoted(vault, "A", launch),
+            launch,
         ),
         tier_a_timer=_timer(
             "Creek sync Tier A schedule",
@@ -458,7 +533,8 @@ def render_systemd_units(
         ),
         tier_b_service=_service(
             "Creek sync (Tier B: llm-classify/link/index)",
-            _tier_command_quoted(vault, "B"),
+            _tier_command_quoted(vault, "B", launch),
+            launch,
         ),
         tier_b_timer=_timer(
             "Creek sync Tier B schedule",
@@ -493,6 +569,7 @@ def render_crontab(
     vault: Path,
     tier_a_minutes: int = 30,
     tier_b_hour: int = 3,
+    launch: Launch = _BARE,
 ) -> str:
     """Render a two-line crontab for the Tier-A/B sync passes.
 
@@ -500,6 +577,8 @@ def render_crontab(
         vault: The vault both tiers operate on.
         tier_a_minutes: How often the Tier-A pass runs, in minutes.
         tier_b_hour: The hour (0-23) the nightly Tier-B pass runs at.
+        launch: How the job starts Creek. The folder and the ``PATH`` are set
+            in each line, so the owner's other jobs keep their own.
 
     Returns:
         The crontab text, comment header included.
@@ -512,8 +591,10 @@ def render_crontab(
     """
     _require_positive_cadence(tier_a_minutes)
     tier_a_schedule = _tier_a_cron_schedule(tier_a_minutes)
-    tier_a = f"{tier_a_schedule} {_tier_command_quoted(vault, 'A')}"
-    tier_b = f"0 {tier_b_hour} * * * {_tier_command_quoted(vault, 'B')}"
+    folder = "" if launch.folder is None else f'cd "{launch.folder}" && '
+    start = folder + (f'PATH="{launch.search_path}" ' if launch.path else "")
+    tier_a = f"{tier_a_schedule} {start}{_tier_command_quoted(vault, 'A', launch)}"
+    tier_b = f"0 {tier_b_hour} * * * {start}{_tier_command_quoted(vault, 'B', launch)}"
     return (
         "# Creek sync schedule (crontab) — install with `crontab -e`\n"
         f"{tier_a}\n"

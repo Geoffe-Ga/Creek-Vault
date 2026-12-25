@@ -126,9 +126,11 @@ it "didn't work."
 **cron (any POSIX host):** the systemd install also prints equivalent crontab
 lines — paste them into `crontab -e`.
 
-> The emitted units invoke `creek` from `PATH`. If `creek` is not on the
-> scheduler's `PATH` (e.g. it lives in a `uv`/virtualenv), edit the unit to use
-> the absolute path to the `creek` binary before activating.
+> The units name the `creek` you ran, by its full path, and start it from the
+> folder you ran it in. That is where a relative `source_drive`,
+> `credentials_file` or `token_file` is read from, so write the units from the
+> folder where `creek sync` works by hand. If you move Creek or install
+> Tesseract later, write them again.
 
 > Vault paths containing spaces (e.g. `~/Documents/My Notes`) are handled
 > correctly: launchd passes the path as a single argument, and the systemd/cron

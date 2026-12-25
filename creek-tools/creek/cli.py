@@ -1678,10 +1678,13 @@ def _install_launchd(
     out_dir: Path | None,
 ) -> None:
     """Write both launchd plists and print activation instructions."""
-    from creek.sync import render_launchd_plists
+    from creek.sync import Launch, render_launchd_plists
 
     plists = render_launchd_plists(
-        vault=vault_path, tier_a_minutes=minutes, tier_b_hour=hour
+        vault=vault_path,
+        tier_a_minutes=minutes,
+        tier_b_hour=hour,
+        launch=Launch.here(),
     )
     base = out_dir or (Path.home() / "Library" / "LaunchAgents")
     base.mkdir(parents=True, exist_ok=True)
@@ -1709,13 +1712,14 @@ def _print_cron_alternative(vault_path: Path, minutes: int, hour: int) -> None:
         minutes: The configured Tier-A cadence, in minutes.
         hour: The configured Tier-B nightly hour.
     """
-    from creek.sync import UnrepresentableCadenceError, render_crontab
+    from creek.sync import Launch, UnrepresentableCadenceError, render_crontab
 
     try:
         cron = render_crontab(
             vault=vault_path,
             tier_a_minutes=minutes,
             tier_b_hour=hour,
+            launch=Launch.here(),
         )
     except UnrepresentableCadenceError as exc:
         console.print("# No crontab is printed for this cadence:")
@@ -1741,10 +1745,13 @@ def _install_systemd(
     out_dir: Path | None,
 ) -> None:
     """Write systemd service+timer units (and print the cron alternative)."""
-    from creek.sync import render_systemd_units
+    from creek.sync import Launch, render_systemd_units
 
     units = render_systemd_units(
-        vault=vault_path, tier_a_minutes=minutes, tier_b_hour=hour
+        vault=vault_path,
+        tier_a_minutes=minutes,
+        tier_b_hour=hour,
+        launch=Launch.here(),
     )
     base = out_dir or (Path.home() / ".config" / "systemd" / "user")
     base.mkdir(parents=True, exist_ok=True)
@@ -1772,7 +1779,7 @@ def _install_schedule(host: str, vault: Path | None, out_dir: Path | None) -> No
         console.print("[red]--install-schedule must be launchd or systemd[/red]")
         raise typer.Exit(code=2)
     config = _load_config_for_vault(vault)
-    vault_path = vault or config.vault_path
+    vault_path = (vault or config.vault_path).expanduser().absolute()
     minutes = config.sync.tier_a_interval_minutes
     hour = config.sync.tier_b_hour
     if host == "launchd":

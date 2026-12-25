@@ -20,6 +20,7 @@ recorded parse failures in :data:`_SYSTEMD_REJECTS`.
 
 from __future__ import annotations
 
+import plistlib
 import re
 import xml.etree.ElementTree as ET
 from itertools import pairwise
@@ -32,6 +33,7 @@ from typer.testing import CliRunner
 from creek.cli import app
 from creek.config import CreekConfig, SyncConfig
 from creek.sync import (
+    Launch,
     render_crontab,
     render_launchd_plists,
     render_systemd_units,
@@ -39,6 +41,7 @@ from creek.sync import (
 
 runner = CliRunner()
 _VAULT = Path("/Users/me/Vault")
+_BIN = ("/usr/bin", "/bin")
 
 
 # ---- launchd ------------------------------------------------------------
@@ -1390,3 +1393,83 @@ class TestNonPositiveCadenceIsRefused:
         assert _directive(units.tier_a_timer, "OnCalendar") == "*:0/1"
         assert render_launchd_plists(vault=_VAULT, tier_a_minutes=1).tier_a
         assert render_crontab(vault=_VAULT, tier_a_minutes=1)
+
+
+# ---- The job starts the Creek that wrote it (#2444) ---------------------
+
+
+@pytest.fixture
+def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Creek where ``install.sh`` puts it, with Tesseract somewhere else."""
+    for tool in ("home/ines/.local/bin/creek", "opt/homebrew/bin/tesseract"):
+        program = tmp_path / tool
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\n", encoding="utf-8")
+        program.chmod(0o755)
+    creek = tmp_path / "home/ines/.local/bin/creek"
+    monkeypatch.setenv("PATH", f"{creek.parent}:{tmp_path}/opt/homebrew/bin")
+    monkeypatch.setattr("sys.argv", [str(creek)])
+    (tmp_path / "My exports" / "vault").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "My exports")
+    return creek
+
+
+def _written(host: str, tmp_path: Path, unit: str) -> tuple[str, str]:
+    """Install the schedule as its owner would; return one unit and the output."""
+    out = tmp_path / "units"
+    argv = ["sync", "--install-schedule", host, "--schedule-out-dir", str(out)]
+    result = runner.invoke(app, [*argv, "--vault", "vault"])
+    assert result.exit_code == 0, result.output
+    return (out / unit).read_text(encoding="utf-8"), result.output
+
+
+@pytest.mark.parametrize("tier", ["a", "b"])
+def test_launchd_starts_the_creek_that_wrote_the_job(
+    installed: Path, tmp_path: Path, tier: str
+) -> None:
+    """launchd looks in four system folders, and none of them is Creek's."""
+    plist, _ = _written("launchd", tmp_path, f"com.creek.sync.tier-{tier}.plist")
+
+    job = plistlib.loads(plist.encode())
+    assert job["ProgramArguments"][0] == str(installed)
+    assert job["ProgramArguments"][-1] == str(tmp_path / "My exports" / "vault")
+    assert job["WorkingDirectory"] == str(tmp_path / "My exports")
+    path = job["EnvironmentVariables"]["PATH"].split(":")
+    assert path == [f"{tmp_path}/opt/homebrew/bin", "/usr/local/bin", *_BIN]
+
+
+@pytest.mark.parametrize("tier", ["a", "b"])
+def test_systemd_and_cron_start_the_creek_that_wrote_the_job(
+    installed: Path, tmp_path: Path, tier: str
+) -> None:
+    """Both are given the same folder and the same places to look."""
+    unit, printed = _written("systemd", tmp_path, f"creek-sync-tier-{tier}.service")
+
+    folder = tmp_path / "My exports"
+    command = f'{installed} sync --tier {tier.upper()} --vault "{folder}/vault"'
+    path = f"PATH={tmp_path}/opt/homebrew/bin:/usr/local/bin:{':'.join(_BIN)}"
+    assert f"WorkingDirectory={folder}\n" in unit
+    assert f'Environment="{path}"\n' in unit
+    assert f"ExecStart={command}\n" in unit
+    cron = printed.replace("\n", "")
+    assert f'cd "{folder}" && {path.replace("=", chr(61) + chr(34), 1)}" ' in cron
+
+
+def test_a_creek_in_a_folder_with_a_space_is_one_word() -> None:
+    """systemd and cron split a command at its spaces."""
+    launch = Launch(creek="/Users/me/My Tools/creek")
+
+    unit = render_systemd_units(vault=_VAULT, launch=launch).tier_a_service
+
+    assert 'ExecStart="/Users/me/My Tools/creek" sync --tier A' in unit
+
+
+def test_a_program_that_is_not_creek_looks_for_it(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``python -m creek`` names a module file, which can't be run by itself."""
+    monkeypatch.setattr("sys.argv", ["/usr/lib/creek/__main__.py"])
+    assert Launch.here().creek == str(installed)
+
+    monkeypatch.setenv("PATH", "/nowhere")
+    assert Launch.here().creek == "creek"
