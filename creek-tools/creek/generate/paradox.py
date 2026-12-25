@@ -39,6 +39,7 @@ from creek.classify.privacy_filter import (
 )
 from creek.generate.decisions import soften_directives
 from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
+from creek.generate.note_links import open_note_links
 from creek.link.neighbours import cosine_neighbours
 from creek.models import PrivacyTier
 from creek.vault.links import read_header_meta
@@ -400,6 +401,7 @@ class ParadoxDetector:
             pointer = self._write_stub(paradox, vault_path, name)
             post["saved_from"] = {"intimate_body_pointer": pointer}
         note_path = target_dir / name
+        post.content = open_note_links(post.content, vault_path)
         note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
         return note_path
 
@@ -423,6 +425,7 @@ class ParadoxDetector:
             fragments=paradox.fragment_ids.copy(),
             privacy_tier=PrivacyTier.INTIMATE.value,
         )
+        stub.content = open_note_links(stub.content, vault_path)
         (vault_path / relpath).parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(vault_path / relpath, frontmatter.dumps(stub))
         return relpath.as_posix()

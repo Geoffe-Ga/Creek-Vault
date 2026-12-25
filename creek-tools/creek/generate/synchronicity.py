@@ -45,10 +45,11 @@ from creek.classify.privacy_filter import (
     within_ceiling,
 )
 from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
+from creek.generate.note_links import open_note_links
 from creek.link.embeddings import Resonance
 from creek.models import Synchronicity
 from creek.time import effective_authored_at
-from creek.vault.links import read_header_meta
+from creek.vault.links import link_safe_name, read_header_meta
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -96,7 +97,8 @@ def recorded_pair(meta: Mapping[str, object]) -> tuple[str, str] | None:
     used to ask for ``fragment_a_id`` and ``fragment_b_id``, which
     :meth:`SynchronicityDetector.create_synchronicity_note` never writes, so
     neither saw a note the report had made (#1438). It writes
-    ``fragments: ["[[a]]", "[[b]]"]``; the older keys are still honoured.
+    ``fragments: [a, b]``; brackets around them, which it wrote before #2455,
+    and the older keys are still honoured.
 
     Args:
         meta: The note's front matter.
@@ -354,13 +356,13 @@ class SynchronicityDetector:
         target_dir.mkdir(parents=True, exist_ok=True)
         note_path = target_dir / f"{sync.id}.md"
 
-        body = self._render_body(sync, frag_a, frag_b)
+        body = open_note_links(self._render_body(sync, frag_a, frag_b), vault_path)
 
         post = frontmatter.Post(
             content=body,
             type="synchronicity",
             id=sync.id,
-            fragments=[f"[[{frag_a.id}]]", f"[[{frag_b.id}]]"],
+            fragments=[frag_a.id, frag_b.id],
             similarity=round(sync.similarity, 4),
             time_gap_days=sync.time_gap_days,
             sources=[str(sync.source_a), str(sync.source_b)],
@@ -396,8 +398,10 @@ class SynchronicityDetector:
         lines = [
             "## Fragment excerpts",
             "",
-            f"- **{frag_a.source.platform}** ({date_a}): {frag_a.title}",
-            f"- **{frag_b.source.platform}** ({date_b}): {frag_b.title}",
+            f"- **{frag_a.source.platform}** ({date_a}): "
+            f"[[{frag_a.id}|{link_safe_name(frag_a.title)}]]",
+            f"- **{frag_b.source.platform}** ({date_b}): "
+            f"[[{frag_b.id}|{link_safe_name(frag_b.title)}]]",
             "",
             "## Details",
             "",

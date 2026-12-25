@@ -59,8 +59,8 @@ from creek.classify.llm.router import (
 from creek.classify.privacy_filter import tier_sensitivity
 from creek.link import naming
 from creek.models import PrivacyTier
-from creek.vault.links import extract_wikilinks
-from creek.vault.page_digest import DIGEST_KEY
+from creek.vault.links import extract_wikilinks, link_safe_name
+from creek.vault.page_digest import DIGEST_KEY, is_untouched
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -419,6 +419,19 @@ class ExistingPage:
     needs_name: bool
     generated: bool = False
 
+    @property
+    def opens(self) -> bool:
+        """Whether a link to its title opens it: its file has that name (#2455)."""
+        return self.path.stem == self.title
+
+    @property
+    def untouched(self) -> bool:
+        """Whether it is still exactly what Creek wrote."""
+        try:
+            return is_untouched(self.path.read_bytes())
+        except OSError:
+            return False
+
 
 def existing_pages(vault_path: Path, kind: str) -> dict[str, ExistingPage]:
     """Index the *kind* pages already on disk by their ``id``.
@@ -460,8 +473,9 @@ class NamingOutcome:
 
     Attributes:
         pending: Clusters left on a placeholder, tagged ``needs-name``.
-        renamed: Placeholder title to model name, by cluster id, for pages
-            a model named this pass; their old page was removed.
+        renamed: Old title to new, by cluster id, for pages a model named this
+            pass and pages saved under a name no link opened; their old page
+            was removed.
     """
 
     pending: int = 0
@@ -475,6 +489,7 @@ def name_clusters(
     namer: ClusterNamer | None,
     pages: Mapping[str, ExistingPage],
     kind: str,
+    taken: Collection[str] = (),
 ) -> NamingOutcome:
     """Name each cluster in place, then make every title unique.
 
@@ -485,6 +500,8 @@ def name_clusters(
         namer: The pass's namer, or ``None`` for no model at all.
         pages: The pages already on disk for this kind, by id.
         kind: ``"eddy"`` or ``"thread"``.
+        taken: The titles of the other kind's pages. A link names no folder,
+            so a new page can't have one of them.
 
     Returns:
         The step's :class:`NamingOutcome`.
@@ -496,9 +513,13 @@ def name_clusters(
     for model in models:
         cluster = members.get(model.id, ())
         _name_one(model, cluster, pages.get(model.id), namer, kind, outcome)
-    for model, title in zip(
-        models, naming.disambiguate([m.title for m in models]), strict=True
-    ):
+    # A page that stays keeps its title, whether or not its cluster is still
+    # there; only a page still to be written can give way.
+    staying = pages.keys() - outcome.renamed.keys()
+    kept = {pages[page_id].title for page_id in staying}
+    written = [model for model in models if model.id not in staying]
+    titles = naming.disambiguate([m.title for m in written], {*taken, *kept})
+    for model, title in zip(written, titles, strict=True):
         model.title = title
         if model.id in outcome.renamed:
             outcome.renamed[model.id] = (outcome.renamed[model.id][0], title)
@@ -525,6 +546,9 @@ def _name_one(
     """
     if page is not None and not page.needs_name:
         model.title = page.title
+        if not page.opens and page.untouched:
+            model.title = link_safe_name(page.title)
+            outcome.renamed[model.id] = (page.title, model.title)
         return
     name = None
     if namer is not None and namer.available:
@@ -557,7 +581,8 @@ def placeholder_title(members: Sequence[Fragment], cluster_id: str) -> str:
     Returns:
         A wiki-link-safe placeholder, e.g. ``"Studio, Mar 2023 (eddy-1a2b3c4d)"``.
     """
-    return f"{naming.structural_label(members)} ({cluster_id})"
+    label = naming.structural_label(members)[:MAX_NAME_CHARS].rstrip(" ,")
+    return f"{label} ({cluster_id})"
 
 
 def drop_placeholder_pages(

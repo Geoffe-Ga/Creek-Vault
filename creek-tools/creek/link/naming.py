@@ -37,9 +37,10 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 from creek.time import effective_authored_date
+from creek.vault.links import link_safe_name
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from datetime import date
 
     from creek.models import Fragment
@@ -50,8 +51,6 @@ _UNKNOWN_SOURCE = "Unsourced"
 _UNTITLED = "Untitled"
 
 _WORD_RE = re.compile(r"[a-z]+")
-# Characters that break or make ambiguous an Obsidian ``[[wiki-link]]``.
-_WIKI_HOSTILE_RE = re.compile(r"[\[\]|#^]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 # Month names are spelled out rather than taken from ``strftime("%b")``
@@ -270,19 +269,18 @@ def _collapse(text: str) -> str:
 def wiki_safe(text: str) -> str:
     """Make *text* safe to interpolate into an Obsidian ``[[wiki-link]]``.
 
-    Bracket, pipe, hash and caret characters would terminate the link,
-    turn the remainder into an alias, or address a heading/block — so
-    they are replaced with spaces rather than deleted, keeping word
-    boundaries intact.
+    A character that would end the link, turn the rest into an alias or
+    address a heading, or that no file can have in its name, is replaced with
+    a space rather than deleted, keeping word boundaries intact
+    (:func:`creek.vault.links.link_safe_name`).
 
     Args:
         text: Candidate link target.
 
     Returns:
-        A single-line string containing none of ``[``, ``]``, ``|``,
-        ``#`` or ``^``.
+        A single-line string a page can be saved under and linked by.
     """
-    return _collapse(_WIKI_HOSTILE_RE.sub(" ", text))
+    return link_safe_name(text)
 
 
 # ---- Structural labels ----
@@ -410,7 +408,7 @@ def cluster_description(cluster: Sequence[Fragment]) -> str:
     return _collapse(f"{head}.")
 
 
-def disambiguate(titles: Sequence[str]) -> list[str]:
+def disambiguate(titles: Sequence[str], taken: Iterable[str] = ()) -> list[str]:
     """Make *titles* unique within one detection run, preserving order.
 
     The first claimant of a title keeps it bare; every later collision
@@ -427,18 +425,20 @@ def disambiguate(titles: Sequence[str]) -> list[str]:
 
     Args:
         titles: Candidate titles, in emission order.
+        taken: Titles other pages have. Compared without regard to case, as
+            Obsidian and most file systems compare names.
 
     Returns:
         A list of the same length, in the same order, with no duplicates.
     """
-    seen: set[str] = set()
+    seen = {title.casefold() for title in taken}
     result: list[str] = []
     for title in titles:
         candidate = title
         suffix = 2
-        while candidate in seen:
+        while candidate.casefold() in seen:
             candidate = f"{title} ({suffix})"
             suffix += 1
-        seen.add(candidate)
+        seen.add(candidate.casefold())
         result.append(candidate)
     return result

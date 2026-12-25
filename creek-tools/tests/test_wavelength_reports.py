@@ -283,7 +283,6 @@ class TestGenerateWeeklyReport:
         body = frontmatter.load(str(path)).content
         # The conviction-confidence fragment should appear; the
         # forming-confidence one is least likely to be selected.
-        assert "frag-rising-2" in body
         assert "Drafting the outline" in body
 
     def test_emotional_texture_cloud_counts_tags(
@@ -438,11 +437,10 @@ class TestGenerateWeeklyReport:
             week_of=date(2026, 4, 20),
         )
         body = frontmatter.load(str(path)).content
-        assert "frag-rising-2" in body
         # All four seeded fragments survive the round-trip and reach the
         # report, not just the highest-confidence one.
         for fragment in seeded:
-            assert fragment.id in body, fragment.id
+            assert fragment.title in body, fragment.id
 
 
 # ---- generate_monthly_report --------------------------------------------

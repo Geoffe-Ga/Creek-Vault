@@ -266,7 +266,7 @@ class TestAMixedNoteIsRebuilt:
         assert PRIVATE_TITLE not in text
         assert "frag-int" not in text
         post = frontmatter.load(str(note))
-        assert post["fragments"] == ["[[frag-a]]", "[[frag-b]]"]
+        assert post["fragments"] == ["frag-a", "frag-b"]
         assert post["composted_date"] == "2026-04-01"
         silent = (date(2026, 4, 1) - LONG_AGO.date()).days
         assert post["reason"] == f"Project silent for {silent} days"
@@ -299,7 +299,7 @@ class TestAMixedNoteIsRebuilt:
         assert kept.read_bytes() == before
         moved = tmp_path / COMPOST / "2026-04-01-Leaving-well-1.md"
         post = frontmatter.load(str(moved))
-        assert post["original_fragment"] == "[[frag-1]]"
+        assert post["original_fragment"] == "frag-1"
         assert post["verifier_reasoning"] == "It says the plan is over."
         assert len(_tree(tmp_path)) == 2
 

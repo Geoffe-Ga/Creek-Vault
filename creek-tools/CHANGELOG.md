@@ -90,6 +90,13 @@ to locate the originating commit for any reference below.
   by `creek classify` or the nightly pass (#2453), or for a few typos in a long
   page (#2454). A vault from before this learns its files the next time you
   import them, so import once before you edit.
+- **Links open the page they name.** Obsidian finds a page by its file's name.
+  Creek linked threads and eddies by title and saved them as a date and a slug,
+  and its reports linked notes by an id no file has, so a click made a new empty
+  note. A thread or eddy page is now named for its title, and a report links a
+  note's file. Your next `creek link` renames the pages you haven't edited; run
+  each report again to correct its links. An intimate note is named by its id
+  and not linked, because a link would show its title (#2455).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

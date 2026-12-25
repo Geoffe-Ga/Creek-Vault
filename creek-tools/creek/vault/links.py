@@ -1,11 +1,16 @@
 """Wiki-link resolution for the vault — one definition, shared by every check.
 
-A vault page is linkable by more than its filename. Since #730 the eddy and
-thread linkers write date-prefixed files (``2020-09-26-Messages.md``) and put
-the human-readable name in ``aliases:``; fragments then link the alias form,
-``[[Messages]]``. Two lint checks nevertheless resolved links against filename
-stems alone — ``BrokenLinkScanner`` in :mod:`creek.clean.hygiene` and the
-orphan-compiled check — each with its own copy of that answer.
+This is more generous than Obsidian, which opens a file by its name and
+nothing else (#2455). Whatever Creek writes has to pass that stricter test:
+name a page with :func:`link_safe_name`, or link its file.
+
+A check has to read what a vault holds, and one can hold links by more than a
+filename. From #730 until #2455 the eddy and thread linkers wrote
+date-prefixed files (``2020-09-26-Messages.md``) and put the human-readable
+name in ``aliases:``; fragments then linked the alias form, ``[[Messages]]``.
+Two lint checks nevertheless resolved links against filename stems alone —
+``BrokenLinkScanner`` in :mod:`creek.clean.hygiene` and the orphan-compiled
+check — each with its own copy of that answer.
 
 The result (issue #887, demo vault, 2026-07-22) was a lint report that was
 almost entirely wrong: ``broken-links`` flagged 66,380 links of which 65,879
@@ -21,7 +26,7 @@ what". Callers build one :class:`LinkIndex` per run and query it.
 ``orphan-compiled`` lint check — was the last stem-based holdout and adopted
 this index in #1225.
 
-Resolution follows Obsidian: an exact-case match wins, and a case-insensitive
+As in Obsidian, an exact-case match wins, and a case-insensitive
 match is the fallback. The frontmatter is read **header-only** — a 35k-file
 vault must never pay to load every body into memory just to learn a page's
 aliases. :func:`read_header_meta` exposes that same header-only read to
@@ -59,7 +64,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import yaml
 
@@ -137,6 +142,29 @@ class LinkIndex:
     def __contains__(self, target: object) -> bool:
         """Return whether *target* is a string naming some page in the vault."""
         return isinstance(target, str) and self.resolve(target) is not None
+
+
+_NOT_IN_A_FILE_NAME: Final[re.Pattern[str]] = re.compile(
+    r"[\[\]|#^\\/:*?\"<>\x00-\x1f]"
+)
+"""What would end or bend a ``[[wiki-link]]``, or can't be in a file's name."""
+
+
+def link_safe_name(text: str) -> str:
+    """Return *text* as a name a page can be saved under and linked by (#2455).
+
+    Obsidian finds a page by its file's name and nothing else: an ``aliases``
+    entry is offered while you type and never followed. So a page meant to be
+    linked by its title needs a title its file can have.
+
+    Args:
+        text: Any title.
+
+    Returns:
+        One line, with a space for each character that a link or a file name
+        can't hold, and no dot in front, which would hide the file.
+    """
+    return " ".join(_NOT_IN_A_FILE_NAME.sub(" ", text).split()).lstrip(". ")
 
 
 WIKILINK_PATTERN: re.Pattern[str] = re.compile(

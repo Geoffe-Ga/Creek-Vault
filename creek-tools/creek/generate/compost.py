@@ -27,6 +27,7 @@ import frontmatter
 from creek._containment import vault_markdown
 from creek.classify.privacy_filter import tier_of
 from creek.generate.compost_verifier import CompostVerdict
+from creek.generate.note_links import open_note_links
 from creek.models import (
     Confidence,
     Fragment,
@@ -36,6 +37,7 @@ from creek.models import (
     ThreadStatus,
 )
 from creek.time import effective_authored_at, ensure_aware, now_la
+from creek.vault.links import link_safe_name
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -73,10 +75,13 @@ _HIGH_CONFIDENCE: frozenset[str] = frozenset(
 _UNKNOWN_REASON: str = "unknown"
 """Rendered when a candidate has no recorded reason."""
 
+_PROJECT_KEY: str = "original_project"
+"""The key of a source that is a tag and not a note."""
+
 _SOURCE_KEYS: tuple[str, ...] = (
     "original_fragment",
     "original_thread",
-    "original_project",
+    _PROJECT_KEY,
 )
 """Frontmatter keys naming the source a compost note was written for.
 
@@ -283,8 +288,8 @@ def _candidate_source_pair(candidate: CompostCandidate) -> tuple[str, str]:
     The single place ``source_type`` is mapped onto one of
     :data:`_SOURCE_KEYS`. :meth:`CompostTracker._build_metadata` writes the
     pair; :func:`_compost_source_of` reads it back; the note-path resolver
-    compares them. Thread and fragment sources are wiki-linked because they
-    are notes; a project source is a bare tag.
+    compares them. The value is the bare id: as a link it opened
+    nothing (#2455).
 
     Args:
         candidate: The compost candidate about to be written.
@@ -293,14 +298,14 @@ def _candidate_source_pair(candidate: CompostCandidate) -> tuple[str, str]:
         The source key and the value exactly as it is written to disk.
     """
     if candidate.source_type == "thread":
-        return ("original_thread", f"[[{candidate.source_id}]]")
+        return ("original_thread", candidate.source_id)
     if candidate.source_type == "fragment":
-        return ("original_fragment", f"[[{candidate.source_id}]]")
-    return ("original_project", candidate.source_id)
+        return ("original_fragment", candidate.source_id)
+    return (_PROJECT_KEY, candidate.source_id)
 
 
 def _compost_source_of(post: frontmatter.Post) -> tuple[str, str] | None:
-    """Return the ``(source key, raw value)`` pair *post* records, or ``None``.
+    """Return the ``(source key, value)`` pair *post* records, or ``None``.
 
     ``None`` means "this note's identity cannot be positively established as
     a compost source" and covers two shapes: the note is not
@@ -308,10 +313,9 @@ def _compost_source_of(post: frontmatter.Post) -> tuple[str, str] | None:
     unrelated note that happened to want the same filename), or it carries
     none of :data:`_SOURCE_KEYS`.
 
-    The value is returned **as written**, wrapper and all. Comparing through
-    :func:`_unwrap_source_id` would collapse a fragment with id ``X`` and a
-    project tagged ``X`` onto one identity, and those are two different
-    things that must not overwrite each other (#1334).
+    A thread's or a fragment's id is returned bare. It was written as a link
+    before #2455, and that note is the same note. The key keeps a fragment
+    with id ``X`` and a project tagged ``X`` apart (#1334).
 
     Args:
         post: A parsed markdown note.
@@ -324,7 +328,7 @@ def _compost_source_of(post: frontmatter.Post) -> tuple[str, str] | None:
     for key in _SOURCE_KEYS:
         raw = post.get(key)
         if raw is not None:
-            return (key, str(raw))
+            return (key, str(raw) if key == _PROJECT_KEY else _unwrap_source_id(raw))
     return None
 
 
@@ -919,6 +923,7 @@ class CompostTracker:
             stem,
             _candidate_source_pair(candidate),
         )
+        post.content = open_note_links(post.content, vault_path, keep_ids=True)
         note_path.write_text(frontmatter.dumps(post), encoding="utf-8")
         return note_path
 
@@ -961,7 +966,7 @@ class CompostTracker:
             "title": candidate.title,
             "composted_date": today.isoformat(),
             "reason": candidate.reason,
-            "fragments": [f"[[{fid}]]" for fid in candidate.fragment_ids],
+            "fragments": candidate.fragment_ids.copy(),
             "tags": tags,
         }
         source_key, source_value = _candidate_source_pair(candidate)
@@ -1074,7 +1079,7 @@ class CompostTracker:
 
     @staticmethod
     def _load_active_threads(threads_dir: Path) -> list[tuple[str, str]]:
-        """Return ``(title, id)`` tuples for active thread notes.
+        """Return ``(title, file name)`` tuples for active thread notes.
 
         Skips unparseable notes for the same reason as
         :meth:`_load_existing_compost_notes`: the two run in one pass from
@@ -1093,8 +1098,7 @@ class CompostTracker:
             if status != ThreadStatus.ACTIVE.value:
                 continue
             title = str(post.get("title") or md_file.stem)
-            thread_id = str(post.get("id") or md_file.stem)
-            active.append((title, thread_id))
+            active.append((link_safe_name(title), md_file.stem))
         return active
 
     @staticmethod
@@ -1141,8 +1145,8 @@ class CompostTracker:
             )
         )
         if active_threads:
-            for title, thread_id in active_threads:
-                lines.append(f"- [[{thread_id}|{title}]]")
+            for title, stem in active_threads:
+                lines.append(f"- [[{stem}|{title}]]")
         else:
             lines.append("_No active threads recorded yet._")
         lines.append("")

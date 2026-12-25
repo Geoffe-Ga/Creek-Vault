@@ -2709,10 +2709,11 @@ class PurgeEngine:
     def _voice_lexicon_notes(self, fragment_id: str) -> Iterator[Path]:
         """Yield lexicon notes that quote *fragment_id*'s sentences.
 
-        ``creek.generate.lexicon._render_context_line`` renders every
-        usage as ``- [[<fragment_id>]] — <sentence>``, so the wikilink is
-        a recorded, exact link from the id the caller holds to the note
-        holding its prose.
+        ``creek.generate.lexicon`` writes the id beside every usage, as
+        ``- [[<file>|<title>]] %%<fragment_id>%% — <sentence>``, as the id
+        alone for a note it can't link, and before #2455 as
+        ``[[<fragment_id>]]``. An id in a sentence of its own is a mention
+        and quotes nothing; the reference scrub sees to that.
 
         Reads the file's real bytes, deliberately **not** the dry-run
         ledger's pending rewrite (#1340). The other counted sweeps
@@ -2739,16 +2740,19 @@ class PurgeEngine:
             fragment_id: Id of the fragment being purged.
 
         Yields:
-            Every glossary or metaphor note carrying that wikilink.
+            Every glossary or metaphor note carrying the id.
         """
         if not fragment_id:
             return
         lexicon_root = self.vault_path.joinpath(*_VOICE_LEXICON_RELDIR)
         if not lexicon_root.is_dir():
             return
-        needle = f"[[{fragment_id}]]".encode()
+        named = re.escape(fragment_id)
+        usage = re.compile(
+            rf"\[\[{named}\]\]|%%{named}%%|^- {named} ".encode(), re.MULTILINE
+        )
         for note in _contained_md_files(lexicon_root, vault_path=self.vault_path):
-            if needle in _read_bytes_for_match(note):
+            if usage.search(_read_bytes_for_match(note)):
                 yield note
 
     def _voice_profiles_quoting(self, body: str) -> Iterator[Path]:

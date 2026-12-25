@@ -1232,7 +1232,7 @@ def test_compost_note_and_thread_scans_survive(tmp_path: Path) -> None:
     )
     _scatter_bad_notes(threads_dir)
     assert CompostTracker._load_active_threads(threads_dir) == [
-        ("Live", "thread-1"),
+        ("Live", "t"),
     ]
 
 
