@@ -886,25 +886,34 @@ class TestGenerateCompostReport:
         tracker: CompostTracker,
         vault_path: Path,
     ) -> None:
-        """Active threads in ``02-Threads`` should appear in the report."""
-        threads_dir = vault_path / "02-Threads"
-        (threads_dir / "daily-meditation.md").write_text(
-            "---\n"
-            "id: thread-active01\n"
-            "title: Daily Meditation Practice\n"
-            "status: active\n"
-            "---\n",
-            encoding="utf-8",
-        )
-        (threads_dir / "resolved-thesis.md").write_text(
-            "---\nid: thread-res1\ntitle: Old Thesis\nstatus: resolved\n---\n",
-            encoding="utf-8",
-        )
-        (threads_dir / "broken-thread.md").write_bytes(b"\x00\x01")
+        """Each thread that is alive, unless an intimate note is in it (#2458)."""
+        threads = {
+            "Daily Meditation Practice": ("Active", "active", ["open", "personal"]),
+            "Old Thesis": ("Resolved", "resolved", ["open"]),
+            "The Diagnosis": ("Active", "active", ["open", "intimate"]),
+            "Nobody Names This": ("Active", "active", []),
+        }
+        for title, (folder, status, tiers) in threads.items():
+            page = vault_path / "02-Threads" / folder / f"{title}.md"
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(
+                f"---\ntitle: {title}\nstatus: {status}\n---\n", encoding="utf-8"
+            )
+            for tier in tiers:
+                note = vault_path / "01-Fragments" / f"{title} {tier}.md"
+                note.parent.mkdir(parents=True, exist_ok=True)
+                note.write_text(
+                    f"---\nprivacy_tier: {tier}\nthreads:\n- '[[{title}]]'\n---\n",
+                    encoding="utf-8",
+                )
+        (vault_path / "02-Threads" / "broken-thread.md").write_bytes(b"\x00\x01")
+
         path = tracker.generate_compost_report(vault_path)
-        text = path.read_text(encoding="utf-8")
-        assert "Daily Meditation Practice" in text
-        assert "Old Thesis" not in text
+
+        _, _, alive = path.read_text(encoding="utf-8").partition("## Active Threads")
+        assert [line for line in alive.splitlines() if line.startswith("- ")] == [
+            "- [[Daily Meditation Practice|Daily Meditation Practice]]"
+        ]
 
     def test_report_handles_missing_threads_dir(
         self,
