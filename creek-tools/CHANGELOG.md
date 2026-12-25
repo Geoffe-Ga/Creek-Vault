@@ -76,6 +76,13 @@ to locate the originating commit for any reference below.
   Desktop starts the server from another one, so it answered as if there were no
   vault. `creek-tools-mcp --vault <path>` names the vault, and refuses a folder
   that isn't one. Setups that already work need no change.
+- **What an assistant sends keeps its name.** An uploaded `letter.pdf` becomes a
+  note called `letter`. It was called after the id the assistant sent with it.
+  A journal entry's note is called `Journal` and the day it was written.
+- **Two messages say what is true.** A new vault is no longer told that its notes
+  will be duplicated until it runs a migration. A second long request, such as a
+  draft asked for while another is being written, is told that one is still
+  running. It used to hear that the vault was unavailable.
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was
   filed as `2026-11-01-…`, and a document read in the evening in California as
   the next day. Notes already in your vault keep their names.
