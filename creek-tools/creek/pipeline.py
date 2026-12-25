@@ -68,6 +68,7 @@ from creek.ingest.base import (
     ParsedFragment,
     assemble_ingested_fragment,
 )
+from creek.ingest.file_readers import FileReaders
 from creek.ingest.intake import SecretScan, take_in
 from creek.ingest.ledger import LedgerRecord
 from creek.ingest.pipeline import run_ingestor
@@ -692,7 +693,8 @@ class Pipeline:
             # Stage 2: Ingestion
             writer = _writer_for(vault_path)
             memory = SourceMemory(writer, vault_path, source_path)
-            ingested = self._run_ingestion(source_path, result, memory)
+            readers = FileReaders(writer, vault_path) if writer is not None else None
+            ingested = self._run_ingestion(source_path, result, memory, readers)
             incoming = _sort_incoming(ingested, memory, writer, vault_path)
             result.fragments_created = len(incoming.new)
             result.already_filed = len(incoming.filed)
@@ -878,7 +880,11 @@ class Pipeline:
         raise RedactionRequiredError(len(matches), source_path)
 
     def _run_ingestion(
-        self, source_path: Path, result: PipelineResult, memory: SourceMemory
+        self,
+        source_path: Path,
+        result: PipelineResult,
+        memory: SourceMemory,
+        readers: FileReaders | None = None,
     ) -> list[IngestedFragment]:
         """Run every ingestor, then keep one ingestor's output per source file.
 
@@ -927,6 +933,8 @@ class Pipeline:
             result: Pipeline result; mutated to collect error messages,
                 contested paths and unclaimed paths.
             memory: Which note each file became.
+            readers: Which ingestor already filed a file in this vault, if it
+                is set up. That one reads it again (#2474).
 
         Returns:
             List of :class:`IngestedFragment` ready for classification
@@ -958,7 +966,7 @@ class Pipeline:
                 result.errors.append(f"[{name}] {err}")
             claims[name] = ingest_result.fragments.copy()
 
-        arbitration = arbitrate(claims)
+        arbitration = arbitrate(claims, readers.of if readers is not None else None)
         self._record_source_coverage(source_path, claims, arbitration, result)
 
         scan = SecretScan(self.config.redaction)

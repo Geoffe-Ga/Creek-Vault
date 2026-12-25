@@ -83,6 +83,11 @@ Here is every source, its shape, and how to seed it:
 | Substack archive | Export archive | `creek ingest --type substack` on the **unpacked** folder | `POST /v1/uploads` with the `.zip` |
 | Google Drive | OAuth connector | `creek gdrive --download`, then ingest the staging folder | Connect, status, sync and disconnect — the full connector, since [#1568](https://github.com/Geoffe-Ga/Creek-Vault/issues/1568). **Requires a Google *web* client** in `credentials.json` |
 
+A file keeps the type that first filed it. Import the same folder as another
+type and that file is left alone, so none has two notes; `creek ingest` says how
+many it left. `creek process` picks up an edit to any of them. To have a file
+read another way, [purge its note](cleaning-and-purge.md) first.
+
 These are the eleven `--type` values `creek ingest` accepts. There is no
 twelfth, and there is no `--type gdrive`:
 

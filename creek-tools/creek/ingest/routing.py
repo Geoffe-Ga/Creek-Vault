@@ -91,10 +91,11 @@ fall on different calendar days.
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from creek.ingest.base import ParsedFragment
 
@@ -210,7 +211,10 @@ def _warn_unranked(contenders: set[str]) -> None:
         )
 
 
-def arbitrate(claims: Mapping[str, Sequence[ParsedFragment]]) -> Arbitration:
+def arbitrate(
+    claims: Mapping[str, Sequence[ParsedFragment]],
+    filed_by: Callable[[str], Collection[str]] | None = None,
+) -> Arbitration:
     """Keep one ingestor's fragments per source file.
 
     For every distinct ``source_path`` across *claims*, the producing
@@ -223,28 +227,34 @@ def arbitrate(claims: Mapping[str, Sequence[ParsedFragment]]) -> Arbitration:
     An ingestor that produced no fragments for a path cannot win it, so a
     claimant whose parse failed silently forfeits to whoever succeeded.
 
+    One whose note of the file the vault already holds goes before any that
+    has none, so an edit lands in that note and no second one is made (#2474).
+
     Args:
         claims: Ingestor name mapped to the fragments it produced, in
             registry order.
+        filed_by: Returns the ingestors whose notes of a path the vault
+            holds. Asked only about a contested path.
 
     Returns:
         The surviving fragments per ingestor, plus the contested paths.
     """
     ranks = _rank(claims)
-    owner: dict[str, str] = {}
-    contested: set[str] = set()
-    contenders: set[str] = set()
-
+    claimants: dict[str, set[str]] = defaultdict(set)
     for name, fragments in claims.items():
         for fragment in fragments:
-            incumbent = owner.get(fragment.source_path)
-            if incumbent is None:
-                owner[fragment.source_path] = name
-            elif incumbent != name:
-                contested.add(fragment.source_path)
-                contenders.update((incumbent, name))
-                if ranks[name] < ranks[incumbent]:
-                    owner[fragment.source_path] = name
+            claimants[fragment.source_path].add(name)
+
+    owner: dict[str, str] = {}
+    contested: list[str] = []
+    contenders: set[str] = set()
+    for path, names in claimants.items():
+        if len(names) > 1:
+            contested.append(path)
+            contenders |= names
+            if filed_by is not None:
+                names = names.intersection(filed_by(path)) or names
+        owner[path] = min(names, key=ranks.__getitem__)
 
     _warn_unranked(contenders)
     winners = {

@@ -2295,6 +2295,7 @@ def run_ingest(
     Returns:
         An :class:`IngestRunResult` with the write tallies and any errors.
     """
+    from creek.ingest.file_readers import leave_what_others_filed
     from creek.vault.writer import VaultWriter
 
     writer = VaultWriter(vault_path=vault_path)
@@ -2362,10 +2363,13 @@ def run_ingest(
     errors: list[str] = [f"[{source_type}] {err}" for err in ingest_result.errors]
     fragment_ids: list[str] = []
     written = 0
-    skipped = 0
     counts: dict[str, int] = {}
     seen_keys: set[str] = set()
-    for parsed in ingest_result.fragments:
+    fragments, left_alone = leave_what_others_filed(
+        ingest_result.fragments, source_type, ledger_source, writer, vault_path
+    )
+    skipped = len(ingest_result.fragments) - len(fragments)
+    for parsed in fragments:
         try:
             assembled = assemble_ingested_fragment(parsed)
         except (KeyError, ValueError) as exc:
@@ -2419,7 +2423,7 @@ def run_ingest(
         if action != "unchanged":
             tally.add(assembled)
 
-    for found in tally.advisories():
+    for found in (*left_alone, *tally.advisories()):
         warn(found, ceiling_safe=found)
 
     tombed = tomb_missing_units(

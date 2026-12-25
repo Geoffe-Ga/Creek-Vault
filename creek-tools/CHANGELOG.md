@@ -114,6 +114,10 @@ to locate the originating commit for any reference below.
 - **Creek's packages import on their own again.** `import creek.vault`,
   `creek.link` or `creek.lint` failed in a script that loaded nothing else first;
   the commands weren't affected (#2472).
+- **A folder imported as two types gives each file one note.** The generic type
+  filed a text file, spreadsheet or web page again after the right type had, and
+  the other way round. The type that filed a file first now keeps it, and
+  `creek ingest` says how many files it left alone (#2474).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
