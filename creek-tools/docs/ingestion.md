@@ -8,9 +8,10 @@ Every ingestor is registered in `creek.ingest.INGESTOR_REGISTRY`. The table maps
 
 | `--type`        | What it ingests                                                       | Optional dependency           |
 |-----------------|----------------------------------------------------------------------|-------------------------------|
-| `claude`        | Claude conversation export ZIP / JSON.                                | none                          |
-| `chatgpt`       | ChatGPT conversation export ZIP.                                      | none                          |
-| `discord`       | Discord channel exports (DiscordChatExporter HTML or JSON).           | none                          |
+| `claude`        | Claude's data export: the `.zip`, its folder, or its `conversations.json`. | none                     |
+| `chatgpt`       | ChatGPT's data export: the `.zip`, its folder, or its `conversations.json`. | none                    |
+| `discord`       | Discord's data package: the `.zip` or its folder.                     | none                          |
+| `substack`      | A Substack export: the `.zip` or its folder.                          | none                          |
 | `code`          | A directory tree of source files (`.py`, `.ts`, `.go`, `.md`, …).     | none                          |
 | `document`      | `.docx`, `.pdf`, `.html`, `.txt` and `.rtf`. An image-only PDF is detected and OCR'd page by page. | `python-docx`, `pdfminer.six`; for scanned PDFs also `pytesseract`, `pdf2image`, system `tesseract`, `poppler` |
 | `markdown`      | Loose `.md` files.                                                    | none                          |
@@ -18,6 +19,11 @@ Every ingestor is registered in `creek.ingest.INGESTOR_REGISTRY`. The table maps
 | `presentation`  | `.pptx` (one fragment per deck; slides become sections).              | `python-pptx`                 |
 | `image`         | `.png` / `.jpg` / `.jpeg` / `.gif` / `.bmp` / `.tiff` / `.webp` via OCR. **Not** `.pdf` — a scanned PDF is ingested with `--type document`. | `pytesseract`, system `tesseract` |
 | `generic`       | Plain-text fallback for unknown extensions.                           | none                          |
+
+The four exports can sit anywhere under the folder you name, zipped or not, so
+`~/exports` works for all of them. A note read out of an archive records
+`<archive>.zip/<file>` as its source, and `creek purge source --source-path
+<archive>.zip` erases every note that came out of it.
 
 If `--type` is omitted, `creek process` resolves an owner per file — see
 [How `creek process` picks an ingestor](#how-creek-process-picks-an-ingestor).
@@ -194,11 +200,11 @@ creek ingest --type chatgpt --input ~/exports/chatgpt.zip  --vault ~/Obsidian/Cr
 creek ingest --type discord --input ~/exports/discord.zip  --vault ~/Obsidian/Creek-Vault
 
 # Local document trees.
-creek ingest --type documents    --input ~/Documents/journal --vault ~/Obsidian/Creek-Vault
+creek ingest --type document     --input ~/Documents/journal --vault ~/Obsidian/Creek-Vault
 creek ingest --type markdown     --input ~/notes              --vault ~/Obsidian/Creek-Vault
 creek ingest --type spreadsheet  --input ~/Downloads/finances --vault ~/Obsidian/Creek-Vault
 creek ingest --type presentation --input ~/Talks              --vault ~/Obsidian/Creek-Vault
-creek ingest --type images       --input ~/screenshots        --vault ~/Obsidian/Creek-Vault
+creek ingest --type image        --input ~/screenshots        --vault ~/Obsidian/Creek-Vault
 creek ingest --type code         --input ~/projects/diary     --vault ~/Obsidian/Creek-Vault
 ```
 

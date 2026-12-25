@@ -157,7 +157,7 @@ Every purge — each `creek purge` command and each `creek.purge.*` MCP tool —
 Delete a single fragment by ID:
 
 ```bash
-creek purge fragment --id frag-9c1f3a2b8e02 --vault ~/Obsidian/Creek-Vault
+creek purge fragment frag-9c1f3a2b8e02 --vault ~/Obsidian/Creek-Vault
 ```
 
 Use this when you've already identified the unwanted fragment (e.g. via `creek clean orphans`).
@@ -202,7 +202,7 @@ creek classify --vault ~/Obsidian/Creek-Vault --method llm --force
 Delete every fragment created within a date range. The range is inclusive on both ends and matches `ingested` timestamps:
 
 ```bash
-creek purge daterange --start 2025-01-01 --end 2025-01-31 --vault ~/Obsidian/Creek-Vault
+creek purge daterange 2025-01-01 2025-01-31 --vault ~/Obsidian/Creek-Vault
 ```
 
 ### `creek purge vault`

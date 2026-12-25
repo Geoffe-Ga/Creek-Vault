@@ -50,6 +50,7 @@ from creek._fsio import atomic_rewrite_bytes, atomic_rewrite_text
 from creek._fslock import vault_lock
 from creek.classify.praxis_writer import praxis_page_sources
 from creek.clean.hygiene import is_external_target
+from creek.ingest.archive import is_supported_archive
 from creek.ingest.journal_staging import (
     ADEPTHOOD_STAGING_RELDIRS,
     UPLOAD_STAGING_RELDIR,
@@ -3879,7 +3880,11 @@ def _build_source_path_matcher(
             from creek.ingest.pipeline import derive_source_key
 
             spellings.add(derive_source_key(source_path, vault_path))
-        return lambda candidate: candidate in spellings
+        # Naming an archive means everything that was read out of it (#2396).
+        inside = tuple(
+            f"{spelling}/" for spelling in spellings if is_supported_archive(spelling)
+        )
+        return lambda candidate: candidate in spellings or candidate.startswith(inside)
     if match == "substring":
         return lambda candidate: source_path in candidate
     # match == "regex"

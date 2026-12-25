@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Any
 
 from creek.ingest._detection import claude_conversations
 from creek.ingest.base import (
-    Ingestor,
     ParsedFragment,
     RawDocument,
     normalize_encoding,
 )
+from creek.ingest.export_source import ExportIngestor, export_directories
 from creek.ingest.turns import group_turn_runs, merge_turn_texts
 from creek.models import Authorship
 from creek.time import LA_TZ
@@ -46,7 +46,7 @@ _ROLE_SELF = Authorship.SELF.value
 _ROLE_AI = Authorship.AI.value
 
 
-class ChatGPTIngestor(Ingestor):
+class ChatGPTIngestor(ExportIngestor):
     """Ingestor for ChatGPT JSON conversation exports.
 
     Handles the tree-structured ``mapping`` format used by ChatGPT's
@@ -70,39 +70,45 @@ class ChatGPTIngestor(Ingestor):
         """
         self._chatbot_filter = chatbot_filter
 
-    def discover(self, source_path: Path) -> list[RawDocument]:
-        """Find ChatGPT JSON export files in the given directory.
-
-        Scans *source_path* for ``.json`` files and returns a
-        ``RawDocument`` for each one whose content is a JSON list of
-        dicts (the ChatGPT export format).  Files that contain other
-        JSON structures (e.g. a top-level dict) are silently skipped.
+    def discover_tree(self, root: Path) -> list[RawDocument]:
+        """Find ChatGPT export JSON files in a folder and those below it.
 
         Args:
-            source_path: Directory to search for JSON export files.
+            root: The folder to look in.
 
         Returns:
-            A list of ``RawDocument`` objects for each discovered file.
+            One ``RawDocument`` per file whose content is a ChatGPT export.
+            Files that contain other JSON are skipped.
         """
-        if not source_path.is_dir():
-            return []
+        return [
+            document
+            for directory in export_directories(root)
+            for json_file in sorted(directory.glob("*.json"))
+            for document in self.discover_file(json_file)
+        ]
 
-        docs: list[RawDocument] = []
-        for json_file in sorted(source_path.glob("*.json")):
-            raw_bytes = json_file.read_bytes()
-            _text, encoding = normalize_encoding(raw_bytes)
-            if not _is_chatgpt_export(raw_bytes, encoding):
-                logger.debug("Skipping non-ChatGPT JSON file: %s", json_file)
-                continue
-            docs.append(
-                RawDocument(
-                    path=json_file,
-                    content=raw_bytes,
-                    metadata={"source_type": "chatgpt"},
-                    detected_encoding=encoding,
-                )
+    def discover_file(self, file_path: Path) -> list[RawDocument]:
+        """Read one JSON file, when it is a ChatGPT export.
+
+        Args:
+            file_path: The file.
+
+        Returns:
+            The document, or nothing when the file is something else.
+        """
+        raw_bytes = file_path.read_bytes()
+        _text, encoding = normalize_encoding(raw_bytes)
+        if not _is_chatgpt_export(raw_bytes, encoding):
+            logger.debug("Skipping non-ChatGPT JSON file: %s", file_path)
+            return []
+        return [
+            RawDocument(
+                path=file_path,
+                content=raw_bytes,
+                metadata={"source_type": "chatgpt"},
+                detected_encoding=encoding,
             )
-        return docs
+        ]
 
     def parse(self, raw: RawDocument) -> list[ParsedFragment]:
         """Extract conversation turns from a ChatGPT JSON export.

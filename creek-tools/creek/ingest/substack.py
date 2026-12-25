@@ -42,13 +42,13 @@ from creek.ingest._detection import (
     is_substack_export,
 )
 from creek.ingest.base import (
-    Ingestor,
     ParsedFragment,
     RawDocument,
     file_modified_time,
     normalize_encoding,
     parse_authored_at,
 )
+from creek.ingest.export_source import ExportIngestor
 from creek.ingest.html import parse_html_to_markdown
 from creek.models import SourceKind, SourcePlatform
 
@@ -270,7 +270,7 @@ def _derive_posts_metadata(source_path: Path) -> dict[str, dict[str, str]]:
 
 def _resolve_authored_at(
     row: dict[str, str] | None,
-    file_path: Path,
+    raw: RawDocument,
 ) -> tuple[datetime | None, datetime]:
     """Return ``(authored_at, timestamp)`` for a Substack post.
 
@@ -282,8 +282,10 @@ def _resolve_authored_at(
     deterministic fragment-ID hash. We use ``authored_at`` when we have
     one so re-running the ingestor against the same export produces
     identical IDs (the writer's ID index then skips the duplicate),
-    and the filesystem mtime otherwise — the same fallback every other
-    Creek ingestor uses for an undated source.
+    and the file's own modification time otherwise — the same fallback every
+    other Creek ingestor uses for an undated source. It was taken when the
+    post was discovered, because a post read out of an archive has no file by
+    the time it is parsed (#2396).
     """
     raw_date = (row or {}).get("post_date", "").strip()
     if raw_date:
@@ -292,13 +294,14 @@ def _resolve_authored_at(
         except ValueError:
             logger.warning(
                 "Substack posts.csv row for %s has unparseable post_date %r",
-                file_path,
+                raw.path,
                 raw_date,
             )
         else:
             if authored is not None:
                 return authored, authored
-    return None, file_modified_time(file_path)
+    modified_at: datetime = raw.metadata["modified_at"]
+    return None, modified_at
 
 
 # ---- One post, uploaded on its own (#2123) ----
@@ -329,7 +332,7 @@ class SubstackPost:
 # ---- SubstackIngestor ----
 
 
-class SubstackIngestor(Ingestor):
+class SubstackIngestor(ExportIngestor):
     """Ingestor for Substack newsletter exports.
 
     Discovers ``posts.csv`` once at the export root, recursively walks
@@ -352,35 +355,48 @@ class SubstackIngestor(Ingestor):
         self._posts_metadata: dict[str, dict[str, str]] = {}
 
     def discover(self, source_path: Path) -> list[RawDocument]:
-        """Find post HTML files inside a Substack export directory.
-
-        When the export root contains ``posts.csv`` its metadata is used;
-        otherwise (current exports often omit it) metadata is derived from the
-        ``<post_id>.<slug>.html`` filenames and each HTML's ``datePublished``
-        (#594), so the posts still ingest. Subscriber-PII CSVs are filtered
-        here so the parse stage cannot see them.
+        """Find the export's posts, forgetting any earlier export's metadata.
 
         ``_posts_metadata`` is reset unconditionally on every call so a
         reused ingestor instance cannot leak the previous export's
         rows into a later parse — defensive against the (rare) caller
         that runs the same ingestor against several sources in sequence.
+
+        Args:
+            source_path: The export's folder, a folder holding it, or its
+                ``.zip``.
+
+        Returns:
+            One ``RawDocument`` per post.
         """
         self._posts_metadata = {}
+        return super().discover(source_path)
 
-        if not source_path.exists() or not source_path.is_dir():
-            return []
+    def discover_tree(self, root: Path) -> list[RawDocument]:
+        """Find post HTML files inside a Substack export directory.
 
-        csv_path = source_path / POSTS_CSV_FILENAME
-        if csv_path.is_file():
-            self._posts_metadata = _parse_posts_csv(csv_path)
-        else:
-            # Current exports often ship per-post engagement CSVs but no
-            # posts.csv; derive titles from filenames + dates from each HTML's
-            # datePublished rather than emitting nothing (#594).
-            self._posts_metadata = _derive_posts_metadata(source_path)
+        When the export contains ``posts.csv`` its metadata is used;
+        otherwise (current exports often omit it) metadata is derived from the
+        ``<post_id>.<slug>.html`` filenames and each HTML's ``datePublished``
+        (#594), so the posts still ingest. Subscriber-PII CSVs are filtered
+        here so the parse stage cannot see them.
+
+        Args:
+            root: The export's folder, or one that holds it.
+
+        Returns:
+            One ``RawDocument`` per post.
+        """
+        rows: dict[str, dict[str, str]] = {}
+        for csv_path in sorted(root.rglob(POSTS_CSV_FILENAME)):
+            rows |= _parse_posts_csv(csv_path)
+        # Current exports often ship per-post engagement CSVs but no
+        # posts.csv; derive titles from filenames + dates from each HTML's
+        # datePublished rather than emitting nothing (#594).
+        self._posts_metadata |= rows or _derive_posts_metadata(root)
 
         docs: list[RawDocument] = []
-        for html_file in sorted(source_path.rglob("*.html")):
+        for html_file in sorted(root.rglob("*.html")):
             if not html_file.is_file():
                 continue
             # Paranoia — an HTML extension shouldn't match the subscriber
@@ -434,6 +450,7 @@ class SubstackIngestor(Ingestor):
             metadata={
                 "source_type": "substack",
                 "post_id": post_id,
+                "modified_at": file_modified_time(file_path),
             },
             detected_encoding=encoding,
         )
@@ -447,7 +464,7 @@ class SubstackIngestor(Ingestor):
         """
         post_id = str(raw.metadata.get("post_id", ""))
         row = self._posts_metadata.get(post_id)
-        authored_at, timestamp = _resolve_authored_at(row, raw.path)
+        authored_at, timestamp = _resolve_authored_at(row, raw)
 
         text, encoding = normalize_encoding(raw.content)
         markdown_body = parse_html_to_markdown(text)

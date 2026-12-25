@@ -24,13 +24,13 @@ from typing import TYPE_CHECKING, Any
 
 from creek.ingest._detection import CLAUDE_MESSAGES_KEY, claude_conversations
 from creek.ingest.base import (
-    Ingestor,
     ParsedFragment,
     RawDocument,
     normalize_encoding,
     normalize_timestamp,
     parse_authored_at,
 )
+from creek.ingest.export_source import ExportIngestor, export_directories
 from creek.ingest.turns import group_turn_runs, merge_turn_texts
 from creek.models import Authorship
 
@@ -308,7 +308,7 @@ def _resolve_authored_at(
 # ---- Claude Ingestor ----
 
 
-class ClaudeIngestor(Ingestor):
+class ClaudeIngestor(ExportIngestor):
     """Ingestor for Claude (claude.ai) conversation JSON exports.
 
     Reads Claude export files (JSON) and produces one ``ParsedFragment``
@@ -336,27 +336,34 @@ class ClaudeIngestor(Ingestor):
         """
         self._chatbot_filter = chatbot_filter
 
-    def discover(self, source_path: Path) -> list[RawDocument]:
-        """Find all Claude export JSON files in the given directory.
-
-        Scans ``source_path`` for ``.json`` files, reads each, and checks
-        whether it matches a known Claude export format (see
-        :func:`~creek.ingest._detection.claude_conversations`).
+    def discover_tree(self, root: Path) -> list[RawDocument]:
+        """Find every Claude export JSON file in a folder and those below it.
 
         Args:
-            source_path: Directory to scan for Claude export files.
+            root: The folder to look in.
 
         Returns:
-            A list of ``RawDocument`` objects for each valid export file.
+            One ``RawDocument`` per file that holds Claude conversations (see
+            :func:`~creek.ingest._detection.claude_conversations`).
         """
-        if not source_path.is_dir():
-            return []
-        docs: list[RawDocument] = []
-        for json_path in sorted(source_path.glob("*.json")):
-            raw = self._try_read_export(json_path)
-            if raw is not None:
-                docs.append(raw)
-        return docs
+        return [
+            document
+            for directory in export_directories(root)
+            for json_path in sorted(directory.glob("*.json"))
+            for document in self.discover_file(json_path)
+        ]
+
+    def discover_file(self, file_path: Path) -> list[RawDocument]:
+        """Read one JSON file, when it is a Claude export.
+
+        Args:
+            file_path: The file.
+
+        Returns:
+            The document, or nothing when the file is something else.
+        """
+        raw = self._try_read_export(file_path)
+        return [] if raw is None else [raw]
 
     def parse(self, raw: RawDocument) -> list[ParsedFragment]:
         """Extract conversation turn pairs from a Claude export document.
@@ -471,7 +478,7 @@ class ClaudeIngestor(Ingestor):
         try:
             content = json_path.read_bytes()
             data = json.loads(content)
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             logger.debug("Skipping non-JSON or unreadable file: %s", json_path)
             return None
 
