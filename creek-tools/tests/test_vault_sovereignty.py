@@ -23,7 +23,12 @@ from typer.testing import CliRunner
 import creek.scaffold
 from creek.cli import app
 from creek.lint.checks import skill_size_budget
-from creek.scaffold import DriftedSkillsError, deploy_skills, detect_drifted_skills
+from creek.scaffold import (
+    ONTOLOGY_SPEC_FILE,
+    DriftedSkillsError,
+    deploy_skills,
+    detect_drifted_skills,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = REPO_ROOT / "creek-tools" / "creek" / "templates"
@@ -133,6 +138,17 @@ def test_ontology_spec_at_repo_level() -> None:
     """The canonical ontology spec lives at ``docs/Ontology/`` in the repo."""
     spec = REPO_ROOT / "docs" / "Ontology" / "creek_ontology_agent_prompt.md"
     assert spec.is_file()
+
+
+def test_the_packaged_ontology_is_the_canonical_one() -> None:
+    """The copy an installed Creek deploys matches ``docs/Ontology/`` exactly.
+
+    ``creek init`` once read the spec from the repository, so a Creek installed
+    from a wheel made vaults without one and said nothing.
+    """
+    canonical = REPO_ROOT / "docs" / "Ontology" / "creek_ontology_agent_prompt.md"
+    assert ONTOLOGY_SPEC_FILE.is_relative_to(TEMPLATES_DIR)
+    assert ONTOLOGY_SPEC_FILE.read_bytes() == canonical.read_bytes()
 
 
 # ---------- creek init: required --vault flag ----------

@@ -1975,6 +1975,14 @@ EXEMPTIONS: Final[Mapping[str, Exemption]] = {
         ),
         seam="creek.cli:compile_llm_factory",
     ),
+    "doctor": Exemption(
+        reason=(
+            "#1024: every answer is about the computer it runs on, so its exit "
+            "code here would depend on whether a local Ollama is running. Its "
+            "own suite pins each answer, and starts the real server for a vault."
+        ),
+        delegate='tests/test_doctor.py:["doctor", "--vault"',
+    ),
     "compost calibrate": Exemption(
         reason=(
             "#1024: calibration scores a checked-in labelled fixture and its only "

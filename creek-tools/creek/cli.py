@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from creek import __version__
 from creek._containment import EscapingSymlinkError, assert_source_contained
 from creek.author.models import (
     ZERO_EVIDENCE_WARNING,
@@ -205,6 +206,35 @@ compost_app = typer.Typer(
     name="compost",
     help="Find ideas that have gone quiet and file them as compost.",
 )
+
+
+def _print_version(requested: bool) -> None:
+    """Print Creek's version and stop, when ``--version`` was given.
+
+    Args:
+        requested: Whether the flag was on the command line.
+
+    Raises:
+        typer.Exit: With code ``0``, once the version is printed.
+    """
+    if requested:
+        typer.echo(f"creek {__version__}")
+        raise typer.Exit
+
+
+@app.callback()
+def _root(
+    _version: bool = typer.Option(
+        False,
+        "--version",
+        help="Show Creek's version and exit.",
+        callback=_print_version,
+        is_eager=True,
+    ),
+) -> None:
+    """Gather, sort, and connect your own writing into an Obsidian vault."""
+
+
 app.add_typer(clean_app, name="clean")
 app.add_typer(purge_app, name="purge")
 app.add_typer(skills_app, name="skills")
@@ -1072,6 +1102,26 @@ def init(
             f"[bold green]Refreshed canonical templates in {vault}.[/bold green] "
             f"(skills: {result.skills_synced})",
         )
+
+
+@app.command()
+def doctor(
+    vault: Path | None = typer.Option(
+        None, "--vault", help="Vault to check. Leave out to check the install only."
+    ),
+) -> None:
+    """Check that Creek works on this computer, and say how to fix what doesn't.
+
+    Checks the install, then with ``--vault`` the vault, its settings, the AI
+    model they name, and whether an assistant such as Claude Desktop can start
+    Creek and find the vault. No note is sent anywhere.
+    """
+    from creek.doctor import print_checks, run_checks
+
+    checks = run_checks(vault)
+    print_checks(checks, typer.echo)
+    if not all(check.ok for check in checks):
+        raise typer.Exit(code=1)
 
 
 def _sync_state_path(vault_path: Path) -> Path:

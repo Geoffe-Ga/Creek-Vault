@@ -3,7 +3,7 @@
 [project]
 name = "creek-tools"
 version = "0.1.0"
-description = "A quality-controlled Python project"
+description = "Gather, sort, and connect your own writing into an Obsidian vault"
 readme = "README.md"
 # 3.11.5 rather than 3.11: soupsieve's patched releases require it. Admitting
 # 3.11.0-3.11.4 made uv.lock carry a second soupsieve, 2.10, for those

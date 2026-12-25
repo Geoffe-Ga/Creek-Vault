@@ -10,7 +10,12 @@ The pipeline is **local-first by default**: classification uses Ollama, embeddin
 
 ## Install
 
-`creek-tools` requires **Python ≥ 3.11.5**. From the repository root:
+To use Creek, install a numbered release with one command: see
+[getting started](docs/getting-started.md#1-install). `creek doctor` checks the
+result.
+
+To work on Creek, install from a clone. `creek-tools` requires
+**Python ≥ 3.11.5**. From the repository root:
 
 ```bash
 cd creek-tools
@@ -90,6 +95,7 @@ Running Creek on a server, for yourself or for other people? See
 
 | Command | Purpose | Doc |
 |---------|---------|-----|
+| `creek doctor`   | Check the install, and with `--vault` the vault, its settings, the AI model, and whether an assistant can start Creek. Says how to fix what doesn't work. | [getting-started](docs/getting-started.md#1-install) |
 | `creek process`  | Run the full pipeline (redact → ingest → classify → link → index) on a source directory. | [getting-started](docs/getting-started.md) |
 | `creek ingest`   | Run a single ingestor against an input path. Pick the source type with `--type` (`chatgpt`, `claude`, `code`, `discord`, `document`, `generic`, `image`, `markdown`, `presentation`, `spreadsheet`, `substack`). | [ingestion](docs/ingestion.md) |
 | `creek gdrive`   | Read-only Google Drive downloader. Mirrors files into a staging directory; subsequent runs are incremental. | [ingestion](docs/ingestion.md#google-drive) |

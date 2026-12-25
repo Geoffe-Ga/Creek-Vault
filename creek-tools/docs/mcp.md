@@ -14,8 +14,12 @@ and audit-log writes happen at one boundary.
 
 ## Installation
 
+Install Creek as [getting started](getting-started.md#1-install) describes; the
+server comes with it. To check that an assistant can start it and reach your
+vault:
+
 ```bash
-pip install -e .   # from creek-tools/
+creek doctor --vault ~/Obsidian/Creek-Vault
 ```
 
 The entry point is registered by `pyproject.toml` as
@@ -1141,6 +1145,7 @@ must not be reused):
   "mcpServers": {
     "creek-tools": {
       "command": "creek-tools-mcp",
+      "args": ["--vault", "/Users/you/Obsidian/Creek-Vault"],
       "env": {
         "CREEK_MCP_CONSUMER": "claude-code",
         "CREEK_MCP_ELEVATED_TOKEN": "REPLACE_WITH_secrets.token_urlsafe(32)"
@@ -1165,11 +1170,17 @@ Add an entry to your project's `.mcp.json` (or to user-level
   "mcpServers": {
     "creek-tools": {
       "command": "creek-tools-mcp",
+      "args": ["--vault", "/Users/you/Obsidian/Creek-Vault"],
       "env": {"CREEK_MCP_CONSUMER": "claude-code"}
     }
   }
 }
 ```
+
+Write the vault's whole path; `~` is not expanded for every client. Without
+`--vault` the server uses the config's `vault_path`, which `creek init` writes
+as "the directory the server was started from", so an assistant that starts it
+from anywhere else finds no vault.
 
 `CREEK_MCP_CONSUMER` is recorded on every audit-log entry so we can
 tell apart calls from Claude Code, CrawDad, or operator-driven runs.
@@ -1194,7 +1205,7 @@ server for it with `--allow-intimate`:
   "mcpServers": {
     "creek-tools": {
       "command": "creek-tools-mcp",
-      "args": ["--allow-intimate"],
+      "args": ["--vault", "/Users/you/Obsidian/Creek-Vault", "--allow-intimate"],
       "env": {"CREEK_MCP_CONSUMER": "my-local-program"}
     }
   }
@@ -2384,6 +2395,11 @@ an identical target page.
 
 - **Server appears to hang:** correct. It speaks JSON-RPC over stdio.
   Use `python -m creek_mcp.server` for the same effect.
+- **`creek.handshake` answers `available: false`:** the server started but did
+  not find your vault. Add `--vault` with the vault's whole path.
+- **The assistant cannot find `creek-tools-mcp`:** apps opened from the Dock do
+  not read your shell's settings. Use the whole path as `command`, which
+  `which creek-tools-mcp` prints.
 - **`No module named "mcp"`:** install with `pip install -e .` — FEAT-010
   added the `mcp` SDK to `pyproject.toml`.
 - **`creek.draft` returns "LLM provider unavailable":** the server
