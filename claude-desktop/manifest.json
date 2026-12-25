@@ -1,0 +1,44 @@
+{
+  "manifest_version": "0.3",
+  "name": "creek",
+  "display_name": "Creek",
+  "version": "@CREEK_VERSION@",
+  "description": "Let Claude read and work with the Creek vault on this computer.",
+  "long_description": "Connects Claude to your Creek vault. Install Creek first: this extension starts the Creek already on your computer and does not contain it.\n\nClaude can read your open and personal notes and save new ones. What it reads goes to Anthropic like anything else in the chat. Requests for notes you marked Intimate are refused, and every call is written to your vault's own log.",
+  "author": {
+    "name": "Geoff Gallinger",
+    "url": "https://github.com/Geoffe-Ga"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Geoffe-Ga/Creek-Vault"
+  },
+  "documentation": "https://github.com/Geoffe-Ga/Creek-Vault/blob/main/creek-tools/docs/mcp.md#claude-desktop",
+  "support": "https://github.com/Geoffe-Ga/Creek-Vault/issues",
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/start.sh",
+    "mcp_config": {
+      "command": "/bin/sh",
+      "args": ["${__dirname}/server/start.sh", "${user_config.vault}"],
+      "env": {
+        "CREEK_MCP_CONSUMER": "claude-desktop"
+      }
+    }
+  },
+  "tools_generated": true,
+  "user_config": {
+    "vault": {
+      "type": "directory",
+      "title": "Your Creek vault",
+      "description": "The folder that creek init made. It has a folder named 00-Creek-Meta inside.",
+      "default": "${HOME}/Obsidian/Creek-Vault",
+      "required": true
+    }
+  },
+  "compatibility": {
+    "claude_desktop": ">=0.10.0",
+    "platforms": ["darwin"]
+  }
+}

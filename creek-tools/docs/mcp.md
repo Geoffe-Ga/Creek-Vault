@@ -1221,7 +1221,23 @@ allowed to edit files or run commands on your computer could change that file,
 or open the notes directly, so keep your vault out of the folders such an
 assistant may use.
 
-## Claude Desktop / Cursor / Zed
+## Claude Desktop
+
+On a Mac, [install Creek](getting-started.md#1-install) and make a vault, then:
+
+1. Download
+   [`creek.mcpb`](https://github.com/Geoffe-Ga/Creek-Vault/releases/latest/download/creek.mcpb)
+   and open it. Claude Desktop shows what it does and asks before installing it.
+2. Choose your vault's folder when it asks.
+3. In a new chat, ask Claude to check its connection to Creek.
+
+The extension holds no copy of Creek. It starts the one you installed, so
+running the installer again updates both. Claude reads your open and personal
+notes, and the
+[Intimate notes limit](#an-assistant-on-your-computer-cannot-read-your-intimate-notes)
+applies. If nothing happens, run `creek doctor --vault <your vault>`.
+
+## Cursor / Zed, or Claude Desktop by hand
 
 All three read the same `mcp.json` schema; the registration entry
 above works verbatim. Drop it in the host's MCP config location. The same

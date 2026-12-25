@@ -90,7 +90,9 @@ Creek-Vault/
 │   ├── Ontology/                # Creek Ontology specification
 │   ├── contracts/adepthood-v1/  # Published /v1 contract bundle
 │   └── decisions/               # Cross-repo decision records
+├── claude-desktop/              # Claude Desktop extension: a manifest and a launcher
 ├── deploy/fly-pilot/            # Fly managed-vault pilot deploy template and script
+├── install.sh                   # One-command installer for a numbered release
 ├── Dockerfile                   # Single-vault creek-tools-api container
 ├── Dockerfile.control-plane     # Managed-vault provisioning control plane
 └── CLAUDE.md                    # Repository guidance for coding agents
