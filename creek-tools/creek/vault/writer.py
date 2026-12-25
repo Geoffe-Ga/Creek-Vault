@@ -1098,14 +1098,28 @@ class _Located(NamedTuple):
 def _is_material_change(old_body: str, new_body: str, threshold: float) -> bool:
     """Return ``True`` when an edit changed the body materially (#675).
 
-    A positive *threshold* compares old vs new body with ``difflib``; a
-    similarity ratio below the threshold is a material change. A non-positive
+    A positive *threshold* is compared with :func:`_likeness`; two bodies less
+    alike than that are a material change. A non-positive
     threshold never flags (every edit is treated as trivial).
     """
     if threshold <= 0.0:
         return False
-    ratio = difflib.SequenceMatcher(None, old_body, new_body).ratio()
-    return ratio < threshold
+    return _likeness(old_body, new_body) < threshold
+
+
+def _likeness(old_body: str, new_body: str) -> float:
+    """Return how alike two texts are, from 0 to 1, by letter or by word (#2454).
+
+    By letter alone, a long page with a few typos scored as low as 0.03. Above
+    200 items ``difflib`` skips any that are over 1% of the text, which among
+    letters is nearly all of them, so it lines up on the rare ones and loses
+    everything around an edit to one. Among words it has plenty left. The
+    higher score stands: words are too coarse for a line or two, and for a
+    language written without spaces.
+    """
+    by_letter = difflib.SequenceMatcher(None, old_body, new_body).ratio()
+    by_word = difflib.SequenceMatcher(None, old_body.split(), new_body.split()).ratio()
+    return max(by_letter, by_word)
 
 
 def _clear_classification(post: frontmatter.Post) -> None:

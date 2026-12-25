@@ -120,6 +120,20 @@ class TestUpdateMateriality:
         post = frontmatter.load(str(_journal_files(vault)[0]))
         assert post["classification_method"] == "llm"
 
+    def test_a_few_typos_in_a_long_page_preserve_it_too(self, tmp_path: Path) -> None:
+        """Lined up by letter alone, these two score 0.4 (#2454)."""
+        vault = _make_vault(tmp_path)
+        page = " ".join(f"{word}{n}" for n in range(60) for word in _TRIVIAL.split())
+        frag = self._seed(vault, page)
+        edited = "".join("e" if i % 200 == 99 else c for i, c in enumerate(page))
+
+        VaultWriter(vault_path=vault).update_fragment(
+            frag, edited, reclassify_threshold=0.9
+        )
+
+        post = frontmatter.load(str(_journal_files(vault)[0]))
+        assert post["classification_method"] == "llm"
+
     def test_zero_threshold_always_preserves(self, tmp_path: Path) -> None:
         """The default 0.0 threshold never clears, even on a big change."""
         vault = _make_vault(tmp_path)

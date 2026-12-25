@@ -23,8 +23,11 @@ tracked in a per-source **ledger**:
   `source_key → {fragment_id, content_hash, last_seen, tombed}`. The latest line
   per key wins on load; malformed/partial rows are skipped.
 
-Today the markdown (journal) source is ledger-wired; append-only event sources
-keep their content-hash ids untouched.
+The markdown (journal), document and text sources are ledger-wired; append-only
+event sources keep their content-hash ids untouched. `creek ingest`, `creek
+sync` and `creek process` share the ledgers, so an edit is seen whichever of
+them brings it (#2452). `creek process` never tombs: it reads what you point it
+at and says nothing about what is missing.
 
 **The ledger is the authority on a known unit's identity.** Once a
 `source_key` has a record, every branch below reuses `record.fragment_id` —
@@ -254,7 +257,8 @@ the first folder again to bring them back.
 When an in-place update happens, Creek decides whether the edit is large enough
 to warrant re-classification:
 
-- The new body is compared to the prior body (a `difflib` similarity ratio).
+- The new body is compared to the prior body, by letter and by word, and the
+  higher of the two `difflib` ratios counts (#2454).
 - **Trivial** edit (ratio ≥ threshold — a typo, whitespace) → classifications
   and tags are **preserved**.
 - **Material** edit (ratio < threshold — a real rewrite) → the fragment's

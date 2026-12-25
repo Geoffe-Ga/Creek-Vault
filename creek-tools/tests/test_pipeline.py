@@ -19,6 +19,7 @@ import pytest
 
 from creek.config import CreekConfig
 from creek.consent import ConsentLogUnavailableError, ConsentManager
+from creek.ingest.source_memory import SourceMemory
 from creek.link.link_engine import LinkSummary
 from creek.models import Fragment, FragmentSource, SourcePlatform
 from creek.pipeline import Pipeline, PipelineResult
@@ -765,7 +766,9 @@ class TestPipelinePrivateMethods:
         pipeline = Pipeline(config=config)
         result = PipelineResult()
         with patch("creek.pipeline.INGESTOR_REGISTRY", {}):
-            fragments = pipeline._run_ingestion(source_path, result, tmp_path)
+            fragments = pipeline._run_ingestion(
+                source_path, result, SourceMemory(None, tmp_path, source_path)
+            )
         assert fragments == []
 
     def test_run_classification_no_fragments(self, config, vault_path):
