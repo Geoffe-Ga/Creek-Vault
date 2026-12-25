@@ -58,7 +58,7 @@ def _text(longest: int) -> JSONSchema:
     output ceiling, because a model that thinks first would run into one. Each
     limit is well above what a real answer needs. ``llama3.2:3b``, asked 60
     times, wrote 176 to 2,674 characters of reasoning, half of them under 900
-    (#2476). Ollama refuses a schema that allows a text over 2,000.
+    (#2476).
     """
     return {"type": "string", "maxLength": longest}
 
@@ -75,7 +75,7 @@ def _up_to(count: int, item: JSONSchema) -> JSONSchema:
 
 CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
     {
-        REASONING_KEY: _text(2_000),
+        REASONING_KEY: _text(3_000),
         "frequency": object_schema(
             {
                 "primary": _one_of(Frequency),

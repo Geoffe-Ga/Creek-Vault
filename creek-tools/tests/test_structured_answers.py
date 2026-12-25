@@ -183,7 +183,7 @@ def test_no_text_in_a_classification_can_go_on_for_ever() -> None:
     texts = _texts(CLASSIFICATION_SCHEMA)
 
     assert len(texts) == 3
-    assert all(0 < text["maxLength"] <= 2_000 for text in texts)
+    assert all(0 < text["maxLength"] <= 3_000 for text in texts)
 
 
 def test_no_prompt_shows_an_answer_to_copy() -> None:
