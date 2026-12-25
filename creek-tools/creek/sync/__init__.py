@@ -10,6 +10,7 @@ systemd falls back to a monotonic timer and launchd is exact throughout.
 """
 
 from creek.sync.schedule import (
+    Launch,
     LaunchdPlists,
     SystemdUnits,
     UnrepresentableCadenceError,
@@ -19,6 +20,7 @@ from creek.sync.schedule import (
 )
 
 __all__ = [
+    "Launch",
     "LaunchdPlists",
     "SystemdUnits",
     "UnrepresentableCadenceError",

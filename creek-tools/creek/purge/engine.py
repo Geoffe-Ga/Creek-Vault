@@ -2326,12 +2326,15 @@ class PurgeEngine:
             if resolved is None:
                 continue
             if not self._in_any_staging_root(resolved):
-                logger.warning(
-                    "Ignoring source.origin_key %r that resolves outside "
-                    "the Adepthood staging dirs %s",
-                    candidate_key,
-                    [str(reldir) for reldir in ADEPTHOOD_STAGING_RELDIRS],
-                )
+                # A key that names nothing is every ordinary note's: one filed
+                # from outside the vault is keyed ``external/...`` (#2446).
+                if resolved.exists():
+                    logger.warning(
+                        "Ignoring source.origin_key %r that resolves outside "
+                        "the Adepthood staging dirs %s",
+                        candidate_key,
+                        [str(reldir) for reldir in ADEPTHOOD_STAGING_RELDIRS],
+                    )
                 continue
             if resolved.is_file():
                 return resolved

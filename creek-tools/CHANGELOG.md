@@ -110,6 +110,12 @@ to locate the originating commit for any reference below.
   gave no verdict, as `creek process` does. A Google Drive sync follows the
   vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
   the Claude export claude.ai really sends.
+- **The schedule Creek writes can find Creek.** `creek sync --install-schedule`
+  now names the `creek` you ran by its full path, starts it from the folder you
+  ran it in, and tells it where Tesseract is. A schedule written before this
+  never ran unless you edited it: write it again and load it (#2444).
+- **Erasing a note no longer warns about Adepthood folders.** `creek purge`
+  printed the warning for every note filed from outside the vault (#2446).
 - **An installed Creek puts the ontology in new vaults.** `creek init` copied it
   from the repository, so a Creek installed any other way left that folder empty
   without saying so. The package now carries the file.
