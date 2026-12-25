@@ -34,11 +34,6 @@ to locate the originating commit for any reference below.
   conversations with their messages under `chat_messages`. Creek only knew a
   shape claude.ai does not write, so a real export gave no notes and no error.
   The shapes it read before still work.
-- **Four smaller repairs.** `creek classify --calibrate` works in an installed
-  Creek, because its examples come with it. `creek classify` says why the model
-  gave no verdict, as `creek process` does. A Google Drive sync follows the
-  vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
-  the Claude export claude.ai really sends.
 - **Creek installs with one command and checks itself.** `install.sh` installs a
   numbered release on a Mac with an Apple chip (macOS 14 or later) or on Linux,
   with the package versions the release was tested with. It needs no Python and
@@ -71,6 +66,11 @@ to locate the originating commit for any reference below.
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was
   filed as `2026-11-01-…`, and a document read in the evening in California as
   the next day. Notes already in your vault keep their names.
+- **Four smaller repairs.** `creek classify --calibrate` works in an installed
+  Creek, because its examples come with it. `creek classify` says why the model
+  gave no verdict, as `creek process` does. A Google Drive sync follows the
+  vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
+  the Claude export claude.ai really sends.
 - **An installed Creek puts the ontology in new vaults.** `creek init` copied it
   from the repository, so a Creek installed any other way left that folder empty
   without saying so. The package now carries the file.
