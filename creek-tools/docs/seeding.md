@@ -330,9 +330,10 @@ wrong one is quiet — that is
 [trap 1](#1-a-source-can-produce-zero-fragments-and-still-exit-0). Verified
 here:
 
-- **Claude** wants a top-level *object* with a `conversations` key (or a
-  single-conversation object with `conversation_id` and `messages`). A bare
-  JSON *list* discovers nothing.
+- **Claude** wants the `conversations.json` claude.ai sends: a list of
+  conversations, each with its messages under `chat_messages`. An object with a
+  `conversations` key, or one conversation with `conversation_id` and
+  `messages`, is read too.
 - **ChatGPT** wants each conversation's `mapping` of message nodes wired
   together by `parent` / `children`.
 - **Discord** wants `<root>/messages/<channel-id>/messages.json` alongside

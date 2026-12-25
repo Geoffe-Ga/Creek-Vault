@@ -14,13 +14,13 @@ Three layers of coverage:
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
 from creek.classify.calibration import (
     DEFAULT_FLOORS,
@@ -34,6 +34,7 @@ from creek.classify.calibration import (
     run_calibration,
 )
 from creek.classify.llm import LLMClassificationResult
+from creek.cli import _DEFAULT_CALIBRATION_FIXTURE
 from creek.models import (
     Authorship,
     Confidence,
@@ -51,9 +52,7 @@ from creek.models import (
     WavelengthClassification,
 )
 
-_FIXTURE_PATH = (
-    Path(__file__).parent / "fixtures" / "classification" / "calibration_set.yaml"
-)
+_FIXTURE_PATH = _DEFAULT_CALIBRATION_FIXTURE
 
 
 # ---- Helpers ----
@@ -477,8 +476,6 @@ class TestDefaultFixturePath:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """`creek classify --calibrate` must work from any working directory."""
-        from creek.cli import _DEFAULT_CALIBRATION_FIXTURE
-
         monkeypatch.chdir(tmp_path)
         assert _DEFAULT_CALIBRATION_FIXTURE.is_absolute()
         assert _DEFAULT_CALIBRATION_FIXTURE.is_file()

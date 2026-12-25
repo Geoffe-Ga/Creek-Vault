@@ -8,6 +8,9 @@ name.
 
 from __future__ import annotations
 
+import os
+import subprocess
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -123,6 +126,33 @@ def test_a_program_has_one_id_whichever_reader_takes_it(tmp_path: Path) -> None:
     (by_fallback,) = _read("generic", tmp_path)
 
     assert by_code.fragment.id == by_fallback.fragment.id
+
+
+def test_a_program_is_dated_by_its_first_commit(tmp_path: Path) -> None:
+    """A clone writes every file today; the note keeps the day it was written."""
+    for name, text in (("lantern.go", "package main"), ("lantern.py", '"""Light."""')):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    written = "2021-03-04T05:06:07+00:00"
+    who = ("-c", "user.name=Ada", "-c", "user.email=ada@example.org")
+    for args in (("init", "-q"), ("add", "."), (*who, "commit", "-qm", "Light")):
+        subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            check=True,
+            env=os.environ
+            | {"GIT_AUTHOR_DATE": written, "GIT_COMMITTER_DATE": written},
+        )
+    (tmp_path / "loose").mkdir()
+    (tmp_path / "loose" / "new.go").write_text("package main", encoding="utf-8")
+
+    dated = {
+        (note.fragment.title, note.fragment.authored_at.year)
+        for note in _read("code", tmp_path)
+        if note.fragment.authored_at is not None
+    }
+
+    assert ("lantern.go", 2021) in dated
+    assert ("new.go", datetime.now(UTC).year) in dated
 
 
 def test_a_program_holding_a_code_fence_stays_in_one_block(tmp_path: Path) -> None:

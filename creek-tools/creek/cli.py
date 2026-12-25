@@ -3161,8 +3161,8 @@ def classify(
         None,
         "--calibration-fixture",
         help=(
-            "Path to a calibration fixture YAML. Defaults to "
-            "tests/fixtures/classification/calibration_set.yaml."
+            "Path to a calibration fixture YAML. Defaults to the examples "
+            "that come with Creek."
         ),
     ),
     enforce_floors: bool = typer.Option(
@@ -3319,33 +3319,18 @@ def classify(
         for err in summary.errors:
             console.print(f"  [dim]{err}[/dim]")
     _report_model_failures(
-        failed=summary.llm_call_failed, classified=summary.classified
+        failed=summary.llm_call_failed,
+        classified=summary.classified,
+        reason=summary.llm_failure_reason,
     )
 
 
 _DEFAULT_CALIBRATION_FIXTURE: Path = (
-    Path(__file__).resolve().parents[1]
-    / "tests"
-    / "fixtures"
-    / "classification"
-    / "calibration_set.yaml"
+    Path(__file__).resolve().parent / "classify" / "examples" / "calibration_set.yaml"
 )
-"""Default fixture path for `creek classify --calibrate`.
+"""The labelled examples ``creek classify --calibrate`` scores a model on.
 
-Anchored to the source layout (``creek-tools/creek/cli.py`` →
-``parents[1]`` = ``creek-tools/``) so the command works regardless of
-the operator's current working directory. Used when
-``--calibration-fixture`` is omitted.
-
-Source-tree assumption: ``parents[1]`` resolves to ``creek-tools/``
-for editable / direct-run installs (which is how this tool is used
-today). A non-editable pip install of ``creek`` would place
-``cli.py`` inside ``site-packages/creek/`` without an adjacent
-``tests/`` directory; in that scenario the operator must supply
-``--calibration-fixture`` explicitly. If the project is ever
-distributed as a wheel, the long-term fix is to re-ship the fixture
-as package data inside ``creek/classify/`` and load via
-``importlib.resources``.
+Part of the package, so an installed Creek has them too (#2419).
 """
 
 
@@ -3379,26 +3364,18 @@ def _run_calibration_cli(
 
     resolved = fixture_path or _DEFAULT_CALIBRATION_FIXTURE
     if not resolved.exists():
-        message = f"[red]Calibration fixture not found: {resolved}.[/red] "
-        if fixture_path is None:
-            message += (
-                "The default path is anchored to the source tree; if you "
-                "installed `creek` via a non-editable `pip install`, the "
-                "`tests/fixtures/...` directory is not packaged. Pass "
-                "--calibration-fixture explicitly, or re-install in "
-                "editable mode (`pip install -e .`)."
-            )
-        else:
-            message += "Pass --calibration-fixture to point at a fixture file."
-        console.print(message)
+        console.print(
+            f"[red]Calibration fixture not found: {resolved}.[/red] "
+            "Pass --calibration-fixture to point at a fixture file."
+        )
         raise typer.Exit(code=2)
 
     config = _load_config_for_vault(vault)
     # `PrivacyTier.OPEN`, stated explicitly because the router requires a tier
     # (#1948): the classifier only ever sees
     # `creek.classify.calibration.load_fixture(...)` output — a labelled fixture
-    # (default `tests/fixtures/classification/calibration_set.yaml`) shipped in
-    # the repository, carrying no `privacy_tier` and no vault content. Unlike
+    # (default `creek/classify/examples/calibration_set.yaml`) shipped with
+    # Creek, carrying no `privacy_tier` and no vault content. Unlike
     # `creek compile` (#962), there is no fragment here whose tier to thread.
     classifier = LLMClassifier(
         config=config.model_router.resolve("classification", PrivacyTier.OPEN)

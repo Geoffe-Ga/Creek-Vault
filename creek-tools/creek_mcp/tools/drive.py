@@ -86,6 +86,7 @@ from creek.ingest.gdrive import (
     inspect_token,
     revoke_token,
 )
+from creek.ingest.images import ImageIngestor, OcrConfigError
 from creek.ingest.ledger import SourceLedger
 from creek.ingest.pipeline import run_ingest
 from creek.vault.mutations import (
@@ -99,7 +100,7 @@ from creek_mcp.tier_ceiling import TierCeiling, refusal_response
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from creek.config import CreekConfig, GoogleDriveConfig
+    from creek.config import CreekConfig, GoogleDriveConfig, OCRConfig
     from creek.ingest.gdrive import DriveClient, TokenInspection
 
 logger = logging.getLogger(__name__)
@@ -274,6 +275,27 @@ def connection_state(token: TokenInspection, *, libs_available: bool) -> str:
     return STATE_EXPIRED
 
 
+def _ocr_is_usable(ocr: OCRConfig) -> bool:
+    """Report whether the vault's ``ocr`` settings name a reader Creek has.
+
+    Asked before a sync fetches anything, so a mistyped engine refuses the
+    whole run instead of failing on its first picture.
+
+    Args:
+        ocr: The vault's ``ocr`` settings.
+
+    Returns:
+        ``True`` when they do, or when reading pictures is switched off.
+    """
+    if not ocr.enabled:
+        return True
+    try:
+        ImageIngestor.from_ocr_config(ocr)
+    except OcrConfigError:
+        return False
+    return True
+
+
 def _loaded_config(vault_path: Path) -> CreekConfig | None:
     """Return *vault_path*'s Creek configuration, or ``None`` when unreadable.
 
@@ -384,6 +406,7 @@ def _ingest_downloaded(
     downloaded: tuple[Path, ...],
     vault_path: Path,
     encodings: Mapping[Path, str],
+    ocr: OCRConfig,
 ) -> dict[str, int] | None:
     """Ingest each freshly downloaded file, one at a time.
 
@@ -397,6 +420,8 @@ def _ingest_downloaded(
         vault_path: Vault root.
         encodings: The CSV encodings the owner named, some of which may be for
             a Drive folder (#1610).
+        ocr: The vault's ``ocr`` settings, which decide whether a picture or a
+            scan is read (#2420).
 
     Returns:
         The four tallies, or ``None`` when the vault vanished mid-run.
@@ -426,6 +451,7 @@ def _ingest_downloaded(
                 vault_path=vault_path,
                 ledger_source=DRIVE_LEDGER_SOURCE,
                 encodings=encodings,
+                ocr=ocr,
             )
         except FileNotFoundError:
             return None
@@ -713,6 +739,7 @@ def _locked_download_and_ingest(
     staging: Path,
     vault_path: Path,
     encodings: Mapping[Path, str],
+    ocr: OCRConfig,
 ) -> tuple[tuple[tuple[Path, ...], int, int] | None, dict[str, int] | None]:
     """Mirror Drive and ingest the result as **one** connector-locked window.
 
@@ -739,6 +766,7 @@ def _locked_download_and_ingest(
         staging: Where the mirror lives.
         vault_path: Vault root — both the ingest target and the lock's home.
         encodings: The CSV encodings the owner named (#1610).
+        ocr: The vault's ``ocr`` settings (#2420).
 
     Returns:
         ``(download outcome, ingest tally)``. The first is ``None`` when the
@@ -776,6 +804,7 @@ def _locked_download_and_ingest(
                     tuple(dict.fromkeys((*fetched[0], *deferred))),
                     vault_path,
                     encodings,
+                    ocr,
                 )
         except ContentMutationBusyError:
             # Acquisition only: the ingest never started, so every file this
@@ -860,7 +889,7 @@ def drive_sync_tool(
         refusal.
     """
     config = _loaded_config(vault_path)
-    if config is None:
+    if config is None or not _ocr_is_usable(config.ocr):
         return refusal_response(
             tool=SYNC_TOOL_NAME,
             ceiling=privacy_tier_ceiling,
@@ -892,6 +921,7 @@ def drive_sync_tool(
             staging=config.source_drive / drive.staging_dir,
             vault_path=vault_path,
             encodings=config.pinned_encodings(),
+            ocr=config.ocr,
         )
     except _SyncLockBusyError:
         # Logged without the vault path: the refusal itself is constant, and

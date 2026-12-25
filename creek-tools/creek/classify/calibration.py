@@ -1,7 +1,7 @@
 """Calibration of LLM classification quality (FEAT-017b).
 
 Runs the configured classifier against a hand-labelled fixture
-(``tests/fixtures/classification/calibration_set.yaml`` by default) and
+(``creek/classify/examples/calibration_set.yaml`` by default) and
 reports per-dimension agreement rates. Downstream of FEAT-017a's
 two-step prompt + few-shot pipeline.
 

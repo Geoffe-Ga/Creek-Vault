@@ -9,6 +9,9 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A program is dated by when it was written.** `--type code` dates a
+  TypeScript, Go or Rust file by its first commit, as it does Python. It used the
+  day the repository was cloned.
 - **Files Creek said it reads, and didn't.** A one-page scanned PDF is read with
   OCR like a longer one; it used to become an empty note and count as a success.
   `.markdown` and `.tif` files are found in a folder. Programs in other
@@ -76,6 +79,11 @@ to locate the originating commit for any reference below.
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was
   filed as `2026-11-01-…`, and a document read in the evening in California as
   the next day. Notes already in your vault keep their names.
+- **Four smaller repairs.** `creek classify --calibrate` works in an installed
+  Creek, because its examples come with it. `creek classify` says why the model
+  gave no verdict, as `creek process` does. A Google Drive sync follows the
+  vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
+  the Claude export claude.ai really sends.
 - **An installed Creek puts the ontology in new vaults.** `creek init` copied it
   from the repository, so a Creek installed any other way left that folder empty
   without saying so. The package now carries the file.
