@@ -17,10 +17,13 @@ clean-interpreter import order an operator hits when they run, e.g.,
 
 from __future__ import annotations
 
+import pkgutil
 import subprocess
 import sys
 
 import pytest
+
+import creek
 
 # Entry-point modules that each sit at the head of a cross-subsystem
 # import chain. Importing any of these first in a clean interpreter
@@ -39,6 +42,14 @@ _ENTRY_POINT_MODULES = [
     # ContextConfig back out of creek.config.
     "creek.config",
     "creek.clean.filters.discord",
+    # Every package, because importing any module in one loads the package
+    # first. A cycle once broke all of creek.vault, creek.link and creek.lint,
+    # and nothing here started from those (#2472).
+    *(
+        f"creek.{item.name}"
+        for item in pkgutil.iter_modules(creek.__path__)
+        if item.ispkg
+    ),
 ]
 
 
