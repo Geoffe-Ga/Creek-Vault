@@ -34,6 +34,7 @@ says so: :attr:`PipelineResult.classification_unavailable`.
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -45,7 +46,12 @@ from creek.audit.yield_summary import (
     format_yield_line,
     write_yield_summary,
 )
-from creek.classify.classify_engine import TierClassifiers, build_tier_classifiers
+from creek.classify.classify_engine import (
+    TierClassifiers,
+    build_tier_classifiers,
+    model_stamp,
+    refile_verdict,
+)
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.router import IntimateRoutingError
 from creek.classify.praxis_writer import write_praxis_pages
@@ -64,8 +70,9 @@ from creek.ingest.base import (
 )
 from creek.ingest.intake import SecretScan, take_in
 from creek.ingest.ledger import LedgerRecord
-from creek.ingest.pipeline import record_source_provenance, run_ingestor
+from creek.ingest.pipeline import run_ingestor
 from creek.ingest.routing import SKIPPED_DIRECTORY_NAMES, Arbitration, arbitrate
+from creek.ingest.source_memory import SourceMemory
 from creek.link.cluster_names import cluster_namer_from_config
 from creek.link.link_engine import LinkSummary, run_link
 from creek.models import Fragment
@@ -352,6 +359,7 @@ class PipelineResult(BaseModel):
     Attributes:
         files_scanned: Number of source files scanned for sensitive data.
         fragments_created: Number of fragments this run brought in.
+        updated: Notes rewritten because their file was edited (#2452).
         already_filed: Fragments of this source the vault already held, which
             were neither classified nor written again (#2417).
         classifications_made: Number of fragments the model classified;
@@ -410,6 +418,7 @@ class PipelineResult(BaseModel):
 
     files_scanned: int = 0
     fragments_created: int = 0
+    updated: int = 0
     already_filed: int = 0
     classifications_made: int = 0
     links_found: int = 0
@@ -446,29 +455,69 @@ def _classifier_for(
         return None
 
 
-def _split_off_filed(
-    ingested: list[IngestedFragment], vault_path: Path
-) -> tuple[list[IngestedFragment], list[IngestedFragment]]:
-    """Tell what a source brings that is new from what the vault already holds.
+@dataclass
+class _Incoming:
+    """What a source brings, told apart by what the vault holds of it."""
+
+    new: list[IngestedFragment] = field(default_factory=list)
+    edited: list[IngestedFragment] = field(default_factory=list)
+    filed: list[IngestedFragment] = field(default_factory=list)
+
+
+def _writer_for(vault_path: Path) -> VaultWriter | None:
+    """Return a writer, or ``None`` for a vault that is not set up yet.
+
+    Such a vault holds nothing; writing to it is what reports that.
+    """
+    try:
+        return VaultWriter(vault_path=vault_path)
+    except FileNotFoundError:
+        return None
+
+
+def _sort_incoming(
+    ingested: list[IngestedFragment],
+    memory: SourceMemory,
+    writer: VaultWriter | None,
+    vault_path: Path,
+) -> _Incoming:
+    """Tell what a source brings that is new, edited, or already filed.
+
+    A file the ledger holds is known by its name, so an edit is seen as one
+    (#2452). Anything else is known by its text, and is recorded when found,
+    so that its next edit is too.
 
     Args:
         ingested: Everything the source holds.
+        memory: Which note each file became.
+        writer: The run's vault writer, if the vault is set up.
         vault_path: The vault's root.
 
     Returns:
-        The new fragments, then the filed ones. A vault that is not set up yet
-        holds nothing; writing to it is what reports that.
+        The fragments, each under the id its note has.
     """
-    try:
-        notes = FiledNotes(VaultWriter(vault_path=vault_path), vault_path)
-    except FileNotFoundError:
-        return ingested, []
-    new: list[IngestedFragment] = []
-    filed: list[IngestedFragment] = []
+    if writer is None:
+        return _Incoming(new=ingested)
+    incoming = _Incoming()
+    notes = FiledNotes(writer, vault_path)
+    piles = {
+        "gone": incoming.new,
+        "edited": incoming.edited,
+        "filed": incoming.filed,
+    }
     for item in ingested:
+        standing = memory.standing_of(item)
+        if standing != "unknown":
+            piles[standing].append(item)
+            continue
         held = notes.find(item.fragment, item.body)
-        (new if held is None else filed).append(item)
-    return new, filed
+        if held is None:
+            incoming.new.append(item)
+            continue
+        item.fragment.id = held
+        memory.remember(item)
+        incoming.filed.append(item)
+    return incoming
 
 
 class Pipeline:
@@ -630,8 +679,9 @@ class Pipeline:
             result: Pipeline result; mutated with the stage counts and errors.
 
         Returns:
-            The fragment+body bundles of this source the vault now holds: the
-            ones stage 4 persisted, then the ones it already had.
+            The fragment+body bundles of this source the vault now holds, an
+            edited one that was classified again counted twice. Only whether
+            there are any matters: the link stage reads the vault itself.
 
         Raises:
             ContentMutationBusyError: When another writer held the lock past
@@ -640,29 +690,36 @@ class Pipeline:
         """
         with hold_content_mutation(vault_path):
             # Stage 2: Ingestion
-            ingested = self._run_ingestion(source_path, result, vault_path)
-            new, filed = _split_off_filed(ingested, vault_path)
-            result.fragments_created = len(new)
-            result.already_filed = len(filed)
+            writer = _writer_for(vault_path)
+            memory = SourceMemory(writer, vault_path, source_path)
+            ingested = self._run_ingestion(source_path, result, memory)
+            incoming = _sort_incoming(ingested, memory, writer, vault_path)
+            result.fragments_created = len(incoming.new)
+            result.already_filed = len(incoming.filed)
+            reread = self._rewrite_edited(incoming.edited, memory, result)
 
-            # Stage 3: Classification, of what the vault does not hold yet. The
-            # writer would keep a filed note as it is and drop a new answer.
-            classified = self._run_classification(new, vault_path, result)
-            if filed and not new:
+            # Stage 3: Classification, of what the vault does not hold yet and
+            # what an edit changed. The writer would keep any other filed note
+            # as it is and drop a new answer.
+            unread = incoming.new + reread
+            answered = self._run_classification(unread, vault_path, result)
+            if ingested and not unread:
                 # Still the answer to "can this vault be linked?" on a second
                 # run made because the first one had no model.
                 result.classification_unavailable = not self._model_available()
             result.classifications_made = result.model_classified
 
             # Stage 4: Vault write -- persist classified fragments+bodies.
-            self._write_to_vault(classified, vault_path, result)
+            classified = answered[: len(incoming.new)]
+            self._write_to_vault(classified, vault_path, result, memory)
+            self._refile_edited(answered[len(incoming.new) :], writer, result)
 
             # Stage 4b (#2122): the explicit verdicts stage 3 stamped become
             # 04-Praxis pages, in the same locked window as their sources.
             praxis = write_praxis_pages(vault_path)
             result.praxis_pages_written = praxis.written
             result.errors.extend(praxis.errors)
-        return classified + filed
+        return answered + incoming.edited + incoming.filed
 
     def _emit_yield_summary(
         self,
@@ -821,7 +878,7 @@ class Pipeline:
         raise RedactionRequiredError(len(matches), source_path)
 
     def _run_ingestion(
-        self, source_path: Path, result: PipelineResult, vault_path: Path
+        self, source_path: Path, result: PipelineResult, memory: SourceMemory
     ) -> list[IngestedFragment]:
         """Run every ingestor, then keep one ingestor's output per source file.
 
@@ -862,21 +919,14 @@ class Pipeline:
            failure is recorded on ``result.errors`` and skipped, rather
            than aborting the whole pipeline.
 
-        Step 4 also runs :func:`creek.ingest.pipeline.record_source_provenance`
-        (#1575). ``creek process`` assembles here rather than through
-        ``run_ingest``, so it does not pass through
-        ``establish_source_identity`` — without this call it stayed the one
-        CLI surface still writing the operator's absolute host path into
-        ``source.original_file``, which is exactly the disclosure #1575
-        closed everywhere else.
+        Step 4 also has *memory* record where each fragment came from, without
+        the host's own path (#1575), and which ledger knows its file (#2452).
 
         Args:
             source_path: Directory containing source files.
             result: Pipeline result; mutated to collect error messages,
                 contested paths and unclaimed paths.
-            vault_path: Vault root, used to derive the recorded source key.
-                Taken as an argument rather than off ``self.config`` because
-                :meth:`run` is the authority on where this run writes.
+            memory: Which note each file became.
 
         Returns:
             List of :class:`IngestedFragment` ready for classification
@@ -917,7 +967,7 @@ class Pipeline:
             for parsed in fragments:
                 try:
                     assembled = take_in(assemble_ingested_fragment(parsed), scan)
-                    record_source_provenance(parsed, assembled.fragment, vault_path)
+                    memory.introduce(name, parsed, assembled.fragment)
                     ingested.append(assembled)
                 except (KeyError, ValueError) as exc:
                     # Surface contract / validation failures as user-visible
@@ -1056,14 +1106,16 @@ class Pipeline:
             # normally filed one already; a recorded tier is never changed.
             raw: dict[str, object] = {PRIVACY_TIER_KEY: item.fragment.privacy_tier}
             frag = assign_tier(item.fragment, raw)
-            frag = self._model_verdict(frag, item.body, result, available=available)
+            frag, stamp = self._model_verdict(
+                frag, item.body, vault_path, result, available=available
+            )
             # ``extra_frontmatter`` is carried through, not rebuilt: it is
             # provenance the ingestor already resolved (#1392).
             classified.append(
                 IngestedFragment(
                     fragment=frag,
                     body=item.body,
-                    extra_frontmatter=item.extra_frontmatter,
+                    extra_frontmatter=item.extra_frontmatter | stamp,
                 ),
             )
 
@@ -1086,10 +1138,11 @@ class Pipeline:
         self,
         fragment: Fragment,
         content: str,
+        vault_path: Path,
         result: PipelineResult,
         *,
         available: bool,
-    ) -> Fragment:
+    ) -> tuple[Fragment, dict[str, object]]:
         """Return the model's classification of *fragment*, or *fragment* as is.
 
         Left unclassified: every fragment when no model is *available*, a
@@ -1099,12 +1152,15 @@ class Pipeline:
         Args:
             fragment: The tiered fragment.
             content: Its markdown body.
+            vault_path: The vault's root, where an intimate note's reasoning
+                is logged.
             result: Mutated with ``model_classified``, ``unclassified`` and
                 the model's failures.
             available: Whether a model can run at all this pass.
 
         Returns:
-            The classified fragment, or *fragment* unchanged.
+            The classified fragment and the stamp that says a model classified
+            it (#2453), or *fragment* unchanged and no stamp.
         """
         review = self.config.classification.human_review_sources
         held = fragment.source.platform in review
@@ -1115,21 +1171,83 @@ class Pipeline:
         )
         if classifier is None:
             result.unclassified += 1
-            return fragment
+            return fragment, {}
         outcome = classifier.classify_with_reasoning(fragment, content=content)
         if not outcome.succeeded:
             result.unclassified += 1
             result.model_failures += 1
             result.model_failure_reason = outcome.failure
-            return fragment
+            return fragment, {}
         result.model_classified += 1
-        return outcome.fragment
+        return outcome.fragment, model_stamp(
+            outcome.fragment,
+            reasoning=outcome.reasoning,
+            provider=classifier.config.provider,
+            vault_path=vault_path,
+        )
+
+    def _rewrite_edited(
+        self,
+        edited: list[IngestedFragment],
+        memory: SourceMemory,
+        result: PipelineResult,
+    ) -> list[IngestedFragment]:
+        """Put each edited file's text into its note (#2452).
+
+        Args:
+            edited: The notes whose files say something else now.
+            memory: Which note each file became.
+            result: Mutated with ``updated`` and any errors.
+
+        Returns:
+            The notes the model has to read again: those the edit changed by
+            more than ``reclassify_on_edit_threshold`` allows, and any that
+            were never classified.
+        """
+        threshold = self.config.classification.reclassify_on_edit_threshold
+        reread: list[IngestedFragment] = []
+        for item in edited:
+            try:
+                note = memory.rewrite(item, threshold)
+            except (OSError, ValueError) as exc:
+                result.errors.append(f"[vault-writer] {item.fragment.id}: {exc}")
+                logger.exception("Failed to update fragment %s", item.fragment.id)
+                continue
+            result.updated += 1
+            if note is not None:
+                reread.append(IngestedFragment(fragment=note, body=item.body))
+        return reread
+
+    @staticmethod
+    def _refile_edited(
+        answered: list[IngestedFragment],
+        writer: VaultWriter | None,
+        result: PipelineResult,
+    ) -> None:
+        """Write the model's new answers into the notes that were edited.
+
+        Args:
+            answered: The notes sent to the model again. One it gave no answer
+                for carries no stamp, and is left for the next pass.
+            writer: The run's vault writer.
+            result: Mutated with any errors.
+        """
+        for item in answered:
+            path = None if writer is None else writer.find_fragment(item.fragment.id)
+            if path is None or not item.extra_frontmatter:
+                continue
+            try:
+                refile_verdict(path, item.fragment, item.extra_frontmatter)
+            except (OSError, ValueError) as exc:
+                result.errors.append(f"[vault-writer] {item.fragment.id}: {exc}")
+                logger.exception("Failed to reclassify %s", item.fragment.id)
 
     def _write_to_vault(
         self,
         classified: list[IngestedFragment],
         vault_path: Path,
         result: PipelineResult,
+        memory: SourceMemory | None = None,
     ) -> None:
         """Persist classified fragments to the vault, body and all.
 
@@ -1146,6 +1264,7 @@ class Pipeline:
             classified: Classified fragment+body bundles.
             vault_path: Root of the Obsidian vault to write into.
             result: Pipeline result; mutated to collect error messages.
+            memory: Told which note each file became, once it is written.
         """
         if not classified:
             return
@@ -1167,6 +1286,8 @@ class Pipeline:
                     body=item.body,
                     extra_frontmatter=item.extra_frontmatter,
                 )
+                if memory is not None:
+                    memory.remember(item)
             except (OSError, KeyError) as exc:
                 # OSError covers filesystem-level failures (permissions,
                 # disk full). KeyError covers a missing platform mapping —

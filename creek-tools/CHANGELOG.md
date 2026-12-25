@@ -83,6 +83,13 @@ to locate the originating commit for any reference below.
 - **Running `creek process` again costs nothing for what is already filed.** It
   asked the model about every note each time and threw the answers away. It now
   asks only about new notes, and says how many it already had.
+- **Editing a page and importing it again updates its note.** `creek process`
+  made a second note of any page that had changed, and one more for each later
+  edit. It now rewrites the note the page already has and prints `Updated`, as
+  `creek ingest` always did (#2452). A page the model has read is not read again
+  by `creek classify` or the nightly pass (#2453), or for a few typos in a long
+  page (#2454). A vault from before this learns its files the next time you
+  import them, so import once before you edit.
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

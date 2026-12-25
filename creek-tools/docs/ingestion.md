@@ -83,6 +83,12 @@ nothing will ever revisit them. They are ordinary fragment notes — indexed,
 linkable, and indistinguishable from real ones apart from being a second
 copy of a file you only have one of.
 
+A Markdown page, document or text file you have **edited** since updates the
+note it already has, and is printed as `Updated`. If the edit is large
+(`classification.reclassify_on_edit_threshold`), the model reads the note
+again. A file you have deleted is left alone: only `creek ingest` over the
+folder sets its note aside. See [Idempotent ingest](idempotent-ingest.md).
+
 `creek process` now names the affected files for you:
 
 ```

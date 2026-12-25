@@ -526,7 +526,10 @@ def test_every_assemble_and_write_path_records_provenance() -> None:
 
     import creek
 
-    recording = {"pipeline.py", "ingest/pipeline.py"}
+    recording = {
+        "pipeline.py": "memory.introduce(",
+        "ingest/pipeline.py": "record_source_provenance(",
+    }
     exempt = {"ingest/discord.py"}
 
     package_root = RuntimePath(str(creek.__file__)).parent
@@ -541,7 +544,8 @@ def test_every_assemble_and_write_path_records_provenance() -> None:
             ):
                 callers.add(module_path.relative_to(package_root).as_posix())
 
-    assert callers == recording | exempt
-    for relative in sorted(recording):
-        source = (package_root / relative).read_text(encoding="utf-8")
-        assert "record_source_provenance(" in source, relative
+    assert callers == set(recording) | exempt
+    # What ``creek process`` calls does it in turn, ledger or no ledger.
+    recording["ingest/source_memory.py"] = "record_source_provenance("
+    for relative, call in recording.items():
+        assert call in (package_root / relative).read_text(encoding="utf-8"), relative

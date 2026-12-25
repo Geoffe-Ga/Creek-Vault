@@ -2841,27 +2841,96 @@ def _write_fragment(
             quality-aware re-run can tell local-LLM from cloud-LLM;
             cleared for ``manual`` so no stale value lingers.
     """
-    new_metadata = raw.copy()
-    new_metadata.update(fragment.model_dump(mode="json"))
-    new_metadata[CLASSIFICATION_METHOD_KEY] = method
+    _persist_verdict(md_file, fragment, body, raw, _stamp(method, provider, reasoning))
+
+
+_STAMP_KEYS: Final[tuple[str, ...]] = (
+    CLASSIFICATION_METHOD_KEY,
+    CLASSIFIED_AT_KEY,
+    CLASSIFICATION_PROVIDER_KEY,
+    CLASSIFICATION_REASONING_KEY,
+)
+"""The keys that say who classified a note, when, and why."""
+
+
+def _stamp(method: str, provider: str | None, reasoning: str) -> dict[str, object]:
+    """Return the provenance of a verdict given now; a key it lacks is absent."""
     # BUG-002: route through the shared LA helper rather than calling
     # ``datetime.now(tz=LA_TZ)`` directly, so every classified_at
     # timestamp written to disk uses the same code path as every
     # other LA-anchored timestamp in the pipeline.
-    new_metadata[CLASSIFIED_AT_KEY] = now_la().isoformat()
+    stamp: dict[str, object] = {
+        CLASSIFICATION_METHOD_KEY: method,
+        CLASSIFIED_AT_KEY: now_la().isoformat(),
+    }
     if method == LLM_METHOD and provider:
-        new_metadata[CLASSIFICATION_PROVIDER_KEY] = provider
-    else:
-        new_metadata.pop(CLASSIFICATION_PROVIDER_KEY, None)
+        stamp[CLASSIFICATION_PROVIDER_KEY] = provider
     if reasoning:
-        new_metadata[CLASSIFICATION_REASONING_KEY] = reasoning
-    else:
-        new_metadata.pop(CLASSIFICATION_REASONING_KEY, None)
+        stamp[CLASSIFICATION_REASONING_KEY] = reasoning
+    return stamp
 
+
+def _persist_verdict(
+    md_file: Path,
+    fragment: Fragment,
+    body: str,
+    raw: dict[str, object],
+    stamp: dict[str, object],
+) -> None:
+    """Rewrite *md_file* with *fragment*'s fields and *stamp*, and nothing stale."""
+    kept = {key: value for key, value in raw.items() if key not in _STAMP_KEYS}
     post = frontmatter.Post(content=body)
-    post.metadata.update(new_metadata)
+    post.metadata.update(kept | fragment.model_dump(mode="json") | stamp)
     atomic_rewrite_text(md_file, frontmatter.dumps(post))
     index_fragment_written(md_file)
+
+
+def model_stamp(
+    fragment: Fragment, *, reasoning: str, provider: str, vault_path: Path
+) -> dict[str, object]:
+    """Return what a note must carry for its classification to be kept (#2453).
+
+    ``creek classify`` passes over a note stamped ``llm``. ``creek process``
+    asks the same model and wrote only the answer, so the next pass asked again
+    about every note.
+
+    Args:
+        fragment: The note as the model classified it.
+        reasoning: The model's reasoning. An intimate note's goes to the trace
+            log and not into the stamp.
+        provider: Who answered, such as ``ollama``.
+        vault_path: The vault's root.
+
+    Returns:
+        The provenance keys to write beside the fragment's own.
+    """
+    trace_log = vault_path.joinpath(
+        *_PROCESSING_LOG_SUBDIR, CLASSIFY_TRACE_LOG_FILENAME
+    )
+    routed = _route_reasoning(
+        fragment=fragment,
+        reasoning=reasoning,
+        method=LLM_METHOD,
+        trace_log_path=trace_log,
+    )
+    return _stamp(LLM_METHOD, provider, routed)
+
+
+def refile_verdict(md_file: Path, fragment: Fragment, stamp: dict[str, object]) -> None:
+    """Write a new classification into a note the vault already holds.
+
+    Args:
+        md_file: The note.
+        fragment: Its fields, classified.
+        stamp: What :func:`model_stamp` made of the answer.
+
+    Raises:
+        OSError: When the note can't be read or written.
+        ValueError: When its header can't be read.
+    """
+    loaded = try_load_fragment(md_file)
+    if loaded is not None:
+        _persist_verdict(md_file, fragment, loaded[1], loaded[2], stamp)
 
 
 def _describe_llm_unavailability(provider: str) -> str:
