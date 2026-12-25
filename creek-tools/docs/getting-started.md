@@ -1,8 +1,22 @@
 # Getting started
 
-End-to-end walkthrough: clone the repo, install `creek-tools`, configure your vault, and run your first pipeline against a small export.
+End-to-end walkthrough: install Creek, configure your vault, and run your first pipeline against a small export.
 
 ## 1. Install
+
+On a Mac with an Apple chip (macOS 14 or later), or on Linux:
+
+```bash
+curl -LsSf https://github.com/Geoffe-Ga/Creek-Vault/releases/latest/download/install.sh | sh
+```
+
+This installs the newest numbered release with everything in this guide, in a
+folder of its own, and ends with `creek doctor`. It needs no Python, no `sudo`
+and no clone, and it leaves your vault alone. Run it again to update. To read it
+first, open [`install.sh`](../../install.sh).
+
+If there is no release yet, or to work on Creek itself, install from a clone
+(Python 3.11.5 or later):
 
 ```bash
 git clone https://github.com/Geoffe-Ga/Creek-Vault.git
@@ -10,7 +24,7 @@ cd Creek-Vault/creek-tools
 pip install -e .
 ```
 
-The pipeline imports optional dependencies lazily, so you only need to install the ones you actually use. For the smoke test in this guide we'll stick to **markdown** — no extras required.
+In a clone, the pipeline imports optional dependencies lazily, so you only need to install the ones you actually use. For the smoke test in this guide we'll stick to **markdown** — no extras required.
 
 ## 2. Initialize the vault
 

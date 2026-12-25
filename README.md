@@ -117,6 +117,9 @@ Creek-Vault/
 
 ## Quickstart
 
+To use Creek, [install a release with one
+command](creek-tools/docs/getting-started.md#1-install). From a clone:
+
 ```bash
 cd creek-tools
 uv sync --all-extras                               # or: pip install -e '.[embeddings]'

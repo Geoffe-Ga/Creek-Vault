@@ -1,0 +1,130 @@
+name: Release
+
+# Builds the files one numbered release is made of and installs them on a clean
+# Mac and a clean Linux computer with the same install.sh a person would run.
+#
+# On a pull request that is the whole job: it proves the installer still works.
+# On a `v*` tag, the files that passed are also attached to a DRAFT release.
+# Nothing here publishes: a person reads the draft and presses Publish, and only
+# then does releases/latest/download/install.sh serve it.
+
+on:
+  push:
+    tags: ["v*"]
+  # Path-filtered to what can break an install, because the Mac leg downloads
+  # the whole embeddings stack.
+  pull_request:
+    paths:
+      - "install.sh"
+      - "creek-tools/pyproject.toml"
+      - "creek-tools/uv.lock"
+      - "creek-tools/creek/doctor.py"
+      - "creek-tools/creek/scaffold.py"
+      - "creek-tools/scripts/build-release.sh"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A half-made draft is worse than a slow one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Kept equal to ci.yml's pin; see the reasoning there.
+  UV_PINNED_VERSION: '0.13.4'
+
+jobs:
+  build:
+    name: Build the release files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        run: python -m pip install "uv==${UV_PINNED_VERSION}"
+
+      - name: Build
+        run: ./creek-tools/scripts/build-release.sh release-files
+
+      - name: The tag names the version that was built
+        if: github.ref_type == 'tag'
+        run: test -f "release-files/creek_tools-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: release-files
+          path: release-files/
+          if-no-files-found: error
+
+  install:
+    name: Install on ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      # No checkout and no uv: a buyer's computer has neither.
+      - name: Download the release files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Install as a new person would
+        run: CREEK_RELEASE_URL="file://$PWD/release-files" sh release-files/install.sh
+
+      - name: Make a vault and check it
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cd /
+          creek --version
+          creek init --vault "$RUNNER_TEMP/My Vault"
+          # These runners have no Ollama, so the model is the one line that may
+          # fail; an assistant must still be able to start Creek.
+          creek doctor --vault "$RUNNER_TEMP/My Vault" | tee "$RUNNER_TEMP/doctor.txt" || true
+          grep -q '^ok  Vault: ' "$RUNNER_TEMP/doctor.txt"
+          grep -q '^ok  Linking notes: ' "$RUNNER_TEMP/doctor.txt"
+          grep -q '^ok  Assistants: ' "$RUNNER_TEMP/doctor.txt"
+          test "$(grep -c '^NO ' "$RUNNER_TEMP/doctor.txt")" -eq 1
+
+  draft:
+    name: Draft the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release-files/* \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Creek ${GITHUB_REF_NAME#v}" \
+            --notes "Install or update, on a Mac with an Apple chip or on Linux:
+
+          curl -LsSf https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh"

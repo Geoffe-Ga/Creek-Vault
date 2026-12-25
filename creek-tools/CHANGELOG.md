@@ -9,6 +9,22 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Creek installs with one command and checks itself.** `install.sh` installs a
+  numbered release on a Mac with an Apple chip (macOS 14 or later) or on Linux,
+  with the package versions the release was tested with. It needs no Python and
+  no clone. The new `creek doctor` then says in plain lines whether the install,
+  the vault, its settings, the AI model and the connection for assistants work,
+  and how to fix what doesn't. `creek --version` prints the version. A `v*` tag
+  builds the release, installs it on a clean Mac and a clean Linux computer, and
+  leaves a draft for a person to publish.
+- **An assistant finds your vault wherever it starts Creek from.** `creek init`
+  writes the vault's path as "this folder", and an assistant such as Claude
+  Desktop starts the server from another one, so it answered as if there were no
+  vault. `creek-tools-mcp --vault <path>` names the vault, and refuses a folder
+  that isn't one. Setups that already work need no change.
+- **An installed Creek puts the ontology in new vaults.** `creek init` copied it
+  from the repository, so a Creek installed any other way left that folder empty
+  without saying so. The package now carries the file.
 - **An assistant on your own computer can no longer ask for Intimate notes.**
   Claude Desktop, Claude Code and other assistants start `creek-tools-mcp` on
   your computer and send what they read to the company that runs their model.

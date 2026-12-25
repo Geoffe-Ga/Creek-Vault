@@ -36,12 +36,11 @@ enumerates skills, including drift detection and the ``skill-size`` lint
 check.
 """
 
-# The ontology spec lives at repo-level ``docs/Ontology/`` per FEAT-019's
-# pre-decided choice. We resolve it via the package's parents so editable
-# installs (the project's default workflow) pick it up without packaging
-# tricks.
-REPO_ROOT = PACKAGE_DIR.parent.parent
-ONTOLOGY_SPEC_FILE = REPO_ROOT / "docs" / "Ontology" / "creek_ontology_agent_prompt.md"
+# The ontology spec's canonical copy lives at repo-level ``docs/Ontology/`` per
+# FEAT-019, which an installed package cannot reach: a vault made by an
+# installed Creek had no spec at all. The package therefore ships its own copy,
+# and ``tests/test_vault_sovereignty.py`` holds the two byte-identical.
+ONTOLOGY_SPEC_FILE = TEMPLATES_DIR / "creek_ontology_agent_prompt.md"
 
 
 @dataclass(frozen=True)
@@ -306,8 +305,7 @@ def deploy_ontology(vault: Path) -> bool:
 
     Returns:
         ``True`` when the spec was deployed, ``False`` when the
-        canonical source is missing (rare; only happens in stripped
-        wheel installs).
+        packaged copy is missing.
     """
     if not ONTOLOGY_SPEC_FILE.is_file():
         return False

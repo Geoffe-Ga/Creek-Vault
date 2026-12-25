@@ -886,6 +886,52 @@ def test_main_config_flag_missing_file_errors(
     assert "file not found" in err.lower()
 
 
+def test_main_vault_flag_names_the_vault_to_serve(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``--vault`` reaches ``build_server`` as an absolute path.
+
+    An assistant starts the server from a directory of its own choosing, where
+    the config's default ``vault_path: .`` points at nothing.
+    """
+    from creek_mcp import server as server_module
+
+    (tmp_path / "vault" / "00-Creek-Meta").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    served: list[object] = []
+
+    class _StubServer:
+        def run(self, transport: str) -> None:
+            del transport
+
+    def _capture_build(**kwargs: object) -> _StubServer:
+        served.append(kwargs["vault_path"])
+        return _StubServer()
+
+    monkeypatch.setattr(server_module, "build_server", _capture_build)
+    server_module.main(["--vault", "vault"])
+    server_module.main([])
+
+    assert served == [(tmp_path / "vault").resolve(), None]
+
+
+def test_main_vault_flag_refuses_a_folder_that_is_not_a_vault(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A wrong folder stops the server and is left as it was."""
+    from creek_mcp import server as server_module
+
+    monkeypatch.setattr(server_module, "build_server", lambda **_kwargs: pytest.fail())
+    with pytest.raises(SystemExit) as exc_info:
+        server_module.main(["--vault", str(tmp_path)])
+
+    assert exc_info.value.code == 2
+    assert "no Creek vault at" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
 def test_main_without_config_flag_leaves_env_var_untouched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

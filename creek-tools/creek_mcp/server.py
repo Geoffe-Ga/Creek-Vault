@@ -122,7 +122,7 @@ from creek_mcp.tools import (
 )
 from creek_mcp.tools.draft import draft_tool
 from creek_mcp.tools.drafts_read import drafts_read_tool
-from creek_mcp.tools.handshake import AuthMode
+from creek_mcp.tools.handshake import AuthMode, vault_available
 from creek_mcp.tools.mission import DEFAULT_MISSION_LIMIT, mission_tool
 from creek_mcp.tools.praxis_read import praxis_read_tool
 from creek_mcp.tools.reflect import build_reflect_factory
@@ -2291,6 +2291,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--vault",
+        type=Path,
+        default=None,
+        help=(
+            "The vault to serve. Name it whenever another program starts this "
+            "server: without it the vault is the config's vault_path, which "
+            "creek init writes as the directory the server is started from."
+        ),
+    )
+    parser.add_argument(
         "--transport",
         type=Transport,
         choices=tuple(Transport),
@@ -2464,6 +2474,31 @@ def _require_strong_elevated_token(parser: argparse.ArgumentParser) -> None:
         parser.error(str(exc))
 
 
+def _served_vault(
+    parser: argparse.ArgumentParser, requested: Path | None
+) -> Path | None:
+    """Return the ``--vault`` to serve, or exit when it is not a Creek vault.
+
+    A wrong folder is refused at start-up rather than served: the first tool
+    call that writes would otherwise create a Creek tree inside it.
+
+    Args:
+        parser: The CLI parser, used to report errors in argparse style.
+        requested: The operator's ``--vault``, or ``None``.
+
+    Returns:
+        The absolute vault root, or ``None`` to keep the config's.
+    """
+    if requested is None:
+        return None
+    vault = requested.expanduser().resolve()
+    if not vault_available(vault):
+        parser.error(
+            f'--vault: no Creek vault at {vault}; run creek init --vault "{vault}"'
+        )
+    return vault
+
+
 def _network_credentials(
     parser: argparse.ArgumentParser,
 ) -> tuple[ConsumerTokenVerifier, ResourceServerConfig | None]:
@@ -2532,6 +2567,7 @@ def main(argv: list[str] | None = None) -> None:
         os.environ[CONFIG_PATH_ENV_VAR] = str(args.config.resolve())
 
     _require_strong_elevated_token(parser)
+    vault = _served_vault(parser, args.vault)
 
     if args.transport is Transport.NETWORK:
         if args.allow_intimate:
@@ -2552,6 +2588,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         server = build_server(
             transport=args.transport,
+            vault_path=vault,
             token_verifier=mcp_token_verifier(verifier, agent),
             resource_server=resource_server,
         )
@@ -2559,9 +2596,11 @@ def main(argv: list[str] | None = None) -> None:
         server.settings.port = args.port
         _serve_network(server, args)
     else:
-        build_server(transport=args.transport, allow_intimate=args.allow_intimate).run(
-            transport="stdio"
-        )
+        build_server(
+            transport=args.transport,
+            vault_path=vault,
+            allow_intimate=args.allow_intimate,
+        ).run(transport="stdio")
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via the entry point
