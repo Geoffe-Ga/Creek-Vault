@@ -1380,47 +1380,150 @@ def _sync_source_input(source: str, config: CreekConfig) -> Path | None:
     return config.source_drive / rel
 
 
-def _sync_pull(source: str, config: CreekConfig, _vault_path: Path) -> tuple[str, ...]:
-    """Pull a remote source into staging; return what failed (Tier A, #678).
+def _drive_not_ready(config: CreekConfig, *, someone_is_there: bool) -> str | None:
+    """Say why Drive can't be synced now, or ``None`` when it can (#2443).
 
-    Only Google Drive has a pull step today (it mirrors files into a local
-    staging directory via the existing read-only downloader); local sources
-    such as the journal are already on disk and no-op here. Connector
-    generalisation is a later epic. (``_vault_path`` is unused but kept so all
-    step helpers share a uniform ``(source, config, vault_path)`` shape.)
+    Google's own client answers a missing sign-in by opening a browser and
+    waiting, which hangs a scheduled run. So only a person at a terminal, who
+    has the credentials file, is let through to it.
 
-    ``download_all`` records each per-file failure and keeps going, so the
-    return value is advisory, never fatal: the caller folds it into the
-    source's :class:`SourceRunRecord` and the tick still exits 0 (#1372).
+    Args:
+        config: The vault's settings, which name the credentials and token.
+        someone_is_there: Whether a person ran this at a terminal.
 
     Returns:
-        One line per thing this pull failed to fetch — empty when the pull
-        succeeded, was not applicable, or had nothing to do.
+        One line that ends with what to do about it.
     """
-    if source != "gdrive":
-        return ()
-    from creek.ingest.gdrive import GoogleApiDriveClient, GoogleDriveDownloader
+    from creek.ingest.drive_intake import drive_is_connected
+    from creek.ingest.gdrive import inspect_token
 
+    drive = config.google_drive
+    if drive_is_connected(inspect_token(Path(drive.token_file))):
+        return _pictures_not_readable(config)
+    if not Path(drive.credentials_file).is_file():
+        return (
+            f"skipped: Google Drive isn't connected ({drive.credentials_file} not "
+            "found). Set it up as docs/ingestion.md says, or set "
+            "sync.sources.gdrive to false"
+        )
+    if someone_is_there:
+        return _pictures_not_readable(config)
+    return (
+        "skipped: Google Drive isn't signed in. Run `creek sync --source gdrive` "
+        "in a terminal once"
+    )
+
+
+def _pictures_not_readable(config: CreekConfig) -> str | None:
+    """Say why the ``ocr`` settings can't be used, or ``None`` when they can.
+
+    Asked before anything is fetched: a file fetched and not filed is passed
+    over as unchanged next time.
+
+    Args:
+        config: The vault's settings.
+
+    Returns:
+        One line, for ``last-run.json``.
+    """
+    from creek.ingest.images import ImageIngestor, OcrConfigError
+
+    if config.ocr.enabled:
+        try:
+            ImageIngestor.from_ocr_config(config.ocr)
+        except OcrConfigError as exc:
+            return f"skipped: OCR configuration: {exc}"
+    return None
+
+
+def _require_vault(vault_path: Path) -> None:
+    """Stop before a lock's folder is made at a mistyped ``--vault``.
+
+    Args:
+        vault_path: Where the vault should be.
+
+    Raises:
+        typer.Exit: With code ``1`` when there is none.
+    """
+    from creek.vault.writer import require_vault_layout
+
+    try:
+        require_vault_layout(vault_path)
+    except FileNotFoundError as exc:
+        console.print(f"[red]Vault unavailable: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+def _sync_drive(config: CreekConfig, vault_path: Path) -> SourceRunRecord:
+    """Fetch what changed in Google Drive and make notes of it (Tier A, #2445).
+
+    Nothing here ends the tick. A Drive that isn't connected, can't be read or
+    is being synced already is one line in ``last-run.json`` (#1372), and the
+    other sources still run.
+
+    Args:
+        config: The vault's settings.
+        vault_path: Vault root.
+
+    Returns:
+        The notes written, and a line for each thing that wasn't.
+
+    Raises:
+        typer.Exit: With code ``1`` when there is no vault at *vault_path*.
+    """
+    from creek.ingest.drive_intake import (
+        DriveReadError,
+        DriveSyncBusyError,
+        sync_drive,
+    )
+    from creek.ingest.gdrive import GoogleApiDriveClient
+
+    _require_vault(vault_path)
     client = GoogleApiDriveClient(config.google_drive)
     if not client.is_available():
-        console.print(
-            "[yellow][sync] Google Drive libraries unavailable; skipping pull."
-            "[/yellow]",
-        )
-        # Recorded, not merely printed: nothing was pulled, and an operator
-        # reading `--status` and believing their ingest is current is exactly
-        # the harm this issue exists to fix.
-        return ("pull: Google Drive libraries unavailable",)
-    staging = config.source_drive / config.google_drive.staging_dir
-    result = GoogleDriveDownloader(
-        client=client, config=config.google_drive
-    ).download_all(staging)
-    for line in result.failure_lines:
+        return _source_stopped("gdrive", "pull: Google Drive libraries unavailable")
+    blocked = _drive_not_ready(config, someone_is_there=_is_interactive())
+    if blocked is not None:
+        return _source_stopped("gdrive", blocked)
+    try:
+        intake = sync_drive(client=client, config=config, vault_path=vault_path)
+    except DriveReadError as exc:
+        return _source_stopped("gdrive", f"pull: {exc}")
+    except DriveSyncBusyError:
+        return _source_stopped("gdrive", "skipped: another Drive sync is running")
+    except ContentMutationBusyError:
+        return _source_stopped("gdrive", f"skipped: {CONTENT_MUTATION_BUSY_REASON}")
+    unread = [f"no reader for {path.name}" for path in intake.unsupported]
+    for line in intake.download.failure_lines:
         # Escaped: the line leads with a remote-supplied file name, and an
         # unbalanced Rich tag inside one would abort the whole tick.
-        detail = escape(line)
-        console.print(f"[yellow][sync] {source}: pull failed — {detail}[/yellow]")
-    return tuple(f"pull: {line}" for line in result.failure_lines)
+        console.print(f"[yellow][sync] gdrive: pull failed — {escape(line)}[/yellow]")
+    written = intake.created + intake.updated
+    logger.info("sync.tier_a.ingest source=gdrive ingested=%d", written)
+    return SourceRunRecord(
+        ingested=written,
+        failures=(
+            *(f"pull: {line}" for line in intake.download.failure_lines),
+            *_render_source_errors("gdrive", [*unread, *intake.errors]),
+        ),
+    )
+
+
+def _source_stopped(source: str, reason: str) -> SourceRunRecord:
+    """Print and record that a source gave nothing this tick.
+
+    Args:
+        source: The configured source name.
+        reason: What stopped it, as ``last-run.json`` will say.
+
+    Returns:
+        The record.
+    """
+    # Escaped whole: a file name in it can hold a Rich tag, and Rich reads an
+    # unescaped ``[sync]`` as one.
+    console.print(f"[yellow]{escape(f'[sync] {source}: {reason}')}[/yellow]")
+    logger.info("sync.tier_a.skip source=%s", source)
+    return SourceRunRecord(failures=(reason,))
 
 
 def _render_source_errors(source: str, errors: Sequence[str]) -> tuple[str, ...]:
@@ -1453,11 +1556,11 @@ def _sync_ingest_source(
 ) -> SourceRunRecord:
     """Incrementally ingest one Tier-A source; report what it did (#678/#1372).
 
-    Returns an empty record when the source has no ingestor (e.g. gdrive), and
-    a record carrying a failure line when its path is missing — a renamed
-    folder or an unmounted source drive is the most common way a schedule
-    silently stops ingesting, so it belongs in the durable record and not only
-    in a log nobody reads.
+    Returns an empty record when the source has no ingestor, and a record
+    carrying a failure line when its path is missing — a renamed folder or an
+    unmounted source drive is the most common way a schedule silently stops
+    ingesting, so it belongs in the durable record and not only in a log nobody
+    reads.
     """
     from creek.ingest import INGESTOR_REGISTRY
     from creek.pipeline import sync_ingest_type
@@ -1465,7 +1568,7 @@ def _sync_ingest_source(
     ingest_type = sync_ingest_type(source)
     ingestor_cls = INGESTOR_REGISTRY.get(ingest_type)
     if ingestor_cls is None:
-        return SourceRunRecord()  # e.g. gdrive is a downloader, not an ingestor
+        return SourceRunRecord()
     input_path = _sync_source_input(source, config)
     if input_path is None or not input_path.exists():
         console.print(
@@ -1605,20 +1708,40 @@ def _sync_run_tier_a(
     #2157. Linking and indexing are **never** invoked here either (R6: they
     are O(n²)/global and belong to Tier B).
 
-    A source's pull failures and its ingest failures are merged into one
-    record, in that order: they happened to the same source in the same tick,
-    and the operator reads ``last-run.json`` by source, not by step.
+    What Drive failed to fetch and what couldn't be filed are one record: they
+    happened to the same source in the same tick, and the operator reads
+    ``last-run.json`` by source, not by step.
     """
-    records: dict[str, SourceRunRecord] = {}
-    for source in sources:
-        pull_failures = _sync_pull(source, config, vault_path)
-        record = _sync_ingest_source(source, config, vault_path)
-        records[source] = SourceRunRecord(
-            ingested=record.ingested,
-            failures=(*pull_failures, *record.failures),
-        )
+    records = {source: _sync_source(source, config, vault_path) for source in sources}
     logger.info("sync.tier_a.done count=%d", len(sources))
     return SyncTickOutcome(records=records, skipped_steps=())
+
+
+def _sync_source(source: str, config: CreekConfig, vault_path: Path) -> SourceRunRecord:
+    """Pull and ingest one source, and let nothing it does stop the others (#2451).
+
+    A tick runs unattended. A lock held too long, a disk that filled or a vault
+    on a drive that was unplugged ended it in a traceback, with no record that
+    it had run and the later sources never tried.
+
+    Args:
+        source: The configured source name.
+        config: The vault's settings.
+        vault_path: Vault root.
+
+    Returns:
+        What the source gave, or the reason it gave nothing.
+    """
+    try:
+        record = (
+            _sync_drive(config, vault_path)
+            if source == "gdrive"
+            else _sync_ingest_source(source, config, vault_path)
+        )
+    except (OSError, ValueError) as exc:
+        logger.exception("sync.tier_a.failed source=%s", source)
+        return _source_stopped(source, f"stopped: {type(exc).__name__}: {exc}")
+    return record
 
 
 def _sync_run_tier_b(config: CreekConfig, vault_path: Path) -> SyncTickOutcome:

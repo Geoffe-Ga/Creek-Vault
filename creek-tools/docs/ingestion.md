@@ -271,6 +271,13 @@ creek ingest --type spreadsheet --input ~/staging/gdrive --vault ~/Obsidian/Cree
 creek ingest --type markdown    --input ~/staging/gdrive --vault ~/Obsidian/Creek-Vault
 ```
 
+`creek sync --tier A`, which a [schedule](sync-scheduling.md) runs, does both
+steps: it fetches what is new or changed and files each file with the ingestor
+for its kind. Sign in first, in a terminal, with `creek sync --source gdrive
+--vault <vault>`. Until then the scheduled run skips Drive, says so in `creek
+sync --status`, and goes on to your other sources. To stop it trying, set
+`sync.sources.gdrive` to `false`.
+
 Subsequent `--download` runs are **incremental** — unchanged files are skipped, deletions are mirrored as soft deletes (the staging file is removed; the vault fragment isn't, so you can choose whether to `creek purge source` it).
 
 ## Concurrent writers

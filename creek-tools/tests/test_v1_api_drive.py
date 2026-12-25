@@ -44,7 +44,7 @@ from starlette.testclient import TestClient
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
 from creek.config import _READONLY_SCOPES, GoogleDriveConfig
-from creek.ingest import INGESTOR_REGISTRY
+from creek.ingest import INGESTOR_REGISTRY, drive_intake
 from creek.ingest import gdrive as gdrive_module
 from creek.ingest.gdrive import _REVOKE_URL, DriveFile, RevokeResult
 from creek.ingest.images import OCR_ENGINES, OcrResult
@@ -1562,7 +1562,7 @@ def test_a_vault_that_vanishes_mid_ingest_is_transient_not_a_fault(
         """
         raise FileNotFoundError(str(vault))
 
-    monkeypatch.setattr(drive_tools, "run_ingest", _vanished)
+    monkeypatch.setattr(drive_intake, "run_ingest", _vanished)
     with client(vault_path=vault) as test_client:
         response = _sync(test_client)
 
@@ -1599,7 +1599,7 @@ def test_a_file_routed_to_an_unregistered_ingestor_is_counted_not_lost(
             {"id-1": _PLAIN_BODY, "id-2": _PLAIN_BODY},
         ),
     )
-    real = drive_tools.route_to_ingestor
+    real = drive_intake.route_to_ingestor
 
     def _route(path: Path) -> str:
         """Route ``broken.md`` to a key the registry does not hold.
@@ -1612,7 +1612,7 @@ def test_a_file_routed_to_an_unregistered_ingestor_is_counted_not_lost(
         """
         return "no-such-ingestor" if path.name == "broken.md" else real(path)
 
-    monkeypatch.setattr(drive_tools, "route_to_ingestor", _route)
+    monkeypatch.setattr(drive_intake, "route_to_ingestor", _route)
     with client(vault_path=vault) as test_client:
         body = envelope(_sync(test_client))
 
@@ -1793,7 +1793,7 @@ def test_a_file_that_downloads_but_fails_to_ingest_is_reported(
 
     stub = _StubDrive([_drive_file("id-1", "ridge.md")], {"id-1": _PLAIN_BODY})
     _stubbed(monkeypatch, stub)
-    monkeypatch.setattr(drive_tools, "run_ingest", _failing_ingest)
+    monkeypatch.setattr(drive_intake, "run_ingest", _failing_ingest)
     _connect(token_path)
 
     with client(vault_path=vault) as test_client:
@@ -2164,7 +2164,7 @@ def test_a_sync_that_cannot_take_the_lock_is_refused_rather_than_queued(
     _connect(token_path)
     stub = _StubDrive([_drive_file("id-1", "ridge.md")], {"id-1": _PLAIN_BODY})
     _stubbed(monkeypatch, stub)
-    monkeypatch.setattr(drive_tools, "_SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(drive_intake, "_SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
     lock_path = vault / "00-Creek-Meta" / "State" / "ingest" / "gdrive.lock"
 
     with (
@@ -2349,7 +2349,7 @@ def test_drive_sync_ingest_runs_inside_the_content_lock(
         held.append(_content_lock_is_held(vault))
         return run_ingest(**kwargs)
 
-    monkeypatch.setattr(drive_tools, "run_ingest", _probed)
+    monkeypatch.setattr(drive_intake, "run_ingest", _probed)
 
     result = _sync_tool(vault)
 
@@ -2505,7 +2505,7 @@ def test_an_index_lock_timeout_inside_the_sync_hold_is_not_reported_as_busy(
         monkeypatch,
         _StubDrive([_drive_file("id-1", "ridge.md")], {"id-1": _PLAIN_BODY}),
     )
-    monkeypatch.setattr(drive_tools, "run_ingest", _index_lock_times_out)
+    monkeypatch.setattr(drive_intake, "run_ingest", _index_lock_times_out)
 
     with pytest.raises(VaultLockTimeoutError, match="id-index lock busy"):
         _sync_tool(vault)
@@ -2525,14 +2525,14 @@ def test_the_deferred_ingest_record_admits_only_files_still_inside_staging(
     (staging / "kept.md").write_bytes(_PLAIN_BODY)
     (staging / "sub" / "nested.md").write_bytes(_DAWN_BODY)
     (tmp_path / "outside.md").write_bytes(_EDITED_BODY)
-    sidecar = drive_tools._deferred_ingest_path(vault_path)
+    sidecar = drive_intake.deferred_ingest_path(vault_path)
     sidecar.parent.mkdir(parents=True)
     sidecar.write_text(
         json.dumps(["kept.md", "../outside.md", "gone.md", 7, "sub/nested.md"]),
         encoding="utf-8",
     )
 
-    loaded = drive_tools._load_deferred(vault_path, staging)
+    loaded = drive_intake.load_deferred(vault_path, staging)
 
     assert loaded == (staging / "kept.md", staging / "sub" / "nested.md")
     assert sidecar.name == "gdrive.pending.json"
@@ -2567,11 +2567,11 @@ def test_an_unusable_deferred_ingest_record_defers_nothing(
     staging = tmp_path / "staging"
     staging.mkdir()
     (staging / "kept.md").write_bytes(_PLAIN_BODY)
-    sidecar = drive_tools._deferred_ingest_path(vault_path)
+    sidecar = drive_intake.deferred_ingest_path(vault_path)
     sidecar.parent.mkdir(parents=True)
     sidecar.write_text(payload, encoding="utf-8")
 
-    assert drive_tools._load_deferred(vault_path, staging) == ()
+    assert drive_intake.load_deferred(vault_path, staging) == ()
 
 
 def test_saving_an_empty_deferral_clears_the_record(tmp_path: Path) -> None:
@@ -2582,9 +2582,9 @@ def test_saving_an_empty_deferral_clears_the_record(tmp_path: Path) -> None:
     """
     vault_path = tmp_path / "vault"
     staging = tmp_path / "staging"
-    sidecar = drive_tools._deferred_ingest_path(vault_path)
+    sidecar = drive_intake.deferred_ingest_path(vault_path)
 
-    drive_tools._save_deferred(
+    drive_intake.save_deferred(
         vault_path,
         staging,
         [staging / "b.md", staging / "a" / "c.md", staging / "b.md"],
@@ -2592,7 +2592,7 @@ def test_saving_an_empty_deferral_clears_the_record(tmp_path: Path) -> None:
 
     assert json.loads(sidecar.read_text(encoding="utf-8")) == ["a/c.md", "b.md"]
 
-    drive_tools._save_deferred(vault_path, staging, ())
+    drive_intake.save_deferred(vault_path, staging, ())
 
     assert not sidecar.exists()
 
@@ -2623,7 +2623,7 @@ def test_an_index_lock_timeout_under_a_v1_sync_still_answers_503(
         monkeypatch,
         _StubDrive([_drive_file("id-1", "ridge.md")], {"id-1": _PLAIN_BODY}),
     )
-    monkeypatch.setattr(drive_tools, "run_ingest", _index_lock_times_out)
+    monkeypatch.setattr(drive_intake, "run_ingest", _index_lock_times_out)
 
     with TestClient(
         build_app(vault_path=vault), raise_server_exceptions=False
@@ -2659,9 +2659,9 @@ def test_a_held_sync_lock_is_refused_as_sync_busy_at_the_tool(
     _connect(token_path)
     stub = _StubDrive([_drive_file("id-1", "ridge.md")], {"id-1": _PLAIN_BODY})
     _stubbed(monkeypatch, stub)
-    monkeypatch.setattr(drive_tools, "_SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(drive_intake, "_SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
     content_holds: list[Path] = []
-    real_hold = drive_tools.hold_content_mutation
+    real_hold = drive_intake.hold_content_mutation
 
     def _recorded_hold(vault_path: Path) -> Any:
         """Record a content-lock acquisition, then take it for real.
@@ -2675,7 +2675,7 @@ def test_a_held_sync_lock_is_refused_as_sync_busy_at_the_tool(
         content_holds.append(vault_path)
         return real_hold(vault_path)
 
-    monkeypatch.setattr(drive_tools, "hold_content_mutation", _recorded_hold)
+    monkeypatch.setattr(drive_intake, "hold_content_mutation", _recorded_hold)
     lock_path = vault / "00-Creek-Meta" / "State" / "ingest" / "gdrive.lock"
 
     with vault_lock(lock_path, timeout=_HELD_LOCK_SECONDS):

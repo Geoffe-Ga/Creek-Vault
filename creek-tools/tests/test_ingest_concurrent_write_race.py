@@ -79,11 +79,11 @@ import pytest
 import creek
 from creek._fslock import vault_lock
 from creek.ingest import INGESTOR_REGISTRY
+from creek.ingest.drive_intake import drive_lock_path
 from creek.ingest.ledger import SourceLedger
 from creek.ingest.pipeline import run_ingest
 from creek.models import Fragment, FragmentSource, SourcePlatform
 from creek.vault.writer import INDEX_FILENAME, INDEX_LOCK_FILENAME, VaultWriter
-from creek_mcp.tools.drive import _sync_lock_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -598,7 +598,7 @@ def test_a_drive_sync_holding_its_connector_lock_can_still_write_fragments(
     :func:`~creek._fslock.vault_lock` fronts ``flock`` with a plain
     :class:`threading.Lock`, so it is **not** reentrant — taking it twice
     on one key in one thread self-deadlocks until the timeout expires.
-    ``creek_mcp.tools.drive`` already holds ``gdrive.lock`` across its
+    ``creek.ingest.drive_intake`` already holds ``gdrive.lock`` across its
     whole download-and-ingest window, so a fragment-write lock keyed on
     anything the connector also holds would burn the full wait and then
     refuse every sync.
@@ -616,7 +616,7 @@ def test_a_drive_sync_holding_its_connector_lock_can_still_write_fragments(
     # spelled out a second time in the test would keep agreeing with itself
     # after the connector moved its lock, which is precisely the collision
     # this test exists to notice.
-    connector_lock = _sync_lock_path(vault)
+    connector_lock = drive_lock_path(vault)
 
     started = time.monotonic()
     with vault_lock(connector_lock, timeout=1.0):

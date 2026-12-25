@@ -115,7 +115,6 @@ the ``creek link`` surface and must keep all four.
 # Map a ``creek sync`` source name -> the ingestor type it routes to.
 _SYNC_INGEST_TYPE: dict[str, str] = {
     "journal": "markdown",
-    "gdrive": "gdrive",
     "discord": "discord",
     "chatgpt": "chatgpt",
     "claude": "claude",
@@ -141,6 +140,8 @@ def resolve_tier_a_plan(source: str) -> list[str]:
     :func:`~creek.cli._sync_run_tier_a`. Keep the two in step — this list is
     what the operator is shown when they ask what the tier *would* do.
     """
+    if source == "gdrive":
+        return ["pull", "ingest each new or changed file by its kind"]
     ingest_type = sync_ingest_type(source)
     return [
         "pull",

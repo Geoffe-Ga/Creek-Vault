@@ -15,7 +15,7 @@ notes, two ledger rows.
 Two callers hold locks from this module, and they are deliberately
 different keys:
 
-* ``creek_mcp.tools.drive`` takes ``gdrive.lock`` around one whole
+* ``creek.ingest.drive_intake`` takes ``gdrive.lock`` around one whole
   download-and-ingest window (#1590);
 * :class:`creek.vault.writer.VaultWriter` takes
   ``<fragment dir>/.id-index.lock`` around each index check-then-act
