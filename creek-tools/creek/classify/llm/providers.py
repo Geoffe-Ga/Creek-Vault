@@ -36,6 +36,7 @@ from creek.classify.llm.local_boundary import (
     NonLoopbackOllamaError,
     environment_ca_trust,
     is_loopback_url,
+    loopback_only_enforced,
     ollama_get,
     ollama_post,
 )
@@ -1193,7 +1194,15 @@ class OllamaProvider:
     """Default Ollama model when the config does not override it."""
 
     REQUEST_TIMEOUT: float = 30.0
-    """HTTP request timeout for completion calls, in seconds."""
+    """HTTP request timeout for completion calls in a managed vault, in seconds."""
+
+    OWN_COMPUTER_REQUEST_TIMEOUT: float = 600.0
+    """The same, where Ollama runs on the owner's own computer (#2404).
+
+    Measured on four cores with no GPU: ``mistral`` had not finished *reading*
+    one classification prompt after 30 seconds. Nobody is waiting on a socket
+    there, so the only cost of a long wait is the wait.
+    """
 
     AVAILABILITY_TIMEOUT: float = 5.0
     """Timeout for the Ollama health check, in seconds."""
@@ -1215,6 +1224,22 @@ class OllamaProvider:
             unset (``None`` or blank).
         """
         return _resolve_configured_model(self.config.model, self.DEFAULT_MODEL)
+
+    @property
+    def request_timeout(self) -> float:
+        """Seconds to wait for one answer.
+
+        Returns:
+            ``config.request_timeout_seconds`` when the owner set one. Without
+            it, :attr:`REQUEST_TIMEOUT` in a managed vault, which confines
+            Ollama to its own container, and
+            :attr:`OWN_COMPUTER_REQUEST_TIMEOUT` anywhere else.
+        """
+        if self.config.request_timeout_seconds is not None:
+            return self.config.request_timeout_seconds
+        if loopback_only_enforced():
+            return self.REQUEST_TIMEOUT
+        return self.OWN_COMPUTER_REQUEST_TIMEOUT
 
     @property
     def available(self) -> bool:
@@ -1255,16 +1280,25 @@ class OllamaProvider:
 
         Raises:
             httpx.HTTPStatusError: On HTTP error responses.
+            httpx.ReadTimeout: When no answer came in time, naming the setting.
             httpx.HTTPError: On connection or transport errors.
         """
         if system:
             prompt = f"{system}\n\n{prompt}"
-        return call_ollama(
-            self.config,
-            prompt,
-            timeout=self.REQUEST_TIMEOUT,
-            max_tokens=max_tokens,
-        )
+        try:
+            return call_ollama(
+                self.config,
+                prompt,
+                timeout=self.request_timeout,
+                max_tokens=max_tokens,
+            )
+        except httpx.TimeoutException as exc:
+            message = (
+                f"{self.model} gave no answer in {self.request_timeout:g} seconds. "
+                "Raise llm.request_timeout_seconds in creek_config.yaml, or use a "
+                "smaller model"
+            )
+            raise httpx.ReadTimeout(message) from exc
 
 
 #: Endpoint paths on the attested GPU-CC enclave (#760).

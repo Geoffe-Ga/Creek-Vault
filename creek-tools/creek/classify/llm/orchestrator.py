@@ -66,11 +66,14 @@ class LLMClassificationResult:
             unavailable or all retries exhausted) and ``fragment`` is the
             input returned unchanged. Lets the engine avoid stamping
             ``classification_method: llm`` on a failed call (#744).
+        failure: Why the last attempt gave no verdict, redacted as the log
+            record is; empty on success.
     """
 
     fragment: Fragment
     reasoning: str
     succeeded: bool = True
+    failure: str = ""
 
 
 class LLMClassifier:
@@ -388,10 +391,12 @@ class LLMClassifier:
         empty reasoning trace if the provider is unavailable or all
         retries are exhausted.
 
-        A writer's request-scoped key refused by its vendor is the one
+        A writer's request-scoped key refused by its vendor is a
         failure that is never retried (#1877): every further call would be
         refused the same way, so the attempt is logged once and the typed
-        error propagates to end the run.
+        error propagates to end the run. A local model that ran out of time is
+        not asked the same thing again either (#2404); the fragment is left as
+        it was and the run goes on.
 
         Args:
             fragment: The fragment to classify.
@@ -416,6 +421,7 @@ class LLMClassifier:
             )
 
         prompt = self._build_prompt(fragment, content)
+        failure = ""
 
         for attempt in range(self.MAX_RETRIES):
             try:
@@ -432,6 +438,9 @@ class LLMClassifier:
                 yaml.YAMLError,
             ) as exc:
                 self._log_failed_attempt(fragment, attempt, exc)
+                failure = str(exc)
+                if self._would_time_out_again(exc):
+                    break
                 if attempt < self.MAX_RETRIES - 1:
                     time.sleep(self._retry_delay_for(exc))
             else:
@@ -446,14 +455,33 @@ class LLMClassifier:
 
         logger.error(
             "[fragment=%s path=%s provider=%s] "
-            "All %d retries exhausted for '%s' — returning unchanged",
+            "All retries exhausted after %d attempt(s) for '%s' — returning unchanged",
             fragment.id,
             fragment.source.original_file or "<inline>",
             self.config.provider,
-            self.MAX_RETRIES,
+            attempt + 1,
             fragment.title,
         )
-        return LLMClassificationResult(fragment=fragment, reasoning="", succeeded=False)
+        return LLMClassificationResult(
+            fragment=fragment, reasoning="", succeeded=False, failure=failure
+        )
+
+    def _would_time_out_again(self, exc: Exception) -> bool:
+        """Report whether *exc* is a local model that needs longer than it has.
+
+        The same prompt on the same computer takes the same time, so asking
+        again spends the whole wait again for nothing. A remote service may
+        only have been busy, and is asked again.
+
+        Args:
+            exc: What the attempt raised.
+
+        Returns:
+            ``True`` for a timeout from the ``ollama`` provider.
+        """
+        return self.config.provider == "ollama" and isinstance(
+            exc, httpx.TimeoutException
+        )
 
     def _log_failed_attempt(
         self, fragment: Fragment, attempt: int, exc: Exception

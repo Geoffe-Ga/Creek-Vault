@@ -187,6 +187,14 @@ class LLMConfig(BaseModel):
     INTIMATE chokepoint: BYOK only affects OPEN/PERSONAL cloud stages; INTIMATE
     is still redirected to a local/enclave provider before any key is read."""
 
+    request_timeout_seconds: float | None = Field(default=None, gt=0.0)
+    """Seconds to wait for one answer from the ``ollama`` provider.
+
+    ``None`` (the default) waits ten minutes on the owner's own computer, where
+    a model running without a graphics chip can take minutes over one note, and
+    30 seconds in a managed vault, where a caller is waiting (#2404). Raise it
+    for a slower computer or a larger model; other providers do not read it."""
+
     reasoning_effort: Literal["low", "medium", "high"] | None = None
     """Optional ``reasoning_effort`` sent by the ``openai`` provider.
 

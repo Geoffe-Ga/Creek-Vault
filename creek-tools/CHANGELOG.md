@@ -31,6 +31,15 @@ to locate the originating commit for any reference below.
   carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
   Desktop starts the Creek you installed, with no settings file to edit. The
   Intimate notes limit applies as it does to every assistant.
+- **Creek waits for a model on an ordinary computer.** It gave the local model 30
+  seconds for each note. Without a graphics chip the default model needs longer
+  than that to read one, so nothing was ever classified there. It now waits ten
+  minutes, and `llm.request_timeout_seconds` changes that. A managed vault still
+  waits 30.
+- **A model that answers nothing is no longer a success.** `creek process` and
+  `creek classify` said `Errors: 0` and exited 0 when the model failed on every
+  note. They now say how many it failed on and why, and exit 1 when it was all of
+  them.
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no
