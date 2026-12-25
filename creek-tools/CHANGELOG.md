@@ -60,6 +60,14 @@ to locate the originating commit for any reference below.
   `creek classify` said `Errors: 0` and exited 0 when the model failed on every
   note. They now say how many it failed on and why, and exit 1 when it was all of
   them.
+- **A newer export adds only what is new.** claude.ai and ChatGPT put the date
+  in the name of every export, and Creek filed the same chats again under each
+  name. It now knows a chat turn, a Discord exchange or a post by its words and
+  its moment. A note keeps the export it first came from as its source. `creek
+  ingest` also stops calling a note it already had "created".
+- **Running `creek process` again costs nothing for what is already filed.** It
+  asked the model about every note each time and threw the answers away. It now
+  asks only about new notes, and says how many it already had.
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no

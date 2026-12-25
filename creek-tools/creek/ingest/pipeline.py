@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path  # runtime use: resolving recorded source paths
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from creek.ingest.already_filed import FiledNotes
 from creek.ingest.archive import is_supported_archive
 from creek.ingest.base import (
     IngestResult,
@@ -876,6 +877,7 @@ def write_fragment_idempotent(
     body: str,
     reclassify_threshold: float,
     extra_frontmatter: dict[str, object] | None = None,
+    filed: FiledNotes | None = None,
 ) -> str:
     """Write or update the fragment; return ``"created"``/``"updated"``/``"unchanged"``.
 
@@ -913,6 +915,8 @@ def write_fragment_idempotent(
             model fields (#1392). Only the ``write_fragment`` branches need
             it whole; the ``update_fragment`` branches keep what the file
             already carries and refresh only what the scan found.
+        filed: The notes the vault holds, which settles whether an unledgered
+            fragment is new and which id it is filed under (#2416).
 
     Returns:
         ``"created"``, ``"updated"`` or ``"unchanged"``.
@@ -922,6 +926,11 @@ def write_fragment_idempotent(
     # returns None for a missing ledger). No narrowing of `ledger` is needed
     # below: the hash now comes from `ledger_body_hash(body)`, which is a
     # free function precisely so all three sites share one definition (#1393).
+    if ledger is None and filed is not None:
+        held = filed.find(fragment, body)
+        if held is not None:
+            fragment.id = held
+            return "unchanged"
     if record is None:
         writer.write_fragment(fragment, body=body, extra_frontmatter=extra_frontmatter)
         return "created"
@@ -2156,6 +2165,7 @@ def run_ingest(
     writer = VaultWriter(vault_path=vault_path)
     scan = SecretScan.for_vault(vault_path)
     tally = IntakeTally()
+    filed = FiledNotes(writer, vault_path)
 
     ingest_result = run_ingestor(ingestor_cls, input_path, ocr=ocr, encodings=encodings)
     ledger = resolve_ledger(source_type, vault_path, ledger_source)
@@ -2255,6 +2265,7 @@ def run_ingest(
                 assembled.body,
                 reclassify_threshold,
                 assembled.extra_frontmatter,
+                filed,
             )
         except (OSError, KeyError) as exc:
             errors.append(

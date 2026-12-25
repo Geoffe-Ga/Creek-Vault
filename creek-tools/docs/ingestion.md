@@ -25,6 +25,10 @@ The four exports can sit anywhere under the folder you name, zipped or not, so
 `<archive>.zip/<file>` as its source, and `creek purge source --source-path
 <archive>.zip` erases every note that came out of it.
 
+Download a newer export whenever you like: Creek files only the turns, messages
+and posts it does not have yet. A note keeps the first export it came from as its
+source, so purge that one to erase it.
+
 If `--type` is omitted, `creek process` resolves an owner per file — see
 [How `creek process` picks an ingestor](#how-creek-process-picks-an-ingestor).
 

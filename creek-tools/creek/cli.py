@@ -2314,6 +2314,8 @@ def process(
 
     console.print(f"[bold]Files scanned:[/bold] {result.files_scanned}")
     console.print(f"[bold]Fragments created:[/bold] {result.fragments_created}")
+    if result.already_filed:
+        console.print(f"[bold]Already in your vault:[/bold] {result.already_filed}")
     console.print(f"[bold]Classifications made:[/bold] {result.classifications_made}")
     _print_link_summaries(result)
     console.print(f"[bold]Indexes generated:[/bold] {result.indexes_generated}")
