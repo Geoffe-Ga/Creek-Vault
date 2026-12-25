@@ -277,6 +277,30 @@ def read_header_meta(path: Path) -> dict[str, object]:
     return meta
 
 
+def read_header_moment(path: Path, field: str) -> str:
+    """Return one date from a note's header without parsing the header.
+
+    Parsing costs about a millisecond a note, which a check over a whole vault
+    pays for every note in it (#2438).
+
+    Args:
+        path: Markdown file to read.
+        field: The top-level field that holds the date.
+
+    Returns:
+        The date as it is written there. A value on that line that isn't
+        written as a plain date is read with :func:`read_header_meta`, so the
+        answer never depends on which way it was read. ``"None"`` when the
+        note doesn't have one.
+    """
+    plain = re.search(
+        rf"^{re.escape(field)}: (['\"]?)(\d[\d:.T+-]*)\1$",
+        _read_header_block(path) or "",
+        re.MULTILINE,
+    )
+    return plain[2] if plain else str(read_header_meta(path).get(field))
+
+
 def _header_names(path: Path) -> list[str]:
     """Return the ``title`` and ``aliases`` names declared by *path*.
 

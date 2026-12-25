@@ -124,6 +124,8 @@ def test_a_new_vault_is_not_told_to_migrate(vault: Path, tmp_path: Path) -> None
         ("ingested: '2026-08-12T12:00:00-07:00'\n", False),
         ("ingested: '2026-08-10'\n", True),
         ("ingested: soon\n", True),
+        ('ingested: "2026-08-12T12:00:00-07:00" # by hand\n', False),
+        ("ingested: 2026-08-12 12:00:00\n", False),
         ("", True),
     ],
 )
@@ -135,3 +137,13 @@ def test_only_a_note_from_before_the_rule_changed_calls_for_it(
     note.write_text(f"---\nid: frag-0ldc0ffee123\n{ingested}---\nA note.\n", "utf-8")
 
     assert (unpinned_vault_warning("markdown", vault) is not None) is warned
+
+
+def test_asking_how_old_the_notes_are_parses_none_of_them(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parsing 35,000 headers takes most of a minute, to print nothing (#2438)."""
+    _upload(vault, "Letter to Ines.txt", b"The herons came back this morning.")
+    monkeypatch.setattr("creek.vault.links.yaml.safe_load", pytest.fail)
+
+    assert unpinned_vault_warning("markdown", vault) is None

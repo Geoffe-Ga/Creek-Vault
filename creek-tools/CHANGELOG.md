@@ -89,6 +89,8 @@ to locate the originating commit for any reference below.
   will be duplicated until it runs a migration. A second long request, such as a
   draft asked for while another is being written, is told that one is still
   running. It used to hear that the vault was unavailable.
+  That check takes a second or so in a vault of 35,000 notes, not most of a
+  minute (#2438).
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was
   filed as `2026-11-01-…`, and a document read in the evening in California as
   the next day. Notes already in your vault keep their names.
