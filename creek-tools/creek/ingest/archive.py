@@ -70,6 +70,7 @@ from creek.ingest._detection import (
     discord_messages_dir,
     extract_post_id,
 )
+from creek.ingest.discord_exporter import is_exporter_document, is_exporter_page
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -527,6 +528,21 @@ def _json_probes(directory: Path) -> list[object]:
     return parsed
 
 
+def _holds_saved_channel(directory: Path) -> bool:
+    """Report whether *directory* holds a channel DiscordChatExporter saved.
+
+    Args:
+        directory: A candidate export root.
+
+    Returns:
+        ``True`` for one saved as JSON or as a web page.
+    """
+    if any(map(is_exporter_document, _json_probes(directory))):
+        return True
+    pages = sorted(directory.glob("*.html"))[:_MAX_DETECTION_PROBES]
+    return any(is_exporter_page(page.read_bytes()) for page in pages if page.is_file())
+
+
 def _looks_like_discord(directory: Path) -> bool:
     """Report whether *directory* is a Discord export root.
 
@@ -539,16 +555,16 @@ def _looks_like_discord(directory: Path) -> bool:
         directory: A candidate export root.
 
     Returns:
-        ``True`` when at least one channel directory holds ``messages.json``.
+        ``True`` when at least one channel directory holds ``messages.json``,
+        or *directory* itself holds a channel DiscordChatExporter saved.
     """
     messages = discord_messages_dir(directory)
-    if messages is None:
-        return False
-    return any(
+    packaged = messages is not None and any(
         (channel / "messages.json").is_file()
         for channel in messages.iterdir()
         if channel.is_dir()
     )
+    return packaged or _holds_saved_channel(directory)
 
 
 def _looks_like_substack(directory: Path) -> bool:
@@ -644,8 +660,11 @@ def _document_is_discord_messages(document: object) -> bool:
 
     Returns:
         ``True`` when it is a list whose first entry is a dict carrying a
-        whole message signature and no ``mapping``.
+        whole message signature and no ``mapping``, or a whole channel
+        DiscordChatExporter saved.
     """
+    if is_exporter_document(document):
+        return True
     if not isinstance(document, list) or not document:
         return False
     first = document[0]
@@ -695,7 +714,7 @@ nothing.
 
 
 def detect_document_export_type(raw: bytes) -> str | None:
-    """Identify the export a single JSON file holds, from its contents alone.
+    """Identify the export a single file holds, from its contents alone.
 
     The loose-file twin of :func:`detect_export_type`, and held to the same
     rule: the caller never names the export type, and neither does the
@@ -706,9 +725,11 @@ def detect_document_export_type(raw: bytes) -> str | None:
 
     Returns:
         The :data:`creek.ingest.INGESTOR_REGISTRY` key, or ``None`` when the
-        bytes are not JSON or match no export — a ``package.json``, an
-        arbitrary object, a list of something else.
+        bytes match no export — a ``package.json``, an arbitrary object, a
+        list of something else, an ordinary web page.
     """
+    if is_exporter_page(raw):
+        return "discord"
     document = _parse_json(raw)
     if document is None:
         return None

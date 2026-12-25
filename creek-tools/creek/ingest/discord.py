@@ -45,6 +45,11 @@ from creek.ingest.base import (
     normalize_timestamp,
     parse_authored_at,
 )
+from creek.ingest.discord_exporter import (
+    EXPORTER_SUFFIXES,
+    is_exporter_file,
+    read_exporter_file,
+)
 from creek.ingest.export_source import ExportIngestor, export_directories
 
 logger = logging.getLogger(__name__)
@@ -56,6 +61,10 @@ TIME_PROXIMITY_MINUTES = 5
 
 _SPOILER_PATTERN = re.compile(r"\|\|(.+?)\|\|")
 """Regex pattern matching Discord spoiler tags ``||content||``."""
+
+
+_SAVED_CHANNEL = "saved_channel"
+"""Metadata key marking a DiscordChatExporter file, which names its own channel."""
 
 
 # ---- Discord formatting helpers ----
@@ -344,7 +353,7 @@ class DiscordIngestor(ExportIngestor):
         )
 
     def discover_tree(self, root: Path) -> list[RawDocument]:
-        """Find all ``messages.json`` files within channel directories.
+        """Find Discord's own package and channels saved by DiscordChatExporter.
 
         Expects the Discord export structure, in *root* or a folder below it::
 
@@ -359,12 +368,42 @@ class DiscordIngestor(ExportIngestor):
         Returns:
             A list of ``RawDocument`` objects, one per channel.
         """
-        return [
+        directories = export_directories(root)
+        packaged = [
             document
-            for directory in export_directories(root)
+            for directory in directories
             if (messages_dir := discord_messages_dir(directory)) is not None
             for channel_dir in sorted(messages_dir.iterdir())
             for document in self._read_channel(channel_dir)
+        ]
+        return packaged + [
+            document
+            for directory in directories
+            for path in sorted(directory.iterdir())
+            for document in self.discover_file(path)
+        ]
+
+    def discover_file(self, file_path: Path) -> list[RawDocument]:
+        """Read one channel saved by DiscordChatExporter, as JSON or HTML.
+
+        Args:
+            file_path: Any entry of a folder.
+
+        Returns:
+            The document, or nothing when the file is something else.
+        """
+        if file_path.suffix.lower() not in EXPORTER_SUFFIXES or not file_path.is_file():
+            return []
+        content = file_path.read_bytes()
+        if not is_exporter_file(content):
+            return []
+        return [
+            RawDocument(
+                path=file_path,
+                content=content,
+                metadata={_SAVED_CHANNEL: True},
+                detected_encoding="utf-8",
+            )
         ]
 
     def _read_channel(self, channel_dir: Path) -> list[RawDocument]:
@@ -429,8 +468,7 @@ class DiscordIngestor(ExportIngestor):
         Returns:
             A list of ``ParsedFragment`` objects, one per message group.
         """
-        text = raw.content.decode(raw.detected_encoding, errors="replace")
-        messages = self._parse_messages_json(text, raw.path)
+        channel, messages = self._read_document(raw)
         if not messages:
             return []
 
@@ -441,8 +479,8 @@ class DiscordIngestor(ExportIngestor):
 
         msg_index = _build_message_index(messages)
         groups = _group_messages(messages)
-        channel_name = raw.metadata.get("channel_name", "unknown")
-        channel_id = raw.metadata.get("channel_id", "unknown")
+        channel_name = channel.get("channel_name", "unknown")
+        channel_id = channel.get("channel_id", "unknown")
 
         fragments: list[ParsedFragment] = []
         for group in groups:
@@ -457,6 +495,28 @@ class DiscordIngestor(ExportIngestor):
                 fragments.append(fragment)
 
         return fragments
+
+    def _read_document(
+        self, raw: RawDocument
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Return which channel a document is, and its messages.
+
+        Args:
+            raw: A document :meth:`discover` found.
+
+        Returns:
+            The channel's ``channel_name`` and ``channel_id``, beside the
+            messages in the schema the rest of this class reads.
+        """
+        if not raw.metadata.get(_SAVED_CHANNEL):
+            text = raw.content.decode(raw.detected_encoding, errors="replace")
+            return raw.metadata, self._parse_messages_json(text, raw.path)
+        saved = read_exporter_file(raw.content) or {}
+        channel = saved.get("channel", {})
+        return {
+            "channel_name": str(channel.get("name", "unknown")),
+            "channel_id": str(channel.get("id", "unknown")),
+        }, saved.get("messages", [])
 
     def _parse_messages_json(self, text: str, path: Path) -> list[dict[str, Any]]:
         """Parse the messages JSON text, handling both array and object formats.

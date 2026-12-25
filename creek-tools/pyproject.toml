@@ -212,6 +212,8 @@ documents = [
     "python-docx>=1.0.0",
     "pdfminer.six>=20260107",
     "markdownify>=1.2.3",
+    # Reads a Discord channel saved as a web page (#2397).
+    "beautifulsoup4>=4.15.0",
 ]
 spreadsheets = ["openpyxl>=3.1"]
 presentations = ["python-pptx>=0.6"]
