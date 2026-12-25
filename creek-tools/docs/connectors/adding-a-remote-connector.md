@@ -48,8 +48,8 @@ returns. There are two sanctioned responses:
 
 The working reference is `_file_each` in `creek/ingest/drive_intake.py`:
 it catches `(UnsupportedSourceError, KeyError)`, adds the file to an
-`unsupported` list and continues, because a background sync has no caller to hand the
-remedy to.
+`unsupported` list and goes on to the next one. A scheduled sync has nobody to
+show the remedy to, so whoever called it reports the list afterwards.
 
 One surface differs, and it is worth knowing about. The MCP upload tool runs
 an archive fork *above* this gate (#1525), so a `.zip` sent there is unpacked

@@ -1396,18 +1396,10 @@ def _drive_not_ready(config: CreekConfig, *, someone_is_there: bool) -> str | No
     """
     from creek.ingest.drive_intake import drive_is_connected
     from creek.ingest.gdrive import inspect_token
-    from creek.ingest.images import ImageIngestor, OcrConfigError
 
     drive = config.google_drive
-    if config.ocr.enabled:
-        # Asked before anything is fetched: a file fetched and not filed is
-        # passed over as unchanged next time.
-        try:
-            ImageIngestor.from_ocr_config(config.ocr)
-        except OcrConfigError as exc:
-            return f"skipped: OCR configuration: {exc}"
     if drive_is_connected(inspect_token(Path(drive.token_file))):
-        return None
+        return _pictures_not_readable(config)
     if not Path(drive.credentials_file).is_file():
         return (
             f"skipped: Google Drive isn't connected ({drive.credentials_file} not "
@@ -1415,11 +1407,33 @@ def _drive_not_ready(config: CreekConfig, *, someone_is_there: bool) -> str | No
             "sync.sources.gdrive to false"
         )
     if someone_is_there:
-        return None
+        return _pictures_not_readable(config)
     return (
         "skipped: Google Drive isn't signed in. Run `creek sync --source gdrive` "
         "in a terminal once"
     )
+
+
+def _pictures_not_readable(config: CreekConfig) -> str | None:
+    """Say why the ``ocr`` settings can't be used, or ``None`` when they can.
+
+    Asked before anything is fetched: a file fetched and not filed is passed
+    over as unchanged next time.
+
+    Args:
+        config: The vault's settings.
+
+    Returns:
+        One line, for ``last-run.json``.
+    """
+    from creek.ingest.images import ImageIngestor, OcrConfigError
+
+    if config.ocr.enabled:
+        try:
+            ImageIngestor.from_ocr_config(config.ocr)
+        except OcrConfigError as exc:
+            return f"skipped: OCR configuration: {exc}"
+    return None
 
 
 def _require_vault(vault_path: Path) -> None:
@@ -1698,14 +1712,36 @@ def _sync_run_tier_a(
     happened to the same source in the same tick, and the operator reads
     ``last-run.json`` by source, not by step.
     """
-    records: dict[str, SourceRunRecord] = {}
-    for source in sources:
-        if source == "gdrive":
-            records[source] = _sync_drive(config, vault_path)
-        else:
-            records[source] = _sync_ingest_source(source, config, vault_path)
+    records = {source: _sync_source(source, config, vault_path) for source in sources}
     logger.info("sync.tier_a.done count=%d", len(sources))
     return SyncTickOutcome(records=records, skipped_steps=())
+
+
+def _sync_source(source: str, config: CreekConfig, vault_path: Path) -> SourceRunRecord:
+    """Pull and ingest one source, and let nothing it does stop the others (#2451).
+
+    A tick runs unattended. A lock held too long, a disk that filled or a vault
+    on a drive that was unplugged ended it in a traceback, with no record that
+    it had run and the later sources never tried.
+
+    Args:
+        source: The configured source name.
+        config: The vault's settings.
+        vault_path: Vault root.
+
+    Returns:
+        What the source gave, or the reason it gave nothing.
+    """
+    try:
+        record = (
+            _sync_drive(config, vault_path)
+            if source == "gdrive"
+            else _sync_ingest_source(source, config, vault_path)
+        )
+    except (OSError, ValueError) as exc:
+        logger.exception("sync.tier_a.failed source=%s", source)
+        return _source_stopped(source, f"stopped: {type(exc).__name__}: {exc}")
+    return record
 
 
 def _sync_run_tier_b(config: CreekConfig, vault_path: Path) -> SyncTickOutcome:

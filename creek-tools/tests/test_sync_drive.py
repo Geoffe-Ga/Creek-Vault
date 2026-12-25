@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from typer.testing import CliRunner
 
+from creek import cli
+from creek._fslock import VaultLockTimeoutError
 from creek.config import OCRConfig
 from creek.ingest import drive_intake, gdrive
 from creek.ingest.gdrive import DriveFile
@@ -186,16 +188,74 @@ def test_a_drive_that_cannot_be_read_does_not_stop_the_journal(
     assert says in said
 
 
-def test_a_reader_creek_does_not_have_is_said_before_anything_is_fetched(
-    vault: Path, drive: type[_Drive]
+@pytest.mark.parametrize(
+    "raises",
+    [
+        FileNotFoundError("01-Fragments is not there any more"),
+        VaultLockTimeoutError("waited 30 s"),
+        ValueError("a header that can't be read"),
+    ],
+)
+@pytest.mark.usefixtures("drive")
+def test_nothing_one_source_meets_stops_the_next(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, raises: Exception
 ) -> None:
-    """A file fetched and not filed is passed over next time."""
-    drive.fails = AssertionError("fetched")
+    """An unplugged disk while Drive's files are filed, say (#2451)."""
+
+    def _fail(**_kwargs: object) -> None:
+        raise raises
+
+    monkeypatch.setattr(drive_intake, "run_ingest", _fail)
+
+    sources, said = _sync(vault)
+
+    reason = f"stopped: {type(raises).__name__}: {raises}"
+    assert sources["gdrive"]["failures"] == [reason]
+    assert sources["journal"]["ingested"] == 1
+    assert reason in said
+
+
+def test_a_journal_that_fails_does_not_stop_drive(
+    vault: Path, drive: type[_Drive], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every source is held apart, not only the one that needs the network."""
+    del drive
+
+    def _full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cli, "_sync_ingest_source", _full)
+
+    sources, _said = _sync(vault)
+
+    assert "No space left on device" in sources["journal"]["failures"][0]
+    assert sources["gdrive"]["ingested"] == 2
+
+
+def test_a_drive_that_is_not_connected_says_that_first(vault: Path) -> None:
+    """Settings for reading pictures matter once there is something to fetch."""
+    _name_a_reader_creek_does_not_have(vault)
+
+    sources, _ = _sync(vault)
+
+    assert "isn't connected" in sources["gdrive"]["failures"][0]
+
+
+def _name_a_reader_creek_does_not_have(vault: Path) -> None:
+    """Set the vault to read pictures with something Creek never heard of."""
     settings = vault / "00-Creek-Meta" / "creek_config.yaml"
     text = settings.read_text(encoding="utf-8")
     engine = f"engine: {OCRConfig().engine}"
     assert engine in text
     settings.write_text(text.replace(engine, "engine: magic"), encoding="utf-8")
+
+
+def test_a_reader_creek_does_not_have_is_said_before_anything_is_fetched(
+    vault: Path, drive: type[_Drive]
+) -> None:
+    """A file fetched and not filed is passed over next time."""
+    drive.fails = AssertionError("fetched")
+    _name_a_reader_creek_does_not_have(vault)
 
     sources, _ = _sync(vault)
 
