@@ -20,6 +20,7 @@ Exports:
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +54,21 @@ _CLAIMED_EXTENSIONS: frozenset[str] = frozenset({".md", ".json"})
 
 # Extensions rendered as plain text (no code block wrapping)
 _PLAIN_TEXT_EXTENSIONS: frozenset[str] = frozenset({".txt", ".text", ".log"})
+
+SOURCE_CODE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        *(".bash", ".c", ".cc", ".clj", ".cpp", ".cs", ".css", ".dart", ".ex", ".exs"),
+        *(".go", ".gradle", ".h", ".hpp", ".hs", ".java", ".jl", ".js", ".jsx"),
+        *(".kt", ".lua", ".m", ".mjs", ".php", ".pl", ".ps1", ".py", ".r", ".rb"),
+        *(".rs", ".scala", ".scss", ".sh", ".sql", ".svelte", ".swift", ".ts"),
+        *(".tsx", ".vue", ".zsh"),
+    }
+)
+"""Programs, filed whole under ``01-Fragments/Technical`` (#2400).
+
+They used to be filed as ``Unsorted`` here and not read at all by
+``--type code``, which the docs said takes them.
+"""
 
 # UTF-16 byte-order marks. UTF-16 text is full of null bytes, so it trips
 # every binary heuristic here and has to be recognised before they run.
@@ -344,12 +360,16 @@ class GenericIngestor(Ingestor):
             return fragment.content
 
         lang = ext.lstrip(".") if ext else ""
-        return f"```{lang}\n{fragment.content}\n```"
+        runs = re.findall(r"`{3,}", fragment.content)
+        fence = "`" * (max(map(len, runs)) + 1 if runs else 3)
+        return f"{fence}{lang}\n{fragment.content}\n{fence}"
 
     def generate_frontmatter(self, fragment: ParsedFragment) -> dict[str, Any]:
         """Generate YAML frontmatter for an unclaimed file.
 
-        Sets ``source.platform`` to :data:`~creek.models.SourcePlatform.OTHER`
+        A program is filed as code, under its file name with the ending, since
+        ``lantern.ts`` and ``lantern.go`` are two things (#2400). For anything
+        else this sets ``source.platform`` to :data:`~creek.models.SourcePlatform.OTHER`
         (``"other"``) and routes to ``01-Fragments/Unsorted/``. Issue #911:
         this previously emitted ``"unknown"``, which is not a
         :class:`~creek.models.SourcePlatform` member at all, so
@@ -375,16 +395,17 @@ class GenericIngestor(Ingestor):
         Returns:
             A dict of frontmatter key-value pairs.
         """
-        title = Path(fragment.source_path).stem
+        source = Path(fragment.source_path)
+        is_code = source.suffix.lower() in SOURCE_CODE_EXTENSIONS
         frontmatter_dict: dict[str, Any] = {
             "type": "fragment",
-            "title": title,
+            "title": source.name if is_code else source.stem,
             "source": {
-                "platform": SourcePlatform.OTHER,
+                "platform": SourcePlatform.CODE if is_code else SourcePlatform.OTHER,
                 "original_file": fragment.source_path,
             },
             "created": fragment.timestamp.isoformat(),
-            "routing": "01-Fragments/Unsorted/",
+            "routing": f"01-Fragments/{'Technical' if is_code else 'Unsorted'}/",
         }
         authored_at: datetime | None = fragment.metadata.get("authored_at")
         if authored_at is not None:

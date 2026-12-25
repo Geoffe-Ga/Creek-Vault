@@ -145,6 +145,7 @@ _EXTENSION_ROUTES: dict[str, str | _Refuse] = {
     ".jpeg": "image",
     ".gif": "image",
     ".bmp": "image",
+    ".tif": "image",
     ".tiff": "image",
     ".webp": "image",
     # --- refused: structured formats `generic` would silently ruin -----

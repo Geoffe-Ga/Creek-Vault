@@ -169,7 +169,9 @@ def _detect_scanned_pdf(text: str, page_count: int) -> bool:
     """Detect if a PDF is likely scanned (image-only).
 
     A PDF is flagged as scanned if it has multiple pages but the
-    extracted text is shorter than the threshold (100 characters).
+    extracted text is shorter than the threshold (100 characters). One page
+    of real text can be that short, so a one-page PDF is a scan only when it
+    has no text at all (#2398).
 
     Args:
         text: The extracted text from the PDF.
@@ -178,7 +180,10 @@ def _detect_scanned_pdf(text: str, page_count: int) -> bool:
     Returns:
         True if the PDF appears to be scanned.
     """
-    return page_count > 1 and len(text.strip()) < _SCANNED_TEXT_THRESHOLD
+    found = len(text.strip())
+    if page_count == 1:
+        return found == 0
+    return page_count > 1 and found < _SCANNED_TEXT_THRESHOLD
 
 
 def _parse_docx_to_markdown(docx_bytes: bytes) -> str:

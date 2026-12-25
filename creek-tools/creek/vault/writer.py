@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import threading
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 import frontmatter
@@ -38,6 +38,7 @@ from creek.models import (
     PrivacyTier,
     SourcePlatform,
 )
+from creek.time import LA_TZ, ensure_aware
 from creek.vault.authors import (
     OTHER_AUTHORS_DIR,
     load_author_manifest_or_default,
@@ -440,10 +441,49 @@ def _render_decision_body(decision: Decision) -> str:
     return " ".join(body_parts) + "\n"
 
 
+def _calendar_date(value: datetime) -> str:
+    """Return the day a moment falls on for the vault's owner.
+
+    Exact midnight is a bare date somebody wrote down, and is kept as written.
+
+    Args:
+        value: The moment; a naive one is taken to be in the vault's timezone.
+
+    Returns:
+        An ISO-format date string (YYYY-MM-DD).
+    """
+    if value.time() == time.min:
+        return value.date().isoformat()
+    return ensure_aware(value).astimezone(LA_TZ).date().isoformat()
+
+
+def _bare_authored_date(model: BaseModel) -> str | None:
+    """Return the date a source gave, when it gave a date and no time.
+
+    ``date: 2026-11-02`` in a note is that day wherever it is read. It is kept
+    as midnight UTC, which is the afternoon *before* in the vault's timezone, so
+    a note dated by its writer was filed a day early (#2399). ``created`` holds
+    the same shifted moment and cannot be corrected: ids are hashed from it.
+
+    Args:
+        model: A Pydantic model instance.
+
+    Returns:
+        The date, or ``None`` when the model has no ``authored_at`` or it says
+        what time it was. A thing written at midnight UTC to the microsecond is
+        taken for a bare date, which costs it one day in its file name.
+    """
+    authored_at = getattr(model, "authored_at", None)
+    if isinstance(authored_at, datetime) and authored_at.time() == time.min:
+        return authored_at.date().isoformat()
+    return None
+
+
 def _extract_date_str(model: BaseModel) -> str:
     """Extract a date string from a model for use in filename prefix.
 
-    Inspects model fields in order: ``created``, ``first_seen``,
+    A date the source gave outright comes first (:func:`_bare_authored_date`).
+    Then the model's fields in order: ``created``, ``first_seen``,
     ``formed``, ``opened``. Falls back to today's date.
 
     Args:
@@ -452,13 +492,15 @@ def _extract_date_str(model: BaseModel) -> str:
     Returns:
         An ISO-format date string (YYYY-MM-DD).
     """
+    bare = _bare_authored_date(model)
+    if bare is not None:
+        return bare
     for attr in ("created", "first_seen", "formed", "opened"):
         value = getattr(model, attr, None)
-        if value is not None:
-            if isinstance(value, datetime):
-                return value.strftime("%Y-%m-%d")
-            if isinstance(value, date):
-                return value.isoformat()
+        if isinstance(value, datetime):
+            return _calendar_date(value)
+        if isinstance(value, date):
+            return value.isoformat()
     return date.today().isoformat()
 
 

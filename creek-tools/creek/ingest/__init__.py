@@ -93,7 +93,7 @@ INGESTOR_INPUT_EXPECTATIONS: dict[str, str] = {
         "any readable text file whose extension no specialised ingestor claims "
         "(.md and .json are claimed)"
     ),
-    "image": "images ending .png, .jpg, .jpeg, .gif, .bmp, .tiff or .webp",
+    "image": "images ending .png, .jpg, .jpeg, .gif, .bmp, .tif, .tiff or .webp",
     "markdown": "files ending .md",
     "presentation": "presentations ending .pptx",
     "spreadsheet": "spreadsheets ending .xlsx or .csv",

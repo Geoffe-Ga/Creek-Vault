@@ -9,6 +9,13 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Files Creek said it reads, and didn't.** A one-page scanned PDF is read with
+  OCR like a longer one; it used to become an empty note and count as a success.
+  `.markdown` and `.tif` files are found in a folder. Programs in other
+  languages than Python are read by `--type code`, and a program goes to
+  `01-Fragments/Technical` whichever way it arrives. If you ran `creek process`
+  over a `.markdown` file before, its old copy stays in `Unsorted`; `creek lint
+  --check duplicate-source` lists it.
 - **An export is read the way it was sent to you.** `creek ingest` takes the
   `.zip` that ChatGPT, Claude, Discord or Substack sends, as the docs always
   said, or the `conversations.json` inside it. `creek process --source
@@ -45,6 +52,9 @@ to locate the originating commit for any reference below.
   Desktop starts the server from another one, so it answered as if there were no
   vault. `creek-tools-mcp --vault <path>` names the vault, and refuses a folder
   that isn't one. Setups that already work need no change.
+- **A dated note is filed under its date.** A note with `date: 2026-11-02` was
+  filed as `2026-11-01-…`, and a document read in the evening in California as
+  the next day. Notes already in your vault keep their names.
 - **An installed Creek puts the ontology in new vaults.** `creek init` copied it
   from the repository, so a Creek installed any other way left that folder empty
   without saying so. The package now carries the file.
