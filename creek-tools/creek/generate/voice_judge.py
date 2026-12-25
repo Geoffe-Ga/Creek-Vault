@@ -171,7 +171,7 @@ _QUOTES: Final[JSONSchema] = _array(
 
 def _findings(**fields: JSONSchema) -> JSONSchema:
     """Return the schema of one section: findings with *fields* and quotations."""
-    return _array(object_schema({**fields, "quotes": _QUOTES}), MAX_FINDINGS)
+    return _array(object_schema(fields | {"quotes": _QUOTES}), MAX_FINDINGS)
 
 
 EXTRACT_SCHEMA: Final[JSONSchema] = object_schema(
