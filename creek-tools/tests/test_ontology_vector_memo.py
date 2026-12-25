@@ -31,6 +31,8 @@ from tests.synchronicity_support import seed_vector_cache
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
     from creek.generate.paradox import Passage
 
 _DIMS: Final[int] = 1024
@@ -89,8 +91,15 @@ class TestTheMemoIsMatrixLevelPerFragment:
 
     Measured slopes at 1,024 dimensions (traced heap; Arrow's own buffers
     are not traced): a ``dict[str, list[float]]`` memo retains ~31 KB
-    (~7.6 rows) per fragment; the matrix memo ~2.3 KB (~0.6 rows). The bound
+    (~7.6 rows) per fragment; the matrix memo ~4.2 KB (~1 row). The bound
     sits between, with margin either way.
+
+    Each size is read twice and the lower figure kept. The trace covers the
+    whole process, so a cost paid once by whoever gets there first is charged
+    to the read it lands in: a first import, or the interpreter's table of
+    interned strings doubling, a single 7.7 MB block late in a full run that
+    read as 12.7 KB per fragment. It cannot land in both reads; what the memo
+    keeps is in both.
     """
 
     _SMALL = 300
@@ -100,7 +109,7 @@ class TestTheMemoIsMatrixLevelPerFragment:
     def _kept(self, tmp_path: Path, count: int) -> int:
         vault = tmp_path / f"vault-{count}"
         _write_cache(embeddings_cache_path(vault), count)
-        return _retained_by_memo(vault)
+        return min(_retained_by_memo(vault) for _ in range(2))
 
     def test_the_shared_memo(self, tmp_path: Path) -> None:
         """What one ``OntologySpecialist`` keeps between gathers."""
@@ -109,6 +118,22 @@ class TestTheMemoIsMatrixLevelPerFragment:
         kept = (large - small) / (self._LARGE - self._SMALL)
 
         assert kept <= self._RETAINED_BOUND, f"{kept / 1e3:.1f} KB kept per fragment"
+
+    def test_a_one_time_process_cost_is_not_charged_to_the_memo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A block the process allocates once, mid-read, does not fail the memo."""
+        real = agents_module._cached_vectors
+        process_wide: list[bytearray] = []
+
+        def _read(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
+            if vault.name.endswith(str(self._LARGE)) and not process_wide:
+                process_wide.append(bytearray(8_000_000))
+            return real(vault, config)
+
+        monkeypatch.setattr(agents_module, "_cached_vectors", _read)
+        self.test_the_shared_memo(tmp_path)
+        assert process_wide
 
 
 def test_the_memo_holds_a_float32_matrix(tmp_path: Path) -> None:
