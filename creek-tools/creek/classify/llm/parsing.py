@@ -20,7 +20,7 @@ from typing import TypeVar, get_args
 import yaml
 
 from creek.classify.evidence import layer_determined_over
-from creek.classify.llm.answer_schema import REASONING_KEY
+from creek.classify.llm.answer_schema import NO_PRACTICE, REASONING_KEY
 from creek.classify.praxis_pass import PRAXIS_POTENTIAL_KEY, escalate
 from creek.models import (
     Audience,
@@ -526,7 +526,7 @@ def _apply_praxis(
     if not isinstance(section, dict):
         return
     potential = _parse_optional_enum(section.get("potential"), PraxisPotential)
-    if potential is None:
+    if potential is None or _praxis_kind(section) in NO_PRACTICE:
         return
     merged = escalate(current, potential)
     if merged is current:
@@ -535,6 +535,12 @@ def _apply_praxis(
     # ``model_copy`` — which consumes this dict — bypasses that coercion,
     # and YAML's SafeDumper cannot represent a bare StrEnum member.
     updates[PRAXIS_POTENTIAL_KEY] = merged.value
+
+
+def _praxis_kind(section: dict[str, object]) -> str:
+    """Return what the model says the fragment is, or an empty string."""
+    kind = section.get("type")
+    return kind.strip().lower() if isinstance(kind, str) else ""
 
 
 _PRAXIS_TYPE_KEY: str = "praxis_type"
@@ -580,10 +586,7 @@ def _apply_praxis_type(
     section = data.get("praxis")
     if not isinstance(section, dict):
         return
-    value = section.get("type")
-    if not isinstance(value, str):
-        return
-    kind = value.strip().lower()
+    kind = _praxis_kind(section)
     if kind in MODEL_PRAXIS_TYPES and kind != current:
         updates[_PRAXIS_TYPE_KEY] = kind
 

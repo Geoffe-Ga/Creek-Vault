@@ -36,6 +36,14 @@ _TEXT: Final[JSONSchema] = {"type": "string"}
 _SCORE: Final[JSONSchema] = {"type": "number", "minimum": 0, "maximum": 1}
 
 
+NO_PRACTICE: Final[tuple[str, ...]] = ("event", "feeling", "idea")
+"""What a fragment is when no reader could take a practice from it.
+
+``llama3.2:3b``, asked only how much of a practice a note holds, found one in
+every note, three days on the couch included. Asked first what the note is, it
+has a name for the ones that hold none.
+"""
+
 _PRACTICES: Final[tuple[PraxisType, ...]] = (
     PraxisType.HABIT,
     PraxisType.COMMITMENT,
@@ -85,8 +93,8 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
         ),
         "praxis": object_schema(
             {
+                "type": _one_of((*NO_PRACTICE, *_PRACTICES)),
                 "potential": _one_of(PraxisPotential),
-                "type": {"anyOf": [_one_of(_PRACTICES), {"type": "null"}]},
             }
         ),
         "texture": object_schema({"emotional": _up_to(3, _TEXT)}),
@@ -95,4 +103,4 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
 """What :data:`~creek.classify.llm.prompts.CLASSIFICATION_PROMPT` asks for."""
 
 
-__all__ = ["CLASSIFICATION_SCHEMA", "REASONING_KEY"]
+__all__ = ["CLASSIFICATION_SCHEMA", "NO_PRACTICE", "REASONING_KEY"]

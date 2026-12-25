@@ -191,10 +191,9 @@ def test_a_type_without_an_explicit_verdict_writes_no_page(
 def test_the_prompt_asks_the_model_for_the_praxis_type() -> None:
     """The schema names ``type`` under ``praxis`` and its three values."""
     assert (
-        "praxis:\n  potential: <potential>\n  type: <type or null>\n"
-        in CLASSIFICATION_PROMPT
+        "praxis:\n  type: <type>\n  potential: <potential>\n" in CLASSIFICATION_PROMPT
     )
-    for value in ("habit", "commitment", "insight"):
+    for value in ("event", "feeling", "idea", "habit", "commitment", "insight"):
         assert value in CLASSIFICATION_PROMPT
 
 
@@ -249,3 +248,15 @@ def test_no_keyword_type_map_is_left() -> None:
     """``praxis_type_for`` and its two regexes are deleted."""
     for name in ("praxis_type_for", "_HABIT_RE", "_COMMITMENT_RE"):
         assert not hasattr(praxis_writer, name), name
+
+
+@pytest.mark.parametrize("kind", ["event", " Feeling ", "idea"])
+def test_a_note_that_holds_no_practice_files_none(kind: str) -> None:
+    """Whatever potential comes with it: the model said what the note is (#2464)."""
+    provider = CannedProvider({"t": _praxis("explicit", kind)})
+    classifier = LLMClassifier(LLMConfig(provider="ollama"), provider=provider)
+
+    judged = classifier.classify(_fragment("t"), content="x")
+
+    assert judged.praxis_potential == "none"
+    assert judged.praxis_type is None
