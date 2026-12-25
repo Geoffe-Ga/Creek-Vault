@@ -6,6 +6,9 @@ produces ``ParsedFragment`` objects for downstream processing.
 
 Supported export formats:
 
+- **claude.ai's data export**: ``conversations.json``, a top-level array of
+  ``{"uuid": ..., "name": ..., "chat_messages": [{"sender": ..., "text": ...,
+  "content": [...]}]}`` (#1428)
 - **Multi-conversation**: ``{"conversations": [{"uuid": ..., "messages": ...}, ...]}``
 - **Single-conversation**: ``{"conversation_id": ..., "messages": [...]}``
 
@@ -19,6 +22,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+from creek.ingest._detection import CLAUDE_MESSAGES_KEY, claude_conversations
 from creek.ingest.base import (
     Ingestor,
     ParsedFragment,
@@ -74,12 +78,12 @@ def _extract_text(content: str | list[dict[str, Any]]) -> str:
 # ---- Conversation Normalization ----
 
 
-def _normalize_conversations(data: dict[str, Any]) -> list[dict[str, Any]]:
+def _normalize_conversations(data: object) -> list[dict[str, Any]]:
     """Normalize raw JSON data into a list of conversation dicts.
 
-    Handles both multi-conversation (``{"conversations": [...]}``}) and
-    single-conversation (``{"conversation_id": ..., "messages": [...]}``})
-    export formats.
+    Which documents are Claude exports, and where each keeps its
+    conversations, is :func:`~creek.ingest._detection.claude_conversations`'
+    question.
 
     Args:
         data: The parsed JSON data from a Claude export file.
@@ -88,11 +92,7 @@ def _normalize_conversations(data: dict[str, Any]) -> list[dict[str, Any]]:
         A list of normalized conversation dicts with ``uuid``, ``name``,
         ``created_at``, and ``messages`` keys.
     """
-    if "conversations" in data:
-        return [_normalize_single(c) for c in data["conversations"]]
-    if "messages" in data:
-        return [_normalize_single(data)]
-    return []
+    return [_normalize_single(c) for c in claude_conversations(data) or []]
 
 
 def _normalize_single(conv: dict[str, Any]) -> dict[str, Any]:
@@ -112,7 +112,9 @@ def _normalize_single(conv: dict[str, Any]) -> dict[str, Any]:
     name = conv.get("name") or conv.get("title") or "Untitled"
     created_at = conv.get("created_at") or conv.get("create_time") or ""
     model = conv.get("model")
-    messages = _normalize_messages(conv.get("messages", []))
+    messages = _normalize_messages(
+        conv.get(CLAUDE_MESSAGES_KEY) or conv.get("messages") or []
+    )
 
     result: dict[str, Any] = {
         "uuid": uuid,
@@ -130,7 +132,11 @@ def _normalize_messages(
 ) -> list[dict[str, Any]]:
     """Normalize message dicts to use consistent field names.
 
-    Maps ``timestamp`` to ``created_at`` if the latter is absent.
+    Maps ``timestamp`` to ``created_at``, and claude.ai's ``sender`` to
+    ``role``, when the canonical name is absent. A claude.ai message carries
+    its words twice, as typed ``content`` parts and as a flat ``text`` that
+    also names the tools a reply used; the parts are read, and ``text`` only
+    when they hold no words, as in exports from before there were parts.
 
     Args:
         messages: List of raw message dicts.
@@ -143,6 +149,10 @@ def _normalize_messages(
         m: dict[str, Any] = msg.copy()
         if "created_at" not in m and "timestamp" in m:
             m["created_at"] = m["timestamp"]
+        if "role" not in m and "sender" in m:
+            m["role"] = m["sender"]
+        if not _extract_text(m.get("content", "")) and m.get("text"):
+            m["content"] = m["text"]
         normalized.append(m)
     return normalized
 
@@ -305,9 +315,9 @@ class ClaudeIngestor(Ingestor):
     per human+assistant turn pair. System prompts are skipped. Timestamps
     are normalized to America/Los_Angeles.
 
-    The ingestor supports both the multi-conversation wrapper format
-    (``{"conversations": [...]}``}) and the single-conversation format
-    (``{"conversation_id": ..., "messages": [...]}``}).
+    The ingestor supports claude.ai's own ``conversations.json``, the
+    multi-conversation wrapper format (``{"conversations": [...]}``) and the
+    single-conversation format (``{"conversation_id": ..., "messages": [...]}``).
 
     An optional :class:`ChatbotFilter` can be provided to filter noise
     (system prompts, tool outputs, regenerations) before turn pairing.
@@ -330,9 +340,8 @@ class ClaudeIngestor(Ingestor):
         """Find all Claude export JSON files in the given directory.
 
         Scans ``source_path`` for ``.json`` files, reads each, and checks
-        whether it matches a known Claude export format (has a
-        ``conversations`` key or both ``messages`` and either
-        ``conversation_id`` or ``uuid``).
+        whether it matches a known Claude export format (see
+        :func:`~creek.ingest._detection.claude_conversations`).
 
         Args:
             source_path: Directory to scan for Claude export files.
@@ -466,10 +475,7 @@ class ClaudeIngestor(Ingestor):
             logger.debug("Skipping non-JSON or unreadable file: %s", json_path)
             return None
 
-        if not isinstance(data, dict):
-            return None
-
-        if not self._is_claude_export(data):
+        if claude_conversations(data) is None:
             return None
 
         _, detected = normalize_encoding(content)
@@ -479,20 +485,6 @@ class ClaudeIngestor(Ingestor):
             metadata={},
             detected_encoding=detected,
         )
-
-    @staticmethod
-    def _is_claude_export(data: dict[str, Any]) -> bool:
-        """Check whether a parsed JSON dict looks like a Claude export.
-
-        Args:
-            data: Parsed JSON data.
-
-        Returns:
-            True if the data matches a known Claude export format.
-        """
-        if "conversations" in data:
-            return True
-        return "messages" in data and ("conversation_id" in data or "uuid" in data)
 
     def _parse_conversation(
         self,

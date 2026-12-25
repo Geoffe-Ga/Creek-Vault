@@ -10,7 +10,7 @@ having to think about import order.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -86,3 +86,67 @@ def discord_messages_dir(root: Path) -> Path | None:
         if folder is not None and folder.is_dir():
             return folder
     return None
+
+
+CLAUDE_MESSAGES_KEY = "chat_messages"
+"""The key a claude.ai data export keeps one conversation's messages under."""
+
+
+def _dicts_in(entries: list[Any]) -> list[dict[str, Any]]:
+    """Return the entries of a parsed JSON array that are objects.
+
+    Args:
+        entries: The array.
+
+    Returns:
+        Its objects, in order.
+    """
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def _is_one_claude_conversation(document: dict[str, Any]) -> bool:
+    """Report whether *document* is a single Claude conversation.
+
+    Args:
+        document: One parsed JSON object.
+
+    Returns:
+        ``True`` with ``chat_messages``, or with ``messages`` and an id.
+    """
+    if CLAUDE_MESSAGES_KEY in document:
+        return True
+    return "messages" in document and not document.keys().isdisjoint(
+        {"conversation_id", "uuid"}
+    )
+
+
+def claude_conversations(document: object) -> list[dict[str, Any]] | None:
+    """Return the conversations a Claude export holds, or ``None``.
+
+    The one statement of what a Claude export looks like, asked by the ingestor
+    that reads it and by the upload surface that has to name it (#1428). Three
+    shapes are read:
+
+    * claude.ai's own ``conversations.json``: a top-level array whose entries
+      carry ``chat_messages``. No other export has that key, so a ChatGPT or
+      Discord array is never mistaken for this one;
+    * ``{"conversations": [...]}``;
+    * one conversation, ``{"messages": [...]}`` with an id.
+
+    Args:
+        document: One parsed JSON document.
+
+    Returns:
+        The conversation dicts, or ``None`` when *document* is something else.
+        An empty array is something else: nothing in it says whose it is.
+    """
+    if isinstance(document, list):
+        conversations = _dicts_in(document)
+        is_export = any(CLAUDE_MESSAGES_KEY in entry for entry in conversations)
+        return conversations if is_export else None
+    if not isinstance(document, dict):
+        return None
+    wrapped = document.get("conversations")
+    if isinstance(wrapped, list):
+        return _dicts_in(wrapped)
+    return [document] if _is_one_claude_conversation(document) else None

@@ -21,6 +21,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from creek.ingest._detection import claude_conversations
 from creek.ingest.base import (
     Ingestor,
     ParsedFragment,
@@ -287,7 +288,8 @@ def _is_chatgpt_export(raw_bytes: bytes, encoding: str) -> bool:
 
     A valid ChatGPT export is a JSON array whose elements are dicts
     (each representing a conversation).  Any other top-level JSON
-    structure (e.g. a dict from a Claude export) is rejected.
+    structure is rejected, and so is Claude's own array of conversations,
+    which keeps its messages under another key.
 
     Args:
         raw_bytes: The raw file content.
@@ -305,7 +307,9 @@ def _is_chatgpt_export(raw_bytes: bytes, encoding: str) -> bool:
         return False
 
     # An empty list is technically valid (no conversations)
-    return all(isinstance(item, dict) for item in data)
+    return claude_conversations(data) is None and all(
+        isinstance(item, dict) for item in data
+    )
 
 
 _MISSING_TIMESTAMP_SENTINEL = datetime(2000, 1, 1, tzinfo=LA_TZ)

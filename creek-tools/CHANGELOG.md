@@ -9,6 +9,11 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Creek reads the file claude.ai sends you.** `--type claude`, `creek process`
+  and an upload read claude.ai's own `conversations.json`: a list of
+  conversations with their messages under `chat_messages`. Creek only knew a
+  shape claude.ai does not write, so a real export gave no notes and no error.
+  The shapes it read before still work.
 - **Creek installs with one command and checks itself.** `install.sh` installs a
   numbered release on a Mac with an Apple chip (macOS 14 or later) or on Linux,
   with the package versions the release was tested with. It needs no Python and

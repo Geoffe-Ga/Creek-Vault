@@ -61,10 +61,11 @@ import shutil
 import stat
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from creek.ingest._detection import (
     POSTS_CSV_FILENAME,
+    claude_conversations,
     discord_messages_dir,
     extract_post_id,
 )
@@ -526,24 +527,14 @@ def _document_is_chatgpt(document: object) -> bool:
 def _document_is_claude(document: object) -> bool:
     """Report whether *document* is a Claude conversation export.
 
-    Restates :meth:`creek.ingest.claude.ClaudeIngestor._is_claude_export`'s
-    rule — a top-level dict with ``conversations``, or with ``messages`` plus
-    an id — because that method is a private static on the ingestor and
-    importing it here would couple detection to the ingestor's internals in
-    the direction this module exists to avoid.
-
     Args:
         document: One parsed JSON document.
 
     Returns:
-        ``True`` when it matches either Claude export shape.
+        ``True`` when :func:`~creek.ingest._detection.claude_conversations`,
+        the rule the ingestor itself reads by, finds conversations in it.
     """
-    if not isinstance(document, dict):
-        return False
-    data: dict[str, Any] = document
-    if "conversations" in data:
-        return True
-    return "messages" in data and ("conversation_id" in data or "uuid" in data)
+    return claude_conversations(document) is not None
 
 
 _DISCORD_MESSAGE_SIGNATURES: Final[tuple[frozenset[str], ...]] = (
@@ -622,8 +613,9 @@ _DOCUMENT_DETECTORS: Final[tuple[tuple[str, Callable[[object], bool]], ...]] = (
 The same ``chatgpt`` and ``claude`` predicates :data:`_DETECTORS` reaches
 through a directory, so a file is named the same way loose as it is zipped.
 ``substack`` is absent because no single JSON document is a Substack export.
-The three shapes are mutually exclusive — a list with ``mapping``, a dict, a
-list without ``mapping`` — so the order here decides nothing.
+The shapes are mutually exclusive — a list with ``mapping``, a dict or a list
+with ``chat_messages``, a list of Discord messages — so the order here decides
+nothing.
 """
 
 
