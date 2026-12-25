@@ -111,6 +111,9 @@ to locate the originating commit for any reference below.
   that its text files were "contested" and how to purge them, though nothing was
   wrong. It now speaks up only when your vault holds two notes for one file, as
   one filled long ago may (#2470).
+- **Creek's packages import on their own again.** `import creek.vault`,
+  `creek.link` or `creek.lint` failed in a script that loaded nothing else first;
+  the commands weren't affected (#2472).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

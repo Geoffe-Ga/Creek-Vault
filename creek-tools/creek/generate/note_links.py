@@ -14,10 +14,11 @@ from typing import TYPE_CHECKING, Final
 from creek.classify.privacy_filter import raw_privacy_tier
 from creek.models import PrivacyTier
 from creek.vault.links import link_safe_name, read_header_meta
-from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from creek.vault.writer import VaultWriter
 
 _BY_ID: Final[re.Pattern[str]] = re.compile(
     r"\[\[(?P<id>frag-[\w-]+)(?:\|(?P<shown>[^\[\]]*))?\]\]"
@@ -54,6 +55,9 @@ def open_note_links(
     """
     if _BY_ID.search(text) is None:
         return text
+    # Imported here: the writer needs the models, and loading them loads this.
+    from creek.vault.writer import VaultWriter
+
     try:
         writer = VaultWriter(vault_path=vault_path)
     except FileNotFoundError:
