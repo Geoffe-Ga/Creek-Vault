@@ -63,7 +63,8 @@ class IngestRunResult:
         created / updated / unchanged: Per-action tallies of the idempotent write.
         tombed: Ledgered units soft-tombed because a full-source pass no longer
             saw them.
-        skipped: Units skipped by incremental/``since`` filtering.
+        skipped: Units left out by incremental/``since`` filtering (#677), and
+            those of a file another type filed (#2474).
         warnings: Non-fatal operator advisories. Unlike *errors*, these do not
             mean anything failed — they mean the run detected a vault state
             that will cause trouble if left alone (#1329). Written for an

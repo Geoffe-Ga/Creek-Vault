@@ -90,6 +90,8 @@ class FileReaders:
         ledgered = self._in_ledgers(key)
         if source_type in ledgered:
             return False
+        # No two types without a ledger read the same kind of file, so there is
+        # no need to read the notes for one of them.
         if source_type not in LEDGERED_SOURCES and not ledgered:
             return False
         readers = ledgered | self._in_notes(key)
