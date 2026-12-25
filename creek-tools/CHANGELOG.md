@@ -43,6 +43,9 @@ to locate the originating commit for any reference below.
   Desktop starts the server from another one, so it answered as if there were no
   vault. `creek-tools-mcp --vault <path>` names the vault, and refuses a folder
   that isn't one. Setups that already work need no change.
+- **A dated note is filed under its date.** A note with `date: 2026-11-02` was
+  filed as `2026-11-01-…`, and a document read in the evening in California as
+  the next day. Notes already in your vault keep their names.
 - **An installed Creek puts the ontology in new vaults.** `creek init` copied it
   from the repository, so a Creek installed any other way left that folder empty
   without saying so. The package now carries the file.
