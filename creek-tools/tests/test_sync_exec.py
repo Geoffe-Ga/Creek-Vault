@@ -22,13 +22,17 @@ from creek.cli import (
     _sync_index,
     _sync_ingest_source,
     _sync_link,
-    _sync_pull,
     _sync_source_input,
     _sync_state_path,
     app,
 )
 from creek.config import CreekConfig, SyncConfig
-from creek.ingest.gdrive import DownloadResult, DriveFile, GoogleApiDriveClient
+from creek.ingest.gdrive import (
+    DownloadResult,
+    DriveFile,
+    GoogleApiDriveClient,
+    TokenInspection,
+)
 from tests.helpers import write_raw_fragment_file
 
 if TYPE_CHECKING:
@@ -116,7 +120,8 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Replace the sync step helpers with recorders; return the call log."""
     calls: list[str] = []
     monkeypatch.setattr(
-        "creek.cli._sync_pull", lambda s, _c, _v: calls.append(f"pull:{s}") or ()
+        "creek.cli._sync_drive",
+        lambda _c, _v: calls.append("drive") or SourceRunRecord(),
     )
     # ``list.append`` returns ``None``, which ``_sync_run_tier_a`` stored as the
     # ingested count — so under this spy ``last-run.json`` was already writing
@@ -142,16 +147,18 @@ class TestTierOrchestration:
     def test_tier_a_runs_cheap_chain_and_never_links(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Tier A is pull -> ingest; no classify, link or index (R6, #2157)."""
+        """Tier A is one step a source; no classify, link or index (R6, #2157)."""
         calls = _spy_steps(monkeypatch)
-        cfg = _fake_config(tmp_path / "v", tmp_path / "src", {"fakesrc": True})
+        cfg = _fake_config(
+            tmp_path / "v", tmp_path / "src", {"fakesrc": True, "gdrive": True}
+        )
         monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _v: cfg)
 
         result = runner.invoke(
             app, ["sync", "--tier", "A", "--vault", str(tmp_path / "v")]
         )
         assert result.exit_code == 0, result.output
-        assert calls == ["pull:fakesrc", "ingest:fakesrc"]
+        assert calls == ["ingest:fakesrc", "drive"]
         assert "link" not in calls
         assert "index" not in calls
 
@@ -180,8 +187,7 @@ class TestTierOrchestration:
         monkeypatch.setattr("creek.cli._load_config_for_vault", lambda _v: cfg)
 
         runner.invoke(app, ["sync", "--tier", "A", "--vault", str(tmp_path / "v")])
-        assert "pull:journal" in calls
-        assert "pull:discord" not in calls
+        assert calls == ["ingest:journal"]
 
     def test_dry_run_does_not_execute(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -217,7 +223,7 @@ class TestTierOrchestration:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert calls == ["pull:discord", "ingest:discord"]
+        assert calls == ["ingest:discord"]
 
 
 # ---- Step helper delegation --------------------------------------------
@@ -267,23 +273,6 @@ class TestStepHelpers:
         monkeypatch.setattr("creek.generate.indexes.IndexGenerator", _FakeIG)
         _sync_index(tmp_path)
         assert "generate_all" in log
-
-    def test_pull_non_gdrive_is_noop(self, tmp_path: Path) -> None:
-        """A local source has no pull step."""
-        _sync_pull("journal", _fake_config(tmp_path, tmp_path, {}), tmp_path)
-
-    def test_pull_gdrive_unavailable_skips(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """gdrive pull skips cleanly when the optional libs are unavailable."""
-        from creek.ingest.gdrive import GoogleApiDriveClient
-
-        monkeypatch.setattr(GoogleApiDriveClient, "is_available", lambda _self: False)
-        _sync_pull("gdrive", _fake_config(tmp_path, tmp_path, {}), tmp_path)
-
-    def test_ingest_source_gdrive_is_noop(self, tmp_path: Path) -> None:
-        """gdrive is a downloader, not an ingestor — ingest step no-ops."""
-        _sync_ingest_source("gdrive", _fake_config(tmp_path, tmp_path, {}), tmp_path)
 
     def test_ingest_source_journal_runs_incremental(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -528,7 +517,7 @@ class TestTierBConfirmationGate:
         )
 
         assert result.exit_code == 0, result.output
-        assert calls == ["pull:fakesrc", "ingest:fakesrc"]
+        assert calls == ["ingest:fakesrc"]
         assert "continue?" not in _flatten(result.output).lower(), result.output
 
     def test_dry_run_tier_b_is_not_gated_when_interactive(
@@ -755,10 +744,10 @@ def _drive_file(name: str) -> DriveFile:
 class _StubDriveDownloader:
     """A ``GoogleDriveDownloader`` stand-in that returns a canned result.
 
-    ``_sync_pull`` imports the downloader *inside* the function body, so the
-    patchable seam is the attribute on :mod:`creek.ingest.gdrive` rather than
-    a name bound in :mod:`creek.cli`. The canned result lives on the class and
-    is swapped per test by ``monkeypatch.setattr``, which restores it.
+    :mod:`creek.ingest.drive_intake` reads the class off
+    :mod:`creek.ingest.gdrive` when it runs, so that is the patchable seam. The
+    canned result lives on the class and is swapped per test by
+    ``monkeypatch.setattr``, which restores it.
     """
 
     result: ClassVar[DownloadResult] = DownloadResult(downloaded=(), skipped=())
@@ -783,7 +772,9 @@ def _install_fake_drive(
         monkeypatch: The test's patcher.
         result: The outcome ``download_all`` should report.
     """
+    signed_in = TokenInspection(present=True, valid=True, refreshable=True, expiry=None)
     monkeypatch.setattr(GoogleApiDriveClient, "is_available", lambda _self: True)
+    monkeypatch.setattr("creek.ingest.gdrive.inspect_token", lambda _path: signed_in)
     monkeypatch.setattr(_StubDriveDownloader, "result", result)
     monkeypatch.setattr(
         "creek.ingest.gdrive.GoogleDriveDownloader", _StubDriveDownloader

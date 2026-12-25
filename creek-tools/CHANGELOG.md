@@ -105,6 +105,13 @@ to locate the originating commit for any reference below.
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was
   filed as `2026-11-01-…`, and a document read in the evening in California as
   the next day. Notes already in your vault keep their names.
+- **A scheduled sync files what it fetches from Google Drive.** `creek sync`
+  downloaded new files and stopped there. It now makes a note of each, as a sync
+  over the network does, and names a file it has no reader for (#2445).
+- **A vault without Google Drive can be synced.** Drive is on by default, and in
+  a vault that never connected it every scheduled run ended in a traceback
+  before it reached the journal. Drive is now one line in `creek sync --status`
+  that says what to do, and so is a Drive that is offline (#2443).
 - **Four smaller repairs.** `creek classify --calibrate` works in an installed
   Creek, because its examples come with it. `creek classify` says why the model
   gave no verdict, as `creek process` does. A Google Drive sync follows the

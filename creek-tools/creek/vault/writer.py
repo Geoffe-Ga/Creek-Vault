@@ -204,7 +204,7 @@ serialising unrelated routes would buy nothing and cost throughput.
 It is deliberately a key no connector holds.
 :func:`creek._fslock.vault_lock` fronts ``flock`` with a plain
 :class:`threading.Lock` and is therefore **not reentrant**;
-``creek_mcp.tools.drive`` already holds ``gdrive.lock`` across its whole
+``creek.ingest.drive_intake`` already holds ``gdrive.lock`` across its whole
 download-and-ingest window, so a fragment-write lock named after the
 ledger would self-deadlock every sync for the full timeout and then
 refuse it.

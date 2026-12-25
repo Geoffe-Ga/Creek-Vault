@@ -26,8 +26,8 @@ import pytest
 
 from creek import _fslock
 from creek._fslock import VaultLockTimeoutError, vault_lock
+from creek.ingest import drive_intake
 from creek_mcp.httpapi.middleware.limits import DEFAULT_TIMEOUT_SECONDS
-from creek_mcp.tools import drive as drive_tools
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -797,7 +797,7 @@ def _vault_lock_call_sites() -> list[tuple[str, int, str | None]]:
 def test_every_vault_lock_call_site_waits_less_than_the_request_deadline() -> None:
     """No caller may out-wait the ``/v1`` timeout, and none may drift.
 
-    ``creek_mcp.tools.drive`` used to carry its own ``10.0`` with the
+    ``creek.ingest.drive_intake`` used to carry its own ``10.0`` with the
     same justification the primitive's default carried, and only the
     primitive's was pinned — two numbers, one invariant, one test. The
     duplicate is now an alias, and this walks the AST so a *third* copy
@@ -812,7 +812,7 @@ def test_every_vault_lock_call_site_waits_less_than_the_request_deadline() -> No
 
     permitted = {
         None: _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS,
-        "_SYNC_LOCK_TIMEOUT_SECONDS": drive_tools._SYNC_LOCK_TIMEOUT_SECONDS,
+        "_SYNC_LOCK_TIMEOUT_SECONDS": drive_intake._SYNC_LOCK_TIMEOUT_SECONDS,
         "DEFAULT_LOCK_TIMEOUT_SECONDS": _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS,
         "NO_WAIT_LOCK_TIMEOUT_SECONDS": _fslock.NO_WAIT_LOCK_TIMEOUT_SECONDS,
     }
@@ -826,5 +826,5 @@ def test_every_vault_lock_call_site_waits_less_than_the_request_deadline() -> No
             assert 0 < permitted[timeout] < DEFAULT_TIMEOUT_SECONDS
 
     assert (
-        drive_tools._SYNC_LOCK_TIMEOUT_SECONDS == _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS
+        drive_intake._SYNC_LOCK_TIMEOUT_SECONDS == _fslock.DEFAULT_LOCK_TIMEOUT_SECONDS
     )
