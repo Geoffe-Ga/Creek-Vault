@@ -3,7 +3,8 @@
 Extracts human-readable insights from code repositories: READMEs,
 CLAUDE.md project context, Architecture Decision Records, significant
 comments (3+ lines or marked with TODO/FIXME/NOTE/HACK), Python
-docstrings, and commit messages. Skips generated and vendor directories.
+docstrings, and commit messages. A program in any other language is one note
+holding the whole file (#2400). Skips generated and vendor directories.
 
 Exports:
     CodeIngestor: Concrete ``Ingestor`` subclass for code repositories.
@@ -30,6 +31,7 @@ from creek.ingest.base import (
     normalize_encoding,
     parse_authored_at,
 )
+from creek.ingest.generic import SOURCE_CODE_EXTENSIONS, GenericIngestor
 from creek.ingest.routing import SKIPPED_DIRECTORY_NAMES
 from creek.models import SourcePlatform
 
@@ -493,6 +495,22 @@ def _derive_title(fragment: ParsedFragment) -> str:
     return Path(fragment.source_path).stem
 
 
+_PROGRAM = "program"
+"""The artifact type of a program kept whole, in a language not taken apart."""
+
+
+def _is_whole_program(fragment: ParsedFragment) -> bool:
+    """Report whether a fragment is a whole file the generic reader parsed.
+
+    Args:
+        fragment: The parsed fragment.
+
+    Returns:
+        ``True`` for one :class:`~creek.ingest.generic.GenericIngestor` made.
+    """
+    return fragment.metadata.get("source_type") == "generic"
+
+
 # ---- CodeIngestor ----
 
 
@@ -504,6 +522,14 @@ class CodeIngestor(Ingestor):
     comments, Python docstrings, and commit messages. Skips generated
     and vendor directories (node_modules, .venv, __pycache__, etc.).
     """
+
+    def __init__(self) -> None:
+        """Set up the reader programs in other languages are handed to.
+
+        The same reader ``creek process`` and an upload use for a program, so
+        one file is one note with one id whichever way it arrives.
+        """
+        self._whole_file = GenericIngestor()
 
     def discover(self, source_path: Path) -> list[RawDocument]:
         """Find all relevant code files at the given source path.
@@ -598,7 +624,7 @@ class CodeIngestor(Ingestor):
     def _is_relevant_file(self, path: Path) -> bool:
         """Check if a file is relevant for code ingestion.
 
-        Relevant files are READMEs, CLAUDE.md, ADRs, and Python files.
+        Relevant files are READMEs, CLAUDE.md, ADRs, and programs.
 
         Args:
             path: The file path to check.
@@ -612,7 +638,7 @@ class CodeIngestor(Ingestor):
             return True
         if _is_adr_file(path) and path.suffix in (".md", ".rst", ".txt"):
             return True
-        return path.suffix == ".py"
+        return path.suffix.lower() in SOURCE_CODE_EXTENSIONS
 
     def _classify_file(self, path: Path) -> str:
         """Classify a file by its artifact type.
@@ -631,6 +657,8 @@ class CodeIngestor(Ingestor):
             return "adr"
         if path.suffix == ".py":
             return "python"
+        if path.suffix.lower() in SOURCE_CODE_EXTENSIONS:
+            return _PROGRAM
         return "other"
 
     def _add_file_document(self, file_path: Path, docs: list[RawDocument]) -> None:
@@ -691,6 +719,8 @@ class CodeIngestor(Ingestor):
             A list of ``ParsedFragment`` objects extracted from the document.
         """
         artifact_type = raw.metadata.get("artifact_type", "other")
+        if artifact_type == _PROGRAM:
+            return self._whole_file.parse(raw)
         text, _encoding = normalize_encoding(raw.content)
         timestamp = _get_file_timestamp(raw.path)
         # Commits-pseudo-document carries the repo path itself, not a
@@ -850,6 +880,8 @@ class CodeIngestor(Ingestor):
         Returns:
             A Markdown-formatted string.
         """
+        if _is_whole_program(fragment):
+            return self._whole_file.convert_to_markdown(fragment)
         artifact_type = fragment.metadata.get("artifact_type", "")
 
         if artifact_type in ("readme", "adr", "claude_md"):
@@ -930,6 +962,8 @@ class CodeIngestor(Ingestor):
         Returns:
             A dict of frontmatter key-value pairs.
         """
+        if _is_whole_program(fragment):
+            return self._whole_file.generate_frontmatter(fragment)
         title = _derive_title(fragment)
         artifact_type = fragment.metadata.get("artifact_type", "")
 

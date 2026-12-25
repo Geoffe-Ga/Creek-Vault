@@ -12,12 +12,12 @@ Every ingestor is registered in `creek.ingest.INGESTOR_REGISTRY`. The table maps
 | `chatgpt`       | ChatGPT's data export: the `.zip`, its folder, or its `conversations.json`. | none                    |
 | `discord`       | Discord's data package: the `.zip` or its folder.                     | none                          |
 | `substack`      | A Substack export: the `.zip` or its folder.                          | none                          |
-| `code`          | A directory tree of source files (`.py`, `.ts`, `.go`, `.md`, …).     | none                          |
-| `document`      | `.docx`, `.pdf`, `.html`, `.txt` and `.rtf`. An image-only PDF is detected and OCR'd page by page. | `python-docx`, `pdfminer.six`; for scanned PDFs also `pytesseract`, `pdf2image`, system `tesseract`, `poppler` |
-| `markdown`      | Loose `.md` files.                                                    | none                          |
+| `code`          | A directory tree of source files. Python gives its docstrings and significant comments; a program in another common language (`.ts`, `.go`, `.rs`, …) is one note; so are a README, `CLAUDE.md` and decision records. | none |
+| `document`      | `.docx`, `.pdf`, `.html`, `.txt` and `.rtf`. An image-only PDF, one page or many, is OCR'd page by page. | `python-docx`, `pdfminer.six`; for scanned PDFs also `pytesseract`, `pdf2image`, system `tesseract`, `poppler` |
+| `markdown`      | Loose `.md` and `.markdown` files.                                                  | none                          |
 | `spreadsheet`   | `.xlsx` (one fragment per sheet) and `.csv` (one fragment per file).  | `openpyxl` (XLSX only)        |
 | `presentation`  | `.pptx` (one fragment per deck; slides become sections).              | `python-pptx`                 |
-| `image`         | `.png` / `.jpg` / `.jpeg` / `.gif` / `.bmp` / `.tiff` / `.webp` via OCR. **Not** `.pdf` — a scanned PDF is ingested with `--type document`. | `pytesseract`, system `tesseract` |
+| `image`         | `.png` / `.jpg` / `.jpeg` / `.gif` / `.bmp` / `.tif` / `.tiff` / `.webp` via OCR. **Not** `.pdf` — a scanned PDF is ingested with `--type document`. | `pytesseract`, system `tesseract` |
 | `generic`       | Plain-text fallback for unknown extensions.                           | none                          |
 
 The four exports can sit anywhere under the folder you name, zipped or not, so
@@ -230,14 +230,14 @@ creek ingest --type code         --input ~/projects/diary     --vault ~/Obsidian
 
 ## Image (`image`)
 
-- Drives `pytesseract` against the extensions in `creek.ingest.images.IMAGE_EXTENSIONS`: `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tiff`, `.webp`.
+- Drives `pytesseract` against the extensions in `creek.ingest.images.IMAGE_EXTENSIONS`: `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`.
 - **`.pdf` is not one of them**, so `creek ingest --type image` over a directory of PDFs discovers nothing. A scanned PDF is ingested with `--type document`, which detects it and routes the pages here internally — see [Scanned PDFs](#scanned-pdfs) below.
 - The OCR backend is **injectable**: swap in a different engine by implementing `creek.ingest.images.OcrEngine` and passing it to `ImageIngestor(engine=…)`. Useful for tests and for trying alternative OCR engines. To reach it from a vault config instead, register the engine in `creek.ingest.images.OCR_ENGINES` and name it in `ocr.engine`.
 - Confidence below `OCRConfig.min_confidence` stamps `review: pending_review` on the fragment's frontmatter. That is a marker for a human reader: **no command filters on it**, and in particular `creek redact --review` selects by findings, not by this key.
 
 ## Scanned PDFs
 
-- A PDF is treated as scanned when it has **more than one page** and yields fewer than 100 characters of extractable text. A single-page PDF is never flagged — one page holding little text is indistinguishable from one page that genuinely says little, so the detector declines to guess.
+- A PDF is treated as scanned when it has **more than one page** and yields fewer than 100 characters of extractable text. One page can genuinely say little, so a single-page PDF is treated as scanned only when it yields **no text at all**.
 - A detected scan is handed to `ImageIngestor.ingest_pdf`, which renders each page with `pdf2image` and OCRs it. Each page becomes **its own fragment**, titled `<stem> — page N`, bodied with that page's OCR text, and rendered with an `![[file.pdf#page=N]]` embed so Obsidian shows the right page.
 - Each page carries a distinct `source_unit` (`page-N`), so the ingest ledger holds one record per page: re-ingesting an unchanged scan reports every page `unchanged` and orphans nothing.
 - The written frontmatter carries `scanned: true`, `page: N`, and `review: pending_review` when that page's OCR confidence fell below `ocr.min_confidence`.

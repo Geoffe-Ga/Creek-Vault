@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".webp"},
+    {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"},
 )
 """File extensions handled by :class:`ImageIngestor`."""
 
