@@ -9,7 +9,7 @@ before, and its answer is parsed as strictly.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, TypeAlias, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -64,6 +64,53 @@ def complete_json(
     return provider.complete(prompt, max_tokens=max_tokens)
 
 
+class ShapedPrompt(str):
+    """A prompt that carries the shape of the answer it asks for (#2461).
+
+    It is the text it says, wherever it is sent. The frame that finally calls a
+    provider reads :attr:`schema`, so the ones in between, and a test's stand-in
+    for the model, need know nothing of it.
+
+    Attributes:
+        schema: What the answer must look like.
+    """
+
+    __slots__ = ("schema",)
+
+    schema: JSONSchema
+
+    def __new__(cls, text: str, schema: JSONSchema) -> Self:
+        """Return *text* with its answer's *schema*."""
+        prompt = super().__new__(cls, text)
+        prompt.schema = schema
+        return prompt
+
+
+def complete_prompt(
+    provider: LLMProvider, prompt: str, *, max_tokens: int | None = None
+) -> Completion:
+    """Send *prompt*, held to its answer's shape when it carries one.
+
+    Args:
+        provider: Any provider.
+        prompt: The whole prompt.
+        max_tokens: The answer's ceiling, or ``None`` for the provider's own.
+
+    Returns:
+        The provider's completion.
+    """
+    if isinstance(prompt, ShapedPrompt):
+        return complete_json(
+            provider, prompt, schema=prompt.schema, max_tokens=max_tokens
+        )
+    return provider.complete(prompt, max_tokens=max_tokens)
+
+
+def nullable(schema: JSONSchema) -> JSONSchema:
+    """Return the schema of a value in *schema*'s shape, or ``null``."""
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
 def object_schema(properties: Mapping[str, object]) -> JSONSchema:
     """Return the schema of an object that has every one of *properties*.
 
@@ -80,4 +127,12 @@ def object_schema(properties: Mapping[str, object]) -> JSONSchema:
     }
 
 
-__all__ = ["JSONProvider", "JSONSchema", "complete_json", "object_schema"]
+__all__ = [
+    "JSONProvider",
+    "JSONSchema",
+    "ShapedPrompt",
+    "complete_json",
+    "complete_prompt",
+    "nullable",
+    "object_schema",
+]

@@ -28,6 +28,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from creek.care.guardrail import acute_distress_guard
 from creek.classify.llm.pool_boundary import declared_pool_request
 from creek.classify.llm.request_key import InvalidRequestKeyError
+from creek.classify.structured import complete_prompt
 from creek.config import CONFIG_PATH_ENV_VAR, load_config, load_vault_config
 from creek.models import VoiceRegister
 from creek_mcp.access_log import OperatorGrant, bound_operator_grant
@@ -1041,7 +1042,7 @@ def _complete_reflection(
             structured unavailable response; it never parses partial JSON or
             retries the same bounded call.
     """
-    completion = provider.complete(prompt, max_tokens=max_tokens)
+    completion = complete_prompt(provider, prompt, max_tokens=max_tokens)
     if completion.stop_reason == "max_tokens":
         msg = "generation output reached its token ceiling"
         raise RuntimeError(msg)

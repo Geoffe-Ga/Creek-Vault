@@ -112,6 +112,10 @@ to locate the originating commit for any reference below.
   Desktop starts the server from another one, so it answered as if there were no
   vault. `creek-tools-mcp --vault <path>` names the vault, and refuses a folder
   that isn't one. Setups that already work need no change.
+- **A reflection no longer comes back empty over a bracket.** With `llama3.2:3b`,
+  5 answers in 14 were thrown away for a bracket out of place, and the writer
+  was told there was nothing to say. Ollama is now given the exact shape, as it
+  is for the reports, and all 14 came back whole (#2461).
 - **An RTF file reads as its words.** It was kept as raw formatting codes. Import
   the file again and its note is corrected.
 - **Substack posts keep their title and date.** Every post in an export was filed
