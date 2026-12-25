@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path  # runtime use: resolving recorded source paths
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from creek.ingest.archive import is_supported_archive
 from creek.ingest.base import (
     IngestResult,
     assemble_ingested_fragment,
@@ -162,7 +163,8 @@ would make every key unreadable for no additional safety.
 
 
 _DERIVED_OUT_OF_VAULT_KEY_RE: Final = re.compile(
-    rf"^{_OUT_OF_VAULT_PREFIX}/([0-9a-f]{{{_PATH_DIGEST_CHARS}}})/([^/]+)$",
+    rf"^{_OUT_OF_VAULT_PREFIX}/([0-9a-f]{{{_PATH_DIGEST_CHARS}}})"
+    r"/([^/]+|[^/]+\.[Zz][Ii][Pp]/.+)$",
 )
 """Matches a string this module already minted as an out-of-vault key (#1575).
 
@@ -172,6 +174,10 @@ by ``pin_ids`` and by the ledger's adoption proof. Without recognising its own
 output, that second derivation resolves ``external/<digest>/<name>`` against
 the current working directory and mints a *different* key — so the migration
 would write a ledger record the next ingest never looks up.
+
+A document read out of an archive keeps its place inside it
+(``external/<digest>/claude.zip/conversations.json``, #2396), which is the only
+filename that may hold a slash.
 
 Built from the same two constants the minting arm uses, so the recogniser and
 the writer cannot drift apart. An in-vault directory genuinely named
@@ -207,12 +213,32 @@ def split_out_of_vault_key(source_key: str) -> tuple[str, str] | None:
     return None if match is None else (match[1], match[2])
 
 
+def _enclosing_archive(resolved: Path) -> Path | None:
+    """Return the archive a document was read out of, when it was.
+
+    Asks the disk rather than the name, so a folder somebody called
+    ``old.zip`` keeps the key it has always had.
+
+    Args:
+        resolved: A document's resolved path.
+
+    Returns:
+        The archive file above it, or ``None`` for an ordinary file.
+    """
+    for parent in resolved.parents:
+        if is_supported_archive(parent.name) and parent.is_file():
+            return parent
+    return None
+
+
 def derive_source_key(source_path: str, vault_path: Path) -> str:
     """Return a stable ``source_key`` for a source file (#672, #953).
 
     Prefers the path relative to the vault root (the stable identity a
     re-ingested edit is matched on). A source that lives *outside* the vault
-    is keyed ``external/<digest of its parent>/<filename>``.
+    is keyed ``external/<digest of its parent>/<filename>``, and a document
+    read out of an archive by the archive's own key with its place inside the
+    archive after it, so erasing by the archive's path finds every one (#2396).
 
     **The in-vault arm below is byte-identical to the one every already-synced
     vault was keyed with, and must stay that way.** A fragment's identity is
@@ -264,8 +290,9 @@ def derive_source_key(source_path: str, vault_path: Path) -> str:
         return candidate.resolve().relative_to(vault_path.resolve()).as_posix()
     except ValueError:
         resolved = candidate.resolve()
-        digest = directory_digest(resolved.parent)
-        return f"{_OUT_OF_VAULT_PREFIX}/{digest}/{resolved.name}"
+        folder = (_enclosing_archive(resolved) or resolved).parent
+        name = resolved.relative_to(folder).as_posix()
+        return f"{_OUT_OF_VAULT_PREFIX}/{directory_digest(folder)}/{name}"
 
 
 def legacy_source_key(source_path: str, vault_path: Path) -> str | None:

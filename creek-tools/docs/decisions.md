@@ -119,7 +119,7 @@ The lifecycle is conventionally one-directional: a decision in `enacted` or `ref
 ## CLI route
 
 ```bash
-creek report --type decision --vault ~/Obsidian/Creek-Vault
+creek report --type decisions --vault ~/Obsidian/Creek-Vault
 ```
 
 Drives the detector across `01-Fragments/`, drafts notes for newly-detected candidates under `08-Decisions/Active/`, and refreshes the context block (with guardrails applied) on every Active decision. See [`generation.md`](generation.md#reports) for the shared `--type` table.
@@ -128,6 +128,6 @@ Drives the detector across `01-Fragments/`, drafts notes for newly-detected cand
 
 ## See also
 
-- [`generation.md`](generation.md) — broader generation surface, including `report --type decision`.
+- [`generation.md`](generation.md) — broader generation surface, including `report --type decisions`.
 - [Ontology §12](../../docs/Ontology/creek_ontology_agent_prompt.md) — full spec.
 - `creek/models.py:Decision`, `DecisionStatus`, `DecisionCandidate` — frontmatter schema.

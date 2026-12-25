@@ -2,9 +2,7 @@
 
 The four richest sources a person owns — Discord history, a ChatGPT export, a
 Claude export, a Substack export — are shipped by their platforms as one
-``.zip`` and read by Creek as a *directory*. Every one of those ingestors bails
-on a non-directory input (``chatgpt.py``/``claude.py``/``discord.py``/
-``substack.py`` each open ``discover`` with an ``is_dir()`` guard), so before
+``.zip`` and read by Creek as a *directory*. Before
 this module the only upload surface Creek published could not accept any of
 them: ``creek_mcp.tools.upload`` refused ``.zip`` with a "unpack it yourself"
 remedy, which a remote consumer holding only bytes cannot carry out.
@@ -57,14 +55,18 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import stat
 import zipfile
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from creek.ingest._detection import (
     POSTS_CSV_FILENAME,
+    claude_conversations,
     discord_messages_dir,
     extract_post_id,
 )
@@ -99,6 +101,34 @@ JSON export compresses hard, so a 10 MiB upload legitimately becomes tens of
 megabytes of conversation text, and a cap equal to the upload cap would refuse
 every real archive. It is the ceiling on what a *compressed* payload may cost
 the host, which is the quantity a zip bomb attacks.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveLimits:
+    """How much one archive may cost the computer that unpacks it.
+
+    Attributes:
+        entries: Most members it may hold.
+        extracted_bytes: Most bytes those members may unpack to.
+    """
+
+    entries: int
+    extracted_bytes: int
+
+
+UPLOAD_ARCHIVE_LIMITS: Final[ArchiveLimits] = ArchiveLimits(
+    entries=MAX_ARCHIVE_ENTRIES, extracted_bytes=MAX_EXTRACTED_BYTES
+)
+"""The bounds on an archive somebody sent to a server."""
+
+OWN_ARCHIVE_LIMITS: Final[ArchiveLimits] = ArchiveLimits(
+    entries=500_000, extracted_bytes=4 * 1024 * 1024 * 1024
+)
+"""The bounds on an archive the owner names on their own computer (#2396).
+
+Years of conversations are more than an upload may be, and the owner is not an
+attacker. A bound stays, so a corrupt archive cannot fill the disk.
 """
 
 _COPY_CHUNK_BYTES: Final[int] = 64 * 1024
@@ -264,7 +294,9 @@ def _refuse_unwritable_kind(info: zipfile.ZipInfo) -> None:
         raise ArchiveRefusedError(UNSAFE_ENTRY_REASON)
 
 
-def _refuse_declared_excess(infos: list[zipfile.ZipInfo]) -> None:
+def _refuse_declared_excess(
+    infos: list[zipfile.ZipInfo], limits: ArchiveLimits
+) -> None:
     """Refuse an archive whose own central directory exceeds the bounds.
 
     Runs before a single member is opened, which is the whole point: a zip
@@ -274,15 +306,16 @@ def _refuse_declared_excess(infos: list[zipfile.ZipInfo]) -> None:
     write.
 
     Args:
-        infos: Every member record in the archive.
+        infos: Every member record that would be written.
+        limits: The bounds this archive is held to.
 
     Raises:
         ArchiveRefusedError: With :data:`TOO_MANY_ENTRIES_REASON` or
             :data:`TOO_LARGE_REASON`.
     """
-    if len(infos) > MAX_ARCHIVE_ENTRIES:
+    if len(infos) > limits.entries:
         raise ArchiveRefusedError(TOO_MANY_ENTRIES_REASON)
-    if sum(info.file_size for info in infos) > MAX_EXTRACTED_BYTES:
+    if sum(info.file_size for info in infos) > limits.extracted_bytes:
         raise ArchiveRefusedError(TOO_LARGE_REASON)
 
 
@@ -325,25 +358,58 @@ def _write_member(
             sink.write(chunk)
 
 
-def _extract_members(raw: bytes, root: Path) -> None:
-    """Write every member of the ZIP in *raw* under *root*, or refuse.
+def _keep_modified_time(info: zipfile.ZipInfo, destination: Path) -> None:
+    """Give an unpacked file the modification time its archive records.
+
+    A post with no date of its own is dated, and its fragment id derived, from
+    this time. Left at the moment of unpacking, the same archive read twice
+    would file it twice. The archive's clock carries no timezone; UTC is
+    assumed, so every computer derives the same id.
+
+    Args:
+        info: The member's record.
+        destination: The file just written.
+    """
+    try:
+        modified = datetime(*info.date_time, tzinfo=UTC).timestamp()
+    except ValueError:
+        # Some tools write month or day 0. The start of the format's own
+        # calendar is as good a guess, and it is the same one every time.
+        modified = datetime(1980, 1, 1, tzinfo=UTC).timestamp()
+    os.utime(destination, (modified, modified))
+
+
+def _extract_members(
+    source: bytes | Path,
+    root: Path,
+    limits: ArchiveLimits,
+    wanted: Callable[[str], bool] | None,
+) -> None:
+    """Write the wanted members of a ZIP under *root*, or refuse.
 
     Split from :func:`extract_archive` so the refusal cleanup there wraps one
     call rather than being repeated at each raise site — a cleanup spelled
     five times is one that gets forgotten on the sixth path.
 
     Args:
-        raw: The archive's bytes.
+        source: The archive's bytes, or its path.
         root: The extraction root, which must already exist.
+        limits: The bounds this archive is held to.
+        wanted: Picks members by name; ``None`` takes them all.
 
     Raises:
         ArchiveRefusedError: With one of this module's constants.
     """
     try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            infos = archive.infolist()
-            _refuse_declared_excess(infos)
-            budget = MAX_EXTRACTED_BYTES
+        readable = io.BytesIO(source) if isinstance(source, bytes) else source
+        with zipfile.ZipFile(readable) as archive:
+            infos = [
+                info
+                for info in archive.infolist()
+                if wanted is None or wanted(info.filename)
+            ]
+            _refuse_declared_excess(infos, limits)
+            budget = limits.extracted_bytes
             for info in infos:
                 _refuse_unwritable_kind(info)
                 destination = _contained_destination(root, info.filename)
@@ -351,12 +417,19 @@ def _extract_members(raw: bytes, root: Path) -> None:
                     destination.mkdir(parents=True, exist_ok=True)
                     continue
                 budget -= _write_member(archive, info, destination, budget)
+                _keep_modified_time(info, destination)
     except (zipfile.BadZipFile, OSError, ValueError) as exc:
         raise ArchiveRefusedError(UNREADABLE_ARCHIVE_REASON) from exc
 
 
-def extract_archive(raw: bytes, root: Path) -> None:
-    """Unpack the ZIP in *raw* into *root*, refusing anything unsafe.
+def extract_archive(
+    source: bytes | Path,
+    root: Path,
+    *,
+    limits: ArchiveLimits = UPLOAD_ARCHIVE_LIMITS,
+    wanted: Callable[[str], bool] | None = None,
+) -> None:
+    """Unpack a ZIP into *root*, refusing anything unsafe.
 
     *root* must already exist and should be empty: this function creates the
     tree below it but makes no attempt to reconcile with what is already there.
@@ -372,9 +445,12 @@ def extract_archive(raw: bytes, root: Path) -> None:
     raised, and the caller's own cleanup becomes belt to this braces.
 
     Args:
-        raw: The archive's bytes, already decoded and size-capped by the
-            caller's own upload guards.
+        source: The archive's bytes, already decoded and size-capped by the
+            caller's own upload guards, or the path of one on this computer.
         root: The staging directory to unpack into.
+        limits: The bounds to hold it to; an upload's unless said otherwise.
+        wanted: Picks members by name, before any is counted or written;
+            ``None`` takes them all.
 
     Raises:
         ArchiveRefusedError: For a payload that is not a readable ZIP, one over
@@ -383,7 +459,7 @@ def extract_archive(raw: bytes, root: Path) -> None:
             module's constants.
     """
     try:
-        _extract_members(raw, root)
+        _extract_members(source, root, limits, wanted)
     except ArchiveRefusedError:
         for child in root.iterdir():
             if child.is_dir() and not child.is_symlink():
@@ -526,24 +602,14 @@ def _document_is_chatgpt(document: object) -> bool:
 def _document_is_claude(document: object) -> bool:
     """Report whether *document* is a Claude conversation export.
 
-    Restates :meth:`creek.ingest.claude.ClaudeIngestor._is_claude_export`'s
-    rule — a top-level dict with ``conversations``, or with ``messages`` plus
-    an id — because that method is a private static on the ingestor and
-    importing it here would couple detection to the ingestor's internals in
-    the direction this module exists to avoid.
-
     Args:
         document: One parsed JSON document.
 
     Returns:
-        ``True`` when it matches either Claude export shape.
+        ``True`` when :func:`~creek.ingest._detection.claude_conversations`,
+        the rule the ingestor itself reads by, finds conversations in it.
     """
-    if not isinstance(document, dict):
-        return False
-    data: dict[str, Any] = document
-    if "conversations" in data:
-        return True
-    return "messages" in data and ("conversation_id" in data or "uuid" in data)
+    return claude_conversations(document) is not None
 
 
 _DISCORD_MESSAGE_SIGNATURES: Final[tuple[frozenset[str], ...]] = (
@@ -622,8 +688,9 @@ _DOCUMENT_DETECTORS: Final[tuple[tuple[str, Callable[[object], bool]], ...]] = (
 The same ``chatgpt`` and ``claude`` predicates :data:`_DETECTORS` reaches
 through a directory, so a file is named the same way loose as it is zipped.
 ``substack`` is absent because no single JSON document is a Substack export.
-The three shapes are mutually exclusive — a list with ``mapping``, a dict, a
-list without ``mapping`` — so the order here decides nothing.
+The shapes are mutually exclusive — a list with ``mapping``, a dict or a list
+with ``chat_messages``, a list of Discord messages — so the order here decides
+nothing.
 """
 
 

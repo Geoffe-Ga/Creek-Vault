@@ -9,6 +9,16 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **An export is read the way it was sent to you.** `creek ingest` takes the
+  `.zip` that ChatGPT, Claude, Discord or Substack sends, as the docs always
+  said, or the `conversations.json` inside it. `creek process --source
+  ~/exports` finds an export in any folder below, zipped or not. `creek purge
+  source --source-path <archive>.zip` erases everything that came out of one.
+- **Creek reads the file claude.ai sends you.** `--type claude`, `creek process`
+  and an upload read claude.ai's own `conversations.json`: a list of
+  conversations with their messages under `chat_messages`. Creek only knew a
+  shape claude.ai does not write, so a real export gave no notes and no error.
+  The shapes it read before still work.
 - **Creek installs with one command and checks itself.** `install.sh` installs a
   numbered release on a Mac with an Apple chip (macOS 14 or later) or on Linux,
   with the package versions the release was tested with. It needs no Python and

@@ -261,32 +261,6 @@ def _staged(vault: Path) -> list[Path]:
 
 
 # --------------------------------------------------------------------------- #
-# The premise the whole issue rests on
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize("source_type", sorted(_ARCHIVES))
-def test_every_export_ingestor_is_directory_only(
-    source_type: str, tmp_path: Path
-) -> None:
-    """Each of the four bails on a file, which is why an archive is required.
-
-    The premise check for this whole module. If any of these ever grew a
-    single-file path, the archive fork would still work but its *justification*
-    would have quietly expired, and this is where that shows up rather than in
-    a design document nobody re-reads.
-
-    Args:
-        source_type: The registry key under test.
-        tmp_path: pytest's per-test directory.
-    """
-    lone_file = tmp_path / "conversations.json"
-    lone_file.write_bytes(json.dumps(chatgpt_conversations()).encode())
-
-    assert INGESTOR_REGISTRY[source_type]().discover(lone_file) == []
-
-
-# --------------------------------------------------------------------------- #
 # AC2 — all four export families ingest, with per-type structure asserted
 # --------------------------------------------------------------------------- #
 

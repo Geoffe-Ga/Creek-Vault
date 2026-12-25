@@ -242,15 +242,15 @@ class TestDiscover:
         docs = ingestor.discover(tmp_path)
         assert len(docs) == 3
 
-    def test_returns_empty_for_file_path(
+    def test_reads_an_export_named_directly(
         self, ingestor: ClaudeIngestor, tmp_path: Path
     ) -> None:
-        """discover() should return empty list when given a file path."""
+        """discover() reads the export file itself, not only its folder (#2396)."""
         file_path = tmp_path / "claude_export.json"
         conv = _make_single_conversation()
         file_path.write_bytes(_make_claude_export([conv]))
         docs = ingestor.discover(file_path)
-        assert docs == []
+        assert [doc.path for doc in docs] == [file_path]
 
     def test_single_conversation_format(
         self, ingestor: ClaudeIngestor, tmp_path: Path
