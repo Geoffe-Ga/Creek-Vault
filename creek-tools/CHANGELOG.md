@@ -121,6 +121,9 @@ to locate the originating commit for any reference below.
 - **A local model can't ramble until time runs out.** Now and then a small model
   reasoned about one note without end, and Creek gave the note up after ten
   minutes. The answer's shape now limits each text in it (#2476).
+- **One long text can't cost a whole report.** The shape a local model's answer is
+  held to now limits each reason, quotation and claim, not only how many there
+  are (#2478).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

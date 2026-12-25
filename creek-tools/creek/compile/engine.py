@@ -41,7 +41,7 @@ from creek.classify.privacy_filter import (
     tier_of,
 )
 from creek.classify.privacy_pass import PRIVACY_TIER_KEY, escalate
-from creek.classify.structured import complete_json, object_schema
+from creek.classify.structured import complete_json, object_schema, text_schema
 from creek.compile.provenance import ProvenanceEntry, merge_provenance
 from creek.hierarchy import (
     LevelPolicy,
@@ -689,20 +689,19 @@ def _build_prompt(
     return "\n".join(sections)
 
 
-_STRING: Final[dict[str, object]] = {"type": "string"}
-_IDS: Final[dict[str, object]] = {"type": "array", "items": _STRING}
+_ID: Final[JSONSchema] = text_schema(80)
+_IDS: Final[JSONSchema] = {"type": "array", "items": _ID}
+_CLAIM: Final[JSONSchema] = text_schema(1_000)
 
 COMPILE_SCHEMA: Final[JSONSchema] = object_schema(
     {
         "claims": {
             "type": "array",
-            "items": object_schema(
-                {"id": _STRING, "text": _STRING, "fragment_ids": _IDS}
-            ),
+            "items": object_schema({"id": _ID, "text": _CLAIM, "fragment_ids": _IDS}),
         },
         "paradoxes": {
             "type": "array",
-            "items": object_schema({"description": _STRING, "fragment_ids": _IDS}),
+            "items": object_schema({"description": _CLAIM, "fragment_ids": _IDS}),
         },
     }
 )

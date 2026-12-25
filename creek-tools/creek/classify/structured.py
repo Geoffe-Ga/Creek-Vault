@@ -106,6 +106,16 @@ def complete_prompt(
     return provider.complete(prompt, max_tokens=max_tokens)
 
 
+def text_schema(longest: int) -> JSONSchema:
+    """Return the schema of a text of at most *longest* characters.
+
+    A list says how many entries it may have; this is the same for words. A
+    small model rambles now and then, and nothing else stops it before it has
+    used up the answer's room, or its time (#2476, #2478).
+    """
+    return {"type": "string", "maxLength": longest}
+
+
 def nullable(schema: JSONSchema) -> JSONSchema:
     """Return the schema of a value in *schema*'s shape, or ``null``."""
     return {"anyOf": [schema, {"type": "null"}]}
@@ -135,4 +145,5 @@ __all__ = [
     "complete_prompt",
     "nullable",
     "object_schema",
+    "text_schema",
 ]

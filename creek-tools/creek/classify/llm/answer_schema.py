@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, get_args
 
-from creek.classify.structured import JSONSchema, object_schema
+from creek.classify.structured import JSONSchema, object_schema, text_schema
 from creek.models import (
     Audience,
     Color,
@@ -51,18 +51,6 @@ _PRACTICES: Final[tuple[PraxisType, ...]] = (
 """The kinds of practice the prompt tells the model about."""
 
 
-def _text(longest: int) -> JSONSchema:
-    """Return the schema of a text of at most *longest* characters.
-
-    Nothing else ends an answer that rambles: a local classification has no
-    output ceiling, because a model that thinks first would run into one. Each
-    limit is well above what a real answer needs. ``llama3.2:3b``, asked 60
-    times, wrote 176 to 2,674 characters of reasoning, half of them under 900
-    (#2476).
-    """
-    return {"type": "string", "maxLength": longest}
-
-
 def _one_of(values: Iterable[str]) -> JSONSchema:
     """Return the schema of one of *values*, which may be an enum's."""
     return {"type": "string", "enum": list(values)}
@@ -75,7 +63,7 @@ def _up_to(count: int, item: JSONSchema) -> JSONSchema:
 
 CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
     {
-        REASONING_KEY: _text(3_000),
+        REASONING_KEY: text_schema(3_000),
         "frequency": object_schema(
             {
                 "primary": _one_of(Frequency),
@@ -89,7 +77,7 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
                 "orientation": _one_of(Orientation),
                 "dosage": _one_of(Dosage),
                 "color": _one_of(Color),
-                "descriptor": _text(200),
+                "descriptor": text_schema(200),
             }
         ),
         "voice": object_schema(
@@ -108,10 +96,17 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
                 "potential": _one_of(PraxisPotential),
             }
         ),
-        "texture": object_schema({"emotional": _up_to(3, _text(60))}),
+        "texture": object_schema({"emotional": _up_to(3, text_schema(60))}),
     }
 )
-"""What :data:`~creek.classify.llm.prompts.CLASSIFICATION_PROMPT` asks for."""
+"""What :data:`~creek.classify.llm.prompts.CLASSIFICATION_PROMPT` asks for.
+
+The limits on its texts are what ends an answer that rambles: a local
+classification has no output ceiling, because a model that thinks first would
+run into one. Each is well above what a real answer needs. ``llama3.2:3b``,
+asked 60 times, wrote 176 to 2,674 characters of reasoning, half of them under
+900 (#2476).
+"""
 
 
 __all__ = ["CLASSIFICATION_SCHEMA", "NO_PRACTICE", "REASONING_KEY"]

@@ -27,13 +27,16 @@ from creek.classify.structured import (
     complete_prompt,
     object_schema,
 )
-from creek.compile.engine import _parse_llm_payload, default_llm
+from creek.compile.engine import COMPILE_SCHEMA, _parse_llm_payload, default_llm
 from creek.config import LLMConfig
 from creek.generate.liminal_judge import (
+    _CONTRADICTION,
+    _DECISION,
     COINCIDENCE_PROMPT,
     CONTRADICTION_PROMPT,
     DECISION_PROMPT,
     GLOSS_PROMPT,
+    MAX_REASON_CHARS,
     PRESERVATION_PROMPT,
     LiminalJudge,
     LiminalJudgmentRefusedError,
@@ -41,7 +44,7 @@ from creek.generate.liminal_judge import (
 )
 from creek.generate.ontology_glossary import iter_ontology_terms
 from creek.generate.voice import Exemplar
-from creek.generate.voice_judge import VoiceJudge
+from creek.generate.voice_judge import EXTRACT_SCHEMA, MAX_QUOTE_CHARS, VoiceJudge
 from creek.link.cluster_names import NamingRoute
 from creek.models import (
     Fragment,
@@ -178,12 +181,24 @@ def _texts(schema: Any) -> list[Any]:
     return [found for value in schema.values() for found in _texts(value)]
 
 
-def test_no_text_in_a_classification_can_go_on_for_ever() -> None:
-    """A classification has no output ceiling, so its shape is the limit (#2476)."""
-    texts = _texts(CLASSIFICATION_SCHEMA)
+@pytest.mark.parametrize(
+    ("schema", "texts", "longest"),
+    [
+        (CLASSIFICATION_SCHEMA, 3, 3_000),
+        (EXTRACT_SCHEMA, 12, MAX_QUOTE_CHARS),
+        (COMPILE_SCHEMA, 5, 1_000),
+        (_DECISION.schema(1), 2, MAX_REASON_CHARS),
+        (_CONTRADICTION.schema(1), 3, MAX_REASON_CHARS),
+    ],
+)
+def test_no_text_in_an_answer_can_go_on_for_ever(
+    schema: Any, texts: int, longest: int
+) -> None:
+    """One that did cost the note, or the report, its answer (#2476, #2478)."""
+    limits = [text["maxLength"] for text in _texts(schema)]
 
-    assert len(texts) == 3
-    assert all(0 < text["maxLength"] <= 3_000 for text in texts)
+    assert len(limits) == texts
+    assert max(limits) == longest
 
 
 def test_no_prompt_shows_an_answer_to_copy() -> None:
