@@ -76,10 +76,13 @@ _NO_VOICE_YET: Final[str] = (
     "settled or conviction"
 )
 
-REPORT_NOTHING_WRITTEN: Final[dict[str, str]] = {
+_NOTHING_WRITTEN: Final[dict[str, str]] = {
     "voice": f"No voice profiles generated: {_NO_VOICE_YET}.",
     "lexicon": f"No lexicon generated: {_NO_VOICE_YET}.",
     "rhetorical-patterns": f"No rhetorical patterns written: {_NO_VOICE_YET}.",
+    "fingerprint": (
+        "No voice fingerprint built: no self-authored fragments found in the vault."
+    ),
     "decisions": "No decision notes generated: no new decision candidates found.",
     "mode-profiles": (
         "No mode profiles written: no classified-mode fragments found. A model "
@@ -93,9 +96,33 @@ REPORT_NOTHING_WRITTEN: Final[dict[str, str]] = {
         "No synchronicity notes generated: no cross-source pair a model judged "
         "a meaningful coincidence beyond those already recorded."
     ),
+    "wavelength": (
+        "No wavelength phase-map written: none of your fragments has a "
+        "wavelength phase yet. Run `creek classify` first."
+    ),
 }
-"""Why a report type wrote no file, in the words every frontend uses (#2430).
+"""Why a report type wrote no file (#2430). ``tags`` and ``unnamed`` always do."""
 
-The other types always write one. An assistant told only ``ok`` and an empty
-list tells the owner that the report was made.
-"""
+_DECISIONS_SCREENED: Final[str] = (
+    "No decision notes generated: no new candidates among the fragments this "
+    "report could read."
+)
+"""Said when some were withheld: "none found" would be false of those (#1487)."""
+
+
+def nothing_written(report_type: str, *, withheld: int = 0) -> str | None:
+    """Return why *report_type* wrote no file, in the words every frontend uses.
+
+    An assistant told only ``ok`` and an empty list tells the owner that the
+    report was made (#2430).
+
+    Args:
+        report_type: One of :data:`REPORT_TYPES`.
+        withheld: How many fragments the ``decisions`` report could not read.
+
+    Returns:
+        The sentence, or ``None`` for a type that always writes a file.
+    """
+    if report_type == "decisions" and withheld:
+        return _DECISIONS_SCREENED
+    return _NOTHING_WRITTEN.get(report_type)

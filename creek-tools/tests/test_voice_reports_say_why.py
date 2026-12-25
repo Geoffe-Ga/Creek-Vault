@@ -16,7 +16,7 @@ from creek.classify.llm.prompts import CLASSIFICATION_PROMPT
 from creek.classify.weighted import WEIGHTED_CLASSIFICATION_TEMPLATE
 from creek.main import app
 from creek.models import Confidence
-from creek.surface_modes import REPORT_NOTHING_WRITTEN
+from creek.surface_modes import REPORT_TYPES, nothing_written
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools import report as report_module
 from creek_mcp.tools.report import report_tool
@@ -53,7 +53,14 @@ def test_a_stance_is_told_apart_from_the_models_certainty() -> None:
 
 @pytest.mark.parametrize(
     "report_type",
-    ["voice", "lexicon", "rhetorical-patterns", "mode-profiles"],
+    [
+        "voice",
+        "fingerprint",
+        "lexicon",
+        "rhetorical-patterns",
+        "mode-profiles",
+        "wavelength",
+    ],
 )
 def test_the_assistant_hears_what_the_terminal_prints(
     vault: Path, report_type: str
@@ -62,14 +69,16 @@ def test_the_assistant_hears_what_the_terminal_prints(
     answer = report_tool(
         vault_path=vault,
         report_type=report_type,
+        period="monthly",
         privacy_tier_ceiling=TierCeiling.PERSONAL,
     )
     printed = CliRunner().invoke(
-        app, ["report", "--type", report_type, "--vault", str(vault)]
+        app,
+        ["report", "--type", report_type, "--period", "monthly", "--vault", str(vault)],
     )
 
     assert answer["report_paths"] == []
-    assert answer["nothing_written"] == REPORT_NOTHING_WRITTEN[report_type]
+    assert answer["nothing_written"] == nothing_written(report_type)
     assert answer["nothing_written"] in " ".join(printed.output.split())
 
 
@@ -81,14 +90,24 @@ def test_a_report_that_wrote_something_gives_no_reason(vault: Path) -> None:
     assert "nothing_written" not in answer
 
 
-def test_an_empty_decisions_report_keeps_its_count(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+def test_every_type_that_can_come_up_empty_has_a_sentence() -> None:
+    """``tags`` and ``unnamed`` write a file whatever the vault holds."""
+    silent = {name for name in REPORT_TYPES if nothing_written(name) is None}
+
+    assert silent == {"tags", "unnamed"}
+
+
+@pytest.mark.parametrize(
+    ("withheld", "said"), [(0, "candidates found"), (2, "this report could read")]
+)
+def test_an_empty_decisions_report_does_not_vouch_for_what_it_could_not_read(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, withheld: int, said: str
 ) -> None:
-    """``withheld`` was there first (#1511), and stays beside the reason."""
-    nothing = report_module._DecisionsWritten(paths=[], withheld=0)
+    """With notes withheld, "none found" would be false of those (#1487)."""
+    nothing = report_module._DecisionsWritten(paths=[], withheld=withheld)
     monkeypatch.setitem(report_module._MCP_REPORTS, "decisions", lambda _r: nothing)
 
     answer = report_tool(vault_path=vault, report_type="decisions")
 
-    assert answer["withheld"] == 0
-    assert answer["nothing_written"] == REPORT_NOTHING_WRITTEN["decisions"]
+    assert answer["withheld"] == withheld
+    assert said in answer["nothing_written"]
