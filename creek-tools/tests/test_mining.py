@@ -300,7 +300,7 @@ class TestMineThreadTerminus:
             frag = _build_fragment(
                 frag_id=f"frag-{day:02d}",
                 title=f"Entry {day}",
-                threads=("thread-grief",),
+                threads=("[[Grief as a long rhythm]]",),
                 frequency=Frequency.F3,
                 created_day=day,
             )
@@ -314,6 +314,8 @@ class TestMineThreadTerminus:
         assert seed.threads == ("thread-grief",)
         assert seed.frequency_affinity == (Frequency.F3,)
         assert seed.score > 0
+        # As ``creek link`` writes a note's threads: by title, not by id (#2467).
+        assert len(seed.source_fragments) == 12
         # The brief names the thread the way its author would — by title, never
         # by the raw id — and asks the question a friend would ask.
         assert "Grief as a long rhythm" in seed.brief_description
@@ -981,7 +983,7 @@ class TestCompileFirstThreadTerminus:
                 _build_fragment(
                     frag_id=f"frag-{day:02d}",
                     title=f"raw {day}",
-                    threads=("thread-fallback",),
+                    threads=("[[Fallback thread]]",),
                     created_day=day,
                 ),
                 "Body.",
@@ -1020,7 +1022,7 @@ class TestCompileFirstThreadTerminus:
                 _build_fragment(
                     frag_id=f"frag-{day:02d}",
                     title=f"raw {day}",
-                    threads=("thread-bypass",),
+                    threads=("[[Bypass thread]]",),
                     created_day=day,
                 ),
                 "Body.",

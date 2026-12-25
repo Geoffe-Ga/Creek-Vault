@@ -125,6 +125,9 @@ to locate the originating commit for any reference below.
   5 answers in 14 were thrown away for a bracket out of place, and the writer
   was told there was nothing to say. Ollama is now given the exact shape, as it
   is for the reports, and all 14 came back whole (#2461).
+- **A draft that starts from a thread is written from its notes.** `creek mine`
+  looked for the thread's id in each note, and notes name a thread by title, so
+  the idea had no sources and the model made the draft up (#2467).
 - **An RTF file reads as its words.** It was kept as raw formatting codes. Import
   the file again and its note is corrected.
 - **Substack posts keep their title and date.** Every post in an export was filed
