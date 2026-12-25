@@ -94,7 +94,8 @@ to locate the originating commit for any reference below.
   note called `letter`. It was called after the id the assistant sent with it.
   A journal entry's note is called `Journal` and the day it was written.
 - **Two messages say what is true.** A new vault is no longer told that its notes
-  will be duplicated until it runs a migration. A second long request, such as a
+  will be duplicated until it runs a migration, and finding out takes about a
+  second in a vault of 35,000 notes, not most of a minute (#2438). A second long request, such as a
   draft asked for while another is being written, is told that one is still
   running. It used to hear that the vault was unavailable.
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was

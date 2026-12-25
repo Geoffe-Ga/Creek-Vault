@@ -37,7 +37,7 @@ from creek.ingest.intake import IntakeTally, SecretScan, findings_of, take_in
 from creek.ingest.source_unit import compose_source_unit
 from creek.ingest.spreadsheets import OpenpyxlBackend, SpreadsheetIngestor
 from creek.time import ensure_aware
-from creek.vault.links import read_header_meta
+from creek.vault.links import read_header_moment
 
 logger = logging.getLogger(__name__)
 
@@ -1331,7 +1331,7 @@ def _was_filed_under_the_old_rule(note: Path) -> bool:
         that doesn't say when it was filed.
     """
     try:
-        filed = datetime.fromisoformat(str(read_header_meta(note).get("ingested")))
+        filed = datetime.fromisoformat(read_header_moment(note, "ingested"))
     except ValueError:
         return True
     return ensure_aware(filed) < _ID_RULE_CHANGED
