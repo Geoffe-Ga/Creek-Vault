@@ -1114,7 +1114,7 @@ class Pipeline:
                 IngestedFragment(
                     fragment=frag,
                     body=item.body,
-                    extra_frontmatter={**(item.extra_frontmatter or {}), **stamp},
+                    extra_frontmatter=item.extra_frontmatter | stamp,
                 ),
             )
 
