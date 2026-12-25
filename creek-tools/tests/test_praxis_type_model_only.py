@@ -190,7 +190,10 @@ def test_a_type_without_an_explicit_verdict_writes_no_page(
 
 def test_the_prompt_asks_the_model_for_the_praxis_type() -> None:
     """The schema names ``type`` under ``praxis`` and its three values."""
-    assert "praxis:\n  potential: none\n  type: null\n" in CLASSIFICATION_PROMPT
+    assert (
+        "praxis:\n  potential: <potential>\n  type: <type or null>\n"
+        in CLASSIFICATION_PROMPT
+    )
     for value in ("habit", "commitment", "insight"):
         assert value in CLASSIFICATION_PROMPT
 

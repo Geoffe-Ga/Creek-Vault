@@ -79,8 +79,12 @@ LIMINAL_JUDGMENT_FAILED_REASON: Final[str] = "the report's judgment failed"
 DECISION_BATCH: Final[int] = 10
 """Passages one decision prompt carries."""
 
-PAIR_BATCH: Final[int] = 6
-"""Pairs one contradiction prompt carries."""
+PAIR_BATCH: Final[int] = 3
+"""Pairs one contradiction or coincidence prompt carries.
+
+With six, ``llama3.2:3b`` lost its place and missed two of three real
+contradictions. With three it found them all, in no more time (#2456).
+"""
 
 MAX_EXCERPT_CHARS: Final[int] = 1500
 """Characters of one passage a prompt carries."""
@@ -91,48 +95,137 @@ MAX_REASON_CHARS: Final[int] = 300
 ANSWER_MAX_TOKENS: Final[int] = 1024
 """Completion ceiling for one judgment call of a few candidates."""
 
-VERDICT_MAX_TOKENS: Final[int] = 80
+VERDICT_MAX_TOKENS: Final[int] = 160
 """Completion ceiling for one verdict, when a call carries many."""
 
 DECISION_PROMPT: Final[str] = (
-    "You read notes from one person's private journal. For each note, say "
-    "whether the writer is in the middle of making a real decision of their "
-    "own: weighing options, choosing between paths, deciding whether to act. "
-    "A note that only mentions a past choice, or someone else's, is not one.\n"
-    "For each note that is, give one neutral sentence naming what is being "
-    "decided. Describe; never advise, rank the options or urge a choice.\n"
-    'Answer with JSON only: {{"verdicts": [{{"note": 1, "decision": true, '
-    '"reason": ""}}]}}, one verdict for every note.\n\n'
+    "You read notes from one person's private journal. For each note, say in "
+    "a few words what it is about, and then what kind of note it is:\n"
+    '- "deciding": the writer is in the middle of a real decision of their '
+    "own, weighing options, choosing between paths or asking whether to act.\n"
+    '- "decided": the choice is made, or it is someone else\'s.\n'
+    '- "other": anything else. Most notes are.\n'
+    "For each note that is deciding, give one neutral sentence naming what is "
+    "being decided. Describe; never advise, rank the options or urge a choice.\n"
+    "Answer with JSON only, one verdict for every note, with your own words "
+    'and choice in place of each <...>: {{"verdicts": [{{"note": 1, "about": '
+    '"<a few words>", "kind": "<deciding, decided or other>", "reason": '
+    '"<one sentence, or empty>"}}]}}\n\n'
     "{notes}"
 )
 """The decision prompt."""
 
 CONTRADICTION_PROMPT: Final[str] = (
     "You read pairs of passages written by the same person. For each pair, "
-    "say whether the two take contradictory stances on the same matter: one "
-    "holds what the other denies or reverses. Passages that merely share a "
-    "topic, or differ in mood, are not a contradiction.\n"
-    "For each pair that is, give one neutral sentence naming the tension. "
-    "Never resolve it, judge either side or advise.\n"
-    'Answer with JSON only: {{"verdicts": [{{"pair": 1, "contradiction": true, '
-    '"tension": ""}}]}}, one verdict for every pair.\n\n'
-    "{pairs}"
+    "say in a few words what each passage holds, and then how the two relate:\n"
+    '- "opposed": contradictory stances on the same matter, where one holds '
+    "what the other denies or reverses.\n"
+    '- "agree": the same stance.\n'
+    '- "changed": the same thing at another time, such as the weather, a plant '
+    "or how the writer felt.\n"
+    '- "unrelated": anything else, including passages that merely share a '
+    "topic. Most pairs are.\n"
+    "For each pair that is opposed, give one neutral sentence naming the "
+    "tension. Never resolve it, judge either side or advise.\n"
+    "Answer with JSON only, one verdict for every pair, with your own words "
+    'and choice in place of each <...>: {{"verdicts": [{{"pair": 1, "a_holds": '
+    '"<a few words>", "b_holds": "<a few words>", "relation": "<opposed, '
+    'agree, changed or unrelated>", "tension": "<one sentence, or empty>"}}]}}'
+    "\n\n{pairs}"
 )
 """The contradiction prompt."""
 
 COINCIDENCE_PROMPT: Final[str] = (
     "You read pairs of passages written by the same person on different "
-    "platforms, a month or more apart. For each pair, say whether the two "
-    "arrive at the same meaning independently: a meaningful coincidence. A "
-    "recurring routine, one running project or the same status posted in two "
-    "places is not one, and neither are passages that merely share a topic.\n"
-    "For each pair that is, give one neutral sentence naming the meaning they "
-    "share. Never interpret it for the writer or advise.\n"
-    'Answer with JSON only: {{"verdicts": [{{"pair": 1, "coincidence": true, '
-    '"meaning": ""}}]}}, one verdict for every pair.\n\n'
-    "{pairs}"
+    "platforms, a month or more apart. For each pair, say in a few words what "
+    "each passage means, and then how the two relate:\n"
+    '- "same meaning": the two arrive at the same meaning independently, a '
+    "meaningful coincidence.\n"
+    '- "same thing": a recurring routine, one running project or the same '
+    "status posted in two places.\n"
+    '- "unrelated": anything else, including passages that merely share a '
+    "topic.\n"
+    "For each pair with the same meaning, give one neutral sentence naming the "
+    "meaning they share. Never interpret it for the writer or advise.\n"
+    "Answer with JSON only, one verdict for every pair, with your own words "
+    'and choice in place of each <...>: {{"verdicts": [{{"pair": 1, "a_means": '
+    '"<a few words>", "b_means": "<a few words>", "relation": "<same meaning, '
+    'same thing or unrelated>", "meaning": "<one sentence, or empty>"}}]}}'
+    "\n\n{pairs}"
 )
 """The synchronicity prompt (#2238)."""
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    """What one candidate's entry in an answer holds, in the order it is written.
+
+    A small model asked for a yes or a no says yes: ``llama3.2:3b`` called
+    seven of nine ordinary pairs a contradiction. Asked first what it read and
+    then which of several kinds that is, it has somewhere to put a no (#2456).
+
+    Attributes:
+        number: The field that numbers the candidate.
+        answer: The field that holds the judgment.
+        reason: The field that holds the reason for a yes.
+        said_first: Fields the model fills with what it read.
+        kinds: The answers there are, the yes first; empty for true or false.
+    """
+
+    number: str
+    answer: str
+    reason: str
+    said_first: tuple[str, ...] = ()
+    kinds: tuple[str, ...] = ()
+
+    def schema(self, number: int) -> JSONSchema:
+        """Return the shape of candidate *number*'s entry."""
+        text: JSONSchema = {"type": "string"}
+        judgment: JSONSchema = (
+            {"type": "string", "enum": list(self.kinds)}
+            if self.kinds
+            else {"type": "boolean"}
+        )
+        return object_schema(
+            {
+                self.number: {"const": number},
+                **dict.fromkeys(self.said_first, text),
+                self.answer: judgment,
+                self.reason: text,
+            }
+        )
+
+    def is_yes(self, said: object) -> bool:
+        """Report whether *said* is the yes, or refuse an answer that isn't one."""
+        if self.kinds:
+            if said in self.kinds:
+                return said == self.kinds[0]
+        elif isinstance(said, bool):
+            return said
+        raise LiminalJudgmentRefusedError(unavailable=False)
+
+
+_DECISION: Final[_Verdict] = _Verdict(
+    number="note",
+    said_first=("about",),
+    answer="kind",
+    kinds=("deciding", "decided", "other"),
+    reason="reason",
+)
+_CONTRADICTION: Final[_Verdict] = _Verdict(
+    number="pair",
+    said_first=("a_holds", "b_holds"),
+    answer="relation",
+    kinds=("opposed", "agree", "changed", "unrelated"),
+    reason="tension",
+)
+_COINCIDENCE: Final[_Verdict] = _Verdict(
+    number="pair",
+    said_first=("a_means", "b_means"),
+    answer="relation",
+    kinds=("same meaning", "same thing", "unrelated"),
+    reason="meaning",
+)
 
 TENSION_BATCH: Final[int] = 12
 """Tensions one preservation prompt carries; the desk surfaces at most twelve."""
@@ -148,8 +241,9 @@ PRESERVATION_PROMPT: Final[str] = (
     "neither has a draft that does not take the matter up at all.\n"
     "For each tension the draft flattens, give one neutral sentence naming "
     "the side it left out. Never rewrite the draft or advise.\n"
-    'Answer with JSON only: {{"verdicts": [{{"tension": 1, "flattened": true, '
-    '"reason": ""}}]}}, one verdict for every tension.\n\n'
+    'Answer with JSON only: {{"verdicts": [{{"tension": 1, "flattened": <true or '
+    'false>, "reason": "<one sentence, or empty>"}}]}}, one verdict for '
+    "every tension.\n\n"
     "Draft:\n{draft}\n\n{tensions}"
 )
 """The paradox-preservation prompt (#2250)."""
@@ -166,8 +260,8 @@ GLOSS_PROMPT: Final[str] = (
     "an ordinary English word that only shares a term's spelling.\n"
     "For each unglossed term, give one neutral sentence naming what a "
     "newcomer is left without. Never rewrite the draft or advise.\n"
-    'Answer with JSON only: {{"verdicts": [{{"term": 1, "unglossed": true, '
-    '"reason": ""}}]}}, one verdict for every term.\n\n'
+    'Answer with JSON only: {{"verdicts": [{{"term": 1, "unglossed": <true or '
+    'false>, "reason": "<one sentence, or empty>"}}]}}, one verdict for every term.\n\n'
     "Draft:\n{draft}\n\n{terms}"
 )
 """The jargon-glossing prompt (#2162)."""
@@ -378,7 +472,7 @@ class LiminalJudge:
                 verdicts = _ask(
                     route,
                     DECISION_PROMPT.format(notes=notes),
-                    ("note", "decision", "reason"),
+                    _DECISION,
                     len(batch),
                 )
                 self.judged.update(p.fragment.id for p in batch)
@@ -403,9 +497,7 @@ class LiminalJudge:
             LiminalJudgmentRefusedError: When no route may see a candidate,
                 or a call failed or came back unusable.
         """
-        return self._pair_verdicts(
-            pairs, CONTRADICTION_PROMPT, ("contradiction", "tension")
-        )
+        return self._pair_verdicts(pairs, CONTRADICTION_PROMPT, _CONTRADICTION)
 
     def coincidences(self, pairs: Sequence[tuple[Passage, Passage]]) -> list[Verdict]:
         """Return a verdict for each pair the model calls a meaningful coincidence.
@@ -423,22 +515,20 @@ class LiminalJudge:
             LiminalJudgmentRefusedError: When no route may see a candidate,
                 or a call failed or came back unusable.
         """
-        return self._pair_verdicts(
-            pairs, COINCIDENCE_PROMPT, ("coincidence", "meaning")
-        )
+        return self._pair_verdicts(pairs, COINCIDENCE_PROMPT, _COINCIDENCE)
 
     def _pair_verdicts(
         self,
         pairs: Sequence[tuple[Passage, Passage]],
         prompt: str,
-        fields: tuple[str, str],
+        shape: _Verdict,
     ) -> list[Verdict]:
         """Ask *prompt* of *pairs*, batch by batch, and return the yeses.
 
         Args:
             pairs: The candidate pairs.
             prompt: The pair prompt, with a ``{pairs}`` slot.
-            fields: The verdict's boolean and reason field names.
+            shape: What one pair's verdict holds.
 
         Returns:
             One verdict per pair the model said yes to, in input order.
@@ -447,7 +537,6 @@ class LiminalJudge:
             LiminalJudgmentRefusedError: When no route may see a candidate,
                 or a call failed or came back unusable.
         """
-        flag, reason_key = fields
         found: list[Verdict] = []
         for route, items in self._assign(pairs, _admits_passages):
             for start in range(0, len(items), PAIR_BATCH):
@@ -460,7 +549,7 @@ class LiminalJudge:
                 verdicts = _ask(
                     route,
                     prompt.format(pairs=listing),
-                    ("pair", flag, reason_key),
+                    shape,
                     len(batch),
                 )
                 for index, reason in verdicts:
@@ -556,7 +645,7 @@ class LiminalJudge:
                 verdicts = _ask(
                     route,
                     question.prompt.format(**{"draft": text, question.slot: listing}),
-                    (question.header.lower(), question.flag, "reason"),
+                    _Verdict(question.header.lower(), question.flag, "reason"),
                     len(batch),
                 )
                 judged.update(index for index, _line_shown, _tiers in batch)
@@ -623,14 +712,14 @@ def _excerpt(body: str) -> str:
 
 
 def _ask(
-    route: NamingRoute, prompt: str, keys: tuple[str, str, str], count: int
+    route: NamingRoute, prompt: str, shape: _Verdict, count: int
 ) -> list[tuple[int, str]]:
     """Send *prompt* to *route* and return the yeses in its answer.
 
     Args:
         route: The route to ask.
         prompt: The whole prompt.
-        keys: The number, boolean and reason field names of one verdict.
+        shape: What one candidate's verdict holds.
         count: How many candidates the prompt carries.
 
     Returns:
@@ -640,9 +729,9 @@ def _ask(
         LiminalJudgmentRefusedError: When the call failed or the answer is
             unusable.
     """
-    answer = _answer(route, prompt, _verdict_schema(keys, count), count)
+    answer = _answer(route, prompt, _verdict_schema(shape, count), count)
     try:
-        return _verdicts(answer.text, *keys, count)
+        return _verdicts(answer.text, shape, count)
     except LiminalJudgmentRefusedError:
         # The stop reason only: the answer quotes the owner's notes.
         logger.warning(
@@ -667,30 +756,20 @@ def _answer(
         raise LiminalJudgmentRefusedError(unavailable=False) from None
 
 
-def _verdict_schema(keys: tuple[str, str, str], count: int) -> JSONSchema:
+def _verdict_schema(shape: _Verdict, count: int) -> JSONSchema:
     """Return the shape of an answer with one verdict for each candidate.
 
     Each entry's number is fixed, so a model held to this can't leave a
     candidate out or answer one twice (#2432).
 
     Args:
-        keys: The number, boolean and reason field names.
+        shape: What one candidate's verdict holds.
         count: How many candidates the prompt carries.
 
     Returns:
         The schema :func:`_verdicts` parses.
     """
-    key, flag, reason_key = keys
-    entries = [
-        object_schema(
-            {
-                key: {"const": number},
-                flag: {"type": "boolean"},
-                reason_key: {"type": "string"},
-            }
-        )
-        for number in range(1, count + 1)
-    ]
+    entries = [shape.schema(number) for number in range(1, count + 1)]
     verdicts = {
         "type": "array",
         "prefixItems": entries,
@@ -700,20 +779,16 @@ def _verdict_schema(keys: tuple[str, str, str], count: int) -> JSONSchema:
     return object_schema({"verdicts": verdicts})
 
 
-def _verdicts(
-    text: str, key: str, flag: str, reason_key: str, count: int
-) -> list[tuple[int, str]]:
+def _verdicts(text: str, shape: _Verdict, count: int) -> list[tuple[int, str]]:
     """Return ``(0-based index, reason)`` for every yes in a verdict answer.
 
-    Every candidate must be answered exactly once with a boolean; an answer
+    Every candidate must be answered exactly once, as *shape* says; an answer
     that leaves one out, repeats one or is not the JSON asked for refuses, so
     a silent model never reads as a run of noes.
 
     Args:
         text: The completion text.
-        key: ``"note"`` or ``"pair"``, the 1-based number field.
-        flag: ``"decision"`` or ``"contradiction"``, the boolean field.
-        reason_key: ``"reason"`` or ``"tension"``.
+        shape: What one candidate's verdict holds.
         count: How many candidates the prompt carried.
 
     Returns:
@@ -724,7 +799,7 @@ def _verdicts(
     """
     answered: dict[int, tuple[bool, str]] = {}
     for verdict in _verdict_list(text):
-        number, said, reason = _one_verdict(verdict, (key, flag, reason_key), count)
+        number, said, reason = _one_verdict(verdict, shape, count)
         if number in answered:
             raise LiminalJudgmentRefusedError(unavailable=False)
         answered[number] = (said, reason)
@@ -756,35 +831,34 @@ def _verdict_list(text: str) -> list[object]:
     return verdicts
 
 
-def _one_verdict(
-    verdict: object, keys: tuple[str, str, str], count: int
-) -> tuple[int, bool, str]:
+def _one_verdict(verdict: object, shape: _Verdict, count: int) -> tuple[int, bool, str]:
     """Return ``(number, yes, reason)`` for one verdict entry, or refuse.
 
     Args:
         verdict: One entry of the ``verdicts`` list.
-        keys: The number, boolean and reason field names.
+        shape: What it should hold.
         count: How many candidates the prompt carried.
 
     Returns:
-        The candidate's 1-based number, the model's answer and its reason.
+        The candidate's 1-based number, the model's answer and its reason, or
+        what it read when it gave none.
 
     Raises:
         LiminalJudgmentRefusedError: When the entry is not a well-formed
             verdict for a candidate the prompt carried.
     """
-    key, flag, reason_key = keys
     if not isinstance(verdict, dict):
         raise LiminalJudgmentRefusedError(unavailable=False)
-    number, said = verdict.get(key), verdict.get(flag)
+    number = verdict.get(shape.number)
     if (
         not isinstance(number, int)
         or isinstance(number, bool)
         or not 1 <= number <= count
-        or not isinstance(said, bool)
     ):
         raise LiminalJudgmentRefusedError(unavailable=False)
-    return number, said, _line(verdict.get(reason_key))
+    yes = shape.is_yes(verdict.get(shape.answer))
+    read = "; ".join(filter(None, (_line(verdict.get(k)) for k in shape.said_first)))
+    return number, yes, _line(verdict.get(shape.reason)) or _line(read)
 
 
 def _line(value: object) -> str:

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import httpx
 import yaml
 
+from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
 from creek.classify.llm.batch import run_batch
 from creek.classify.llm.calibration import _apply_wavelength
 from creek.classify.llm.parsing import (
@@ -38,10 +39,12 @@ from creek.classify.llm.providers import (
     provider_display_name,
     provider_is_cloud,
 )
+from creek.classify.structured import complete_json
 from creek.models import PraxisPotential
 
 if TYPE_CHECKING:
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.structured import JSONSchema
     from creek.config import LLMConfig
     from creek.models import Fragment
 
@@ -191,18 +194,21 @@ class LLMClassifier:
             return False
         return provider.available
 
-    def _invoke_llm(self, prompt: str) -> str:
+    def _invoke_llm(self, prompt: str, schema: JSONSchema | None = None) -> str:
         """Dispatch a prompt to the configured provider.
 
         Args:
-            prompt: The fully-formatted classification prompt.
+            prompt: The fully-formatted prompt.
+            schema: The shape to hold the answer to, where the provider can.
 
         Returns:
             Raw response text from the provider.
         """
         provider = self._provider()
         self.asked = True
-        return provider.complete(prompt).text
+        if schema is None:
+            return provider.complete(prompt).text
+        return complete_json(provider, prompt, schema=schema).text
 
     def invoke_prompt(self, prompt: str) -> str:
         """Public dispatch helper for callers outside classification.
@@ -425,7 +431,7 @@ class LLMClassifier:
 
         for attempt in range(self.MAX_RETRIES):
             try:
-                raw = self._invoke_llm(prompt)
+                raw = self._invoke_llm(prompt, CLASSIFICATION_SCHEMA)
                 reasoning, yaml_text = _split_reasoning_and_yaml(raw)
                 data = self.validate_response(yaml_text)
             except RequestKeyRejectedError as exc:

@@ -121,7 +121,7 @@ def test_no_candidate_asks_nothing_and_refuses_nothing(tmp_path: Path) -> None:
         "not json at all",
         '{"verdicts": []}',
         '{"verdicts": [{"pair": 1}]}',
-        '{"verdicts": [{"pair": 1, "coincidence": "yes", "meaning": ""}]}',
+        '{"verdicts": [{"pair": 1, "relation": "yes", "meaning": ""}]}',
     ],
 )
 def test_a_malformed_answer_refuses(tmp_path: Path, answer: str) -> None:

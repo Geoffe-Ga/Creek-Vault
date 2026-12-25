@@ -1395,7 +1395,7 @@ class TestWeightedVoiceParity:
 
         with patch(
             "creek.classify.llm.LLMClassifier._invoke_llm",
-            new=lambda self, prompt: _SINGLE_PICK_CONFESSIONAL_RESPONSE,
+            new=lambda self, prompt, schema=None: _SINGLE_PICK_CONFESSIONAL_RESPONSE,
         ):
             single_out, _outcome, _reasoning = _classify_one(
                 fragment=fragment,

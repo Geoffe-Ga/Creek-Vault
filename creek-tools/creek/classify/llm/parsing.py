@@ -12,6 +12,7 @@ biasing concerns.
 
 from __future__ import annotations
 
+import json
 import re
 from enum import StrEnum
 from typing import TypeVar, get_args
@@ -19,6 +20,7 @@ from typing import TypeVar, get_args
 import yaml
 
 from creek.classify.evidence import layer_determined_over
+from creek.classify.llm.answer_schema import REASONING_KEY
 from creek.classify.praxis_pass import PRAXIS_POTENTIAL_KEY, escalate
 from creek.models import (
     Audience,
@@ -180,15 +182,29 @@ unrelated risk for zero benefit.
 """
 
 
+def _json_object(response: str) -> dict[str, object] | None:
+    """Return *response* as a dict when all of it is one JSON object."""
+    if not response.lstrip().startswith("{"):
+        return None
+    try:
+        whole = json.loads(response)
+    except json.JSONDecodeError:
+        return None
+    return whole if isinstance(whole, dict) else None
+
+
 def _split_reasoning_and_yaml(response: str) -> tuple[str, str]:
     r"""Split a two-step LLM response into reasoning preamble and YAML payload.
 
-    Tolerates three response shapes the model produces in practice:
+    Tolerates four response shapes the model produces in practice:
 
     1. A fenced ``\`\`\`yaml ... \`\`\`\`` block preceded by reasoning prose.
     2. Reasoning prose followed by bare YAML starting at column 0.
     3. Pure YAML with no reasoning (backwards-compat with the
        pre-FEAT-017 prompt).
+    4. One JSON object with the reasoning under ``reasoning``: what a model
+       held to :data:`~creek.classify.llm.answer_schema.CLASSIFICATION_SCHEMA`
+       writes (#2456). JSON is YAML, so the rest is read as usual.
 
     Args:
         response: Raw LLM response text.
@@ -198,6 +214,10 @@ def _split_reasoning_and_yaml(response: str) -> tuple[str, str]:
         preamble, possibly empty. ``yaml_text`` is the YAML block,
         with code fences stripped if present.
     """
+    whole = _json_object(response)
+    if whole is not None:
+        reasoning = whole.pop(REASONING_KEY, "")
+        return str(reasoning).strip(), json.dumps(whole)
     fenced = _YAML_FENCE_RE.search(response)
     if fenced is not None:
         return response[: fenced.start()].strip(), fenced.group(1).strip()

@@ -55,6 +55,8 @@ Classification never decides how private a fragment is. A fragment is `personal`
 
 For `intimate`-tier fragments the reasoning preamble is **never** stored in the fragment file. The full trace lands in `<vault>/00-Creek-Meta/Processing-Log/classify-llm-trace.jsonl` — gitignorable per FEAT-019, so vault sharing cannot leak intimate-tier model traces.
 
+A local model gets more help, because a small one copies a filled-in example and now and then breaks the YAML. The prompt shows blanks to fill, and Ollama holds the answer to a JSON shape in which every dimension can only be one of its own values and the reasoning comes first.
+
 The prompt also embeds a **few-shot example block** sampled deterministically per fragment ID from `creek/classify/examples/<dimension>.yaml`. Same fragment → same examples on every re-run (reproducible classifications); different fragments rotate through the corpus.
 
 ### Default-unclassified bias

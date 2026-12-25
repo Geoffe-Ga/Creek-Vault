@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from creek.classify.llm import LLMClassifier
 from creek.classify.llm.consent import CLOUD_CONSENT_ENV
 from creek.classify.llm.providers import (
     AnthropicProvider,
@@ -165,6 +166,19 @@ def test_ollama_live_verdicts_are_whole(ollama: OllamaProvider) -> None:
     judge.contradictions([(notes[0], notes[2]), (notes[0], notes[1])])
 
     assert judge.judged == {note.fragment.id for note in notes}
+
+
+def test_ollama_live_classification_is_whole(ollama: OllamaProvider) -> None:
+    """Every closed dimension is one of its values, and the reasoning is there."""
+    del ollama
+    note = _passages()[0]
+    result = LLMClassifier(_smoke_config("ollama")).classify_with_reasoning(
+        note.fragment, content=note.body
+    )
+
+    assert result.succeeded, result.failure
+    assert result.reasoning
+    assert result.fragment.voice.confidence is not None
 
 
 def test_ollama_live_voice_answers_are_whole(ollama: OllamaProvider) -> None:

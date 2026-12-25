@@ -102,12 +102,12 @@ def test_nothing_to_judge_asks_nothing() -> None:
     [
         "no json",
         '{"verdicts": "yes"}',
-        '{"verdicts": [{"note": 1, "decision": "yes", "reason": ""}]}',
-        '{"verdicts": [{"note": 1, "decision": true}, {"note": 1, "decision": false}]}',
-        '{"verdicts": [{"note": 2, "decision": true}]}',
+        '{"verdicts": [{"note": 1, "kind": "yes", "reason": ""}]}',
+        '{"verdicts": [{"note": 1, "kind": "deciding"}, {"note": 1, "kind": "other"}]}',
+        '{"verdicts": [{"note": 2, "kind": "deciding"}]}',
         '{"verdicts": []}',
         '{"verdicts": [["note", 1]]}',
-        '{"verdicts": [{"note": true, "decision": true}]}',
+        '{"verdicts": [{"note": true, "kind": "deciding"}]}',
     ],
 )
 def test_an_unusable_answer_refuses(answer: str) -> None:
@@ -123,8 +123,8 @@ def test_an_unusable_answer_refuses(answer: str) -> None:
 def test_a_reason_is_folded_to_one_line_and_a_non_string_reads_empty() -> None:
     """Reasons are one clean line; a missing one is empty, not a crash."""
     answer = (
-        '{"verdicts": [{"note": 1, "decision": true, "reason": "Two\\n  lines"},'
-        ' {"note": 2, "decision": true, "reason": 7}]}'
+        '{"verdicts": [{"note": 1, "kind": "deciding", "reason": "Two\\n  lines"},'
+        ' {"note": 2, "kind": "deciding", "reason": 7}]}'
     )
     verdicts = liminal_judge(FakeVoiceModel(answer=answer)).decisions(
         [_passage("a", "x"), _passage("b", "y")]

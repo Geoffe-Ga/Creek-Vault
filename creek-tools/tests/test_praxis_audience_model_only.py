@@ -199,7 +199,7 @@ def test_creek_process_without_a_model_writes_no_praxis_or_audience(
 
 def test_the_prompt_asks_the_model_for_the_audience_axis() -> None:
     """The schema names ``audience`` under ``voice`` with its three values."""
-    assert "  audience: mixed\n" in CLASSIFICATION_PROMPT
+    assert "  audience: <audience>\n" in CLASSIFICATION_PROMPT
     for value in ("audience-facing", "private", "mixed"):
         assert value in CLASSIFICATION_PROMPT
 
