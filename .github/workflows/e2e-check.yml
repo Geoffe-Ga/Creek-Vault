@@ -1,0 +1,97 @@
+# A temporary check on a branch: fill fresh vaults from made-up documents with a
+# real local model. Never merged.
+name: End-to-end check
+on:
+  push:
+    branches: [claude/e2e-check]
+permissions:
+  contents: read
+concurrency:
+  group: e2e-check-5
+  cancel-in-progress: true
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["llama3.2:3b"]
+    env:
+      MODEL: ${{ matrix.model }}
+      DESTROY: "1"
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - name: Install what a new person needs
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr poppler-utils fonts-dejavu >/dev/null
+          (curl -fsSL https://ollama.com/install.sh | sh) & (curl -LsSf https://astral.sh/uv/0.13.4/install.sh | sh); wait
+          export PATH="$HOME/.local/bin:$PATH"
+          (cd creek-tools && ./scripts/build-release.sh "$RUNNER_TEMP/rel")
+          CREEK_RELEASE_URL="file://$RUNNER_TEMP/rel" bash "$RUNNER_TEMP/rel/install.sh"
+          sudo systemctl stop ollama || true
+          OLLAMA_KEEP_ALIVE=-1 nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for i in $(seq 90); do curl -sf localhost:11434/api/tags >/dev/null && break; sleep 1; done; ollama pull "$MODEL" 2>&1 | tail -1
+      - name: Make the documents
+        run: bash e2e-check/prepare.sh "$HOME/.local/share/uv/tools/creek-tools/bin/python" "$PWD/e2e-check" "$RUNNER_TEMP/src"
+      - name: Run every step
+        run: |
+          PY="$HOME/.local/share/uv/tools/creek-tools/bin/python"
+          export TEMPLATE="$PWD/creek-tools/creek/templates/vault"
+          "$PY" e2e-check/run.py "$HOME/.local/bin/creek" "$PY" "$RUNNER_TEMP/src" "$RUNNER_TEMP/vault" "$RUNNER_TEMP/out" "cli1"
+      - name: What the model server said
+        if: always()
+        run: |
+          grep -c 'POST.*"/api/generate"' "$RUNNER_TEMP/ollama.log" || true
+          grep -iE 'truncat|n_ctx|num_ctx|KvSize' "$RUNNER_TEMP/ollama.log" | cut -c1-260 | sort | uniq -c | sort -rn | head -20
+          grep 'api/generate' "$RUNNER_TEMP/ollama.log" | tail -40
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: state-${{ strategy.job-index }}
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/src
+            ${{ runner.temp }}/vault
+  assistant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [mistral]
+    env:
+      MODEL: ${{ matrix.model }}
+      ONLY_KINDS: "md png jpg pdf-text pdf-scan-2p docx xlsx claude-zip"
+      DESTROY: "1"
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - name: Install what a new person needs
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr poppler-utils fonts-dejavu >/dev/null
+          (curl -fsSL https://ollama.com/install.sh | sh) & (curl -LsSf https://astral.sh/uv/0.13.4/install.sh | sh); wait
+          export PATH="$HOME/.local/bin:$PATH"
+          (cd creek-tools && ./scripts/build-release.sh "$RUNNER_TEMP/rel")
+          CREEK_RELEASE_URL="file://$RUNNER_TEMP/rel" bash "$RUNNER_TEMP/rel/install.sh"
+          sudo systemctl stop ollama || true
+          OLLAMA_KEEP_ALIVE=-1 nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for i in $(seq 90); do curl -sf localhost:11434/api/tags >/dev/null && break; sleep 1; done; ollama pull "$MODEL" 2>&1 | tail -1
+      - name: Make the documents
+        run: bash e2e-check/prepare.sh "$HOME/.local/share/uv/tools/creek-tools/bin/python" "$PWD/e2e-check" "$RUNNER_TEMP/src"
+      - name: Run every step
+        run: |
+          PY="$HOME/.local/share/uv/tools/creek-tools/bin/python"
+          export TEMPLATE="$PWD/creek-tools/creek/templates/vault"
+          "$PY" e2e-check/run.py "$HOME/.local/bin/creek" "$PY" "$RUNNER_TEMP/src" "$RUNNER_TEMP/vault" "$RUNNER_TEMP/out" "mcp"
+      - name: What the model server said
+        if: always()
+        run: |
+          grep -c 'POST.*"/api/generate"' "$RUNNER_TEMP/ollama.log" || true
+          grep -iE 'truncat|n_ctx|num_ctx|KvSize' "$RUNNER_TEMP/ollama.log" | cut -c1-260 | sort | uniq -c | sort -rn | head -20
+          grep 'api/generate' "$RUNNER_TEMP/ollama.log" | tail -40
