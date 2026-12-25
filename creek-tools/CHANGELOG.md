@@ -17,6 +17,10 @@ to locate the originating commit for any reference below.
   and how to fix what doesn't. `creek --version` prints the version. A `v*` tag
   builds the release, installs it on a clean Mac and a clean Linux computer, and
   leaves a draft for a person to publish.
+- **Claude Desktop connects with one file and a folder picker.** Each release now
+  carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
+  Desktop starts the Creek you installed, with no settings file to edit. The
+  Intimate notes limit applies as it does to every assistant.
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no

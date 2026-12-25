@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - "install.sh"
+      - "claude-desktop/**"
       - "creek-tools/pyproject.toml"
       - "creek-tools/uv.lock"
       - "creek-tools/creek/doctor.py"
@@ -102,6 +103,17 @@ jobs:
           grep -q '^ok  Linking notes: ' "$RUNNER_TEMP/doctor.txt"
           grep -q '^ok  Assistants: ' "$RUNNER_TEMP/doctor.txt"
           test "$(grep -c '^NO ' "$RUNNER_TEMP/doctor.txt")" -eq 1
+
+      - name: Start Creek the way the Claude Desktop extension does
+        run: |
+          mkdir "$RUNNER_TEMP/extension"
+          cd "$RUNNER_TEMP/extension"
+          python3 -m zipfile -e "$GITHUB_WORKSPACE/release-files/creek.mcpb" .
+          # An app opened from the Dock has only the system's PATH.
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release-test","version":"1"}}}' \
+            | env -i HOME="$HOME" PATH=/usr/bin:/bin /bin/sh server/start.sh "$RUNNER_TEMP/My Vault" \
+            | tee answer.json
+          grep -q '"serverInfo"' answer.json
 
   draft:
     name: Draft the release
