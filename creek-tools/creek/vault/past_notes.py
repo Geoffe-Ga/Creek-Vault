@@ -39,7 +39,7 @@ from itertools import product
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
-from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR
+from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR, is_journal_note_name
 from creek.models import Dosage, Frequency, Phase, PrivacyTier
 from creek.time import LA_TZ
 from creek.vault.index import LinkKind, link_targets
@@ -188,14 +188,16 @@ class PastNoteQuery:
 
 
 def _title_of(row: IndexedFragment) -> str | None:
-    """Return *row*'s title, or ``None`` when it is only its staged file's name.
+    """Return *row*'s title, or ``None`` when Creek made it up.
 
-    A journal page sent without a title is filed under one made from its id.
-    That says nothing to the owner, and a model shown it may repeat it.
+    A journal page sent without a title is filed under its day, and an older
+    one under a name made from its id. Neither says anything beside the page's
+    own date, and a model shown it may repeat it.
     """
     source = PurePosixPath(row.source_id or "")
     staged = source.is_relative_to(JOURNAL_STAGING_RELDIR.as_posix())
-    return None if staged and row.title == source.stem else row.title
+    made_up = row.title == source.stem or is_journal_note_name(row.title)
+    return None if staged and made_up else row.title
 
 
 def passage_of(body: str) -> str:

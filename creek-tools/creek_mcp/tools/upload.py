@@ -833,6 +833,7 @@ def _ingest_outcome(
     vault_path: Path,
     audit_args: dict[str, Any],
     staged: Path,
+    filename: str,
     source_type: str,
     ingestor_cls: type[Ingestor],
     upload_tier: PrivacyTier,
@@ -860,6 +861,7 @@ def _ingest_outcome(
         vault_path: Vault root.
         audit_args: The sanitised argument summary for the audit trail.
         staged: The staged file to ingest.
+        filename: The caller's name for it, which titles the note.
         source_type: Registry key chosen by ``route_to_ingestor``, or
             ``substack`` for a loose Substack post (#2123).
         ingestor_cls: The ingestor to run — the registry's class for
@@ -893,6 +895,7 @@ def _ingest_outcome(
             ledger_source=UPLOAD_LEDGER_SOURCE,
             privacy_tier=upload_tier,
             ocr=ocr,
+            source_name=filename,
         )
     except FileNotFoundError:
         return refusal_response(
@@ -1729,6 +1732,7 @@ def _single_document_outcome(
         vault_path=vault_path,
         audit_args=audit_args,
         staged=staged,
+        filename=filename,
         source_type=source_type,
         ingestor_cls=ingestor_cls,
         upload_tier=upload_tier,

@@ -116,20 +116,28 @@ def test_a_post_keeps_its_title_and_date(
     assert post.authored_at.date().isoformat() == "2026-09-01"
 
 
+@pytest.mark.parametrize(
+    ("file", "notes"),
+    [("171234567.on-lanterns.html", 1), ("171230000.another-post.html", 2)],
+)
 def test_a_post_filed_without_its_date_is_not_filed_twice(
-    vault: Path, tmp_path: Path
+    vault: Path, tmp_path: Path, file: str, notes: int
 ) -> None:
-    """The vault holds it as an earlier Creek left it."""
+    """The vault holds it as an earlier Creek left it. Another post is another."""
     old = Fragment(
         id="frag-0ldc0ffee123",
         title="171234567.on-lanterns",
-        source=FragmentSource(platform=SourcePlatform.SUBSTACK),
+        source=FragmentSource(
+            platform=SourcePlatform.SUBSTACK,
+            original_file=f"an/earlier/export/posts/{file}",
+        ),
     )
     VaultWriter(vault_path=vault).write_fragment(old, body="A small light.")
 
-    notes = _import(vault, _export(tmp_path / "export", "171234567.on-lanterns"))
+    found = _import(vault, _export(tmp_path / "export", "171234567.on-lanterns"))
 
-    assert [note.id for note in notes] == ["frag-0ldc0ffee123"]
+    assert len(found) == notes
+    assert "frag-0ldc0ffee123" in {note.id for note in found}
 
 
 @pytest.mark.parametrize(

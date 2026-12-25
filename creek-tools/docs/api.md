@@ -666,6 +666,9 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.65.0` (#2430) changes no `/v1` shape: the MCP report tool now says why it wrote
+nothing. `0.64` stays in the window.
+
 `0.64.0` (#2366, #1606, #1748) changes no `/v1` shape: the new counters are on
 the MCP results. One behaviour reaches you. A classification job shows an
 off-device model nothing recorded above the ceiling you declare, so declare

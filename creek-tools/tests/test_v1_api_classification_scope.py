@@ -99,11 +99,13 @@ def _put_entry(api: TestClient, external_id: str, *, token: str | None = None) -
 
 
 def _classified_methods(vault: Path) -> dict[str, object]:
-    """Map each fragment's ``source_id`` (or file stem) to its classification stamp."""
+    """Map each fragment's source file (or title) to its classification stamp."""
     stamps: dict[str, object] = {}
     for path in sorted((vault / "01-Fragments").rglob("*.md")):
         post = frontmatter.load(str(path))
-        key = str(post.get("source_id") or post.get("title") or path.stem)
+        source = post.get("source")
+        staged = source.get("original_file") if isinstance(source, dict) else None
+        key = str(staged or post.get("title") or path.stem)
         stamps[key] = post.get("classification_method")
     return stamps
 

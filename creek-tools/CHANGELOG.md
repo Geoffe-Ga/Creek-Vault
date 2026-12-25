@@ -63,6 +63,12 @@ to locate the originating commit for any reference below.
   `creek classify` said `Errors: 0` and exited 0 when the model failed on every
   note. They now say how many it failed on and why, and exit 1 when it was all of
   them.
+- **The voice folders can fill.** The model is now told what each level of
+  confidence looks like in a text. It used to be shown five bare words, and the
+  voice reports learn only from notes it reads as settled or conviction.
+- **A report with nothing to write says why.** `creek.report` answered `ok` with
+  an empty list. It now carries `nothing_written`, the sentence `creek report`
+  prints, and that sentence says what makes a note count (contract 0.65).
 - **A newer export adds only what is new.** claude.ai and ChatGPT put the date
   in the name of every export, and Creek filed the same chats again under each
   name. It now knows a chat turn, a Discord exchange or a post by its words and
@@ -84,6 +90,13 @@ to locate the originating commit for any reference below.
   export again.
 - **A practice page is named in words.** One made from a scan or a program was
   named after the codes at the top of its note.
+- **What an assistant sends keeps its name.** An uploaded `letter.pdf` becomes a
+  note called `letter`. It was called after the id the assistant sent with it.
+  A journal entry's note is called `Journal` and the day it was written.
+- **Two messages say what is true.** A new vault is no longer told that its notes
+  will be duplicated until it runs a migration. A second long request, such as a
+  draft asked for while another is being written, is told that one is still
+  running. It used to hear that the vault was unavailable.
 - **A dated note is filed under its date.** A note with `date: 2026-11-02` was
   filed as `2026-11-01-…`, and a document read in the evening in California as
   the next day. Notes already in your vault keep their names.
