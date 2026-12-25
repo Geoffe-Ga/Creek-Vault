@@ -56,6 +56,7 @@ from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
 from creek.ingest import INGESTOR_REGISTRY
+from creek.ingest.already_filed import FiledNotes
 from creek.ingest.base import (
     IngestedFragment,
     ParsedFragment,
@@ -349,7 +350,9 @@ class PipelineResult(BaseModel):
 
     Attributes:
         files_scanned: Number of source files scanned for sensitive data.
-        fragments_created: Number of fragments produced by ingestion.
+        fragments_created: Number of fragments this run brought in.
+        already_filed: Fragments of this source the vault already held, which
+            were neither classified nor written again (#2417).
         classifications_made: Number of fragments the model classified;
             the same count as :attr:`model_classified`.
         links_found: Link artefacts this run **persisted to the vault**:
@@ -406,6 +409,7 @@ class PipelineResult(BaseModel):
 
     files_scanned: int = 0
     fragments_created: int = 0
+    already_filed: int = 0
     classifications_made: int = 0
     links_found: int = 0
     link_summaries: list[LinkSummary] = Field(default_factory=list)
@@ -439,6 +443,31 @@ def _classifier_for(
         return tier_classifiers.for_tier(tier_of(fragment))
     except IntimateRoutingError:
         return None
+
+
+def _split_off_filed(
+    ingested: list[IngestedFragment], vault_path: Path
+) -> tuple[list[IngestedFragment], list[IngestedFragment]]:
+    """Tell what a source brings that is new from what the vault already holds.
+
+    Args:
+        ingested: Everything the source holds.
+        vault_path: The vault's root.
+
+    Returns:
+        The new fragments, then the filed ones. A vault that is not set up yet
+        holds nothing; writing to it is what reports that.
+    """
+    try:
+        notes = FiledNotes(VaultWriter(vault_path=vault_path), vault_path)
+    except FileNotFoundError:
+        return ingested, []
+    new: list[IngestedFragment] = []
+    filed: list[IngestedFragment] = []
+    for item in ingested:
+        held = notes.find(item.fragment, item.body)
+        (new if held is None else filed).append(item)
+    return new, filed
 
 
 class Pipeline:
@@ -600,7 +629,8 @@ class Pipeline:
             result: Pipeline result; mutated with the stage counts and errors.
 
         Returns:
-            The classified fragment+body bundles stage 4 persisted.
+            The fragment+body bundles of this source the vault now holds: the
+            ones stage 4 persisted, then the ones it already had.
 
         Raises:
             ContentMutationBusyError: When another writer held the lock past
@@ -610,10 +640,17 @@ class Pipeline:
         with hold_content_mutation(vault_path):
             # Stage 2: Ingestion
             ingested = self._run_ingestion(source_path, result, vault_path)
-            result.fragments_created = len(ingested)
+            new, filed = _split_off_filed(ingested, vault_path)
+            result.fragments_created = len(new)
+            result.already_filed = len(filed)
 
-            # Stage 3: Classification
-            classified = self._run_classification(ingested, vault_path, result)
+            # Stage 3: Classification, of what the vault does not hold yet. The
+            # writer would keep a filed note as it is and drop a new answer.
+            classified = self._run_classification(new, vault_path, result)
+            if filed and not new:
+                # Still the answer to "can this vault be linked?" on a second
+                # run made because the first one had no model.
+                result.classification_unavailable = not self._model_available()
             result.classifications_made = result.model_classified
 
             # Stage 4: Vault write -- persist classified fragments+bodies.
@@ -624,7 +661,7 @@ class Pipeline:
             praxis = write_praxis_pages(vault_path)
             result.praxis_pages_written = praxis.written
             result.errors.extend(praxis.errors)
-        return classified
+        return classified + filed
 
     def _emit_yield_summary(
         self,

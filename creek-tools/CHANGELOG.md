@@ -14,6 +14,14 @@ to locate the originating commit for any reference below.
   said, or the `conversations.json` inside it. `creek process --source
   ~/exports` finds an export in any folder below, zipped or not. `creek purge
   source --source-path <archive>.zip` erases everything that came out of one.
+- **A newer export adds only what is new.** claude.ai and ChatGPT put the date
+  in the name of every export, and Creek filed the same chats again under each
+  name. It now knows a chat turn, a Discord exchange or a post by its words and
+  its moment. A note keeps the export it first came from as its source. `creek
+  ingest` also stops calling a note it already had "created".
+- **Running `creek process` again costs nothing for what is already filed.** It
+  asked the model about every note each time and threw the answers away. It now
+  asks only about new notes, and says how many it already had.
 - **Creek reads the file claude.ai sends you.** `--type claude`, `creek process`
   and an upload read claude.ai's own `conversations.json`: a list of
   conversations with their messages under `chat_messages`. Creek only knew a

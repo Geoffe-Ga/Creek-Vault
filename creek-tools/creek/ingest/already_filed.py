@@ -1,0 +1,121 @@
+"""Ask whether a note is in the vault already, before any work goes into it.
+
+The writer has always kept a second copy of one id out. That is too late for
+``creek process``, which had asked the model about the note by then (#2417), and
+it misses a newer export of the same chats (#2416): an id hashes the path a note
+came from, and claude.ai and ChatGPT put the date in the name of every export.
+
+So a chat turn, a Discord exchange or a post is also recognised by what it says:
+the same platform, conversation, moment and words are the same note, whichever
+download they arrived in.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC
+from typing import TYPE_CHECKING, Final
+
+from creek.models import SourcePlatform
+from creek.vault.reader import iter_vault_fragments
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from creek.models import Fragment
+    from creek.vault.writer import VaultWriter
+
+_EXPORT_PLATFORMS: Final[frozenset[str]] = frozenset(
+    {
+        SourcePlatform.CLAUDE,
+        SourcePlatform.CHATGPT,
+        SourcePlatform.DISCORD,
+        SourcePlatform.SUBSTACK,
+    }
+)
+"""The platforms whose exports are downloaded again, whole, under a new name.
+
+A file of the owner's own is not among them: two files that say the same thing
+are two files.
+"""
+
+_Words = tuple[str, str | None, str | None, str, str]
+
+
+class FiledNotes:
+    """The notes one vault already holds, for one run of one writer."""
+
+    def __init__(self, writer: VaultWriter, vault_path: Path) -> None:
+        """Read nothing yet; the vault is walked when an export first needs it.
+
+        Args:
+            writer: The run's vault writer, whose id index answers first.
+            vault_path: The vault's root.
+        """
+        self._writer = writer
+        self._fragments_root = vault_path / "01-Fragments"
+        self._by_words: dict[_Words, str] | None = None
+
+    def find(self, fragment: Fragment, body: str) -> str | None:
+        """Return the id *fragment* is filed under, or ``None`` when it is new.
+
+        A new one is remembered, so two exports read in one run are compared
+        with each other as well as with the vault.
+
+        Args:
+            fragment: The incoming fragment, with the id its source gives it.
+            body: The body about to be written.
+
+        Returns:
+            Its own id when that is filed, the id of the note saying the same
+            thing when an earlier export brought it, or ``None``.
+        """
+        if self._writer.find_fragment(fragment.id) is not None:
+            return fragment.id
+        words = _words_of(fragment, body)
+        if words is None:
+            return None
+        if self._by_words is None:
+            self._by_words = self._read_vault()
+        held = self._by_words.setdefault(words, fragment.id)
+        return None if held == fragment.id else held
+
+    def _read_vault(self) -> dict[_Words, str]:
+        """Return the id of every filed note that came from an export.
+
+        Returns:
+            ``{what the note says: its id}``.
+        """
+        return {
+            words: fragment.id
+            for _path, fragment, body, _raw in iter_vault_fragments(
+                self._fragments_root
+            )
+            if (words := _words_of(fragment, body)) is not None
+        }
+
+
+def _words_of(fragment: Fragment, body: str) -> _Words | None:
+    """Return what makes an exported note the same note in any download.
+
+    Args:
+        fragment: A fragment, incoming or filed.
+        body: Its body.
+
+    Returns:
+        The platform, conversation, channel, moment and a digest of the body.
+        ``None`` for a note that is not from an export, or that carries no date
+        of its own: two undated notes saying "yes" are not known to be one.
+    """
+    if fragment.source.platform not in _EXPORT_PLATFORMS or not fragment.authored_at:
+        return None
+    return (
+        str(fragment.source.platform),
+        fragment.source.conversation_id,
+        fragment.source.channel,
+        fragment.authored_at.astimezone(UTC).isoformat(),
+        hashlib.sha256(body.strip().encode()).hexdigest(),
+    )
+
+
+__all__ = ["FiledNotes"]

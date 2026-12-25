@@ -845,6 +845,7 @@ def write_fragments(result: IngestResult, vault: Path) -> list[Path]:
             as ``typer.Exit``, because :func:`ingest_capture_dir` also runs
             behind the bot with no Typer context.
     """
+    from creek.ingest.already_filed import FiledNotes
     from creek.ingest.base import assemble_ingested_fragment
     from creek.ingest.intake import SecretScan, take_in
     from creek.vault.mutations import hold_content_mutation
@@ -854,6 +855,7 @@ def write_fragments(result: IngestResult, vault: Path) -> list[Path]:
     # before the lock scaffolds ``00-Creek-Meta/locks/`` into it.
     writer = VaultWriter(vault_path=vault)
     scan = SecretScan.for_vault(vault)
+    filed = FiledNotes(writer, vault)
     paths: list[Path] = []
     with hold_content_mutation(vault):
         for parsed in result.fragments:
@@ -872,6 +874,9 @@ def write_fragments(result: IngestResult, vault: Path) -> list[Path]:
             # today (#1392): every assemble->write chain carries the same
             # contract, so Discord capture cannot silently diverge from
             # `creek ingest`.
+            held = filed.find(assembled.fragment, assembled.body)
+            if held is not None:
+                assembled.fragment.id = held
             paths.append(
                 writer.write_fragment(
                     assembled.fragment,
