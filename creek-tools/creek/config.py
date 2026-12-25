@@ -195,6 +195,15 @@ class LLMConfig(BaseModel):
     30 seconds in a managed vault, where a caller is waiting (#2404). Raise it
     for a slower computer or a larger model; other providers do not read it."""
 
+    context_tokens: int | None = Field(default=None, gt=0)
+    """Tokens of room to ask the ``ollama`` provider for, prompt and answer together.
+
+    ``None`` (the default) asks for what each prompt needs on the owner's own
+    computer, and leaves a managed vault's Ollama at its own setting. Ollama's
+    default of 4,096 is less than Creek's instructions and one long note, and it
+    drops what does not fit without an error, instructions first (#2413). Lower
+    it on a computer short of memory; other providers do not read it."""
+
     reasoning_effort: Literal["low", "medium", "high"] | None = None
     """Optional ``reasoning_effort`` sent by the ``openai`` provider.
 

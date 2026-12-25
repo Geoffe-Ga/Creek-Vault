@@ -14,6 +14,11 @@ to locate the originating commit for any reference below.
   said, or the `conversations.json` inside it. `creek process --source
   ~/exports` finds an export in any folder below, zipped or not. `creek purge
   source --source-path <archive>.zip` erases everything that came out of one.
+- **A local model reads the whole of a long note.** Creek asks Ollama for the
+  room each prompt needs. Ollama's own default holds Creek's instructions and
+  about 900 words, and it dropped the instructions first when a note was longer.
+  `llm.context_tokens` sets the size by hand, for a computer short of memory. A
+  managed vault keeps its container's setting.
 - **Creek reads the file claude.ai sends you.** `--type claude`, `creek process`
   and an upload read claude.ai's own `conversations.json`: a list of
   conversations with their messages under `chat_messages`. Creek only knew a
