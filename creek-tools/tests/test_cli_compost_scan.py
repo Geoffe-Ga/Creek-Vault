@@ -27,7 +27,11 @@ from typer.testing import CliRunner
 import creek.cli as cli_mod
 from creek.classify.llm.router import ModelRouter
 from creek.cli import app
-from creek.generate.compost_verifier import CompostVerdict, CompostVerifierResult
+from creek.generate.compost_verifier import (
+    CompostNotJudgedError,
+    CompostVerdict,
+    CompostVerifierResult,
+)
 from creek.models import (
     Fragment,
     FragmentSource,
@@ -288,6 +292,74 @@ def test_scan_writes_a_canonical_note_for_a_confirmed_candidate(
     written = _notes_in(vault, _CANONICAL_RELDIR)
     assert len(written) == 1
     assert frontmatter.load(str(written[0])).get("original_fragment") == "frag-scan"
+
+
+def test_a_scan_with_a_model_never_loads_the_examples(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model reads every note, so the similarity gate is not built (#2479)."""
+
+    def _explode(_config: object, _vault_path: object) -> object:
+        msg = "the gate must not be built when a model reads the notes"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(cli_mod, "_build_compost_similarity_fn", _explode)
+    monkeypatch.setattr(
+        cli_mod, "_build_scan_verifier", lambda _config: _StubVerifier()
+    )
+
+    result = runner.invoke(app, ["compost", "scan", "--vault", str(vault)])
+
+    assert result.exit_code == 0, result.output
+    assert len(_notes_in(vault, _CANONICAL_RELDIR)) == 1
+
+
+@pytest.mark.parametrize(
+    ("args", "answer", "written"),
+    [([], "n\n", 0), ([], "y\n", 1), (["--yes"], "", 1)],
+)
+def test_someone_at_the_keyboard_can_refuse_the_cost(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    answer: str,
+    written: int,
+) -> None:
+    """The number of calls is shown first, and a no spends nothing."""
+    monkeypatch.setattr(cli_mod, "_is_interactive", lambda: True)
+    monkeypatch.setattr(
+        cli_mod, "_build_scan_verifier", lambda _config: _StubVerifier()
+    )
+
+    result = runner.invoke(
+        app, ["compost", "scan", "--vault", str(vault), *args], input=answer
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "LLM calls this run: 1" in " ".join(result.output.split())
+    assert len(_notes_in(vault, _CANONICAL_RELDIR)) == written
+    assert ("nothing written" in result.output) is (written == 0)
+
+
+def test_scan_says_how_many_notes_went_unread(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A note the model gave no answer about is reported, not dropped silently."""
+
+    class _Silent:
+        def verify(self, *, title: str, body: str) -> CompostVerifierResult:
+            del title, body
+            raise CompostNotJudgedError("the call failed: ReadTimeout")
+
+    monkeypatch.setattr(cli_mod, "_build_scan_verifier", lambda _config: _Silent())
+
+    result = runner.invoke(app, ["compost", "scan", "--vault", str(vault)])
+
+    assert result.exit_code == 0, result.output
+    assert "no usable answer about 1 note(s)" in " ".join(result.output.split())
+    assert _notes_in(vault, _CANONICAL_RELDIR) == []
 
 
 def test_scan_is_registered_as_a_compost_subcommand() -> None:

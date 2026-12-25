@@ -88,8 +88,7 @@ class CompostEntryScore:
         similarity: Cosine similarity from the embedding gate.
         embedding_passed: Did the entry clear ``embedding_threshold``?
         verifier_verdict: Verifier output, or ``None`` when the verifier
-            was skipped (embedding-only mode, or the entry was filtered
-            out before reaching the verifier).
+            was skipped (embedding-only mode).
         flagged: Did the pipeline ultimately flag the entry as compost?
             ``True`` for canonical compost OR review-queue verdicts
             (``yes`` / ``ambiguous``); ``False`` otherwise. Mirrors how
@@ -122,8 +121,7 @@ class CompostCalibrationReport:
         false_negatives: Real compost the pipeline missed (silent loss).
         embedding_passed: Count that cleared the embedding gate.
         verified_yes: Count the verifier accepted (``yes``).
-        verified_no: Count the verifier rejected (``no``) — saved by
-            the second stage from being false positives.
+        verified_no: Count the verifier rejected (``no``).
         verified_ambiguous: Count routed to the review queue.
         per_entry: Per-entry breakdown for the JSON sidecar; not
             included in the human-readable table.
@@ -306,11 +304,11 @@ def score_compost(
 ) -> CompostCalibrationReport:
     """Run the compost pipeline on *entries* and tally recall / precision / F1 / FPR.
 
-    Mirrors the production
-    :meth:`creek.generate.compost.CompostTracker._detect_abandonment_fragments`
-    decision tree so the calibration matches what the detector actually
-    does: embedding gate → optional verifier → flagged (yes /
-    ambiguous) or not (below threshold, or verifier ``no``).
+    Decides as :func:`creek.generate.compost_scan.run_compost_scan` does, so
+    the calibration matches what a scan would file. With a verifier every
+    entry is put to it (#2479), and ``yes`` or ``ambiguous`` flags the entry.
+    Without one the embedding gate decides. The gate's own hit count is
+    reported either way.
 
     Args:
         entries: Iterable of fixture entries to score.
@@ -318,12 +316,15 @@ def score_compost(
             its maximum cosine similarity against the exemplar set.
         verifier: LLM verifier or stub. When ``None``, the embedding
             gate alone determines the flag.
-        embedding_threshold: Minimum similarity to advance to the
-            verifier (matches
+        embedding_threshold: Minimum similarity to pass the gate (matches
             :class:`~creek.generate.compost.CompostTracker`'s default).
 
     Returns:
         A populated :class:`CompostCalibrationReport`.
+
+    Raises:
+        CompostNotJudgedError: When the verifier gave no usable answer about
+            an entry. A score with a hole in it would not be a score.
     """
     per_entry = [
         _score_one(
@@ -344,40 +345,24 @@ def _score_one(
     verifier: SupportsVerifyCompost | None,
     embedding_threshold: float,
 ) -> CompostEntryScore:
-    """Score a single entry through the two-stage pipeline."""
+    """Score a single entry by the verifier or, without one, by the gate."""
     text = f"{entry.title}\n{entry.body}".strip() if entry.body else entry.title
     similarity = similarity_fn(text)
     embedding_passed = similarity >= embedding_threshold
-    if not embedding_passed:
-        return CompostEntryScore(
-            entry_id=entry.id,
-            expected=entry.expected,
-            similarity=similarity,
-            embedding_passed=False,
-            verifier_verdict=None,
-            flagged=False,
-            landed_in_review=False,
-        )
-    if verifier is None:
-        return CompostEntryScore(
-            entry_id=entry.id,
-            expected=entry.expected,
-            similarity=similarity,
-            embedding_passed=True,
-            verifier_verdict=None,
-            flagged=True,
-            landed_in_review=False,
-        )
-    result = verifier.verify(title=entry.title, body=entry.body)
-    flagged = result.verdict in (CompostVerdict.YES, CompostVerdict.AMBIGUOUS)
+    verdict = (
+        None
+        if verifier is None
+        else verifier.verify(title=entry.title, body=entry.body).verdict
+    )
+    flagged = embedding_passed if verdict is None else verdict != CompostVerdict.NO
     return CompostEntryScore(
         entry_id=entry.id,
         expected=entry.expected,
         similarity=similarity,
-        embedding_passed=True,
-        verifier_verdict=result.verdict,
+        embedding_passed=embedding_passed,
+        verifier_verdict=verdict,
         flagged=flagged,
-        landed_in_review=result.verdict == CompostVerdict.AMBIGUOUS,
+        landed_in_review=verdict == CompostVerdict.AMBIGUOUS,
     )
 
 

@@ -124,6 +124,13 @@ to locate the originating commit for any reference below.
 - **One long text can't cost a whole report.** The shape a local model's answer is
   held to now limits each reason, quotation and claim, not only how many there
   are (#2478).
+- **Compost finds the plans you gave up.** `creek compost scan` read a note
+  only if it sounded like one of nine example passages, and notes about
+  abandoned plans hardly ever did. The model now reads every note, one call
+  each. The number is shown first, and you are asked before it starts (`--yes`
+  skips the question). A second scan reads only what is new or changed. A note
+  the model can't answer about is counted and asked about next time, where it
+  used to go to the review folder (#2479).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

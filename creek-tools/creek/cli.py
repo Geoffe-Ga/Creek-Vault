@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     from creek.generate.ai_style.model import ScanReport, VoiceFingerprint
     from creek.generate.compost_embedding import CompostExemplar
     from creek.generate.compost_rewrite import CompostRewritePlan
-    from creek.generate.compost_scan import CompostScanResult
+    from creek.generate.compost_scan import CompostScanPlan, CompostScanResult
     from creek.generate.compost_verifier import SupportsVerifyCompost
     from creek.generate.drafts import (
         DraftGenerator,
@@ -8494,9 +8494,10 @@ def compost_calibrate(
 ) -> None:
     """Score the compost detector against a labelled fixture.
 
-    Runs every fixture entry through the embedding gate + (optional) LLM
-    verifier, then reports the confusion matrix, recall, precision, F1,
-    false-positive rate, and per-stage hit counts. Pair with
+    Puts every fixture entry to the model, as `creek compost scan` does, or
+    to the embedding gate alone with ``--no-verifier``. Then reports the
+    confusion matrix, recall, precision, F1, false-positive rate, and
+    per-stage hit counts. Pair with
     ``--floor-recall`` and ``--floor-precision`` in CI to fail the build
     when the pipeline regresses against the labelled set.
 
@@ -8532,6 +8533,18 @@ def compost_calibrate(
         floor_precision=floor_precision,
         vault=vault,
     )
+
+
+@contextlib.contextmanager
+def _exit_1_when_not_judged() -> Iterator[None]:
+    """Stop calibrating, with a plain line, when the model gives no usable answer."""
+    from creek.generate.compost_verifier import CompostNotJudgedError
+
+    try:
+        yield
+    except CompostNotJudgedError as exc:
+        console.print(f"[red]Nothing was scored: {escape(str(exc))}.[/red]")
+        raise typer.Exit(code=1) from exc
 
 
 def _run_compost_calibration(
@@ -8589,12 +8602,13 @@ def _run_compost_calibration(
 
     verifier = None if no_verifier else _build_compost_verifier(config)
 
-    report = score_compost(
-        entries,
-        similarity_fn=similarity_fn,
-        verifier=verifier,
-        embedding_threshold=embedding_threshold,
-    )
+    with _exit_1_when_not_judged():
+        report = score_compost(
+            entries,
+            similarity_fn=similarity_fn,
+            verifier=verifier,
+            embedding_threshold=embedding_threshold,
+        )
     console.print("")
     console.print(report.render())
 
@@ -8784,18 +8798,36 @@ def _build_scan_verifier(config: CreekConfig) -> SupportsVerifyCompost:
     return LLMCompostVerifier(provider=provider)
 
 
-def _render_compost_scan(result: CompostScanResult, *, dry_run: bool) -> None:
-    """Print the pre-flight estimate and, for a real run, what was written."""
-    plan = result.plan
+def _approve_compost_plan(
+    plan: CompostScanPlan, *, dry_run: bool, assume_yes: bool
+) -> bool:
+    """Print what a scan will ask of the model and, at a TTY, confirm it.
+
+    A scheduler has nobody to answer, so without a TTY the scan goes ahead, as
+    `creek sync --tier B` does.
+
+    Args:
+        plan: What the scan found to do.
+        dry_run: Whether this is the estimate only.
+        assume_yes: Whether ``--yes`` waived the question.
+
+    Returns:
+        Whether to go ahead.
+    """
     console.print(
         f"[bold]Candidates:[/bold] {plan.fragment_candidates} fragment, "
-        f"{plan.thread_candidates} thread, {plan.project_candidates} project "
-        f"({result.skipped_existing} already composted, skipped)",
+        f"{plan.thread_candidates} thread, {plan.project_candidates} project",
     )
     console.print(f"[bold]LLM calls this run:[/bold] {plan.llm_calls}")
     if dry_run:
-        console.print("[dim]Dry run — nothing written.[/dim]")
-        return
+        return False
+    if plan.llm_calls == 0 or not _is_interactive():
+        return True
+    return _confirm("Continue?", assume_yes=assume_yes)
+
+
+def _render_compost_scan(result: CompostScanResult) -> None:
+    """Print what a scan wrote, what it skipped and what went unread."""
     console.print(
         f"[green]Composted:[/green] {len(result.composted)} note(s) → "
         "10-Liminal/Compost/",
@@ -8803,6 +8835,12 @@ def _render_compost_scan(result: CompostScanResult, *, dry_run: bool) -> None:
     console.print(
         f"[yellow]Queued for review:[/yellow] {len(result.review_queued)} note(s)",
     )
+    if result.unread:
+        console.print(
+            f"[yellow]Not read:[/yellow] the model gave no usable answer about "
+            f"{result.unread} note(s). Run the command again to ask about them; "
+            "the ones it did read are not asked about twice.",
+        )
 
 
 def _print_compost_paths(
@@ -8902,9 +8940,9 @@ def compost_scan(
         False,
         "--no-llm",
         help=(
-            "Run the embedding gate only — no fragment content leaves the "
-            "device. Candidates are filed to the review queue unverified "
-            "rather than as canonical compost."
+            "Use no model: find notes by how close they come to a few example "
+            "passages, which misses most. What it finds goes to the review "
+            "queue rather than to compost."
         ),
     ),
     dry_run: bool = typer.Option(
@@ -8919,30 +8957,29 @@ def compost_scan(
         None,
         "--embedding-threshold",
         help=(
-            "Override the embedding-gate cosine floor for this run (default: "
-            "`compost.embedding_threshold`, 0.6). Raise it after "
-            "`creek compost calibrate` shows the default over-recalls."
+            "With --no-llm, how close to an example a note must come "
+            "(default: `compost.embedding_threshold`, 0.6)."
         ),
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip the confirmation before asking the model"
     ),
 ) -> None:
     """Scan the vault for composted ideas and write `10-Liminal/Compost/` notes.
 
-    The production counterpart to `creek compost calibrate`: where calibrate
-    scores the FEAT-018 detector against a labelled fixture, this points it at
-    a real vault. Dormant threads, silent tagged projects, and fragments whose
-    text reads as abandonment become compost notes preserving what each idea
-    was, why it faded, and what energy remains.
+    Dormant threads, projects that have gone quiet, and notes about something
+    you gave up become compost notes preserving what each idea was, why it
+    faded, and what energy remains.
 
-    Fragments run the two-stage pipeline — embedding gate, then LLM verifier.
-    A `yes` verdict files canonically; `ambiguous` goes to the review queue
-    for you to triage; `no` is dropped. `--no-llm` runs the gate alone and
-    files every hit to the review queue, because an embedding match on its own
-    is a suspicion rather than a finding.
+    The model reads every note, one call each, and the number is shown before
+    the first one. A note about something dropped is filed; one the model
+    answers both ways about goes to the review queue for you to decide.
+    `--no-llm` uses no model and files what little it finds to the review
+    queue, because a resemblance on its own is a suspicion rather than a
+    finding.
 
-    Intimate-tier fragments are excluded before the gate and never reach a
-    provider. Re-running is idempotent: sources already carrying a compost
-    note are skipped and reported, so a second scan spends no LLM calls on
-    them.
+    Intimate-tier notes are left out and never reach a provider. Running it
+    again asks only about notes that are new or that you changed.
 
     Setting `compost.llm_verification: false` in `creek_config.yaml` has the
     same effect as passing `--no-llm` on every run.
@@ -8969,14 +9006,30 @@ def compost_scan(
     # not-yet-configured is exactly when an operator wants to see the number.
     # `will_verify` keeps the quoted count honest despite the skipped build.
     verifier = _build_scan_verifier(config) if verify_with_llm and not dry_run else None
-    similarity_fn = _build_compost_similarity_fn(config, vault_path)
+    similarity_fn = (
+        None if verify_with_llm else _build_compost_similarity_fn(config, vault_path)
+    )
+    approved = False
+
+    def _approve(plan: CompostScanPlan) -> bool:
+        nonlocal approved
+        approved = _approve_compost_plan(plan, dry_run=dry_run, assume_yes=yes)
+        return approved
 
     result = run_compost_scan(
         vault_path,
         similarity_fn=similarity_fn,
         config=compost_config,
         verifier=verifier,
-        dry_run=dry_run,
         will_verify=verify_with_llm,
+        approve=_approve,
     )
-    _render_compost_scan(result, dry_run=dry_run)
+    console.print(
+        f"[dim]{result.skipped_existing} already composted and "
+        f"{result.skipped_judged} already read, skipped.[/dim]"
+    )
+    if not approved:
+        said = "Dry run" if dry_run else "Stopped"
+        console.print(f"[dim]{said}: nothing written.[/dim]")
+        return
+    _render_compost_scan(result)

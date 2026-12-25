@@ -1,34 +1,60 @@
 """Tests for ``creek.generate.compost_verifier`` (FEAT-018 stage 2).
 
-Covers response parsing and the :class:`LLMCompostVerifier` adapter, which is
-**provider-neutral** (#667): it drives any :class:`creek.classify.llm.base.LLMProvider`
-through ``complete(prompt).text``. The provider is stubbed with a minimal fake
-that conforms to the protocol, keeping the unit test free of network and env-var
+Covers what the model is asked, how its answer is read, and that an answer
+which can't be read is no verdict at all (#2479). :class:`LLMCompostVerifier` is
+**provider-neutral** (#667): it drives any
+:class:`creek.classify.llm.base.LLMProvider`. The provider is stubbed with a minimal
+fake that conforms to the protocol, keeping the unit test free of network and env-var
 prerequisites. The ``_build_compost_verifier`` CLI builder is exercised for its
 available / unavailable degradation paths.
 """
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from creek.classify.llm.completion import Completion
 from creek.cli import _build_compost_verifier
 from creek.config import CreekConfig
 from creek.generate.compost_verifier import (
+    CompostNotJudgedError,
     CompostVerdict,
     CompostVerifierResult,
     LLMCompostVerifier,
-    _parse_verifier_response,
 )
+from creek.generate.liminal_judge import MAX_EXCERPT_CHARS, MAX_REASON_CHARS
 
 if TYPE_CHECKING:
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.structured import JSONSchema
 
-_DEFAULT_RESPONSE = "VERDICT: yes\nREASONING: ok"
+
+def _answer(
+    *,
+    plan: str = "a zine",
+    happened: str = "They let the zine go.",
+    finished: str = "no",
+    going_back: str = "no",
+    dropped: str = "yes",
+) -> str:
+    """Return a whole answer in the shape the prompt asks for: a plan given up."""
+    return json.dumps(
+        {
+            "plan": plan,
+            "happened": happened,
+            "finished": finished,
+            "going_back": going_back,
+            "dropped": dropped,
+        }
+    )
+
+
+_DEFAULT_RESPONSE = _answer()
 
 
 class _FakeProvider:
@@ -68,98 +94,146 @@ def _as_provider(fake: _FakeProvider) -> LLMProvider:
     return fake
 
 
-class TestParseVerifierResponse:
-    """Parser for the three-line LLM response contract."""
+class _FailingProvider(_FakeProvider):
+    """A provider whose every call times out."""
 
-    def test_well_formed_yes(self) -> None:
-        """A well-formed ``yes`` response parses into a YES verdict."""
-        text = "VERDICT: yes\nREASONING: Clear release statement."
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.YES
-        assert result.reasoning == "Clear release statement."
+    def complete(
+        self, prompt: str, *, max_tokens: int | None = None, system: str | None = None
+    ) -> Completion:
+        """Fail the way a slow local model does."""
+        _ = (prompt, max_tokens, system)
+        raise httpx.ReadTimeout("too slow")
 
-    def test_well_formed_no(self) -> None:
-        """A well-formed ``no`` response parses into a NO verdict."""
-        text = "VERDICT: no\nREASONING: Author is on a planned break."
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.NO
 
-    def test_well_formed_ambiguous(self) -> None:
-        """A well-formed ``ambiguous`` response parses into AMBIGUOUS."""
-        text = "VERDICT: ambiguous\nREASONING: Could read either way."
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.AMBIGUOUS
+class _ShapedProvider(_FakeProvider):
+    """A provider that can be held to a JSON schema, and records it."""
 
-    def test_case_insensitive(self) -> None:
-        """Verdict and reasoning labels match case-insensitively."""
-        text = "verdict: YES\nreasoning: ok"
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.YES
-        assert result.reasoning == "ok"
+    schema: JSONSchema | None = None
 
-    def test_extra_whitespace_tolerated(self) -> None:
-        """Leading/trailing whitespace on lines is stripped."""
-        text = "   VERDICT:   no   \n   REASONING:   nope   "
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.NO
-        assert result.reasoning == "nope"
+    def complete_json(
+        self, prompt: str, *, schema: JSONSchema, max_tokens: int | None = None
+    ) -> Completion:
+        """Record the schema and answer."""
+        self.schema = schema
+        return self.complete(prompt, max_tokens=max_tokens)
 
-    def test_missing_reasoning_uses_fallback(self) -> None:
-        """A response with only ``VERDICT:`` gets a placeholder reason."""
-        text = "VERDICT: yes"
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.YES
-        assert result.reasoning == "(no reason)"
 
-    def test_unparseable_routes_to_ambiguous(self) -> None:
-        """A response with no VERDICT line is treated as AMBIGUOUS."""
-        text = "I'm sorry, I can't help with that."
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.AMBIGUOUS
-        assert "Unparseable" in result.reasoning
-
-    def test_invalid_verdict_routes_to_ambiguous(self) -> None:
-        """A VERDICT line with a non-canonical value is treated as AMBIGUOUS."""
-        text = "VERDICT: maybe\nREASONING: not sure"
-        result = _parse_verifier_response(text)
-        assert result.verdict == CompostVerdict.AMBIGUOUS
+def _verify(
+    response: str, *, title: str = "Letting go", body: str = "It's over."
+) -> CompostVerifierResult:
+    """Return what the verifier makes of *response*."""
+    verifier = LLMCompostVerifier(_as_provider(_FakeProvider(response)))
+    return verifier.verify(title=title, body=body)
 
 
 class TestLLMCompostVerifier:
     """End-to-end behaviour of the provider-neutral verifier."""
 
-    def test_verify_returns_parsed_result(self) -> None:
-        """``verify`` drives the provider via ``complete`` and parses the result."""
-        provider = _FakeProvider("VERDICT: yes\nREASONING: clear release")
-        verifier = LLMCompostVerifier(_as_provider(provider))
-        result = verifier.verify(title="Letting go", body="It's over.")
-        assert isinstance(result, CompostVerifierResult)
-        assert result.verdict == CompostVerdict.YES
-        assert result.reasoning == "clear release"
+    @pytest.mark.parametrize(
+        ("finished", "going_back", "dropped", "verdict"),
+        [
+            ("no", "no", "yes", CompostVerdict.YES),
+            ("no", "not said", "yes", CompostVerdict.YES),
+            ("no", "yes", "yes", CompostVerdict.AMBIGUOUS),
+            ("yes", "no", "yes", CompostVerdict.AMBIGUOUS),
+            ("yes", "yes", "yes", CompostVerdict.AMBIGUOUS),
+            ("yes", "not said", "yes", CompostVerdict.AMBIGUOUS),
+            ("no", "no", "no", CompostVerdict.AMBIGUOUS),
+            ("no", "yes", "no", CompostVerdict.NO),
+            ("no", "not said", "no", CompostVerdict.NO),
+            ("yes", "no", "no", CompostVerdict.NO),
+            ("yes", "yes", "no", CompostVerdict.NO),
+            ("yes", "not said", "no", CompostVerdict.NO),
+        ],
+    )
+    def test_the_verdict_follows_from_the_answers(
+        self, finished: str, going_back: str, dropped: str, verdict: CompostVerdict
+    ) -> None:
+        """Answers that agree decide; answers that don't go to the writer."""
+        answer = _answer(finished=finished, going_back=going_back, dropped=dropped)
+        assert _verify(answer) == CompostVerifierResult(
+            verdict=verdict, reasoning="They let the zine go."
+        )
 
-    def test_verify_includes_title_and_body_in_prompt(self) -> None:
-        """The prompt embeds both fields verbatim for verifier context."""
-        provider = _FakeProvider("VERDICT: no\nREASONING: x")
-        verifier = LLMCompostVerifier(_as_provider(provider))
-        verifier.verify(title="My title", body="My body text.")
-        assert len(provider.prompts) == 1
-        sent = provider.prompts[0]
-        assert "My title" in sent
-        assert "My body text." in sent
+    @pytest.mark.parametrize("plan", ["none", "None.", "", " none "])
+    def test_a_note_about_no_plan_gave_nothing_up(self, plan: str) -> None:
+        """There is nothing to let go of, whatever else was answered."""
+        assert _verify(_answer(plan=plan)).verdict == CompostVerdict.NO
 
-    def test_verify_handles_empty_title(self) -> None:
+    def test_an_answer_wrapped_in_prose_is_read(self) -> None:
+        """A model that can't be held to a shape may talk around its answer."""
+        assert _verify(f"Sure!\n```json\n{_answer()}\n```").verdict == "yes"
+
+    @pytest.mark.parametrize(
+        ("happened", "kept"),
+        [
+            ("They let the zine go.", "They let the zine go."),
+            ("", "a zine"),
+            ("Two\n  lines", "Two lines"),
+            ("x" * 900, "x" * MAX_REASON_CHARS),
+        ],
+    )
+    def test_the_reason_is_one_line_or_the_plan(self, happened: str, kept: str) -> None:
+        """A note in the vault always says something of why it is there."""
+        assert _verify(_answer(happened=happened)).reasoning == kept
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "hello there friend",
+            "",
+            _answer()[:-20],
+            _answer(finished="maybe"),
+            _answer(going_back=""),
+            '{"plan": "a zine", "happened": "They let it go."}',
+            '{"plan": "a zine", "finished": ["no"], "going_back": "no"}',
+        ],
+    )
+    def test_an_answer_that_cannot_be_read_is_no_verdict(self, response: str) -> None:
+        """Every note is asked about, so a guess here would fill the vault."""
+        with pytest.raises(CompostNotJudgedError):
+            _verify(response)
+
+    def test_a_failed_call_is_no_verdict(self) -> None:
+        """The caller learns the kind of failure and nothing of the note."""
+        verifier = LLMCompostVerifier(_as_provider(_FailingProvider()))
+        with pytest.raises(CompostNotJudgedError, match="ReadTimeout"):
+            verifier.verify(title="Letting go", body="It's over.")
+
+    def test_the_prompt_carries_the_title_and_the_start_of_the_body(self) -> None:
+        """A long document is cut, as in the other reports."""
+        provider = _FakeProvider()
+        LLMCompostVerifier(_as_provider(provider)).verify(
+            title="My title", body="My  body\ntext. " + "z" * 9000
+        )
+        (sent,) = provider.prompts
+        assert "Title: My title\nMy body text. zzz" in sent
+        assert sent.count("z") < MAX_EXCERPT_CHARS + 20
+
+    def test_an_empty_title_is_replaced(self) -> None:
         """An empty title is replaced with a placeholder so the prompt is valid."""
-        provider = _FakeProvider("VERDICT: yes\nREASONING: ok")
-        verifier = LLMCompostVerifier(_as_provider(provider))
-        verifier.verify(title="", body="body")
+        provider = _FakeProvider()
+        LLMCompostVerifier(_as_provider(provider)).verify(title=" ", body="body")
         assert "(untitled)" in provider.prompts[0]
 
-    def test_malformed_response_routes_to_ambiguous(self) -> None:
-        """A malformed LLM response yields AMBIGUOUS without raising."""
-        provider = _FakeProvider("hello there friend")
-        verifier = LLMCompostVerifier(_as_provider(provider))
-        result = verifier.verify(title="t", body="b")
-        assert result.verdict == CompostVerdict.AMBIGUOUS
+    def test_a_model_that_can_be_held_to_a_shape_is(self) -> None:
+        """The answers the schema allows are exactly the ones that can be read."""
+        provider = _ShapedProvider()
+        LLMCompostVerifier(_as_provider(provider)).verify(title="t", body="b")
+        assert provider.schema is not None
+        properties = provider.schema["properties"]
+        assert isinstance(properties, dict)
+        assert list(properties) == [
+            "plan",
+            "happened",
+            "finished",
+            "going_back",
+            "dropped",
+        ]
+        assert properties["happened"]["maxLength"] == MAX_REASON_CHARS
+        assert properties["finished"]["enum"] == ["yes", "no"]
+        assert properties["going_back"]["enum"] == ["yes", "no", "not said"]
+        assert properties["dropped"]["enum"] == ["yes", "no"]
 
 
 class TestBuildCompostVerifier:
@@ -169,7 +243,7 @@ class TestBuildCompostVerifier:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An available (non-Anthropic) provider yields a working verifier."""
-        fake = _FakeProvider("VERDICT: no\nREASONING: keep")
+        fake = _FakeProvider(_answer(dropped="no", finished="yes"))
         monkeypatch.setattr("creek.classify.llm.build_provider", lambda _c: fake)
 
         verifier = _build_compost_verifier(CreekConfig())
@@ -216,16 +290,3 @@ class TestBuildCompostVerifier:
 
         assert _build_compost_verifier(CreekConfig()) is None
         http.post.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("VERDICT: yes\nREASONING: a", CompostVerdict.YES),
-        ("VERDICT: no\nREASONING: b", CompostVerdict.NO),
-        ("VERDICT: ambiguous\nREASONING: c", CompostVerdict.AMBIGUOUS),
-    ],
-)
-def test_verdict_parsing_round_trip(text: str, expected: CompostVerdict) -> None:
-    """Parametrised round-trip for the three canonical verdict strings."""
-    assert _parse_verifier_response(text).verdict == expected

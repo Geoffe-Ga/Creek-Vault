@@ -1,30 +1,41 @@
-"""LLM verifier for compost candidates (FEAT-018 stage 2).
+"""Asks a model whether a note is about something its writer has given up.
 
-The embedding gate in :mod:`creek.generate.compost_embedding` casts a
-wide net. Fragments that cross the similarity threshold are sent here
-for precision: the LLM is asked whether this text really describes a
-user *abandoning an idea or project*, returning ``yes`` / ``no`` /
-``ambiguous`` plus a one-sentence reason.
+Whether a note lets go of an idea or a plan is a judgment, so a model makes
+it. ``creek compost scan`` asks about every note it may read (#2479). It used
+to ask only about notes that scored close to a few example passages, and
+almost none did: of twelve made-up notes about abandoned plans the closest
+scored 0.38 against a floor of 0.6, and ordinary notes scored the same.
 
-Ambiguous verdicts route to the operator's compost review queue
-(``10-Liminal/Compost/Review``) rather than being filed canonically.
+A note about something given up is filed in ``10-Liminal/Compost``. One the
+model answers both ways about goes to the review queue
+(``10-Liminal/Compost/Review``) for its writer to decide.
 
-The :class:`SupportsVerifyCompost` protocol lets the
-:class:`creek.generate.compost.CompostTracker` accept either the real
-:class:`LLMCompostVerifier` or a deterministic stub in tests, mirroring
-the calibration seam in :mod:`creek.classify.calibration`.
+:class:`SupportsVerifyCompost` lets a caller take either the real
+:class:`LLMCompostVerifier` or a deterministic stub in tests.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
+
+from creek.classify.llm.providers import PROVIDER_CALL_FAILURES
+from creek.classify.structured import complete_json, object_schema, text_schema
+from creek.generate.liminal_judge import (
+    ANSWER_MAX_TOKENS,
+    MAX_EXCERPT_CHARS,
+    MAX_REASON_CHARS,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.structured import JSONSchema
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +68,10 @@ class CompostVerifierResult:
     reasoning: str
 
 
+class CompostNotJudgedError(RuntimeError):
+    """The model gave no usable answer about a note, so nothing is known of it."""
+
+
 class SupportsVerifyCompost(Protocol):
     """Subset of verifier surface the compost tracker needs.
 
@@ -67,99 +82,164 @@ class SupportsVerifyCompost(Protocol):
     """
 
     def verify(self, *, title: str, body: str) -> CompostVerifierResult:
-        """Classify *title*/*body* as compost / not / ambiguous."""
+        """Classify *title*/*body* as compost / not / ambiguous.
+
+        Raises:
+            CompostNotJudgedError: When no usable answer came back.
+        """
 
 
-_PROMPT_TEMPLATE: str = (
-    "You are auditing a personal-journal fragment to decide whether it describes "
-    "the *abandonment of an idea, project, or thread of thought*. Abandonment "
-    "includes: explicit release, drift away by loss of interest, displacement "
-    "by something else, exhaustion of attention, and self-honest naming of "
-    "indefinite postponement. Abandonment does NOT include: temporary "
-    "frustration mid-flow, deciding to take a break, completing the work, or "
-    "expressing a paradox.\n"
-    "\n"
-    "Title: {title}\n"
-    "\n"
-    "Body:\n"
-    "{body}\n"
-    "\n"
-    "Respond with EXACTLY this format on three lines:\n"
-    "VERDICT: <yes|no|ambiguous>\n"
-    "REASONING: <one sentence, no more than 25 words>\n"
-    "\n"
-    "Use ``ambiguous`` when the fragment plausibly reads either way and a "
-    "human should triage it."
+COMPOST_PROMPT: Final[str] = (
+    "Here is a note from one person's private journal. Answer these about it, "
+    "in order:\n"
+    "- plan: in a few words, the idea, plan or project of the writer's that it "
+    "is about, or none.\n"
+    "- happened: in one neutral sentence, what the note says became of it, and "
+    "why if it says. Describe; never advise.\n"
+    "- finished: was it completed? yes or no.\n"
+    "- going_back: is the writer still at it, or do they mean to go back to "
+    "it, in any form? yes, no or not said.\n"
+    "- dropped: did the writer let it go before it was done? yes or no.\n"
+    "Answer with JSON only, with your own words and choice in place of each "
+    '<...>: {{"plan": "<a few words, or none>", "happened": "<one sentence>", '
+    '"finished": "<yes or no>", "going_back": "<yes, no or not said>", '
+    '"dropped": "<yes or no>"}}\n\n'
+    "Title: {title}\n{body}"
 )
+"""The questions asked about each note.
 
-_VERDICT_RE = re.compile(r"^VERDICT:\s*(yes|no|ambiguous)\s*$", re.IGNORECASE)
-_REASONING_RE = re.compile(r"^REASONING:\s*(.+?)\s*$", re.IGNORECASE)
+Asked outright whether a note is about something given up, a small model says
+yes to far too much: ``llama3.2:3b`` said it of a finished quilt and a
+long weekend, 18 of 43 ordinary notes. These ask only what the note says, and
+:func:`_verdict` draws the conclusion.
+"""
+
+_CHOICES: Final[dict[str, tuple[str, ...]]] = {
+    "finished": ("yes", "no"),
+    "going_back": ("yes", "no", "not said"),
+    "dropped": ("yes", "no"),
+}
+"""The questions with a fixed set of answers."""
+
+_SCHEMA: Final[JSONSchema] = object_schema(
+    {
+        "plan": text_schema(MAX_REASON_CHARS),
+        "happened": text_schema(MAX_REASON_CHARS),
+        **{
+            question: {"type": "string", "enum": list(answers)}
+            for question, answers in _CHOICES.items()
+        },
+    }
+)
+"""The shape of the answer."""
+
+_JSON_OBJECT_RE: Final[re.Pattern[str]] = re.compile(r"\{.*\}", re.DOTALL)
+"""The outermost JSON object in an answer wrapped in prose or fences."""
 
 
-def _parse_verifier_response(text: str) -> CompostVerifierResult:
-    """Parse the LLM's three-line response into a :class:`CompostVerifierResult`.
+def _line(value: object) -> str:
+    """Return *value* as one clean line of at most :data:`MAX_REASON_CHARS`."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:MAX_REASON_CHARS].strip()
 
-    Falls back to ``AMBIGUOUS`` with the raw response as the reason
-    when the format is violated, so a malformed response routes to the
-    review queue rather than silently dropping the fragment.
+
+def _verdict(plan: str, said: Mapping[str, str]) -> CompostVerdict:
+    """Draw the verdict from what the model read in a note.
+
+    Dropped, not finished and not to be gone back to is given up. Answers that
+    point both ways, such as "dropped" and "finished", or "not going back" and
+    "not dropped", are for the writer to settle.
+
+    Args:
+        plan: What the note is about, as the model named it.
+        said: The answer to each of :data:`_CHOICES`.
+
+    Returns:
+        The verdict.
     """
-    verdict: CompostVerdict | None = None
-    reasoning = ""
-    for line in text.splitlines():
-        verdict_match = _VERDICT_RE.match(line.strip())
-        if verdict_match:
-            verdict = CompostVerdict(verdict_match.group(1).lower())
-            continue
-        reasoning_match = _REASONING_RE.match(line.strip())
-        if reasoning_match:
-            reasoning = reasoning_match.group(1)
-    if verdict is None:
-        logger.warning(
-            "Compost verifier returned unparseable response; routing to review.",
-        )
-        return CompostVerifierResult(
-            verdict=CompostVerdict.AMBIGUOUS,
-            reasoning=f"Unparseable verifier response: {text[:120]}",
-        )
-    return CompostVerifierResult(verdict=verdict, reasoning=reasoning or "(no reason)")
+    if plan.strip(" .").lower() in {"", "none"}:
+        return CompostVerdict.NO
+    unfinished = said["finished"] == "no"
+    if said["dropped"] == "yes":
+        settled = unfinished and said["going_back"] != "yes"
+        return CompostVerdict.YES if settled else CompostVerdict.AMBIGUOUS
+    if unfinished and said["going_back"] == "no":
+        return CompostVerdict.AMBIGUOUS
+    return CompostVerdict.NO
+
+
+def _parse_answer(text: str) -> CompostVerifierResult:
+    """Read a model's answer about one note.
+
+    Args:
+        text: The completion text.
+
+    Returns:
+        The verdict, with what the model says became of the plan or, when it
+        says nothing of that, the plan.
+
+    Raises:
+        CompostNotJudgedError: When the answer is not the JSON asked for. It
+            is no verdict of any kind, so the note is not filed anywhere.
+    """
+    match = _JSON_OBJECT_RE.search(text)
+    try:
+        answer = json.loads(match.group(0)) if match is not None else None
+    except json.JSONDecodeError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {}
+    said = {question: _line(answer.get(question)) for question in _CHOICES}
+    if any(said[question] not in answers for question, answers in _CHOICES.items()):
+        logger.warning("A compost judgment answer was unusable")
+        msg = "the model's answer was not the one asked for"
+        raise CompostNotJudgedError(msg)
+    plan = _line(answer.get("plan"))
+    return CompostVerifierResult(
+        verdict=_verdict(plan, said),
+        reasoning=_line(answer.get("happened")) or plan or "(no reason)",
+    )
 
 
 class LLMCompostVerifier:
-    """Default :class:`SupportsVerifyCompost` impl, provider-neutral (#667).
-
-    Wraps any :class:`creek.classify.llm.base.LLMProvider` (Ollama / OpenAI /
-    Gemini / Anthropic) and parses the three-line response format defined by
-    ``_PROMPT_TEMPLATE``. Reuses the existing classify provider abstraction
-    rather than building a parallel transport layer.
-    """
+    """The real :class:`SupportsVerifyCompost`, for any provider (#667)."""
 
     def __init__(self, provider: LLMProvider) -> None:
         """Initialise the verifier.
 
         Args:
             provider: A constructed :class:`LLMProvider`. The caller builds it
-                via the model router's ``generation`` stage and is responsible
-                for the provider's env-var preconditions (the
-                :func:`creek.cli._build_compost_verifier` builder gates on
-                ``provider.available`` so an unready provider degrades to
-                embedding-only scoring).
+                via the model router's ``generation`` stage and checks that it
+                is ready.
         """
         self._provider = provider
 
     def verify(self, *, title: str, body: str) -> CompostVerifierResult:
-        """Send *title* + *body* to the LLM and parse the response.
+        """Ask the model about one note.
 
         Args:
-            title: Fragment title shown verbatim in the prompt.
-            body: Fragment body (truncated by the prompt template
-                itself if the caller chooses; this method passes it
-                through unchanged).
+            title: The note's title.
+            body: Its text, of which the first :data:`MAX_EXCERPT_CHARS` are
+                sent, as the other reports do.
 
         Returns:
-            A :class:`CompostVerifierResult`. Malformed LLM responses
-            yield :attr:`CompostVerdict.AMBIGUOUS` so the fragment
-            routes to review rather than being dropped.
+            The verdict and its reason.
+
+        Raises:
+            CompostNotJudgedError: When the call failed or the answer is
+                unusable.
         """
-        prompt = _PROMPT_TEMPLATE.format(title=title.strip() or "(untitled)", body=body)
-        response = self._provider.complete(prompt).text
-        return _parse_verifier_response(response)
+        prompt = COMPOST_PROMPT.format(
+            title=title.strip() or "(untitled)",
+            body=" ".join(body.split())[:MAX_EXCERPT_CHARS],
+        )
+        try:
+            answer = complete_json(
+                self._provider, prompt, schema=_SCHEMA, max_tokens=ANSWER_MAX_TOKENS
+            )
+        except PROVIDER_CALL_FAILURES as exc:
+            logger.warning("A compost judgment call failed: %s", type(exc).__name__)
+            msg = f"the call failed: {type(exc).__name__}"
+            raise CompostNotJudgedError(msg) from None
+        return _parse_answer(answer.text)

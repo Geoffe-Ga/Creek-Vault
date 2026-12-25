@@ -234,12 +234,27 @@ class TestScoreCompost:
         assert report.per_entry[0].flagged is True
         assert report.per_entry[0].landed_in_review is False
 
+    def test_the_verifier_is_asked_whatever_the_gate_says(self) -> None:
+        """A scan asks the model about every note, so its score does too (#2479)."""
+        entries = [_entry(entry_id="far", title="far-title", expected=True)]
+
+        report = score_compost(
+            entries,
+            similarity_fn=_similarity_table({"far-title": 0.3}),
+            verifier=_StubVerifier({"far-title": CompostVerdict.YES}),
+            embedding_threshold=0.6,
+        )
+
+        assert report.true_positives == 1
+        assert report.embedding_passed == 0
+        assert report.verified_yes == 1
+
     def test_verifier_no_saves_a_false_positive(self) -> None:
         """A ``no`` verdict rescues a false-positive from the matrix."""
         entries = [
             _entry(entry_id="neg", title="neg-title", expected=False),
         ]
-        sim = _similarity_table({"neg-title": 0.95})  # gate passes
+        sim = _similarity_table({"neg-title": 0.95})
         verifier = _StubVerifier({"neg-title": CompostVerdict.NO})
 
         report = score_compost(
@@ -283,7 +298,7 @@ class TestScoreCompost:
         sim = _similarity_table(
             {
                 "tp-t": 0.9,
-                "fn-t": 0.1,  # gate fails — false negative
+                "fn-t": 0.1,
                 "fp-t": 0.9,
                 "tn-t": 0.1,
             },
@@ -291,7 +306,9 @@ class TestScoreCompost:
         verifier = _StubVerifier(
             {
                 "tp-t": CompostVerdict.YES,
+                "fn-t": CompostVerdict.NO,
                 "fp-t": CompostVerdict.YES,
+                "tn-t": CompostVerdict.NO,
             },
         )
 
@@ -745,3 +762,32 @@ class TestCompostCalibrateCLI:
         # One TP (Quiet release passes both stages), one TN (Shipped saved by NO).
         assert "Verifier yes:     1" in result.output
         assert "Verifier no:      1" in result.output
+
+    def test_calibrate_stops_when_the_model_gives_no_usable_answer(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A score with a hole in it is not a score, and says so plainly."""
+        from typer.testing import CliRunner
+
+        from creek import cli as cli_module
+        from creek.generate.compost_verifier import CompostNotJudgedError
+
+        class _Silent:
+            def verify(self, *, title: str, body: str) -> CompostVerifierResult:
+                del title, body
+                raise CompostNotJudgedError("the call failed: ReadTimeout")
+
+        self._patch_pipeline(monkeypatch, similarities={}, verifier_responses={})
+        monkeypatch.setattr(
+            cli_module, "_build_compost_verifier", lambda _config: _Silent()
+        )
+        fixture = self._write_tiny_fixture(tmp_path)
+
+        result = CliRunner().invoke(
+            cli_module.app, ["compost", "calibrate", "--fixture", str(fixture)]
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "Nothing was scored: the call failed: ReadTimeout." in result.output
