@@ -152,7 +152,9 @@ to locate the originating commit for any reference below.
   back wrapped in the model's own remarks, and one with headings or footnotes was
   refused. A model on your computer now rewrites the paragraphs only, and Creek
   keeps headings, quotations, footnotes, tables, code and pictures as they were. A rewrite
-  that drops a `[[link]]` to a note is no longer accepted (#2487).
+  that drops a `[[link]]` to a note is no longer accepted (#2487),
+  and neither is one that breaks the mark of a footnote. Moving an address away
+  from the end of its sentence no longer counts as losing it (#2489).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
