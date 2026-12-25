@@ -61,7 +61,19 @@ class TestLLMConfig:
         assert cfg.model is None
         assert cfg.ollama_url == "http://localhost:11434"
         assert cfg.batch_size == 50
-        assert cfg.max_concurrent == 5
+        assert cfg.max_concurrent is None
+
+    @pytest.mark.parametrize(
+        ("provider", "setting", "at_once"),
+        [("ollama", None, 1), ("anthropic", None, 5), ("ollama", 4, 4)],
+    )
+    def test_a_local_model_is_asked_one_note_at_a_time(
+        self, provider: str, setting: int | None, at_once: int
+    ) -> None:
+        """A note waiting its turn there uses up its own time to answer (#2466)."""
+        cfg = LLMConfig(provider=provider, max_concurrent=setting)
+
+        assert cfg.concurrency == at_once
 
     def test_custom_values(self) -> None:
         """LLMConfig should accept custom values."""

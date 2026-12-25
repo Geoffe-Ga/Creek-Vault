@@ -1097,7 +1097,6 @@ llm:
   model: mistral    # for ollama; or claude-sonnet-4-6 for anthropic
   ollama_url: "http://localhost:11434"
   batch_size: 50
-  max_concurrent: 5
   # To enable cloud classification (opt-in, sends data externally):
   # provider: anthropic
   # model: claude-sonnet-4-6

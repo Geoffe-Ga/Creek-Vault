@@ -101,6 +101,12 @@ to locate the originating commit for any reference below.
   folder and not in Active, where they are, so it always said there were none. A
   thread with an intimate note in it isn't listed, nor one that no note is in
   (#2458).
+- **A slow computer reads every note.** Creek sent Ollama five notes at once, and
+  Ollama reads one at a time, so the others ran out of time waiting: with
+  `mistral` on a computer without a graphics chip, 35 of 52 were given up on.
+  It now sends one at a time. A vault made before this has `max_concurrent: 5`
+  in its `creek_config.yaml`; delete that line, unless you start Ollama with
+  `OLLAMA_NUM_PARALLEL` (#2466).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
