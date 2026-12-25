@@ -587,8 +587,11 @@ def _chain_enters_wiped_content(link: Path, roots: list[Path]) -> bool:
     return False
 
 
-_WIKILINK_RE: re.Pattern[bytes] = re.compile(rb"\[\[([^\[\]]*)\]\]")
+_WIKILINK_RE: re.Pattern[bytes] = re.compile(rb"!?\[\[([^\[\]]*)\]\]")
 """Any wikilink at all, capturing everything between the brackets.
+
+An embed's leading ``!`` goes with it, or a removed ``![[scan.pdf]]`` would
+leave a stray mark at the top of the note (#2436).
 
 Stage one of a two-stage matcher (#903). A single regex built from the
 purged title cannot express the relation Obsidian resolves links by:
@@ -1341,7 +1344,7 @@ class PurgeEngine:
             )
             self._purge_intimate_stub(post, result)
             self._purge_staged_source_entry(post, result)
-            self._purge_kept_original(post, result)
+            self._purge_kept_original(frag_file, post, result)
             self._erased.add(self.vault_path, frag_file)
             if self.dry_run:
                 self._ledger.mark_removed(frag_file)
@@ -2004,7 +2007,7 @@ class PurgeEngine:
         )
         self._purge_intimate_stub(post, result)
         self._purge_staged_source_entry(post, result)
-        self._purge_kept_original(post, result)
+        self._purge_kept_original(frag_file, post, result)
         # The two arms are the same act recorded two ways: a dry run
         # notes what an apply run would have destroyed here, so the next
         # fragment's passes walk the world that deletion would have left
@@ -2254,6 +2257,7 @@ class PurgeEngine:
 
     def _purge_kept_original(
         self,
+        frag_file: Path,
         post: frontmatter.Post,
         result: PurgeResult,
     ) -> None:
@@ -2264,7 +2268,11 @@ class PurgeEngine:
         path is worked out from ``source.original_file``, never read from the
         note, so it can only name a copy Creek made.
 
+        The notes of a scan's other pages stay, and each opened with the copy,
+        so every link to it is removed with it, as links to the note are.
+
         Args:
+            frag_file: The note being purged.
             post: Frontmatter of the fragment being purged.
             result: Accumulator; ``journal_staged_removed`` counts the copy,
                 once it is gone.
@@ -2282,6 +2290,13 @@ class PurgeEngine:
         else:
             copy.unlink()
         result.journal_staged_removed += 1
+        wiki_count, md_count, _ = self._scrub_references(
+            title=copy.name,
+            fragment_id="",
+            exclude=frag_file,
+        )
+        result.wikilinks_removed += wiki_count
+        result.markdown_links_removed += md_count
 
     def _purge_queued_uploads(self, origin_key: str, result: PurgeResult) -> None:
         """Erase the copies of a purged upload still queued to be written (#2129).

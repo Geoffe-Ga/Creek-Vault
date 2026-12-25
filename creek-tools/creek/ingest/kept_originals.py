@@ -97,6 +97,7 @@ def keep_original(
         reason = exc.strerror or type(exc).__name__
         name = Path(source_path).name
         errors.append(f"[picture] {name}: its note can't show it yet ({reason})")
+        return item
     body = item.body.replace(shown, f"![[{kept.name}", 1)
     return item.model_copy(update={"body": body})
 
