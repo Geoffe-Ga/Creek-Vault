@@ -2297,6 +2297,7 @@ def run_ingest(
         An :class:`IngestRunResult` with the write tallies and any errors.
     """
     from creek.ingest.file_readers import leave_what_others_filed
+    from creek.ingest.kept_originals import keep_original
     from creek.vault.writer import VaultWriter
 
     writer = VaultWriter(vault_path=vault_path)
@@ -2388,6 +2389,7 @@ def run_ingest(
         seen_keys |= establish_source_identity(
             ledger, writer, parsed, assembled.fragment, vault_path
         )
+        assembled = keep_original(assembled, parsed.source_path, writer, errors)
         if should_skip_unit(
             filtering=filtering,
             ledger=ledger,

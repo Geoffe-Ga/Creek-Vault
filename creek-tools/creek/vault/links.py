@@ -35,7 +35,7 @@ callers who need more of the header than its linkable names.
 Targets and sources are deliberately asymmetric (#1344)
 -------------------------------------------------------
 
-Every live ``*.md`` in the vault is a valid link **target**:
+Every live file in the vault is a valid link **target**:
 :func:`build_link_index` walks the whole tree and leaves out only
 :data:`ARCHIVE_RELPARTS`, whose pages are superseded (#1381). The set
 surveyed as link **sources** — :func:`iter_link_sources` — is a strict named
@@ -62,16 +62,15 @@ as a link and ``00-Creek-Meta/Ontology/`` is surveyed like any other folder
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from pathlib import Path
+from typing import Final
 
 import yaml
 
 from creek.vault.markdown_code import finditer_outside_code
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _FENCE: str = "---"
 """Delimiter opening and closing a YAML frontmatter block."""
@@ -395,6 +394,31 @@ def live_pages(vault_path: Path) -> list[Path]:
     ]
 
 
+def _other_files(vault_path: Path) -> list[Path]:
+    """List the pictures, PDFs and other files a page can show (#2436).
+
+    Obsidian finds one by its whole name, ``[[photo.png]]``. A folder whose name
+    starts with a dot isn't shown there, so nothing in it can be linked.
+
+    Args:
+        vault_path: Root of the Obsidian vault.
+
+    Returns:
+        A sorted list of every live file that is not a page.
+    """
+    archive = vault_path.joinpath(*ARCHIVE_RELPARTS)
+    found: list[Path] = []
+    for folder, subfolders, names in os.walk(vault_path):
+        here = Path(folder)
+        subfolders[:] = [
+            name
+            for name in subfolders
+            if not name.startswith(".") and here / name != archive
+        ]
+        found.extend(here / name for name in names if not name.endswith(".md"))
+    return sorted(found)
+
+
 def iter_link_sources(vault_path: Path) -> list[Path]:
     """List every vault page whose **outbound** links Creek surveys.
 
@@ -470,11 +494,14 @@ def build_link_index(vault_path: Path) -> LinkIndex:
     Obsidian's exact-before-folded rule is preserved, and the ladder only
     reorders *within* a case-match quality.
 
+    A file that is not a page is linked by its whole name, ending included, and
+    comes after every page (#2436).
+
     Args:
         vault_path: Root of the Obsidian vault.
 
     Returns:
-        A :class:`LinkIndex` covering every page but the archived ones.
+        A :class:`LinkIndex` covering every file but the archived ones.
     """
     pages = [
         (md_file, md_file.stem, _header_names(md_file))
@@ -493,4 +520,6 @@ def build_link_index(vault_path: Path) -> LinkIndex:
     for md_file, _, declared in pages:
         for name in declared:
             _register(name, md_file)
+    for path in _other_files(vault_path):
+        _register(path.name, path)
     return LinkIndex(by_name=by_name, by_folded=by_folded)

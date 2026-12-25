@@ -1111,7 +1111,8 @@ class PurgeResult(BaseModel):
             they produced was purged (issues #845, #1023). The staged
             file holds the entry's full plaintext body or the uploaded
             document's bytes, so leaving it behind would defeat the
-            RTBF request. Counted-only in a dry run. The field keeps its
+            RTBF request. The copy Creek keeps of an imported picture or scan
+            counts here too (#2436). Counted-only in a dry run. The field keeps its
             journal-era name because it is serialised into the
             append-only ``purge.jsonl``, where a rename would break
             every existing log.
@@ -1340,6 +1341,7 @@ class PurgeEngine:
             )
             self._purge_intimate_stub(post, result)
             self._purge_staged_source_entry(post, result)
+            self._purge_kept_original(post, result)
             self._erased.add(self.vault_path, frag_file)
             if self.dry_run:
                 self._ledger.mark_removed(frag_file)
@@ -2002,6 +2004,7 @@ class PurgeEngine:
         )
         self._purge_intimate_stub(post, result)
         self._purge_staged_source_entry(post, result)
+        self._purge_kept_original(post, result)
         # The two arms are the same act recorded two ways: a dry run
         # notes what an apply run would have destroyed here, so the next
         # fragment's passes walk the world that deletion would have left
@@ -2247,6 +2250,37 @@ class PurgeEngine:
         # sitting on disk with the entry's full plaintext body in it. An
         # erasure record that over-claims a destruction is the one error
         # this subsystem must never make (#1340).
+        result.journal_staged_removed += 1
+
+    def _purge_kept_original(
+        self,
+        post: frontmatter.Post,
+        result: PurgeResult,
+    ) -> None:
+        """Erase the vault's copy of the picture or scan a note came from (#2436).
+
+        The copy goes with the first of its notes, as a staged upload does: a
+        scan holds the erased page whichever of its pages the owner names. Its
+        path is worked out from ``source.original_file``, never read from the
+        note, so it can only name a copy Creek made.
+
+        Args:
+            post: Frontmatter of the fragment being purged.
+            result: Accumulator; ``journal_staged_removed`` counts the copy,
+                once it is gone.
+        """
+        from creek.ingest.kept_originals import kept_relpath
+
+        kept = kept_relpath(_extract_source_original_file(post) or "")
+        if kept is None:
+            return
+        copy = self.vault_path / kept
+        if not copy.is_file() or self._skip_as_removed(copy):
+            return
+        if self.dry_run:
+            self._ledger.mark_removed(copy)
+        else:
+            copy.unlink()
         result.journal_staged_removed += 1
 
     def _purge_queued_uploads(self, origin_key: str, result: PurgeResult) -> None:

@@ -335,16 +335,18 @@ class OrphanScanner:
         Returns:
             A ``(incoming, outgoing)`` pair: ``incoming`` maps a page to the
             files linking to it, ``outgoing`` maps a file to the pages it
-            links to. Targets that resolve to nothing are dropped from both.
+            links to. Targets that resolve to nothing are dropped from both,
+            and so is a picture: showing one links a note to no other (#2436).
         """
         incoming: dict[Path, set[Path]] = {}
         outgoing: dict[Path, set[Path]] = {}
+        pages = {*all_md_files}
         for md_file in all_md_files:
             content = md_file.read_text(encoding="utf-8", errors="replace")
             resolved = {
                 page
                 for target in extract_wikilinks(content)
-                if (page := link_index.resolve(target)) is not None
+                if (page := link_index.resolve(target)) in pages
             }
             outgoing[md_file] = resolved
             for page in resolved:

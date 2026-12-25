@@ -99,8 +99,8 @@ class PurgeAuditEntry(BaseModel):
             deleted under ``00-Creek-Meta/adepthood/journal/`` or
             ``00-Creek-Meta/adepthood/uploads/`` because the fragment
             they produced was purged, or because a whole-vault purge
-            swept the staging dirs (issues #845, #1023). Zero for
-            fragments with no ``source.origin_key``; dry-runs count
+            swept the staging dirs (issues #845, #1023). Creek's own copy
+            of an imported picture or scan counts too (#2436). Dry-runs count
             what *would* be removed. The field keeps its journal-era
             name because it is serialised into the append-only
             ``purge.jsonl``, where a rename would break every existing

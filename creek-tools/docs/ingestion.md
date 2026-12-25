@@ -239,10 +239,13 @@ creek ingest --type code         --input ~/projects/diary     --vault ~/Obsidian
 - The OCR backend is **injectable**: swap in a different engine by implementing `creek.ingest.images.OcrEngine` and passing it to `ImageIngestor(engine=…)`. Useful for tests and for trying alternative OCR engines. To reach it from a vault config instead, register the engine in `creek.ingest.images.OCR_ENGINES` and name it in `ocr.engine`.
 - Confidence below `OCRConfig.min_confidence` stamps `review: pending_review` on the fragment's frontmatter. That is a marker for a human reader: **no command filters on it**, and in particular `creek redact --review` selects by findings, not by this key.
 
+- **The picture is copied into the vault**, to `01-Fragments/Images/Originals/`, and its note opens with it (#2436). A copy's name is the picture's own with a short code after it, so two called `photo.png` never meet. Copies take up space. Importing again leaves a copy that is still right alone, puts back one that is missing, and gives a note filed by an older Creek its picture. A picture already in the vault stays where it is.
+- Erasing a note with `creek purge` erases its copy too. The file you imported is yours and is never touched.
+
 ## Scanned PDFs
 
 - A PDF is treated as scanned when it has **more than one page** and yields fewer than 100 characters of extractable text. One page can genuinely say little, so a single-page PDF is treated as scanned only when it yields **no text at all**.
-- A detected scan is handed to `ImageIngestor.ingest_pdf`, which renders each page with `pdf2image` and OCRs it. Each page becomes **its own fragment**, titled `<stem> — page N`, bodied with that page's OCR text, and rendered with an `![[file.pdf#page=N]]` embed so Obsidian shows the right page.
+- A detected scan is handed to `ImageIngestor.ingest_pdf`, which renders each page with `pdf2image` and OCRs it. Each page becomes **its own fragment**, titled `<stem> — page N`, bodied with that page's OCR text, and rendered with an `![[file.pdf#page=N]]` embed so Obsidian shows the right page. The PDF is copied into the vault once, beside the [pictures](#image-image), and every page's note opens that copy.
 - Each page carries a distinct `source_unit` (`page-N`), so the ingest ledger holds one record per page: re-ingesting an unchanged scan reports every page `unchanged` and orphans nothing.
 - The written frontmatter carries `scanned: true`, `page: N`, and `review: pending_review` when that page's OCR confidence fell below `ocr.min_confidence`.
 - **The route is off unless the vault's `ocr` block turns it on.** `creek.upload` and `creek.ingest`, the tools an assistant uses, follow the same block. Code that calls the ingestor with no block at all gets one fragment with an empty body and `scanned: true`. This is deliberately stricter than the image path, where no block means "use the defaults" and OCR runs. See [`ocr`](configuration.md#ocr--image--pdf-ocr).

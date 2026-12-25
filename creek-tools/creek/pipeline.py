@@ -70,6 +70,7 @@ from creek.ingest.base import (
 )
 from creek.ingest.file_readers import FileReaders
 from creek.ingest.intake import SecretScan, take_in
+from creek.ingest.kept_originals import keep_original
 from creek.ingest.ledger import LedgerRecord
 from creek.ingest.pipeline import run_ingestor
 from creek.ingest.routing import SKIPPED_DIRECTORY_NAMES, Arbitration, arbitrate
@@ -694,7 +695,7 @@ class Pipeline:
             writer = _writer_for(vault_path)
             memory = SourceMemory(writer, vault_path, source_path)
             readers = FileReaders(writer, vault_path) if writer is not None else None
-            ingested = self._run_ingestion(source_path, result, memory, readers)
+            ingested = self._run_ingestion(source_path, result, memory, readers, writer)
             incoming = _sort_incoming(ingested, memory, writer, vault_path)
             result.fragments_created = len(incoming.new)
             result.already_filed = len(incoming.filed)
@@ -885,6 +886,7 @@ class Pipeline:
         result: PipelineResult,
         memory: SourceMemory,
         readers: FileReaders | None = None,
+        writer: VaultWriter | None = None,
     ) -> list[IngestedFragment]:
         """Run every ingestor, then keep one ingestor's output per source file.
 
@@ -935,6 +937,8 @@ class Pipeline:
             memory: Which note each file became.
             readers: Which ingestor already filed a file in this vault, if it
                 is set up. That one reads it again (#2474).
+            writer: The run's vault writer, if the vault is set up. A copy of
+                each picture and scan is kept beside its note (#2436).
 
         Returns:
             List of :class:`IngestedFragment` ready for classification
@@ -976,7 +980,11 @@ class Pipeline:
                 try:
                     assembled = take_in(assemble_ingested_fragment(parsed), scan)
                     memory.introduce(name, parsed, assembled.fragment)
-                    ingested.append(assembled)
+                    ingested.append(
+                        keep_original(
+                            assembled, parsed.source_path, writer, result.errors
+                        )
+                    )
                 except (KeyError, ValueError) as exc:
                     # Surface contract / validation failures as user-visible
                     # errors instead of silently dropping the fragment.
