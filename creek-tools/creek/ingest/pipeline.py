@@ -2111,8 +2111,13 @@ def _named_after(
     if source_name is None:
         return item
     known_as = Path(source_name)
-    title = item.fragment.title.replace(staged.name, known_as.name)
-    title = title.replace(staged.stem, known_as.stem)
+    # One pass, longest first, so a name just put in is never searched again.
+    names = {staged.name: known_as.name, staged.stem: known_as.stem}
+    title = re.sub(
+        "|".join(map(re.escape, names)),
+        lambda found: names[found.group()],
+        item.fragment.title,
+    )
     fragment = item.fragment.model_copy(update={"title": title})
     return item.model_copy(update={"fragment": fragment})
 

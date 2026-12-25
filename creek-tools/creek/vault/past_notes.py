@@ -196,7 +196,7 @@ def _title_of(row: IndexedFragment) -> str | None:
     """
     source = PurePosixPath(row.source_id or "")
     staged = source.is_relative_to(JOURNAL_STAGING_RELDIR.as_posix())
-    made_up = row.title == source.stem or is_journal_note_name(row.title or "")
+    made_up = row.title == source.stem or is_journal_note_name(row.title)
     return None if staged and made_up else row.title
 
 
