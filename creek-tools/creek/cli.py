@@ -2329,6 +2329,37 @@ def process(
     for err in result.errors:
         console.print(f"  [dim]{err}[/dim]")
     _exit_when_classification_unavailable(result)
+    _report_model_failures(
+        failed=result.model_failures,
+        classified=result.model_classified,
+        reason=result.model_failure_reason,
+    )
+
+
+def _report_model_failures(*, failed: int, classified: int, reason: str = "") -> None:
+    """Say how many notes the model gave no verdict on, and fail if all of them.
+
+    A model that is reachable and answers nothing used to end as a clean run:
+    ``Errors: 0``, exit ``0``, and an unsorted vault (#2405).
+
+    Args:
+        failed: Notes the model was asked about and gave no verdict on.
+        classified: Notes it did classify.
+        reason: Why the last one failed, when the caller knows.
+
+    Raises:
+        typer.Exit: With code ``1`` when it classified none of them.
+    """
+    if not failed:
+        return
+    because = f" {escape(reason)}." if reason else ""
+    console.print(
+        f"[red]The model gave no verdict on {failed} of {failed + classified} "
+        f"note(s), which stay unclassified.{because} Run [bold]creek classify"
+        "[/bold] to try them again.[/red]"
+    )
+    if not classified:
+        raise typer.Exit(code=1)
 
 
 def _exit_when_classification_unavailable(result: PipelineResult) -> None:
@@ -3285,6 +3316,9 @@ def classify(
         console.print(f"[yellow]Errors: {len(summary.errors)}[/yellow]")
         for err in summary.errors:
             console.print(f"  [dim]{err}[/dim]")
+    _report_model_failures(
+        failed=summary.llm_call_failed, classified=summary.classified
+    )
 
 
 _DEFAULT_CALIBRATION_FIXTURE: Path = (

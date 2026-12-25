@@ -382,6 +382,10 @@ class PipelineResult(BaseModel):
             at all. The run then wrote its fragments tiered and unclassified
             and stopped before linking; ``creek process`` exits non-zero
             with a "classification needs a model" message.
+        model_failures: Fragments a reachable model was asked about and gave
+            no verdict on (#2405). When it is every one asked,
+            ``creek process`` exits non-zero.
+        model_failure_reason: Why, from the last of them.
         praxis_pages_written: ``04-Praxis/`` pages written for ``explicit``
             fragments that had none (#2122), by the same post-pass
             ``creek classify`` runs.
@@ -410,6 +414,8 @@ class PipelineResult(BaseModel):
     local_model_processed: int = 0
     unclassified: int = 0
     classification_unavailable: bool = False
+    model_failures: int = 0
+    model_failure_reason: str = ""
     praxis_pages_written: int = 0
     errors: list[str] = Field(default_factory=list)
     contested_sources: list[str] = Field(default_factory=list)
@@ -1055,7 +1061,8 @@ class Pipeline:
         Args:
             fragment: The tiered fragment.
             content: Its markdown body.
-            result: Mutated with ``model_classified`` / ``unclassified``.
+            result: Mutated with ``model_classified``, ``unclassified`` and
+                the model's failures.
             available: Whether a model can run at all this pass.
 
         Returns:
@@ -1074,6 +1081,8 @@ class Pipeline:
         outcome = classifier.classify_with_reasoning(fragment, content=content)
         if not outcome.succeeded:
             result.unclassified += 1
+            result.model_failures += 1
+            result.model_failure_reason = outcome.failure
             return fragment
         result.model_classified += 1
         return outcome.fragment
