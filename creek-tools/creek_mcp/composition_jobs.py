@@ -66,7 +66,7 @@ from creek_mcp.tools.author import AUTHOR_STAGES, author_job_result, save_author
 from creek_mcp.tools.author import TOOL_NAME as AUTHOR_TOOL_NAME
 from creek_mcp.tools.draft import DRAFT_STAGES, draft_job_result
 from creek_mcp.tools.draft import TOOL_NAME as DRAFT_TOOL_NAME
-from creek_mcp.tools.jobs import jobs_read_tool, unavailable_refusal
+from creek_mcp.tools.jobs import BUSY_REASON, jobs_read_tool, unavailable_refusal
 from creek_mcp.tools.revoice import REVOICE_STAGES, is_voice_outcome
 from creek_mcp.tools.revoice import TOOL_NAME as REVOICE_TOOL_NAME
 
@@ -428,14 +428,14 @@ class CompositionJobs:
 
         Returns:
             The tool's own response when it beat the deadline, the accepted
-            handle when it did not, or the ``unavailable`` refusal when the
-            consumer already has a composition running.
+            handle when it did not, or an ``unavailable`` refusal that says so
+            when the consumer already has a composition running.
         """
         queue: asyncio.Queue[CompositionStage | None] = asyncio.Queue()
         handoff = _Handoff(partial(_post, asyncio.get_running_loop(), queue))
         async with self.runtime.admission_lock:
             if self.runtime.busy(call.consumer):
-                return unavailable_refusal(call.tool, call.ceiling)
+                return unavailable_refusal(call.tool, call.ceiling, reason=BUSY_REASON)
             record = await asyncio.to_thread(self._open, call)
             if record is None:
                 return unavailable_refusal(call.tool, call.ceiling)

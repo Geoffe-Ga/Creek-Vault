@@ -19,6 +19,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path  # runtime use: resolving recorded source paths
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -35,15 +36,16 @@ from creek.ingest.images import ImageIngestor
 from creek.ingest.intake import IntakeTally, SecretScan, findings_of, take_in
 from creek.ingest.source_unit import compose_source_unit
 from creek.ingest.spreadsheets import OpenpyxlBackend, SpreadsheetIngestor
+from creek.time import ensure_aware
+from creek.vault.links import read_header_meta
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-    from datetime import datetime
 
     from creek.config import OCRConfig
-    from creek.ingest.base import Ingestor, ParsedFragment
+    from creek.ingest.base import IngestedFragment, Ingestor, ParsedFragment
     from creek.ingest.ledger import LedgerRecord, SourceLedger
     from creek.models import Fragment, PrivacyTier
     from creek.vault.writer import VaultWriter
@@ -1294,8 +1296,9 @@ def unpinned_vault_warning(
 
     Returns:
         The advisory text, or ``None`` when this run writes under some other
-        source type's or ledger's identity, or the vault is fresh or already
-        pinned.
+        source type's or ledger's identity, or when no note is as old as the
+        rule: a new vault filled by ``creek process`` or an upload has no
+        markdown ledger either, and nothing to migrate (#2426).
     """
     if source_type != LEDGERED_SOURCE_TYPE:
         return None
@@ -1308,9 +1311,30 @@ def unpinned_vault_warning(
     fragments_root = vault_path / "01-Fragments"
     if not fragments_root.is_dir():
         return None
-    if not any(fragments_root.rglob("*.md")):
+    if not any(map(_was_filed_under_the_old_rule, fragments_root.rglob("*.md"))):
         return None
     return _UNPINNED_VAULT_WARNING
+
+
+_ID_RULE_CHANGED: Final[datetime] = datetime(2026, 8, 11, 6, 49, 32, tzinfo=UTC)
+"""When a note's id stopped depending on the computer that filed it (#1329)."""
+
+
+def _was_filed_under_the_old_rule(note: Path) -> bool:
+    """Report whether a note's id could differ if its source were read today.
+
+    Args:
+        note: A file under ``01-Fragments``.
+
+    Returns:
+        ``True`` for a note filed before :data:`_ID_RULE_CHANGED`, and for one
+        that doesn't say when it was filed.
+    """
+    try:
+        filed = datetime.fromisoformat(str(read_header_meta(note).get("ingested")))
+    except ValueError:
+        return True
+    return ensure_aware(filed) < _ID_RULE_CHANGED
 
 
 _PARTIAL_PIN_TEMPLATE = (
@@ -2068,6 +2092,36 @@ def run_ingestor(
     )
 
 
+def _named_after(
+    item: IngestedFragment, staged: Path, source_name: str | None
+) -> IngestedFragment:
+    """Title a note after the owner's file, not the staged copy of it.
+
+    Args:
+        item: The assembled fragment. Not mutated.
+        staged: The file that was read.
+        source_name: The name the owner knows it by, or ``None`` when the file
+            was read where the owner keeps it.
+
+    Returns:
+        The fragment with the staged name in its title replaced. A title the
+        document gave itself holds no staged name, and stays. The id is
+        unchanged, since it never hashes the title.
+    """
+    if source_name is None:
+        return item
+    known_as = Path(source_name)
+    # One pass, longest first, so a name just put in is never searched again.
+    names = {staged.name: known_as.name, staged.stem: known_as.stem}
+    title = re.sub(
+        "|".join(map(re.escape, names)),
+        lambda found: names[found.group()],
+        item.fragment.title,
+    )
+    fragment = item.fragment.model_copy(update={"title": title})
+    return item.model_copy(update={"fragment": fragment})
+
+
 def run_ingest(
     *,
     ingestor_cls: type[Ingestor],
@@ -2082,6 +2136,7 @@ def run_ingest(
     may_tomb: bool = True,
     ocr: OCRConfig | None = None,
     encodings: Mapping[Path, str] | None = None,
+    source_name: str | None = None,
     on_warning: Callable[[str], None] | None = None,
 ) -> IngestRunResult:
     """Run one ingestor and persist its output idempotently to the vault.
@@ -2144,6 +2199,9 @@ def run_ingest(
             which is exactly the behaviour those callers had before.
         encodings: ``CreekConfig.pinned_encodings()`` (#1610), passed in for
             the same reason as *ocr*. ``None`` detects every file's encoding.
+        source_name: What the owner calls the one file at *input_path*, when it
+            was staged under a name built from an id. A note titled after the
+            staged file is titled after this instead (#2424, #2425).
         on_warning: Called with each operator advisory **at the moment it is
             detected**, which for the un-pinned-vault advisory is before the
             first fragment is written (#1329). Surfaces still get every warning
@@ -2239,6 +2297,7 @@ def run_ingest(
                 f"{parsed.source_path}: {exc}",
             )
             continue
+        assembled = _named_after(assembled, input_path, source_name)
         assembled = take_in(assembled, scan, privacy_tier)
         # Record every key as seen BEFORE any incremental skip, so an
         # unchanged unit is never mistaken for a deleted one and tombed

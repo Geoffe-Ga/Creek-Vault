@@ -176,6 +176,7 @@ def _unpinned_run(root: Path) -> IngestRunResult:
         id=_PRE_FIX_ID,
         title=note.stem,
         created=datetime(2024, 3, 14, 19, 0, tzinfo=UTC),
+        ingested=datetime(2026, 7, 1, 19, 0, tzinfo=UTC),
         source=FragmentSource(
             platform=SourcePlatform.MARKDOWN,
             original_file=str(note),

@@ -123,6 +123,8 @@ def _seed_pre_fix_fragment(
         id=fragment_id,
         title=source.stem,
         created=datetime(2024, 3, 14, 19, 0, tzinfo=UTC),
+        # Before the id rule changed, which is what makes it a pre-fix note.
+        ingested=datetime(2026, 7, 1, 19, 0, tzinfo=UTC),
         source=FragmentSource(
             platform=SourcePlatform.MARKDOWN,
             original_file=str(source),
