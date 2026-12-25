@@ -27,8 +27,12 @@ every existing staged entry.
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import Final
+
+from creek.time import LA_TZ
 
 JOURNAL_STAGING_RELDIR = Path("00-Creek-Meta/adepthood/journal")
 """Vault-relative staging dir for Adepthood journal entry bodies.
@@ -124,3 +128,43 @@ its stable identity — idempotent re-send, edit-in-place, and the
 ``source.origin_key`` the purge sweep keys on — so relocating it orphans
 every staged upload.
 """
+
+_JOURNAL_NOTE_NAME_RE: Final[re.Pattern[str]] = re.compile(
+    r"Journal(?: \d{4}-\d{2}-\d{2})?"
+)
+
+
+def journal_note_name(timestamp: str | None) -> str:
+    """Return what an untitled entry's note is called: the day it was written.
+
+    The day and nothing the entry says, because a title is shown in more places
+    than a body (#2425).
+
+    Args:
+        timestamp: The entry's ISO-8601 time, or ``None`` for now.
+
+    Returns:
+        ``Journal`` and the date, in the zone the time was given in; ``Journal``
+        alone for a time that can't be read.
+    """
+    try:
+        written = (
+            datetime.now(LA_TZ)
+            if timestamp is None
+            else datetime.fromisoformat(timestamp)
+        )
+    except ValueError:
+        return "Journal"
+    return f"Journal {written.date().isoformat()}"
+
+
+def is_journal_note_name(title: str) -> bool:
+    """Report whether *title* is one :func:`journal_note_name` gave.
+
+    Args:
+        title: A journal note's title.
+
+    Returns:
+        ``True`` when the owner gave the page no title of its own.
+    """
+    return _JOURNAL_NOTE_NAME_RE.fullmatch(title) is not None

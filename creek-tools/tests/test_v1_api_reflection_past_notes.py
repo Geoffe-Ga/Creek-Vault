@@ -176,7 +176,7 @@ def test_a_past_note_the_caller_wrote_carries_the_callers_own_id(
     note = _reflect(api, vault, journal_external_id=ENTRY_ID).json()["notes"][0]
 
     assert note["past_note"]["external_id"] == "entry-41"
-    assert note["past_note"]["title"] is None, "a made-up file name is no title"
+    assert note["past_note"]["title"] is None, "a made-up name is no title"
     assert "Untitled (2026-05-01" in model.prompts[-1]
     assert note["past_note"]["quote"] == WORDS
 

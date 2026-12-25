@@ -20,8 +20,13 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.64.0"
+CONTRACT_VERSION: Final[str] = "0.65.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.65.0 (#2430), additive: a ``creek.report`` that wrote no file says why.
+``nothing_written`` is the fixed sentence ``creek report`` prints for that report
+type, present only when ``report_paths`` is empty. It names no note, id or path.
+No ``/v1`` route, wire model, status or error code moves. ``0.64`` stays served.
 
 0.64.0 (#2366, #1606, #1748): three MCP results move. ``creek.purge.*`` gains the
 integer ``pair_notes_erased``: a paradox or synchronicity note is written from

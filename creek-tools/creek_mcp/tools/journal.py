@@ -128,7 +128,7 @@ import frontmatter
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
 from creek.classify.privacy_filter import max_source_tier, source_tiers
-from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR
+from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR, journal_note_name
 from creek.ingest.markdown import MarkdownIngestor
 from creek.ingest.pipeline import derive_source_key, ledger_for_source, run_ingest
 from creek.models import PrivacyTier
@@ -509,6 +509,7 @@ def _ingest_validated_entry(
             source_type=_SOURCE_TYPE,
             input_path=staged,
             vault_path=vault_path,
+            source_name=journal_note_name(timestamp),
         )
     except FileNotFoundError:
         return refusal_response(

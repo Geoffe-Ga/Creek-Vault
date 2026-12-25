@@ -58,6 +58,7 @@ from creek.classify.llm.prompts import (
     _FREQUENCY_BLOCK,
     _FREQUENCY_COLOR_BLOCK,
     _TEXTURE_BLOCK,
+    CONFIDENCE_BLOCK,
     _sanitise_for_prompt,
 )
 from creek.models import (
@@ -837,11 +838,7 @@ bottoming_out, restoration
 6. **Voice Register**: confessional, analytical, playful, prophetic, \
 instructional, raw, conversational
 
-7. **Confidence**: musing, exploring, forming, settled, conviction
-   — the AUTHOR'S STANCE TOWARD THEIR OWN CLAIM, as evidenced in the
-   text. Score how firmly the writer holds what they are saying
-   ("maybe I'm just tired" is musing; "this is who I am" is
-   conviction). This is NOT your certainty about the classification —
+7. **Confidence**: __CONFIDENCE_BLOCK__ —
    see ``overall_confidence`` below for that.
 
 8. **Emotional Texture**: up to three short tags naming how this
@@ -927,6 +924,7 @@ FRAGMENT CONTENT:
     .replace("__COLOR_BLOCK__", _COLOR_BLOCK)
     .replace("__FREQUENCY_COLOR_BLOCK__", _FREQUENCY_COLOR_BLOCK)
     .replace("__TEXTURE_BLOCK__", _TEXTURE_BLOCK)
+    .replace("__CONFIDENCE_BLOCK__", CONFIDENCE_BLOCK)
 )
 """LLM prompt template for fragment-level weighted classification.
 

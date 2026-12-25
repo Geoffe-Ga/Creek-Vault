@@ -48,7 +48,7 @@ from creek_mcp.policy import Grant, Transport
 from creek_mcp.remote_auth import REMOTE_SCOPE
 from creek_mcp.server import build_server
 from creek_mcp.tier_ceiling import TierCeiling
-from creek_mcp.tools.jobs import UNAVAILABLE_REASON
+from creek_mcp.tools.jobs import BUSY_REASON
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -618,7 +618,7 @@ def test_a_second_long_call_while_one_runs_is_refused_unavailable(
         "status": "refused",
         "tool": "creek.draft",
         "tier_ceiling": "open",
-        "reason": UNAVAILABLE_REASON,
+        "reason": BUSY_REASON,
         "code": "unavailable",
     }
     assert after["status"] == "accepted"

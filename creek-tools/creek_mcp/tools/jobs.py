@@ -44,24 +44,37 @@ UNAVAILABLE_REASON: Final[str] = ERROR_MESSAGES[ErrorCode.UNAVAILABLE]
 """``/v1``'s static ``unavailable`` message, reused verbatim on this surface."""
 
 
-def unavailable_refusal(tool: str, ceiling: TierCeiling) -> dict[str, Any]:
+BUSY_REASON: Final[str] = (
+    "another long request from this assistant is still running; read its job "
+    "with creek.jobs.read, then ask again"
+)
+"""Why a second composition is refused (#2427).
+
+Only ever the caller's own request, so saying so discloses nothing.
+"""
+
+
+def unavailable_refusal(
+    tool: str, ceiling: TierCeiling, *, reason: str = UNAVAILABLE_REASON
+) -> dict[str, Any]:
     """Return the MCP rendering of ``/v1``'s static ``unavailable`` error.
 
     The canonical :func:`~creek_mcp.tier_ceiling.refusal_response` shape every
     MCP refusal uses, carrying the ``/v1`` error ``code`` beside it so a client
     of both surfaces can recognise the one condition. Static on purpose: it
-    names no job, no consumer and no reason beyond the code, for both of its
-    uses — a consumer that already has a long call running (#1605's admission
-    rule), and a job id that does not resolve for this caller.
+    names no job and no consumer, and a job id that does not resolve for this
+    caller gets no reason beyond the code. A consumer that already has a long
+    call running (#1605's admission rule) is told that much.
 
     Args:
         tool: The tool answering.
         ceiling: The caller's ceiling, echoed.
+        reason: What to say; the static ``/v1`` sentence unless given.
 
     Returns:
         The refusal payload.
     """
-    return refusal_response(tool=tool, ceiling=ceiling, reason=UNAVAILABLE_REASON) | {
+    return refusal_response(tool=tool, ceiling=ceiling, reason=reason) | {
         "code": ErrorCode.UNAVAILABLE.value,
     }
 
