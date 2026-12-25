@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Importing a second folder no longer sets the first one aside.** `creek
+  ingest --type markdown` moved every note from any other folder to
+  `10-Liminal/Orphaned`, because it took each file it didn't see for deleted.
+  `creek sync` did the same. It now speaks only for the folder it reads. If your
+  notes went missing this way, import their folder again and they come back
+  (#2449).
 - **A program is dated by when it was written.** `--type code` dates a
   TypeScript, Go or Rust file by its first commit, as it does Python. It used the
   day the repository was cloned.
