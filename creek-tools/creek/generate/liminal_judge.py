@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.llm.completion import Completion
     from creek.classify.structured import JSONSchema
     from creek.config import CreekConfig
     from creek.generate.ontology_glossary import OntologyTerm
@@ -639,16 +640,7 @@ def _ask(
         LiminalJudgmentRefusedError: When the call failed or the answer is
             unusable.
     """
-    try:
-        answer = complete_json(
-            route.provider,
-            prompt,
-            schema=_verdict_schema(keys, count),
-            max_tokens=max(ANSWER_MAX_TOKENS, count * VERDICT_MAX_TOKENS),
-        )
-    except PROVIDER_CALL_FAILURES as exc:
-        logger.warning("A liminal judgment call failed: %s", type(exc).__name__)
-        raise LiminalJudgmentRefusedError(unavailable=False) from None
+    answer = _answer(route, prompt, _verdict_schema(keys, count), count)
     try:
         return _verdicts(answer.text, *keys, count)
     except LiminalJudgmentRefusedError:
@@ -657,6 +649,22 @@ def _ask(
             "A liminal judgment answer was unusable (stopped: %s)", answer.stop_reason
         )
         raise
+
+
+def _answer(
+    route: NamingRoute, prompt: str, schema: JSONSchema, count: int
+) -> Completion:
+    """Send *prompt* to *route*, with room for *count* verdicts; refuse on failure."""
+    try:
+        return complete_json(
+            route.provider,
+            prompt,
+            schema=schema,
+            max_tokens=max(ANSWER_MAX_TOKENS, count * VERDICT_MAX_TOKENS),
+        )
+    except PROVIDER_CALL_FAILURES as exc:
+        logger.warning("A liminal judgment call failed: %s", type(exc).__name__)
+        raise LiminalJudgmentRefusedError(unavailable=False) from None
 
 
 def _verdict_schema(keys: tuple[str, str, str], count: int) -> JSONSchema:
