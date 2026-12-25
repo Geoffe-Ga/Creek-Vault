@@ -607,8 +607,8 @@ class DocumentIngestor(Ingestor):
 
         **Fail-closed is the shape of this constructor, not a check inside
         it.** ``ocr is None`` means "the caller has no vault ``ocr`` block",
-        which is what every MCP surface passes today
-        (``creek_mcp.tools.upload`` and its siblings supply none). Mirroring
+        and says nothing about whether the owner wants OCR. (The MCP surfaces
+        passed none until #2406 and now pass the vault's.) Mirroring
         :func:`~creek.ingest.pipeline.build_ingestor`'s image default — where
         ``None`` means "use OCR defaults", i.e. on — would let a remote caller
         obtain OCR in a vault whose operator had written ``ocr.enabled:

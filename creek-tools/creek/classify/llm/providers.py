@@ -949,6 +949,51 @@ def _extract_anthropic_usage(response: object) -> dict[str, int] | None:
     return counts or None
 
 
+_CONTEXT_STEPS: Final[tuple[int, ...]] = (8_192, 16_384, 32_768)
+"""The sizes Creek asks for: Ollama reloads a model whenever the size changes."""
+
+_BYTES_PER_TOKEN: Final[int] = 3
+"""Fewer bytes than a token really spans, so an estimate errs towards room."""
+
+_UNBOUNDED_ANSWER_TOKENS: Final[int] = 1_024
+"""Room left for an answer the caller put no ceiling on."""
+
+
+def _ollama_context(
+    config: LLMConfig, prompt: str, max_tokens: int | None
+) -> int | None:
+    """Return the context size to ask Ollama for, or ``None`` to leave its own.
+
+    Args:
+        config: LLM configuration, whose ``context_tokens`` wins when set.
+        prompt: The whole prompt.
+        max_tokens: The answer's ceiling, when it has one.
+
+    Returns:
+        The smallest of :data:`_CONTEXT_STEPS` that holds the prompt and its
+        answer, or the largest with a warning when none does. ``None`` in a
+        managed vault, whose container is sized for the setting it was given.
+    """
+    if config.context_tokens is not None:
+        return config.context_tokens
+    if loopback_only_enforced():
+        return None
+    needed = len(prompt.encode()) // _BYTES_PER_TOKEN + (
+        max_tokens or _UNBOUNDED_ANSWER_TOKENS
+    )
+    for size in _CONTEXT_STEPS:
+        if needed <= size:
+            return size
+    logger.warning(
+        "A prompt of about %d tokens is more than the %d Creek asks Ollama to "
+        "read at once, so its beginning may be cut. Set llm.context_tokens to "
+        "allow more.",
+        needed,
+        _CONTEXT_STEPS[-1],
+    )
+    return _CONTEXT_STEPS[-1]
+
+
 def call_ollama(
     config: LLMConfig,
     prompt: str,
@@ -980,13 +1025,18 @@ def call_ollama(
         "prompt": prompt,
         "stream": False,
     }
+    options: dict[str, int] = {}
+    if (context := _ollama_context(config, prompt, max_tokens)) is not None:
+        options["num_ctx"] = context
     if max_tokens is not None:
-        payload["options"] = {"num_predict": max_tokens}
+        options["num_predict"] = max_tokens
         # A provider-neutral hard output budget cannot be honoured if a
         # reasoning model spends the entire allowance on a hidden chain of
         # thought. Ollama's bounded-call contract therefore disables thinking;
         # unbounded classification calls retain their historical model default.
         payload["think"] = False
+    if options:
+        payload["options"] = options
     response = ollama_post(config, "/api/generate", payload=payload, timeout=timeout)
     response.raise_for_status()
     data = response.json()

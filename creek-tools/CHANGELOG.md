@@ -21,14 +21,11 @@ to locate the originating commit for any reference below.
   said, or the `conversations.json` inside it. `creek process --source
   ~/exports` finds an export in any folder below, zipped or not. `creek purge
   source --source-path <archive>.zip` erases everything that came out of one.
-- **A newer export adds only what is new.** claude.ai and ChatGPT put the date
-  in the name of every export, and Creek filed the same chats again under each
-  name. It now knows a chat turn, a Discord exchange or a post by its words and
-  its moment. A note keeps the export it first came from as its source. `creek
-  ingest` also stops calling a note it already had "created".
-- **Running `creek process` again costs nothing for what is already filed.** It
-  asked the model about every note each time and threw the answers away. It now
-  asks only about new notes, and says how many it already had.
+- **A local model reads the whole of a long note.** Creek asks Ollama for the
+  room each prompt needs. Ollama's own default holds Creek's instructions and
+  about 900 words, and it dropped the instructions first when a note was longer.
+  `llm.context_tokens` sets the size by hand, for a computer short of memory. A
+  managed vault keeps its container's setting.
 - **Creek reads the file claude.ai sends you.** `--type claude`, `creek process`
   and an upload read claude.ai's own `conversations.json`: a list of
   conversations with their messages under `chat_messages`. Creek only knew a
@@ -46,6 +43,9 @@ to locate the originating commit for any reference below.
   carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
   Desktop starts the Creek you installed, with no settings file to edit. The
   Intimate notes limit applies as it does to every assistant.
+- **A scan sent through an assistant is read.** `creek.upload` and
+  `creek.ingest` stored a scanned PDF as an empty note, and read pictures even in
+  a vault with `ocr.enabled: false`. Both now follow the vault's `ocr` settings.
 - **Creek waits for a model on an ordinary computer.** It gave the local model 30
   seconds for each note. Without a graphics chip the default model needs longer
   than that to read one, so nothing was ever classified there. It now waits ten
@@ -55,6 +55,14 @@ to locate the originating commit for any reference below.
   `creek classify` said `Errors: 0` and exited 0 when the model failed on every
   note. They now say how many it failed on and why, and exit 1 when it was all of
   them.
+- **A newer export adds only what is new.** claude.ai and ChatGPT put the date
+  in the name of every export, and Creek filed the same chats again under each
+  name. It now knows a chat turn, a Discord exchange or a post by its words and
+  its moment. A note keeps the export it first came from as its source. `creek
+  ingest` also stops calling a note it already had "created".
+- **Running `creek process` again costs nothing for what is already filed.** It
+  asked the model about every note each time and threw the answers away. It now
+  asks only about new notes, and says how many it already had.
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no

@@ -472,7 +472,7 @@ class TestOllamaProvider:
         assert result.text == "ok"
         payload = ctx.post.call_args.kwargs["json"]
         assert payload["prompt"] == expected_prompt
-        assert payload["options"] == {"num_predict": 99}
+        assert payload["options"] == {"num_ctx": 8192, "num_predict": 99}
         assert payload["think"] is False
 
     @patch("creek.classify.llm.httpx.Client")
