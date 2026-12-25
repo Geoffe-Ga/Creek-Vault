@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from creek.classify.llm import LLMClassifier, providers
+from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
 from creek.classify.llm.completion import Completion
 from creek.classify.llm.prompts import CLASSIFICATION_PROMPT
 from creek.classify.llm.providers import OllamaProvider
@@ -164,6 +165,25 @@ def test_a_classification_is_held_to_its_values(
     assert result.fragment.voice.confidence == "musing"
     assert result.fragment.praxis_potential == "none"
     assert result.fragment.praxis_type is None
+
+
+def _texts(schema: Any) -> list[Any]:
+    """Return every free text *schema* allows."""
+    if isinstance(schema, list):
+        return [found for item in schema for found in _texts(item)]
+    if not isinstance(schema, dict):
+        return []
+    if schema.get("type") == "string" and "enum" not in schema:
+        return [schema]
+    return [found for value in schema.values() for found in _texts(value)]
+
+
+def test_no_text_in_a_classification_can_go_on_for_ever() -> None:
+    """A classification has no output ceiling, so its shape is the limit (#2476)."""
+    texts = _texts(CLASSIFICATION_SCHEMA)
+
+    assert len(texts) == 3
+    assert all(0 < text["maxLength"] <= 2_000 for text in texts)
 
 
 def test_no_prompt_shows_an_answer_to_copy() -> None:
