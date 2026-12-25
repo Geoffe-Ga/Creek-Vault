@@ -184,10 +184,10 @@ The agent should expect and handle the following data types. Each needs a dedica
 
 ```
 Creek-Vault/
-├── 00-Creek-Meta/                  # System docs, templates, configs
-│   ├── Templates/                  # Obsidian templates for each primitive type
-│   ├── Scripts/                    # Dataview queries, Templater scripts
+├── 00-Creek-Meta/                  # System docs, skills, configs
 │   ├── Ontology/                   # This document and related specs
+│   ├── Skills/                     # How an assistant reads and writes this vault
+│   ├── State/                      # What Creek remembers between runs
 │   └── Processing-Log/            # Audit trail of what was ingested and how
 │
 ├── 01-Fragments/                   # All ingested content, converted to markdown

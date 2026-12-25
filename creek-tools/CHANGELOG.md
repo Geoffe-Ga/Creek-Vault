@@ -131,6 +131,13 @@ to locate the originating commit for any reference below.
   skips the question). A second scan reads only what is new or changed. A note
   the model can't answer about is counted and asked about next time, where it
   used to go to the review folder (#2479).
+- **A new vault has no folder that stays empty for good.** `creek init` no longer
+  makes `00-Creek-Meta/Templates` and `00-Creek-Meta/Scripts`, which nothing ever
+  wrote to. If yours are empty, you can delete them (#2423).
+- **Voice samples stay yours to save.** An assistant's voice report writes the
+  profiles and leaves `07-Voice/Register-Samples` as it is, now on purpose. It may
+  see fewer notes than you do, and saving samples removes the ones a run didn't
+  choose. `creek report --type voice` saves them (#1204).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

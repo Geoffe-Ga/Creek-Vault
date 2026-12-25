@@ -82,7 +82,7 @@ TOP_LEVEL_FOLDERS: list[str] = [
 # (#1025), and ``test_declared_topology_does_not_shadow_the_derived_guard``
 # fails if anyone does.
 SUBDIRECTORIES: dict[str, list[str]] = {
-    "00-Creek-Meta": ["Templates", "Scripts", "Ontology", "Skills"],
+    "00-Creek-Meta": ["Ontology", "Skills"],
     "06-Frequencies": [
         "F1-Agency",
         "F2-Receptivity",

@@ -271,7 +271,13 @@ def _refuse_unjudged(unjudged: dict[str, VoiceJudgmentRefusedError]) -> None:
 
 
 def _generate_voice(request: _ReportRequest) -> list[Path]:
-    """Render the per-register voice profiles.
+    """Render the per-register voice profiles, and leave the samples alone.
+
+    ``creek report --type voice`` also saves the samples under
+    ``07-Voice/Register-Samples``, and removes the ones it no longer picks. An
+    assistant may see fewer notes than the owner does, so doing the same here
+    would remove samples the owner's own run had saved. That stays the owner's
+    to do (#1204).
 
     Every profile is written with its measurements; a register no model
     judged then refuses the call (#2161).

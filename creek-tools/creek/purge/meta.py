@@ -167,11 +167,11 @@ allowed to be lossy", which forecloses the compliance defence),
 content hash, not a compliance record.
 
 **The ``creek init`` scaffold directories are absent too, deliberately.**
-``Ontology/``, ``Skills/``, ``Templates/`` and ``Scripts/`` look like safe
-keeps — they are deployed from this package's templates and a fresh vault
-holds nothing else in them. They are not safe. ``deploy_skills``
-(``creek/scaffold.py``) creates ``Skills/`` explicitly so "a vault always
-has a ``Skills/`` directory to drop operator-authored skills into", and
+``Ontology/`` and ``Skills/`` look like safe keeps — they are deployed from
+this package's templates and a fresh vault holds nothing else in them. They
+are not safe. ``deploy_skills`` (``creek/scaffold.py``) creates ``Skills/``
+explicitly so "a vault always has a ``Skills/`` directory to drop
+operator-authored skills into", and
 ``detect_drifted_skills`` compares only the canonical set precisely so
 operator-authored files there are left alone. So ``Skills/`` holds
 first-class operator content, and any of it may quote a fragment's title,
@@ -183,7 +183,7 @@ during ``purge_fragment`` and rewrites wiki-links and bare id mentions
 found there, so a scoped erasure cleans a custom skill file that the
 "nuclear option" would have preserved untouched. Sweeping the scaffold
 costs nothing that cannot be restored: ``creek init --vault <path>``
-redeploys all four trees, and ``creek skills sync`` redeploys the skill
+redeploys both trees, and ``creek skills sync`` redeploys the skill
 tree on its own.
 """
 
@@ -515,11 +515,10 @@ def prune_empty_meta_dirs(meta_root: Path) -> None:
     :data:`META_PURGE_KEEP`, ``Processing-Log/`` when the legacy
     ``purge-log.json`` is present — and they survive by being non-empty,
     not by being named anywhere. The ``creek init`` scaffold roots
-    (``State/``, ``Ontology/``, ``Scripts/``, ``Templates/``,
-    ``Skills/``) are pruned along with everything else, on exactly the
-    argument this module already makes for their *contents*: ``creek
-    init --vault <path>`` redeploys all of them and ``creek skills
-    sync`` redeploys the skill tree alone, so nothing is lost that the
+    (``State/``, ``Ontology/``, ``Skills/``) are pruned along with
+    everything else, on exactly the argument this module already makes for
+    their *contents*: ``creek init --vault <path>`` redeploys all of them and
+    ``creek skills sync`` redeploys the skill tree alone, so nothing is lost that the
     tool cannot restore, and an operator who is told to re-run
     ``creek init`` after a vault purge is being told that already. A
     keep-list for directories would have to carry the same "one
