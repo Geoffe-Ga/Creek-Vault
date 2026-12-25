@@ -440,7 +440,7 @@ class TestGenerateWeeklyReport:
         # All four seeded fragments survive the round-trip and reach the
         # report, not just the highest-confidence one.
         for fragment in seeded:
-            assert fragment.id in body, fragment.id
+            assert fragment.title in body, fragment.id
 
 
 # ---- generate_monthly_report --------------------------------------------

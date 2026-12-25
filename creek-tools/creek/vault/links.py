@@ -1,9 +1,13 @@
 """Wiki-link resolution for the vault — one definition, shared by every check.
 
-A vault page is linkable by more than its filename. Since #730 the eddy and
-thread linkers write date-prefixed files (``2020-09-26-Messages.md``) and put
-the human-readable name in ``aliases:``; fragments then link the alias form,
-``[[Messages]]``. Two lint checks nevertheless resolved links against filename
+This is more generous than Obsidian, which opens a file by its name and
+nothing else (#2455). Whatever Creek writes has to pass that stricter test:
+name a page with :func:`link_safe_name`, or link its file.
+
+A check has to read what a vault holds, and one can hold links by more than a
+filename. From #730 until #2455 the eddy and thread linkers wrote
+date-prefixed files (``2020-09-26-Messages.md``) and put the human-readable
+name in ``aliases:``; fragments then linked the alias form, ``[[Messages]]``. Two lint checks nevertheless resolved links against filename
 stems alone — ``BrokenLinkScanner`` in :mod:`creek.clean.hygiene` and the
 orphan-compiled check — each with its own copy of that answer.
 
@@ -21,7 +25,7 @@ what". Callers build one :class:`LinkIndex` per run and query it.
 ``orphan-compiled`` lint check — was the last stem-based holdout and adopted
 this index in #1225.
 
-Resolution follows Obsidian: an exact-case match wins, and a case-insensitive
+As in Obsidian, an exact-case match wins, and a case-insensitive
 match is the fallback. The frontmatter is read **header-only** — a 35k-file
 vault must never pay to load every body into memory just to learn a page's
 aliases. :func:`read_header_meta` exposes that same header-only read to

@@ -123,7 +123,7 @@ linking:
   stream_episode_max_span_days: 30     # backstop for a never-idle channel
 ```
 
-**Naming.** Titles come from TF-IDF-scored distinctive terms, so a term carried by most of the corpus can never become a title. When suppression leaves no term standing — the normal outcome for identically-titled messages — the cluster is named structurally from its dominant source and date span, e.g. `Aspiring Drag Queens, Mar 2023`. Titles are made unique within a run, since a page title is interpolated straight into a `[[wiki-link]]`, and every generated page now carries a non-empty `description`.
+**Naming.** Titles come from TF-IDF-scored distinctive terms, so a term carried by most of the corpus can never become a title. When suppression leaves no term standing — the normal outcome for identically-titled messages — the cluster is named structurally from its dominant source and date span, e.g. `Aspiring Drag Queens, Mar 2023`. Titles are made unique within a run, since a page title is interpolated straight into a `[[wiki-link]]`, and every generated page now carries a non-empty `description`. The title is also the page's file name, because that is what Obsidian opens when a link is clicked, so it holds no character a file name can't, and no eddy takes a thread's title (#2455). A page from before that, if you haven't edited it, is saved again under its title by the next pass that finds its cluster.
 
 **Cluster-size ceiling.** A guardrail, not the cure:
 
