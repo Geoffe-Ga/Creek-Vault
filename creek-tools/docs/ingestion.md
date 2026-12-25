@@ -89,22 +89,16 @@ note it already has, and is printed as `Updated`. If the edit is large
 again. A file you have deleted is left alone: only `creek ingest` over the
 folder sets its note aside. See [Idempotent ingest](idempotent-ingest.md).
 
-`creek process` now names the affected files for you:
+`creek process` says so when your vault holds any:
 
 ```
-Contested sources: 3 (more than one ingestor claimed these; one won)
-  A vault ingested before this release may still hold the losing
-  ingestor's fragments. Nothing is deleted automatically; list them with
+Files with two notes: 3 (an earlier Creek kept a second one)
+  Nothing is deleted. List them with
   creek lint --check duplicate-source
-  or check one file with
-  creek purge source --source-path <path> --match exact --dry-run
-  /home/me/notes/log.txt
-  ...
 ```
 
-That names only the files this run contested. To find every stray in the
-vault, including one whose source file has since moved or been deleted, run
-the read-only check:
+That check only reads, and it finds every stray, including one whose source
+file has since moved or been deleted:
 
 ```bash
 creek lint --check duplicate-source --vault ~/Obsidian/Creek-Vault
