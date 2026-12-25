@@ -149,10 +149,11 @@ def _page_as_export(raw: bytes) -> dict[str, Any]:
     try:
         from bs4 import BeautifulSoup
     except ImportError as exc:
-        raise ImportError(
+        msg = (
             "beautifulsoup4 is required to read a Discord channel saved as HTML. "
             "Install it with: pip install 'creek-tools[documents]'"
-        ) from exc
+        )
+        raise ImportError(msg) from exc
     page = BeautifulSoup(raw, "html.parser")
     heading = [entry.get_text(strip=True) for entry in page.select(".preamble__entry")]
     messages: list[dict[str, Any]] = []
