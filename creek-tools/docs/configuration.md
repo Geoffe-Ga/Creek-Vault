@@ -74,6 +74,7 @@ llm:
 | `model`          | *(unset)* | Model id understood by the provider; when omitted each provider uses its own default (`mistral` for Ollama). An explicit value is always sent verbatim. |
 | `ollama_url`     | `http://localhost:11434` | Base URL when `provider: ollama`. |
 | `request_timeout_seconds` | 600 | How long to wait for one answer from Ollama. A computer without a graphics chip can take minutes over one note; raise it for a slower computer or a larger model. A managed vault waits 30. |
+| `context_tokens` | *(unset)* | How much Ollama is asked to read at once, in tokens. Unset, Creek asks for what each prompt needs, from 8,192 to 32,768. A lower number uses less memory, and Ollama then cuts long prompts from the start. |
 | `batch_size`     | `50`      | Items per batch call. |
 | `max_concurrent` | `5`       | Concurrent requests in flight. |
 
