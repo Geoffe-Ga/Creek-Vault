@@ -830,7 +830,9 @@ def test_every_ontology_folder_is_populated_or_writerless(
     monkeypatch.setattr(
         embeddings_module, "_load_sentence_transformer", lambda *_a: _TopicEncoder()
     )
-    monkeypatch.setattr(images_module, "PytesseractOcrEngine", _FixedOcrEngine)
+    # The registry, not the class: an upload builds the engine the vault's own
+    # ``ocr`` settings name (#2406).
+    monkeypatch.setitem(images_module.OCR_ENGINES, "pytesseract", _FixedOcrEngine)
     # Eddy and thread pages are named by a model since #2159; without one the
     # link stages would be ``partial`` with every page a ``needs-name`` stub.
     namer = install_canned_namer(monkeypatch)

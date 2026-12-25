@@ -117,24 +117,10 @@ read, and a separate assertion fails the moment an *unlisted* field is
 not — so their absence from it is machine-checked proof that production
 consults them, re-derived on every test run rather than asserted here.
 
-Read the table below as describing **those two commands**, which are the
-only ones that reach the ingestors with this block in hand. The MCP
-tools (`ingest`, `drive`, `upload`) reach the same ingestors without
-passing it, and the two paths answer that omission in deliberately
-opposite ways:
-
-- **Images fail open.** An image arriving through an MCP tool still runs
-  the default `pytesseract` backend and still needs the `tesseract`
-  binary even under `enabled: false`. That is the #1517 gap, tracked
-  apart from it.
-- **Scanned PDFs fail closed.** A PDF arriving through an MCP tool is
-  **not** OCR'd, whatever the vault config says, because the tool passes
-  no block for the ingestor to consult. Mirroring the image default here
-  would have let a remote caller obtain OCR in a vault whose operator had
-  written `ocr.enabled: false` — a default that grants a capability is not
-  the same kind of default as one that picks a language. The PDF is
-  ingested as it was before #1639: one fragment, empty body, and
-  `scanned: true` in its frontmatter to say why.
+A file an assistant sends obeys the same block: `creek.upload`, `creek.ingest`
+and `POST /v1/uploads` read it from the vault they serve. Before #2406 they
+passed none, so a scanned PDF was stored as an empty note and a picture was read
+even under `enabled: false`.
 
 (`creek sync` never routes to either ingestor — no entry in
 `sync.sources` maps to the image ingestor and `SourcePaths` has no image

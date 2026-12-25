@@ -83,6 +83,7 @@ from creek.ingest.archive import (
     UNRECOGNISED_EXPORT_REASON,
     UNSAFE_ENTRY_REASON,
 )
+from creek.ingest.images import OCR_SETTINGS_REASON
 from creek.ingest.staged_uploads import StagedUpload, StagedUploadFields
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.models import (
@@ -98,6 +99,7 @@ from creek_mcp.api.models import (
     UploadStagedResponse,
     WireTierCeiling,
 )
+from creek_mcp.config_refusal import is_config_unavailable
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.deadline import write_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
@@ -111,6 +113,7 @@ from creek_mcp.staged_names import safe_stem
 from creek_mcp.tier_ceiling import TIER_REQUIRED_REASON
 from creek_mcp.tools.upload import (
     ARCHIVE_NO_FRAGMENTS_REASON,
+    CONFIG_UNAVAILABLE_PREFIX,
     DOCUMENT_EXISTS_REASON,
     IF_EXISTS_REPLACE,
     MANIFEST_STATUS,
@@ -250,6 +253,10 @@ def upload_refusal_code(reason: str) -> ErrorCode:
     caller retries, and the unreachable-from-here
     :data:`~creek_mcp.tools.upload.UNKNOWN_IF_EXISTS_REASON`, a caller error.
 
+    A vault whose settings cannot be loaded, or name an OCR engine Creek lacks,
+    is ``temporarily_unavailable`` (#2406), the code every other route gives an
+    unloadable config: the owner can fix it and the caller can only wait.
+
     Args:
         reason: The ``reason`` field of a structured tool refusal.
 
@@ -273,7 +280,11 @@ def upload_refusal_code(reason: str) -> ErrorCode:
         return ErrorCode.INVALID_REQUEST
     if reason == GENERIC_ABOVE_CEILING_REASON or reason.endswith(_ABOVE_CEILING_SUFFIX):
         return ErrorCode.PRIVACY_REFUSED
-    if reason in (_VAULT_UNAVAILABLE_REASON, CONTENT_MUTATION_BUSY_REASON):
+    if reason in (
+        _VAULT_UNAVAILABLE_REASON,
+        CONTENT_MUTATION_BUSY_REASON,
+        OCR_SETTINGS_REASON,
+    ) or is_config_unavailable(reason, (CONFIG_UNAVAILABLE_PREFIX,)):
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     return ErrorCode.INTERNAL_ERROR
 

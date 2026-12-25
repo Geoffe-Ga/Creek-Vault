@@ -940,12 +940,10 @@ class TestTheScannedPdfRouteFailsClosed:
     """No ``ocr`` block must mean no OCR, the opposite of the image default.
 
     ``build_ingestor`` reads ``ocr=None`` as "use the defaults" for the image
-    ingestor, i.e. OCR **on**. Every MCP surface — ``ingest``, ``drive``,
-    ``upload`` — passes no block at all. Mirroring that default here would
-    hand a remote caller OCR in a vault whose operator had written
-    ``ocr.enabled: false``, so the scanned-PDF route declines instead. These
-    tests pin today's behaviour byte-for-byte so a future widening cannot be
-    made quietly.
+    ingestor, i.e. OCR **on**. A caller with no block has not said what the
+    vault's owner wants, and mirroring that default here would OCR in a vault
+    whose operator had written ``ocr.enabled: false``, so the scanned-PDF route
+    declines instead. The MCP surfaces pass the vault's block since #2406.
     """
 
     def test_no_ocr_block_leaves_the_scan_un_ocrd_exactly_as_before(

@@ -43,6 +43,9 @@ to locate the originating commit for any reference below.
   carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
   Desktop starts the Creek you installed, with no settings file to edit. The
   Intimate notes limit applies as it does to every assistant.
+- **A scan sent through an assistant is read.** `creek.upload` and
+  `creek.ingest` stored a scanned PDF as an empty note, and read pictures even in
+  a vault with `ocr.enabled: false`. Both now follow the vault's `ocr` settings.
 - **Creek waits for a model on an ordinary computer.** It gave the local model 30
   seconds for each note. Without a graphics chip the default model needs longer
   than that to read one, so nothing was ever classified there. It now waits ten
