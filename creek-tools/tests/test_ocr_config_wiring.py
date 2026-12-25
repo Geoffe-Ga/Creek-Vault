@@ -888,25 +888,23 @@ class TestAScannedPdfIsRoutedToOcr:
             for number, text in enumerate(SCAN_PAGES, start=1)
         )
 
-    def test_a_single_page_image_only_pdf_is_deliberately_not_routed(
+    def test_a_single_page_image_only_pdf_is_routed_too(
         self,
         tmp_path: Path,
         spy_engine: type[SpyOcrEngine],
     ) -> None:
-        """The ``page_count > 1`` boundary is load-bearing, not an oversight.
+        """One scanned page is the most common scan there is (#2398).
 
-        The issue asked for "a directory containing ONE image-only PDF" to be
-        routed, and a one-**page** one cannot be: a single-page PDF holding
-        little text is structurally indistinguishable from a single-page PDF
-        that genuinely says little, and ``_detect_scanned_pdf`` refuses to
-        guess. Pinned here so the fix cannot be "completed" later by moving
-        the boundary and OCR-ing every short one-pager in a vault.
+        A single-page PDF holding *little* text cannot be told from one that
+        genuinely says little, so ``_detect_scanned_pdf`` does not guess and a
+        short one-pager is never OCR'd. One holding *no* text at all is a
+        picture, and this one used to become an empty note and a success.
         """
         vault = _make_vault(tmp_path)
         source = tmp_path / "scans"
         source.mkdir()
         unscannable_pdf(source / "One.pdf")
-        spy_engine.pdf_pages = SCAN_PAGES
+        spy_engine.pdf_pages = SCAN_PAGES[:1]
 
         run_ingest(
             ingestor_cls=DocumentIngestor,
@@ -916,8 +914,8 @@ class TestAScannedPdfIsRoutedToOcr:
             ocr=OCRConfig(enabled=True, engine="spy"),
         )
 
-        assert spy_engine.calls == []
-        assert len(_vault_fragments(vault)) == 1
+        (note,) = _fragment_texts(vault)
+        assert SCAN_PAGES[0] in note
 
 
 def _fragment_texts(vault: Path) -> list[str]:

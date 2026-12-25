@@ -480,7 +480,7 @@ Which extensions are accepted, and what each becomes:
 | `.docx`, `.pdf`, `.html`, `.htm`, `.txt`, `.rtf` | `document` |
 | `.xlsx`, `.csv` | `spreadsheet` |
 | `.pptx` | `presentation` |
-| `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tiff`, `.webp` | `image` |
+| `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp` | `image` |
 | `.zip` | `archive` |
 | `.json` | `export` when its contents are a ChatGPT, Claude or Discord export; refused otherwise |
 | `.jsonl`, `.ndjson` | `refused` |
