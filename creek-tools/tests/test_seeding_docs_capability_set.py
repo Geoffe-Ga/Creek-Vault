@@ -85,7 +85,7 @@ from creek.ingest import INGESTOR_REGISTRY, MarkdownIngestor
 from creek.ingest.archive import ARCHIVE_SUFFIXES
 from creek.ingest.gdrive import _EXTENSION_ROUTES
 from creek.ingest.images import ImageIngestor, OcrResult
-from creek.ingest.json_loose import LOOSE_JSON_SUFFIX
+from creek.ingest.json_loose import LOOSE_EXPORT_SUFFIXES
 from creek.ingest.presentations import (
     PresentationData,
     PresentationIngestor,
@@ -185,11 +185,13 @@ def _actual_upload_routes() -> dict[str, str]:
     for extension, route in _EXTENSION_ROUTES.items():
         if extension in ARCHIVE_SUFFIXES:
             actual[extension] = "archive"
-        elif extension == LOOSE_JSON_SUFFIX:
+        elif isinstance(route, str):
+            # ``.html`` is a document unless it is a saved Discord channel
+            # (#2397), which the doc says in words.
+            actual[extension] = route
+        elif extension in LOOSE_EXPORT_SUFFIXES:
             # #2148: content-detected above the refusal its route still names.
             actual[extension] = "export"
-        elif isinstance(route, str):
-            actual[extension] = route
         else:
             actual[extension] = "refused"
     return actual

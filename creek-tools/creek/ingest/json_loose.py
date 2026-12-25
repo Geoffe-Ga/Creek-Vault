@@ -32,12 +32,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Final
 
-from creek.ingest.discord_exporter import is_exporter_file, is_exporter_page
+from creek.ingest.discord_exporter import (
+    EXPORTER_SUFFIXES,
+    is_exporter_file,
+    is_exporter_page,
+)
 
-LOOSE_EXPORT_SUFFIXES: Final[frozenset[str]] = frozenset({".json", ".html"})
+LOOSE_EXPORT_SUFFIXES: Final[frozenset[str]] = EXPORTER_SUFFIXES
 """The extensions a loose export is looked for under.
 
-``.html`` is there for DiscordChatExporter's web pages (#2397).
+The same two DiscordChatExporter writes (#2397); the other exports are ``.json``.
 ``.jsonl`` and ``.ndjson`` are not conversation exports any of these
 platforms write, and keep the #1526 refusal unexamined.
 """
