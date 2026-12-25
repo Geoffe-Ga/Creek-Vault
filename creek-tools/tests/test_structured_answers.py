@@ -18,7 +18,14 @@ from creek.classify.llm import LLMClassifier, providers
 from creek.classify.llm.completion import Completion
 from creek.classify.llm.prompts import CLASSIFICATION_PROMPT
 from creek.classify.llm.providers import OllamaProvider
-from creek.classify.structured import JSONProvider, complete_json, object_schema
+from creek.classify.position import build_position_prompt, parse_position
+from creek.classify.structured import (
+    JSONProvider,
+    ShapedPrompt,
+    complete_json,
+    complete_prompt,
+    object_schema,
+)
 from creek.compile.engine import _parse_llm_payload, default_llm
 from creek.config import LLMConfig
 from creek.generate.liminal_judge import (
@@ -42,6 +49,8 @@ from creek.models import (
     PrivacyTier,
     SourcePlatform,
 )
+from creek_mcp.server import _complete_reflection
+from creek_mcp.tools import reflect
 
 
 def _fragment(name: str) -> Fragment:
@@ -263,3 +272,52 @@ def test_an_unusable_answer_is_logged_without_its_words(
 
     assert "unusable (stopped: end_turn)" in caplog.text
     assert "up to" not in caplog.text
+
+
+def test_a_reflection_is_held_to_its_shape(ollama: MagicMock) -> None:
+    """The prompt carries the shape to whatever provider it is sent (#2461).
+
+    ``llama3.2:3b`` wrote good notes for 14 entries and lost five of the
+    answers to a bracket.
+    """
+    entry, past = "The river is low.", ["1. The river was high.", "2. Rain."]
+    prompt = reflect._build_prompt(entry, past, max_notes=2)
+
+    text = _complete_reflection(OllamaProvider(LLMConfig()), prompt, max_tokens=99)
+
+    raw_notes, _essay = reflect._parse_notes(text)
+    kept = reflect._clean_notes(raw_notes, entry, max_notes=2)
+    assert [note["quote"] for note in kept] == [entry]
+    notes = ollama.call_args.kwargs["payload"]["format"]["properties"]["notes"]
+    assert notes["maxItems"] == 2
+    assert notes["items"]["properties"]["past"]["anyOf"][0]["enum"] == [1, 2]
+
+
+def test_a_reflection_with_no_past_notes_has_none_to_point_at() -> None:
+    """So a model isn't asked for the number of a note it never saw."""
+    prompt = reflect._build_prompt("The river is low.", [])
+
+    items: Any = prompt.schema["properties"]
+    assert set(items["notes"]["items"]["properties"]) == {"quote", "kind", "note"}
+
+
+def test_where_an_entry_stands_is_held_to_its_shape(ollama: MagicMock) -> None:
+    """The question asked before a reflection, to find what to read beside it."""
+    prompt = build_position_prompt("The river is low.")
+
+    text = _complete_reflection(OllamaProvider(LLMConfig()), prompt, max_tokens=99)
+
+    assert parse_position(text).frequency == "F1"
+    assert ollama.call_count == 1
+
+
+def test_a_prompt_is_the_text_it_says(ollama: MagicMock) -> None:
+    """A letter's prompt has no shape, and a provider that takes none sees text."""
+    provider = MagicMock(spec=["complete"])
+    shaped = ShapedPrompt("Q", object_schema({}))
+
+    complete_prompt(provider, shaped, max_tokens=7)
+    complete_prompt(OllamaProvider(LLMConfig()), "Write a letter.")
+
+    provider.complete.assert_called_once_with("Q", max_tokens=7)
+    assert "format" not in ollama.call_args.kwargs["payload"]

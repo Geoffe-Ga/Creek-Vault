@@ -112,6 +112,12 @@ from creek.classify.position import (
     build_position_prompt,
     parse_position,
 )
+from creek.classify.structured import (
+    JSONSchema,
+    ShapedPrompt,
+    nullable,
+    object_schema,
+)
 from creek.config import CONFIG_LOAD_FAILURES
 from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
 from creek.vault.past_notes import Position, Relation
@@ -1022,7 +1028,7 @@ def _build_prompt(
     *,
     max_notes: int = _DEFAULT_MAX_NOTES,
     style: ReplyStyle = HIGHER_SELF_STYLE,
-) -> str:
+) -> ShapedPrompt:
     """Compose a concise, output-bounded margin-note prompt.
 
     With the owner's style (#2126) the Higher Self framing is kept and the
@@ -1047,7 +1053,7 @@ def _build_prompt(
     voice = " in the writer's own style, as described below" if owner else ""
     style_block = f"{style.block}\n\n" if style.block else ""
     memory = _PAST_NOTES_ASK if grounding else ""
-    return (
+    return ShapedPrompt(
         CARE_POLICY
         + "\n\n"
         + "You are the writer's own Higher Self leaving warm, second-person margin "
@@ -1057,8 +1063,34 @@ def _build_prompt(
         + style_block
         + memory
         + schema
-        + f"\n\nSOURCE FRAGMENTS:\n{sources}\n\nENTRY:\n{entry}"
+        + f"\n\nSOURCE FRAGMENTS:\n{sources}\n\nENTRY:\n{entry}",
+        _answer_shape(note_limit, len(grounding)),
     )
+
+
+def _answer_shape(max_notes: int, past_notes: int) -> JSONSchema:
+    """Return the shape of an answer of at most *max_notes* notes (#2461).
+
+    Args:
+        max_notes: How many notes the prompt asks for at most.
+        past_notes: How many past notes it carries. With any, a note may point
+            at one, or say ``null`` that it draws on none.
+
+    Returns:
+        The answer's schema.
+    """
+    text: JSONSchema = {"type": "string"}
+    keys: dict[str, object] = {
+        "quote": text,
+        "kind": {"type": "string", "enum": sorted(_ALLOWED_KINDS)},
+        "note": text,
+    }
+    if past_notes:
+        numbers = list(range(1, past_notes + 1))
+        keys["past"] = nullable({"type": "integer", "enum": numbers})
+        keys["past_words"] = nullable(text)
+    notes = {"type": "array", "items": object_schema(keys), "maxItems": max_notes}
+    return object_schema({"notes": notes})
 
 
 def _fragment_tier(metadata: dict[str, Any]) -> PrivacyTier:
