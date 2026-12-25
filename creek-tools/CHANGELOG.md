@@ -97,6 +97,10 @@ to locate the originating commit for any reference below.
   note's file. Your next `creek link` renames the pages you haven't edited; run
   each report again to correct its links. An intimate note is named by its id
   and not linked, because a link would show its title (#2455).
+- **The compost report lists the threads that are alive.** It looked in the threads
+  folder and not in Active, where they are, so it always said there were none. A
+  thread with an intimate note in it isn't listed, nor one that no note is in
+  (#2458).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

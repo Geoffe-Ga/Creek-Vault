@@ -44,6 +44,7 @@ from creek.models import (
     VoiceClassification,
 )
 from creek_mcp import compiled_pages
+from tests.helpers import put_note_in_thread
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -112,6 +113,12 @@ def _streamed_profiles(vault: Path) -> list[str]:
         return [p.read_text(encoding="utf-8") for p in paths.values() if p.exists()]
 
 
+def _active_threads(vault: Path) -> list[tuple[str, str]]:
+    """The compost report's threads, with an open note to vouch for the title."""
+    put_note_in_thread(vault, _CANARY)
+    return CompostTracker._load_active_threads(vault)
+
+
 _LEAVES: dict[str, _Reader] = {
     "tag-garden": _Reader(
         "02-Threads/Active",
@@ -126,7 +133,7 @@ _LEAVES: dict[str, _Reader] = {
     "compost-report-threads": _Reader(
         "02-Threads",
         _THREAD,
-        lambda v: CompostTracker._load_active_threads(v / "02-Threads"),
+        _active_threads,
     ),
     "compost-scan-threads": _Reader("02-Threads/Active", _THREAD, _load_threads),
     "unnamed-digest": _Reader(

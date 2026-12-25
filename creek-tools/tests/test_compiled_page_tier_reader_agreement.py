@@ -57,6 +57,7 @@ from creek.models import (
     Thread,
 )
 from creek_mcp import compiled_pages, read_gate
+from tests.helpers import put_note_in_thread
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,14 +82,6 @@ _TARGET_IDS: dict[str, str] = {
     "frequency_index": "freq-canary",
 }
 """Per-kind compiled-page ``target_id``, which is also the filename stem."""
-
-_INJECTED_ID: str = "injected-id-canary"
-"""The ``id`` value the compost mutations add to the page.
-
-Distinct from every ``_TARGET_IDS`` entry on purpose, so it cannot be mistaken
-for a stem-derived id. (The two ``decisions`` context-gatherer rows that used
-it were deleted with the gatherer in #2160.)
-"""
 
 _FILLER_TAG: str = "tag-garden-reachability"
 """Tag on the open-tier filler thread note, present in no other fixture."""
@@ -226,20 +219,10 @@ def _restamp(path: Path, **updates: object) -> Path:
     return path
 
 
-def _copy_into(path: Path, dest_dir: Path) -> Path:
-    """Copy *path*'s bytes into *dest_dir* under the same name.
-
-    Args:
-        path: The source markdown file.
-        dest_dir: Destination directory, created if absent.
-
-    Returns:
-        The new file's path.
-    """
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / path.name
-    dest.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    return dest
+def _active_threads(vault: Path) -> list[tuple[str, str]]:
+    """The compost report's threads, with an open note to vouch for the title."""
+    put_note_in_thread(vault, _PAGE_TITLE)
+    return compost.CompostTracker._load_active_threads(vault)
 
 
 # ---- Parametrize-source identity -------------------------------------------
@@ -603,16 +586,9 @@ _READER_ROWS: tuple[_ReaderRow, ...] = (
     _ReaderRow(
         name="compost.CompostTracker._load_active_threads",
         target_kind="thread",
-        guard=(
-            "compost.py:1058 non-recursive glob('*.md') on 02-Threads, AND "
-            ":1063-1065 `status != active`; the page has neither"
-        ),
-        read=lambda v, _p: len(
-            compost.CompostTracker._load_active_threads(v / "02-Threads")
-        ),
-        admit=lambda v, p: _copy_into(
-            _restamp(p, status="active", id=_INJECTED_ID), v / "02-Threads"
-        ),
+        guard="compost.py `type != thread` or `status != active`; it has neither",
+        read=lambda v, _p: len(_active_threads(v)),
+        admit=lambda _v, p: _restamp(p, type="thread", status="active"),
     ),
 )
 """Every reader that walks a compiled-layer directory without asking for a tier.
@@ -694,33 +670,24 @@ def test_the_eddy_page_type_guard_alone_withholds_a_well_formed_compiled_page(
     assert admitted.title == _PAGE_TITLE
 
 
-def test_the_compost_active_scan_needs_both_relocation_and_a_status_key(
+def test_the_compost_active_scan_needs_both_a_type_and_a_status(
     tmp_path: Path,
 ) -> None:
-    """``_load_active_threads`` is guarded by scope AND by ``status``.
+    """``_load_active_threads`` is guarded by ``type`` AND by ``status``.
 
-    Isolates ``compost.py:1058`` from ``:1063-1065``. Each stage alone still
-    yields ``[]``, so a single combined mutation would leave either guard
-    looking load-bearing when only one of them was.
+    Each stage alone still yields ``[]``, so a single combined mutation would
+    leave either guard looking load-bearing when only one of them was.
     """
     written = _compile_page(tmp_path, "thread")
     _assert_reachable(tmp_path, written, "thread")
-    threads_root = tmp_path / "02-Threads"
+    compiled = frontmatter.load(str(written)).metadata["type"]
 
-    # Stage 1: the status key, still in Active/ — the scope guard alone.
-    _restamp(written, status="active", id=_INJECTED_ID)
-    assert compost.CompostTracker._load_active_threads(threads_root) == []
+    _restamp(written, status="active")
+    assert _active_threads(tmp_path) == []
 
-    # Stage 2: relocated to the scanned directory, but with no status key —
-    # the status guard alone.
-    unstatused = _copy_into(written, threads_root)
-    post = frontmatter.load(str(unstatused))
-    del post.metadata["status"]
-    unstatused.write_text(frontmatter.dumps(post), encoding="utf-8")
-    assert compost.CompostTracker._load_active_threads(threads_root) == []
+    _restamp(written, type="thread", status=None)
+    assert _active_threads(tmp_path) == []
 
-    # Both stages: claimed.
-    _restamp(unstatused, status="active")
-    assert compost.CompostTracker._load_active_threads(threads_root) == [
-        (_PAGE_TITLE, unstatused.stem)
-    ]
+    _restamp(written, status="active")
+    assert compiled != "thread"
+    assert _active_threads(tmp_path) == [(_PAGE_TITLE, written.stem)]

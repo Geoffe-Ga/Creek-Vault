@@ -24,10 +24,11 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
-from creek._containment import vault_markdown
-from creek.classify.privacy_filter import tier_of
+from creek._containment import survey_markdown, vault_markdown
+from creek.classify.privacy_filter import max_source_tier, raw_privacy_tier, tier_of
 from creek.generate.compost_verifier import CompostVerdict
 from creek.generate.note_links import open_note_links
+from creek.generate.state_tiers import derived_link_tiers, wikilink_targets
 from creek.models import (
     Confidence,
     Fragment,
@@ -37,7 +38,7 @@ from creek.models import (
     ThreadStatus,
 )
 from creek.time import effective_authored_at, ensure_aware, now_la
-from creek.vault.links import link_safe_name
+from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -407,6 +408,26 @@ def _resolve_compost_note_path(
         f"{target_dir} after {_MAX_FILENAME_ORDINALS} attempts"
     )
     raise RuntimeError(msg)
+
+
+def _thread_tiers(fragments_dir: Path) -> dict[str, list[PrivacyTier]]:
+    """Return the tiers of the notes that name each thread, by its title.
+
+    Empty when a note was refused: it may have named any of them (#1794).
+    """
+    survey = survey_markdown(fragments_dir)
+    if survey.refused:
+        return {}
+    metas = map(read_header_meta, survey.files)
+    return derived_link_tiers(
+        (raw_privacy_tier(meta), wikilink_targets(_names(meta.get("threads"))))
+        for meta in metas
+    )
+
+
+def _names(value: object) -> list[str]:
+    """Return the names in a frontmatter list, or none if it isn't one."""
+    return [str(name) for name in value] if isinstance(value, list) else []
 
 
 class CompostTracker:
@@ -1034,7 +1055,7 @@ class CompostTracker:
         report_path = compost_dir / COMPOST_REPORT_NAME
 
         existing_notes = self._load_existing_compost_notes(compost_dir, report_path)
-        active_threads = self._load_active_threads(vault_path / "02-Threads")
+        active_threads = self._load_active_threads(vault_path)
 
         text = self._render_report(existing_notes, active_threads, self._now.date())
         report_path.write_text(text, encoding="utf-8")
@@ -1078,27 +1099,32 @@ class CompostTracker:
         return notes
 
     @staticmethod
-    def _load_active_threads(threads_dir: Path) -> list[tuple[str, str]]:
-        """Return ``(title, file name)`` tuples for active thread notes.
+    def _load_active_threads(vault_path: Path) -> list[tuple[str, str]]:
+        """Return ``(title, file name)`` tuples for the threads that are alive.
+
+        Any status folder under ``02-Threads`` may hold one (#2458). A
+        thread's title says what its notes are about, so one that an intimate
+        note is in stays out, as intimate notes do from the rest of the
+        report. So does one that no note names, since nothing says how private
+        it is.
 
         Skips unparseable notes for the same reason as
         :meth:`_load_existing_compost_notes`: the two run in one pass from
         :meth:`generate_compost_report`, and a report that dies on one bad
         thread note is no more use than one that dies on a bad compost note.
         """
+        threads_dir = vault_path / "02-Threads"
         if not threads_dir.exists():
             return []
+        tiers = _thread_tiers(vault_path / "01-Fragments")
         active: list[tuple[str, str]] = []
-        for md_file in vault_markdown(threads_dir.parent, threads_dir, recursive=False):
-            try:
-                post = frontmatter.load(str(md_file))
-            except FRONTMATTER_LOAD_ERRORS:
+        for md_file in vault_markdown(vault_path, threads_dir):
+            meta = read_header_meta(md_file)
+            if (meta.get("type"), meta.get("status")) != ("thread", "active"):
                 continue
-            status = str(post.get("status") or "")
-            if status != ThreadStatus.ACTIVE.value:
-                continue
-            title = str(post.get("title") or md_file.stem)
-            active.append((link_safe_name(title), md_file.stem))
+            title = str(meta.get("title") or md_file.stem)
+            if max_source_tier(tiers.get(title, [])) is not PrivacyTier.INTIMATE:
+                active.append((link_safe_name(title), md_file.stem))
         return active
 
     @staticmethod
