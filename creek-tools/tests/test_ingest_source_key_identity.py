@@ -323,6 +323,16 @@ def test_a_present_out_of_vault_source_is_never_tombed_by_its_legacy_key(
     assert len(_live_fragments(vault)) == 1
 
 
+def _ingest_folder(vault: Path, folder: Path) -> IngestRunResult:
+    """Import a whole folder of Markdown."""
+    return run_ingest(
+        ingestor_cls=INGESTOR_REGISTRY["markdown"],
+        source_type="markdown",
+        input_path=folder,
+        vault_path=vault,
+    )
+
+
 def test_a_genuinely_deleted_out_of_vault_unit_tombs_exactly_once(
     tmp_path: Path,
 ) -> None:
@@ -332,6 +342,10 @@ def test_a_genuinely_deleted_out_of_vault_unit_tombs_exactly_once(
     *disarm* tombing, and adopting a legacy record must not make one vanished
     fragment count as two relocations. The number is printed to the operator,
     so it may only ever name work that happened.
+
+    The page is imported once before it is deleted, which is what adopts the
+    legacy record: a bare file name doesn't say which folder it was in, so one
+    that was never adopted is left alone (#2449).
     """
     vault = _make_vault(tmp_path)
     journal = tmp_path / "drive" / "personal" / "journal"
@@ -342,17 +356,13 @@ def test_a_genuinely_deleted_out_of_vault_unit_tombs_exactly_once(
     _seed_preexisting_fragment(
         vault, gone, source_key="2024-01-05.md", fragment_id=_PREEXISTING_ID
     )
-    gone.unlink()
     survivor = journal / "2024-02-01.md"
     survivor.write_text(_ORIGINAL_SOURCE, encoding="utf-8")
     _pin_mtime(survivor)
+    _ingest_folder(vault, journal)
+    gone.unlink()
 
-    result = run_ingest(
-        ingestor_cls=INGESTOR_REGISTRY["markdown"],
-        source_type="markdown",
-        input_path=journal,
-        vault_path=vault,
-    )
+    result = _ingest_folder(vault, journal)
 
     assert result.errors == []
     assert result.tombed == 1, (

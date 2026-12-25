@@ -184,7 +184,7 @@ decision:
 |------|-----------|-----------|
 | **unchanged** | content hash matches the ledger | idempotent no-op (the write resolves to the existing fragment under the **ledgered** id) |
 | **changed** | same `source_key`, new content hash | **update in place** — the existing fragment is rewritten under its preserved id, keeping classifications and resonance links |
-| **gone** | a ledgered `source_key` is absent from a full-source pass | **soft-tomb** — the fragment moves to `10-Liminal/Orphaned/` and is marked `lifecycle: orphaned` (never hard-deleted) |
+| **gone** | a ledgered `source_key` from this folder is absent from a full-source pass | **soft-tomb** — the fragment moves to `10-Liminal/Orphaned/` and is marked `lifecycle: orphaned` (never hard-deleted) |
 | **re-added** | a tombed `source_key` reappears | **restore** — the tombed fragment is moved back and un-marked under its preserved id |
 
 ### The ledger is destroyed by a purge (#1453)
@@ -234,6 +234,20 @@ The **gone** branch only runs on a *full-source directory* pass (the whole
 journal folder is scanned). A single-file `creek ingest --input <file>` run never
 tombs anything — it only does the unchanged/changed branch for that one unit.
 This guards against a targeted re-ingest accidentally tombing every other unit.
+
+A full-source pass speaks only for the folder it reads (#2449). A note is
+**gone** when its file was in that folder, or in a folder inside it, and isn't
+any more. Notes from other folders are left alone, so you can import as many
+folders as you like. Two things follow:
+
+- If you move or rename a source folder and import it from its new place, the
+  notes from the old place stay and you get a second copy. `creek clean
+  duplicates` lists the pairs.
+- A note Creek knows only by a bare file name, from before August 2026, is
+  never tombed, because the name doesn't say where the file was.
+
+Before this, importing a second folder tombed every note from the first. Import
+the first folder again to bring them back.
 
 ## Re-classify on material edits
 

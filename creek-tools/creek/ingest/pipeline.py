@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -395,10 +396,11 @@ did not happen to see. Identity and tombing are different questions; only a
 source whose directory listing is genuinely the full, authoritative set of
 live units belongs here.
 
-The markdown journal qualifies because its whole corpus lives under the
-directory being walked. A document or a generic file does not: an operator
-moving a PDF out of a staging folder is not asking for its fragment to be
-soft-deleted.
+The markdown journal qualifies because its directory is where its owner adds
+and deletes pages. A pass may set aside only what came from the directory it
+walks (#2449): the ledger holds every other directory's pages too. A document or
+a generic file does not qualify: an operator moving a PDF out of a staging
+folder is not asking for its fragment to be soft-deleted.
 """
 
 
@@ -1044,6 +1046,80 @@ def tombing_is_authorised(
     )
 
 
+@dataclass(frozen=True)
+class _ImportedFolder:
+    """The folder one pass reads, and which ledgered units came from it (#2449).
+
+    One ledger holds every Markdown file from everywhere. A file this pass
+    didn't see is gone only if this pass is where it would have been seen.
+
+    Attributes:
+        path: The folder, resolved.
+        vault_path: The vault root, resolved.
+        digests: The digest of the folder and of each folder in it, as an
+            out-of-vault key spells its file's parent.
+    """
+
+    path: Path
+    vault_path: Path
+    digests: frozenset[str]
+
+    @classmethod
+    def at(cls, input_path: Path, vault_path: Path) -> _ImportedFolder:
+        """Describe the folder the owner named.
+
+        Args:
+            input_path: The folder, as named.
+            vault_path: Vault root.
+
+        Returns:
+            The folder with every folder that is in it now.
+        """
+        root = input_path.resolve()
+        inside = (Path(parent) for parent, _dirs, _files in os.walk(root))
+        return cls(root, vault_path.resolve(), frozenset(map(directory_digest, inside)))
+
+    def held(self, record: LedgerRecord) -> bool:
+        """Report whether *record*'s file was in this folder.
+
+        A folder deleted from inside this one can't be found by walking, so a
+        unit also counts when it was last imported with this same folder.
+
+        Args:
+            record: A live unit this pass didn't see.
+
+        Returns:
+            ``False`` when it came from somewhere else, or can't be placed.
+        """
+        outside = split_out_of_vault_key(record.source_key)
+        if outside is None:
+            return (self.vault_path / record.source_key).is_relative_to(self.path)
+        return outside[0] in self.digests or record.folder == directory_digest(
+            self.path
+        )
+
+
+def _ledger_for_run(
+    source_type: str, vault_path: Path, ledger_source: str | None, input_path: Path
+) -> SourceLedger | None:
+    """Return this run's ledger, told which folder its records come from (#2449).
+
+    Args:
+        source_type: Registry key of the ingestor being run.
+        vault_path: Vault root.
+        ledger_source: The ledger name the caller forced, or ``None``.
+        input_path: The folder or file being imported. A single file says
+            nothing about which folder its note came with.
+
+    Returns:
+        The ledger, or ``None`` for a source that has none.
+    """
+    ledger = resolve_ledger(source_type, vault_path, ledger_source)
+    if ledger is not None and input_path.is_dir():
+        ledger.importing_folder = directory_digest(input_path.resolve())
+    return ledger
+
+
 def tomb_missing_units(
     ledger: SourceLedger | None,
     writer: VaultWriter,
@@ -1110,9 +1186,10 @@ def tomb_missing_units(
     if not authorised or ledger is None:
         return 0
     tombed = 0
+    folder = _ImportedFolder.at(input_path, writer.vault_path)
     for source_key in sorted(ledger.live_keys() - seen_keys):
         record = ledger.get(source_key)
-        if record is None:
+        if record is None or not folder.held(record):
             continue
         tombed += _tomb_one_unit(ledger, writer, record, errors, source_type)
     return tombed
@@ -2226,7 +2303,7 @@ def run_ingest(
     filed = FiledNotes(writer, vault_path)
 
     ingest_result = run_ingestor(ingestor_cls, input_path, ocr=ocr, encodings=encodings)
-    ledger = resolve_ledger(source_type, vault_path, ledger_source)
+    ledger = _ledger_for_run(source_type, vault_path, ledger_source, input_path)
     filtering = since is not None or incremental
 
     warnings: list[str] = []

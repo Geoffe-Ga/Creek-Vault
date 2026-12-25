@@ -261,38 +261,18 @@ def test_pin_ids_and_ingest_converge_whichever_runs_first(tmp_path: Path) -> Non
     assert len(_live_fragments(vault)) == 1
 
 
-@pytest.mark.parametrize(
-    ("rival_basename", "expected_tombed", "expected_live"),
-    [("notes.md", 0, 2), ("other.md", 1, 1)],
-)
-def test_a_shared_legacy_basename_shields_a_deleted_source_for_one_run(
-    tmp_path: Path,
-    rival_basename: str,
-    expected_tombed: int,
-    expected_live: int,
+@pytest.mark.parametrize("rival_basename", ["notes.md", "other.md"])
+def test_a_deleted_source_known_only_by_its_name_is_left_alone(
+    tmp_path: Path, rival_basename: str
 ) -> None:
-    """A live neighbour sharing a deleted file's basename defers its tombing.
+    """A bare file name doesn't say which folder the file was in.
 
-    PINNED AS INTENTIONAL, not filed as a defect (#1577).
-    :func:`creek.ingest.pipeline.establish_source_identity` reports a unit's
-    *legacy* key as seen unconditionally, and
-    :func:`creek.ingest.pipeline.legacy_source_key` derives that key from
-    ``candidate.name`` — the bare basename — for every out-of-vault source.
-    Two out-of-vault files therefore share one legacy key, so the survivor's
-    seen-report covers the deleted file's record and the tomb sweep passes
-    over it.
-
-    Making this exact would cost the vault-wide scan #1367 declined: proving
-    which file a bare-basename record belongs to means reading every
-    fragment's ``source.original_file`` on every run. The approximation is
-    correctly *scoped* rather than merely cheap — the second arm shows a
-    distinct basename still tombs on the very same run — and its cost is
-    bounded to a missed soft-delete that the next run without the neighbour
-    performs. Nothing is destroyed and nothing is mis-attributed.
-
-    The two arms are one test on purpose. An assertion on the shared arm
-    alone would still pass if tombing were disabled outright; the pair
-    cannot.
+    Every out-of-vault ``notes.md`` shares the legacy key ``notes.md``, so a
+    pass over one folder can't tell that the one it doesn't see was ever there
+    (#2449). Proving it would cost the vault-wide scan #1367 declined. The cost
+    of leaving it is a missed soft-delete; the cost of guessing was a whole
+    other folder's notes. A neighbour of the same name must not take its record
+    either.
     """
     vault = _make_vault(tmp_path)
     root = tmp_path / "drive" / "personal" / "journal"
@@ -318,10 +298,10 @@ def test_a_shared_legacy_basename_shields_a_deleted_source_for_one_run(
     # seen-report — one that stopped creating the rival, or started erroring
     # — would otherwise slip past an assertion on the sweep alone.
     assert (result.tombed, result.created, result.errors) == (
-        expected_tombed,
+        0,
         1,
         [],
     )
     live = _live_fragments(vault)
-    assert len(live) == expected_live, live
+    assert len(live) == 2, live
     assert "MARKER-RIVAL" in _bodies(vault)

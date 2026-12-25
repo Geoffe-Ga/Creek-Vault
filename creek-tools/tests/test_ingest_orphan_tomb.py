@@ -970,10 +970,12 @@ class TestTombOutcomeIsRecordedHonestly:
     ) -> tuple[int, list[str]]:
         """Run a full-source tomb sweep that sees no live source units."""
         errors: list[str] = []
+        journal = vault / "personal" / "journal"
+        journal.mkdir(parents=True, exist_ok=True)
         count = tomb_missing_units(
             ledger,
             writer,
-            vault / "01-Fragments",
+            journal,
             set(),
             errors,
             "markdown",

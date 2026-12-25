@@ -54,6 +54,9 @@ class LedgerRecord:
         tombed: ``True`` when the source unit has vanished and its fragment
             was soft-tombed to ``10-Liminal/Orphaned/`` (#674). Excluded from
             :meth:`SourceLedger.live_keys`; a re-appearance restores it.
+        folder: Digest of the folder this unit was last imported with, or
+            ``""`` when it was only ever imported by itself or before Creek
+            kept this (#2449).
     """
 
     source_key: str
@@ -61,6 +64,7 @@ class LedgerRecord:
     content_hash: str
     last_seen: str
     tombed: bool = False
+    folder: str = ""
 
 
 def _loads_object(line: str) -> dict[str, object] | None:
@@ -103,6 +107,8 @@ class SourceLedger:
         """Bind a ledger to its backing file and pre-loaded records."""
         self._path = path
         self._records = records
+        self.importing_folder = ""
+        """Digest of the folder this run reads; what :meth:`record` stamps."""
 
     @staticmethod
     def path_for(vault_path: Path, source: str) -> Path:
@@ -170,6 +176,7 @@ class SourceLedger:
             content_hash=content_hash,
             last_seen=last_seen,
             tombed=bool(data.get("tombed", False)),
+            folder=cls._nonempty_str(data.get("folder")) or "",
         )
 
     @classmethod
@@ -267,12 +274,14 @@ class SourceLedger:
         Returns:
             The :class:`LedgerRecord` that was written.
         """
+        known = self._records.get(source_key)
         record = LedgerRecord(
             source_key=source_key,
             fragment_id=fragment_id,
             content_hash=content_hash,
             last_seen=last_seen or datetime.now(UTC).isoformat(),
             tombed=tombed,
+            folder=self.importing_folder or (known.folder if known else ""),
         )
         self._records[source_key] = record
         self._append(record)
@@ -288,6 +297,7 @@ class SourceLedger:
                 "content_hash": record.content_hash,
                 "last_seen": record.last_seen,
                 "tombed": record.tombed,
+                **({"folder": record.folder} if record.folder else {}),
             },
         )
         with self._path.open("a", encoding="utf-8") as handle:
