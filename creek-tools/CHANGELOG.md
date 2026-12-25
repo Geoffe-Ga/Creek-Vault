@@ -9,6 +9,9 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A program is dated by when it was written.** `--type code` dates a
+  TypeScript, Go or Rust file by its first commit, as it does Python. It used the
+  day the repository was cloned.
 - **Files Creek said it reads, and didn't.** A one-page scanned PDF is read with
   OCR like a longer one; it used to become an empty note and count as a success.
   `.markdown` and `.tif` files are found in a folder. Programs in other

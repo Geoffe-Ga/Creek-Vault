@@ -511,6 +511,28 @@ def _is_whole_program(fragment: ParsedFragment) -> bool:
     return fragment.metadata.get("source_type") == "generic"
 
 
+def _dated_by_first_commit(
+    fragments: list[ParsedFragment], path: Path
+) -> list[ParsedFragment]:
+    """Date a whole program by its first commit, as other code is (#2415).
+
+    Only ``authored_at`` moves. ``timestamp`` is part of the note's id, which an
+    upload of the same file, with no repository to ask, has to arrive at too.
+
+    Args:
+        fragments: What the generic reader made of the program.
+        path: The program's file.
+
+    Returns:
+        The same fragments, dated by git where git knows the file.
+    """
+    first_commit = _git_first_commit_author_date(path)
+    if first_commit is not None:
+        for fragment in fragments:
+            fragment.metadata["authored_at"] = first_commit
+    return fragments
+
+
 # ---- CodeIngestor ----
 
 
@@ -710,7 +732,8 @@ class CodeIngestor(Ingestor):
         metadata ``artifact_type``. FEAT-031: each fragment's
         ``authored_at`` comes from ``git log --diff-filter=A --follow``
         (the file's first-added commit) when the file lives in a git
-        repo; falls through to ``None`` otherwise.
+        repo; falls through to ``None`` otherwise, or for a program kept
+        whole, to the file's own date.
 
         Args:
             raw: The raw document to parse.
@@ -720,7 +743,7 @@ class CodeIngestor(Ingestor):
         """
         artifact_type = raw.metadata.get("artifact_type", "other")
         if artifact_type == _PROGRAM:
-            return self._whole_file.parse(raw)
+            return _dated_by_first_commit(self._whole_file.parse(raw), raw.path)
         text, _encoding = normalize_encoding(raw.content)
         timestamp = _get_file_timestamp(raw.path)
         # Commits-pseudo-document carries the repo path itself, not a
