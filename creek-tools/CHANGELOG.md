@@ -21,6 +21,9 @@ to locate the originating commit for any reference below.
   carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
   Desktop starts the Creek you installed, with no settings file to edit. The
   Intimate notes limit applies as it does to every assistant.
+- **A scan sent through an assistant is read.** `creek.upload` and
+  `creek.ingest` stored a scanned PDF as an empty note, and read pictures even in
+  a vault with `ocr.enabled: false`. Both now follow the vault's `ocr` settings.
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no

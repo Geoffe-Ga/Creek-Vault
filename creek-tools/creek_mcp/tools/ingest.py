@@ -49,7 +49,9 @@ from pathlib import Path
 from typing import Any
 
 from creek._containment import EscapingSymlinkError
+from creek.config import load_vault_config
 from creek.ingest import INGESTOR_REGISTRY
+from creek.ingest.images import OCR_SETTINGS_REASON, OcrConfigError
 from creek.ingest.pipeline import run_ingest
 from creek.models import PrivacyTier
 from creek.vault.mutations import (
@@ -175,6 +177,7 @@ def ingest_tool(
                 vault_path=vault_path,
                 privacy_tier=DEFAULT_INGEST_TIER,
                 may_tomb=False,
+                ocr=load_vault_config(vault_path).ocr,
             )
     except ContentMutationBusyError:
         # ACQUISITION only (#2079): the helper raises this solely when taking
@@ -184,6 +187,10 @@ def ingest_tool(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
             reason=CONTENT_MUTATION_BUSY_REASON,
+        )
+    except OcrConfigError:
+        return refusal_response(
+            tool=TOOL_NAME, ceiling=privacy_tier_ceiling, reason=OCR_SETTINGS_REASON
         )
     except EscapingSymlinkError as exc:
         # ``resolve_within_vault`` above confines the path the caller NAMED;

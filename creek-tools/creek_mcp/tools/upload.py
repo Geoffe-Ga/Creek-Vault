@@ -26,15 +26,13 @@ Three limits are stated here rather than left for a reader to discover:
    preserves the on-disk frontmatter by design, so re-uploading at another
    tier does not rewrite the persisted one through this path.
 3. **Image uploads run OCR on whatever this host has.** ``.png`` and friends
-   route to the ``image`` ingestor. This surface passes no ``ocr`` block to
-   ``run_ingest``, so the ingestor stays on its own defaults — the
-   ``pytesseract`` backend, which needs the ``tesseract`` system binary and
-   fails the unit (recorded on ``errors``) when it is absent. The seam that
-   was missing when this note first said the OCR leg could not be tested end
-   to end now exists: ``creek.ingest.images.OCR_ENGINES`` maps
-   ``ocr.engine`` names to backends, and ``run_ingest(ocr=...)`` selects one
-   (#1517). Wiring a vault-configured block through *this* surface is a
-   separate decision, not an absent capability.
+   route to the ``image`` ingestor and an image-only PDF to the same engine,
+   page by page, under the vault's own ``ocr`` block (#2406). Until then this
+   surface passed no block, which the PDF reader takes as "off" and the picture
+   reader as "on": a scan was stored as an empty note, and a vault with
+   ``ocr.enabled: false`` had its pictures read anyway. The ``pytesseract``
+   backend needs the ``tesseract`` system binary and fails the unit (recorded
+   on ``errors``) when it is absent.
 
 Gate ordering, all of it load-bearing and asserted from outside:
 
@@ -113,6 +111,7 @@ from creek._fslock import (
     vault_lock,
 )
 from creek.classify.privacy_filter import max_source_tier, source_tiers
+from creek.config import load_vault_config
 from creek.ingest import (
     INGESTOR_REGISTRY,
     UnsupportedSourceError,
@@ -126,6 +125,7 @@ from creek.ingest.archive import (
     extract_archive,
     is_supported_archive,
 )
+from creek.ingest.images import OCR_SETTINGS_REASON, OcrConfigError
 from creek.ingest.journal_staging import (
     ARCHIVE_UNPACK_RELDIR,
     UPLOAD_LEDGER_SOURCE,
@@ -879,10 +879,15 @@ def _ingest_outcome(
             vault_path=vault_path,
             ledger_source=UPLOAD_LEDGER_SOURCE,
             privacy_tier=upload_tier,
+            ocr=load_vault_config(vault_path).ocr,
         )
     except FileNotFoundError:
         return refusal_response(
             tool=TOOL_NAME, ceiling=ceiling, reason="vault unavailable"
+        )
+    except OcrConfigError:
+        return refusal_response(
+            tool=TOOL_NAME, ceiling=ceiling, reason=OCR_SETTINGS_REASON
         )
     if result.errors:
         return _refuse_with_audit(

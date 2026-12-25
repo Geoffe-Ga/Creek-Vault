@@ -64,6 +64,10 @@ IMAGE_EXTENSIONS: frozenset[str] = frozenset(
 """File extensions handled by :class:`ImageIngestor`."""
 
 
+OCR_SETTINGS_REASON = "the vault's ocr settings name an engine or language Creek lacks"
+"""What an assistant is told for an :class:`OcrConfigError`, without its details."""
+
+
 class OcrConfigError(ValueError):
     """Raised when the vault's ``ocr`` block cannot be turned into an engine.
 
