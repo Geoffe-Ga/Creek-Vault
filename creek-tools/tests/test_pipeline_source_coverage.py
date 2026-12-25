@@ -3,9 +3,9 @@
 Two diagnostics, neither of which changes what the pipeline does:
 
 * ``contested_sources`` — files more than one ingestor produced output
-  for. It is the migration notice: a vault ingested before #1304 already
-  holds the losing ingestor's fragment and nothing removes it, so the
-  path has to be named or the stray is unfindable.
+  for. A vault ingested before #1304 may still hold the losing ingestor's
+  fragment, so ``creek process`` looks for one when a run has such a file,
+  and says so only if it finds any (#2470).
 * ``unclaimed_sources`` — files that produced nothing at all. A
   pre-existing silent drop, now audible.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import frontmatter
 import pytest
 from typer.testing import CliRunner
 
@@ -240,22 +241,35 @@ class TestProcessCommandOutput:
         assert result.exit_code == 0, result.output
         return result.output
 
-    def test_contested_sources_are_reported_with_the_cleanup_command(
-        self, source: Path, vault: Path
+    def test_a_file_two_readers_can_read_is_no_news(
+        self, source: Path, vault: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The migration notice names the read-only command that finds strays.
-
-        Nothing is deleted on the operator's behalf, so the notice has to
-        carry enough to act on: the count, the paths, and the dry-run
-        purge invocation that lists what is actually in the vault.
-        """
+        """One note is kept, as it should be, so a new vault hears nothing (#2470)."""
         (source / "log.txt").write_text("a line\n", encoding="utf-8")
 
         output = self._process(source, vault)
 
-        assert "Contested sources: 1" in output
-        assert "creek purge source --source-path" in output
-        assert "--dry-run" in output
+        assert "two notes" not in output
+        assert "purge" not in output
+        assert "claimed" not in caplog.text
+
+    def test_a_file_with_two_notes_is_reported_with_the_check_that_lists_them(
+        self, source: Path, vault: Path
+    ) -> None:
+        """A vault filled before #1304 holds both, and nothing deletes one."""
+        log = source / "log.txt"
+        log.write_text("a line\n", encoding="utf-8")
+        self._process(source, vault)
+        kept = next((vault / "01-Fragments").rglob("*log*.md"))
+        post = frontmatter.load(str(kept))
+        post["id"] = "frag-000000000000"
+        post["source"]["platform"] = "code"
+        kept.with_name("stray.md").write_text(frontmatter.dumps(post), encoding="utf-8")
+
+        output = self._process(source, vault)
+
+        assert "Files with two notes: 1" in output
+        assert "creek lint --check duplicate-source" in output
 
     def test_unclaimed_sources_are_reported(self, source: Path, vault: Path) -> None:
         """A file that produced nothing is named in the summary."""
@@ -272,6 +286,6 @@ class TestProcessCommandOutput:
 
         output = self._process(source, vault)
 
-        assert "Contested sources" not in output
+        assert "two notes" not in output
         assert "Unclaimed sources" not in output
         assert "Fragments created: 1" in output

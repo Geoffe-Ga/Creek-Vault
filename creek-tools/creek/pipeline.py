@@ -1001,9 +1001,8 @@ class Pipeline:
         re-derives it: fragment ids hash source path, timestamp and
         content, and the two ingestors disagree on the latter two, so
         the survivor resolves to its own pre-existing id and the loser's
-        file is simply left behind. Naming the contested paths is what
-        makes those strays findable
-        (``creek purge source --source-path <path> --dry-run``).
+        file is simply left behind. ``creek process`` looks for such
+        strays when a run has a contested path, and says so if it finds any.
 
         *Unclaimed* paths are files no ingestor produced anything from.
         The exclusion contract, deliberately narrow: directories are not
@@ -1023,14 +1022,6 @@ class Pipeline:
             result: Pipeline result; mutated in place.
         """
         result.contested_sources = list(arbitration.contested)
-        if arbitration.contested:
-            logger.warning(
-                "%d source file(s) were claimed by more than one ingestor; "
-                "one ingestor's output was kept for each. A vault ingested "
-                "before issue #1304 may still hold the other's fragments as "
-                "strays -- they are not removed automatically.",
-                len(arbitration.contested),
-            )
 
         if not source_path.is_dir():
             return

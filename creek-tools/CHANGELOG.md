@@ -107,6 +107,10 @@ to locate the originating commit for any reference below.
   It now sends one at a time. A vault made before this has `max_concurrent: 5`
   in its `creek_config.yaml`; delete that line, unless you start Ollama with
   `OLLAMA_NUM_PARALLEL` (#2466).
+- **A first import has no alarming notice.** `creek process` told every new vault
+  that its text files were "contested" and how to purge them, though nothing was
+  wrong. It now speaks up only when your vault holds two notes for one file, as
+  one filled long ago may (#2470).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

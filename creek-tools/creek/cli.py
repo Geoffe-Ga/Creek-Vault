@@ -242,10 +242,10 @@ app.add_typer(compost_app, name="compost")
 console = Console()
 
 _SOURCE_COVERAGE_SAMPLE: Final[int] = 10
-"""How many contested/unclaimed source paths ``creek process`` lists.
+"""How many unclaimed source paths ``creek process`` lists.
 
-The full lists live on :class:`~creek.pipeline.PipelineResult`; the
-summary only samples them so a large source tree cannot bury the rest of
+The full list lives on :class:`~creek.pipeline.PipelineResult`; the
+summary only samples it so a large source tree cannot bury the rest of
 the report.
 """
 
@@ -2457,7 +2457,7 @@ def process(
         f"[bold]Local-model:[/bold] {result.local_model_processed} embedded/OCR'd | "
         f"[bold]Unclassified:[/bold] {result.unclassified} (no model verdict)"
     )
-    _print_source_coverage(result)
+    _print_source_coverage(result, vault_path)
     error_count = len(result.errors)
     error_style = "red" if error_count else "dim"
     console.print(f"[bold {error_style}]Errors:[/bold {error_style}] {error_count}")
@@ -2525,44 +2525,35 @@ def _exit_when_classification_unavailable(result: PipelineResult) -> None:
     raise typer.Exit(code=1)
 
 
-def _print_source_coverage(result: PipelineResult) -> None:
-    """Report source files that were contested or that nobody ingested.
+def _print_source_coverage(result: PipelineResult, vault_path: Path) -> None:
+    """Report files the vault holds twice, and files that nobody ingested.
 
     Silent when there is nothing to say, so a clean run's summary keeps
     its current shape.
 
-    *Contested* is the migration notice for issue #1304. Before that
-    change several ingestors could each write a fragment for the same
-    file; now one wins. The loser's fragments in an existing vault are
-    left exactly where they are — deleting a fragment is not something a
-    processing run gets to decide — so this names the affected files and
-    the read-only commands that find the strays (#1384).
+    Several ingestors read a text file and the best one's note is kept, so a
+    contested file is no news in itself. Before issue #1304 each wrote a note,
+    and a vault filled then may still hold the others. A processing run
+    doesn't get to delete a note, so this counts them and names the read-only
+    check that lists them (#1384), for a vault that has any (#2470).
 
     *Unclaimed* names files that produced nothing at all, which was
     previously silent.
 
     Args:
         result: The finished pipeline result.
+        vault_path: The vault the run filled.
     """
-    if result.contested_sources:
+    from creek.lint.checks.duplicate_source import duplicated_sources
+
+    held_twice = duplicated_sources(vault_path) if result.contested_sources else {}
+    if held_twice:
         console.print(
-            f"[bold yellow]Contested sources:[/bold yellow] "
-            f"{len(result.contested_sources)} "
-            "(more than one ingestor claimed these; one won)"
+            f"[bold yellow]Files with two notes:[/bold yellow] {len(held_twice)} "
+            "(an earlier Creek kept a second one)"
         )
-        console.print(
-            "  [dim]A vault ingested before this release may still hold the "
-            "losing ingestor's fragments. Nothing is deleted automatically; "
-            "list them with[/dim]"
-        )
+        console.print("  [dim]Nothing is deleted. List them with[/dim]")
         console.print("  [dim]creek lint --check duplicate-source[/dim]")
-        console.print("  [dim]or check one file with[/dim]")
-        console.print(
-            "  [dim]creek purge source --source-path <path> --match exact "
-            "--dry-run[/dim]"
-        )
-        for path in result.contested_sources[:_SOURCE_COVERAGE_SAMPLE]:
-            console.print(f"  [dim]{path}[/dim]")
     if result.unclaimed_sources:
         console.print(
             f"[bold yellow]Unclaimed sources:[/bold yellow] "

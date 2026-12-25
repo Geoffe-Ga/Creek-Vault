@@ -5,7 +5,8 @@ file. It now keeps one, but the losers' fragments from older runs are still in
 the vault: their ids differ from the winner's, so nothing matches them, and the
 loser never runs over those files again. ``creek process`` names only the files
 *its own* run contested, so a stray whose source file has since moved or been
-deleted was reported by nothing.
+deleted was reported by nothing. ``creek process`` asks this check too, and
+says how many there are when there are any (#2470).
 
 **More than one fragment per file is not the defect.** A workbook yields one
 per sheet, a module one per function, a conversation one per turn. Two
@@ -99,7 +100,7 @@ def _member_of(path: Path) -> tuple[str, _Member] | None:
     )
 
 
-def _duplicated(vault_path: Path) -> dict[str, list[_Member]]:
+def duplicated_sources(vault_path: Path) -> dict[str, list[_Member]]:
     """Group fragments by source file and keep the groups with two writers.
 
     Args:
@@ -147,7 +148,7 @@ def run(vault_path: Path, *, since: datetime | None = None) -> CheckResult:
         the fragment's id, path, platform and body length.
     """
     del since
-    groups = _duplicated(vault_path)
+    groups = duplicated_sources(vault_path)
     findings = [
         f"- `{key}` — `{member.fragment_id}` "
         f"(`{member.path.relative_to(vault_path)}`, platform {member.platform}, "
