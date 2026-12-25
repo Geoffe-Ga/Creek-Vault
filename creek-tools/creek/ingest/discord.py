@@ -39,13 +39,13 @@ from creek._containment import EscapingSymlinkError
 from creek.clean.filters.discord import DiscordFilter, DiscordFilterConfig
 from creek.ingest._detection import discord_messages_dir
 from creek.ingest.base import (
-    Ingestor,
     IngestResult,
     ParsedFragment,
     RawDocument,
     normalize_timestamp,
     parse_authored_at,
 )
+from creek.ingest.export_source import ExportIngestor, export_directories
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +314,7 @@ def _is_time_proximate(msg: dict[str, Any], last_msg: dict[str, Any]) -> bool:
 # ---- DiscordIngestor ----
 
 
-class DiscordIngestor(Ingestor):
+class DiscordIngestor(ExportIngestor):
     """Ingestor for Discord data export packages.
 
     Processes per-channel ``messages.json`` and ``channel.json`` files
@@ -343,48 +343,51 @@ class DiscordIngestor(Ingestor):
             config=discord_filter_config,
         )
 
-    def discover(self, source_path: Path) -> list[RawDocument]:
+    def discover_tree(self, root: Path) -> list[RawDocument]:
         """Find all ``messages.json`` files within channel directories.
 
-        Expects the Discord export structure::
+        Expects the Discord export structure, in *root* or a folder below it::
 
-            source_path/messages/{channel_id}/messages.json
-            source_path/messages/{channel_id}/channel.json
+            package/messages/{channel_id}/messages.json
+            package/messages/{channel_id}/channel.json
 
         A package from 2024 on names the folder ``Messages/``; either is read.
 
         Args:
-            source_path: Root directory of the Discord data export.
+            root: The folder to look in.
 
         Returns:
             A list of ``RawDocument`` objects, one per channel.
         """
-        docs: list[RawDocument] = []
-        messages_dir = discord_messages_dir(source_path)
-        if messages_dir is None:
-            return docs
+        return [
+            document
+            for directory in export_directories(root)
+            if (messages_dir := discord_messages_dir(directory)) is not None
+            for channel_dir in sorted(messages_dir.iterdir())
+            for document in self._read_channel(channel_dir)
+        ]
 
-        for channel_dir in sorted(messages_dir.iterdir()):
-            if not channel_dir.is_dir():
-                continue
-            messages_file = channel_dir / "messages.json"
-            if not messages_file.is_file():
-                continue
+    def _read_channel(self, channel_dir: Path) -> list[RawDocument]:
+        """Read one channel's messages, when the folder holds any.
 
-            raw_bytes = messages_file.read_bytes()
-            metadata = self._load_channel_metadata(channel_dir)
-            metadata["channel_dir"] = str(channel_dir)
+        Args:
+            channel_dir: An entry of the package's messages folder.
 
-            docs.append(
-                RawDocument(
-                    path=messages_file,
-                    content=raw_bytes,
-                    metadata=metadata,
-                    detected_encoding="utf-8",
-                )
+        Returns:
+            The channel's document, or nothing.
+        """
+        messages_file = channel_dir / "messages.json"
+        if not messages_file.is_file():
+            return []
+        return [
+            RawDocument(
+                path=messages_file,
+                content=messages_file.read_bytes(),
+                metadata=self._load_channel_metadata(channel_dir)
+                | {"channel_dir": str(channel_dir)},
+                detected_encoding="utf-8",
             )
-
-        return docs
+        ]
 
     def _load_channel_metadata(self, channel_dir: Path) -> dict[str, Any]:
         """Load channel metadata from ``channel.json`` if it exists.

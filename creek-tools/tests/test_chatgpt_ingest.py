@@ -1042,10 +1042,10 @@ class TestChatGPTEdgeCases:
             "ai",
         ]
 
-    def test_discover_non_directory_path(self, tmp_path: Path) -> None:
-        """discover() should return empty list for non-directory path."""
-        file_path = tmp_path / "not_a_dir.json"
-        file_path.write_text("[]")
+    def test_discover_file_that_is_not_an_export(self, tmp_path: Path) -> None:
+        """discover() should return empty list for some other JSON file."""
+        file_path = tmp_path / "not_an_export.json"
+        file_path.write_text('{"a": 1}')
         ingestor = ChatGPTIngestor()
         docs = ingestor.discover(file_path)
         assert docs == []

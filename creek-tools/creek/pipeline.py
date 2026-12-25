@@ -335,10 +335,12 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
         Sorted absolute paths, excluding machinery per
         :func:`_is_authored_content`.
     """
+    # A document read out of an archive is recorded at ``<archive>/<member>``.
+    read = seen | {str(parent) for path in seen for parent in Path(path).parents}
     return [
         str(path)
         for path in sorted(source_path.rglob("*"))
-        if str(path) not in seen and _is_authored_content(path, source_path)
+        if str(path) not in read and _is_authored_content(path, source_path)
     ]
 
 

@@ -185,43 +185,73 @@ def chatgpt_archive(*, prefix: str = "") -> bytes:
     )
 
 
-def claude_export() -> dict[str, Any]:
-    """Return a one-conversation Claude export as Python objects.
+def _claude_message(sender: str, text: str, created_at: str) -> dict[str, Any]:
+    """Return one message as claude.ai's data export writes it.
+
+    Args:
+        sender: ``human`` or ``assistant``.
+        text: The words said.
+        created_at: ISO 8601 timestamp.
 
     Returns:
-        The export's top-level ``{"conversations": [...]}`` dict.
+        The message dict, with its words both flat and as typed parts.
     """
     return {
-        "conversations": [
+        "uuid": f"msg-{created_at}",
+        "text": text,
+        "content": [
             {
-                "uuid": "claude-conv-1",
-                "name": "Threads and eddies",
-                "created_at": "2024-11-15T10:30:00Z",
-                "messages": [
-                    {
-                        "role": "human",
-                        "content": CLAUDE_QUESTION,
-                        "created_at": "2024-11-15T10:30:00Z",
-                    },
-                    {
-                        "role": "assistant",
-                        "content": "A thread runs; an eddy turns in place.",
-                        "created_at": "2024-11-15T10:30:20Z",
-                    },
-                    {
-                        "role": "human",
-                        "content": "Can an eddy become a thread?",
-                        "created_at": "2024-11-15T10:31:00Z",
-                    },
-                    {
-                        "role": "assistant",
-                        "content": "When the bank gives way, yes.",
-                        "created_at": "2024-11-15T10:31:30Z",
-                    },
-                ],
+                "start_timestamp": created_at,
+                "stop_timestamp": created_at,
+                "flags": None,
+                "type": "text",
+                "text": text,
+                "citations": [],
             }
-        ]
+        ],
+        "sender": sender,
+        "created_at": created_at,
+        "updated_at": created_at,
+        "attachments": [],
+        "files": [],
     }
+
+
+def claude_export() -> list[dict[str, Any]]:
+    """Return a one-conversation claude.ai data export as Python objects.
+
+    The shape claude.ai really ships (#1428): a top-level array, messages
+    under ``chat_messages``, and ``sender`` where other exports say ``role``.
+
+    Returns:
+        ``conversations.json``'s top-level array.
+    """
+    return [
+        {
+            "uuid": "claude-conv-1",
+            "name": "Threads and eddies",
+            "summary": "",
+            "created_at": "2024-11-15T10:30:00.000000Z",
+            "updated_at": "2024-11-15T10:31:30.000000Z",
+            "account": {"uuid": "account-1"},
+            "chat_messages": [
+                _claude_message("human", CLAUDE_QUESTION, "2024-11-15T10:30:00Z"),
+                _claude_message(
+                    "assistant",
+                    "A thread runs; an eddy turns in place.",
+                    "2024-11-15T10:30:20Z",
+                ),
+                _claude_message(
+                    "human", "Can an eddy become a thread?", "2024-11-15T10:31:00Z"
+                ),
+                _claude_message(
+                    "assistant",
+                    "When the bank gives way, yes.",
+                    "2024-11-15T10:31:30Z",
+                ),
+            ],
+        }
+    ]
 
 
 def claude_archive(*, prefix: str = "") -> bytes:
