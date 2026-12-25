@@ -88,7 +88,7 @@ The compost note records:
 - **Why it composted** — the model's one-sentence reason (or the similarity, when no model is used).
 - **What energy / insight it contained that may still be alive** — unresolved questions, active frequencies.
 - **Links to referencing fragments** — wiki-links so the compost stays reachable.
-- **Verifier metadata** — `embedding_similarity` and `verifier_reasoning` round-trip into frontmatter so the operator can audit decisions later.
+- **Where the judgment came from** — `verifier_reasoning` holds the model's reason, or `embedding_similarity` the score when no model was used, so you can check a decision later.
 
 Output: `10-Liminal/Compost/<date>-<sanitised-title>[-N].md` (canonical) or the same filename under `10-Liminal/Compost/Review/` (ambiguous, awaiting triage). `[-N]` is a collision ordinal, present only on the second and later notes that want the same name; a title is not an identity, so the path is resolved by ownership — `-1`, `-2`, … are probed until one is free or already records this candidate's source — and a note recording a different source is never overwritten. The ordinal is a bare integer on purpose: a project candidate's source id *is* its tag, which can be intimate-derived, and no identity-derived string belongs on the filesystem.
 
