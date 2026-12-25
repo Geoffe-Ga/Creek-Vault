@@ -428,8 +428,8 @@ at least one of:
 - an **owner-authored style skill** (a custom voice-core, phase or register
   file, as above); or
 - the owner's **register samples** in `07-Voice/Register-Samples/`, written by
-  `creek voice`. Each sample is re-screened on its own frontmatter: it must be
-  self-authored, have `voice_weight > 0` (AI drafts are stamped `0.0`), have
+  `creek report --type voice`. Each sample is re-screened on its own
+  frontmatter: it must be self-authored, have `voice_weight > 0` (AI drafts are stamped `0.0`), have
   qualifying confidence and a canonical register, and have a tier admitted at
   the declared ceiling. Symlinks and `_Summary.md` are skipped. With at least
   three samples (150 words), Creek measures a numeric style profile:
@@ -438,7 +438,10 @@ at least one of:
   sent as numbers, never owner words.
 
 With neither, the call returns `status: "refused"`, `reason:
-"no_owner_voice"` before any model is built.
+"no_owner_voice"` before any model is built. The remedy is the owner's: classify
+the notes, then run `creek report --type voice` in a terminal. An assistant's own
+`voice` report saves no samples, on purpose (#1204), and the tool's description
+tells the assistant so (#2485).
 
 **Every rewrite is judged on its end state (contract 0.38).** How many words
 changed is not measured: a light touch on a passage that already reads as the
