@@ -9,6 +9,13 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Files Creek said it reads, and didn't.** A one-page scanned PDF is read with
+  OCR like a longer one; it used to become an empty note and count as a success.
+  `.markdown` and `.tif` files are found in a folder. Programs in other
+  languages than Python are read by `--type code`, and a program goes to
+  `01-Fragments/Technical` whichever way it arrives. If you ran `creek process`
+  over a `.markdown` file before, its old copy stays in `Unsorted`; `creek lint
+  --check duplicate-source` lists it.
 - **An export is read the way it was sent to you.** `creek ingest` takes the
   `.zip` that ChatGPT, Claude, Discord or Substack sends, as the docs always
   said, or the `conversations.json` inside it. `creek process --source

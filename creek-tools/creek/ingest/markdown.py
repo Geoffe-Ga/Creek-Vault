@@ -268,19 +268,22 @@ def _extract_authored_at_from_frontmatter(fm_data: dict[str, Any]) -> datetime |
     return None
 
 
-_MARKDOWN_SUFFIX = ".md"
-"""The one filename suffix this ingestor discovers, matched CASE-SENSITIVELY.
+MARKDOWN_EXTENSIONS: frozenset[str] = frozenset({".md", ".markdown"})
+"""The filename suffixes this ingestor discovers, matched CASE-SENSITIVELY.
 
-``rglob("*.md")`` — the glob :func:`_enumerate_markdown_paths` replaces — is
-itself case-sensitive: measured on a case-insensitive APFS volume, a file
-named ``B.MD`` was matched by neither the glob nor this suffix test. So
-``name.lower().endswith(...)`` would not be a tidy-up, it would silently
-WIDEN what ingest picks up relative to every vault ingested before it.
+``.md`` was the only one until #2401, so ``page.markdown`` was left out of a
+folder without a word though an upload of it was read. The case rule is older
+and deliberate: ``rglob("*.md")`` — the glob :func:`_enumerate_markdown_paths`
+replaced — does not match ``B.MD``, and ``name.lower().endswith(...)`` would
+silently WIDEN what ingest picks up relative to every vault ingested before it.
 """
 
 
+_MARKDOWN_SUFFIXES = tuple(sorted(MARKDOWN_EXTENSIONS))
+
+
 def _enumerate_markdown_paths(dir_path: Path) -> tuple[list[Path], list[str]]:
-    """List every ``.md`` path under *dir_path*, recording what it could not read.
+    """List every Markdown path under *dir_path*, recording what it could not read.
 
     ``os.walk(..., onerror=...)`` replaces ``Path.rglob("*.md")`` for exactly
     one reason: ``rglob`` **swallows** a ``scandir`` failure, so a
@@ -292,7 +295,7 @@ def _enumerate_markdown_paths(dir_path: Path) -> tuple[list[Path], list[str]]:
 
     * ``followlinks=False`` is what reproduces ``**``'s refusal to descend
       through a symlinked directory. Do not change it.
-    * The suffix test is case-sensitive; see :data:`_MARKDOWN_SUFFIX`.
+    * The suffix test is case-sensitive; see :data:`MARKDOWN_EXTENSIONS`.
     * The accumulated FULL paths are sorted once at the end, which is the
       order ``sorted(dir_path.rglob("*.md"))`` produced. Sorting per-directory
       basenames instead would not be the same order.
@@ -326,7 +329,7 @@ def _enumerate_markdown_paths(dir_path: Path) -> tuple[list[Path], list[str]]:
         dir_path, onerror=_record, followlinks=False
     ):
         for name in filenames:
-            if name.endswith(_MARKDOWN_SUFFIX):
+            if name.endswith(_MARKDOWN_SUFFIXES):
                 found.append(Path(parent) / name)
     return sorted(found), reasons
 

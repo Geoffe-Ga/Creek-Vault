@@ -184,6 +184,7 @@ _EXTENSION_HANDLERS: dict[str, _AuthoredAtHandler] = {
     ".jpeg": _extract_exif_authored_at,
     ".gif": _extract_exif_authored_at,
     ".bmp": _extract_exif_authored_at,
+    ".tif": _extract_exif_authored_at,
     ".tiff": _extract_exif_authored_at,
     ".webp": _extract_exif_authored_at,
 }
