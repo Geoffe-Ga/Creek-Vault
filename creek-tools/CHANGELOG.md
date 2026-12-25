@@ -9,6 +9,15 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Creek waits for a model on an ordinary computer.** It gave the local model 30
+  seconds for each note. Without a graphics chip the default model needs longer
+  than that to read one, so nothing was ever classified there. It now waits ten
+  minutes, and `llm.request_timeout_seconds` changes that. A managed vault still
+  waits 30.
+- **A model that answers nothing is no longer a success.** `creek process` and
+  `creek classify` said `Errors: 0` and exited 0 when the model failed on every
+  note. They now say how many it failed on and why, and exit 1 when it was all of
+  them.
 - **Creek installs with one command and checks itself.** `install.sh` installs a
   numbered release on a Mac with an Apple chip (macOS 14 or later) or on Linux,
   with the package versions the release was tested with. It needs no Python and

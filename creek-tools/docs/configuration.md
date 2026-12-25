@@ -73,6 +73,7 @@ llm:
 | `provider`       | `ollama`  | `ollama` or `anthropic`. |
 | `model`          | *(unset)* | Model id understood by the provider; when omitted each provider uses its own default (`mistral` for Ollama). An explicit value is always sent verbatim. |
 | `ollama_url`     | `http://localhost:11434` | Base URL when `provider: ollama`. |
+| `request_timeout_seconds` | 600 | How long to wait for one answer from Ollama. A computer without a graphics chip can take minutes over one note; raise it for a slower computer or a larger model. A managed vault waits 30. |
 | `batch_size`     | `50`      | Items per batch call. |
 | `max_concurrent` | `5`       | Concurrent requests in flight. |
 
