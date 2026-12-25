@@ -272,7 +272,12 @@ class FakeVoiceModel:
         for number, note in enumerate(note_texts(prompt), start=1):
             reason = self.decide(note)
             verdicts.append(
-                {"note": number, "decision": reason is not None, "reason": reason or ""}
+                {
+                    "note": number,
+                    "about": "",
+                    "kind": "other" if reason is None else "deciding",
+                    "reason": reason or "",
+                }
             )
         return verdicts
 
@@ -284,7 +289,7 @@ class FakeVoiceModel:
             verdicts.append(
                 {
                     "pair": number,
-                    "contradiction": tension is not None,
+                    "relation": "unrelated" if tension is None else "opposed",
                     "tension": tension or "",
                 }
             )
@@ -298,7 +303,7 @@ class FakeVoiceModel:
             verdicts.append(
                 {
                     "pair": number,
-                    "coincidence": meaning is not None,
+                    "relation": "unrelated" if meaning is None else "same meaning",
                     "meaning": meaning or "",
                 }
             )

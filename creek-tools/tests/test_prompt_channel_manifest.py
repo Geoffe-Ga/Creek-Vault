@@ -152,6 +152,12 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
                 recorded.append((self.config.provider, f"{system or ''}\n{prompt}"))
                 return Completion(text="A canned answer.")
 
+            def complete_json(
+                self, prompt: str, *, schema: Any, max_tokens: int | None = None
+            ) -> Completion:
+                del schema
+                return self.complete(prompt, max_tokens=max_tokens)
+
         return _Recorder
 
     for name, real in list(providers._PROVIDER_REGISTRY.items()):

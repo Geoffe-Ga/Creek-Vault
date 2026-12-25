@@ -8,18 +8,25 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from creek.classify.llm import providers
+from creek.classify.llm import LLMClassifier, providers
 from creek.classify.llm.completion import Completion
+from creek.classify.llm.prompts import CLASSIFICATION_PROMPT
 from creek.classify.llm.providers import OllamaProvider
 from creek.classify.structured import JSONProvider, complete_json, object_schema
 from creek.compile.engine import _parse_llm_payload, default_llm
 from creek.config import LLMConfig
 from creek.generate.liminal_judge import (
+    COINCIDENCE_PROMPT,
+    CONTRADICTION_PROMPT,
+    DECISION_PROMPT,
+    GLOSS_PROMPT,
+    PRESERVATION_PROMPT,
     LiminalJudge,
     LiminalJudgmentRefusedError,
     Passage,
@@ -28,7 +35,13 @@ from creek.generate.ontology_glossary import iter_ontology_terms
 from creek.generate.voice import Exemplar
 from creek.generate.voice_judge import VoiceJudge
 from creek.link.cluster_names import NamingRoute
-from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
+from creek.models import (
+    Fragment,
+    FragmentSource,
+    Frequency,
+    PrivacyTier,
+    SourcePlatform,
+)
 
 
 def _fragment(name: str) -> Fragment:
@@ -41,13 +54,17 @@ def _smallest(schema: Any) -> Any:
     """The least a model held to *schema* can answer."""
     if "const" in schema:
         return schema["const"]
+    if "enum" in schema:
+        return schema["enum"][0]
+    if "anyOf" in schema:
+        return _smallest(schema["anyOf"][0])
     if "prefixItems" in schema:
         return [_smallest(entry) for entry in schema["prefixItems"]]
     if schema["type"] == "object":
         return {key: _smallest(schema["properties"][key]) for key in schema["required"]}
     if schema["type"] == "array":
         return [_smallest(schema["items"])]
-    return {"boolean": True, "integer": 1, "string": "The river is low."}[
+    return {"boolean": True, "integer": 1, "number": 1, "string": "The river is low."}[
         schema["type"]
     ]
 
@@ -89,6 +106,72 @@ def test_every_candidate_is_answered_once(
     assert len(contradicted) == 2
     assert len(coincided) == 1
     assert ollama.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("kind", "said", "reasons"),
+    [
+        ("deciding", "Whether to sell.", ["Whether to sell."]),
+        ("deciding", "", ["the boat"]),
+        ("decided", "Whether to sell.", []),
+        ("other", "", []),
+    ],
+)
+def test_only_a_note_that_is_deciding_is_a_decision(
+    ollama: MagicMock, route: NamingRoute, kind: str, said: str, reasons: list[str]
+) -> None:
+    """A choice already made, or somebody else's, has a name of its own (#2456).
+
+    ``mistral`` leaves the reason empty now and then, so what the note is about
+    stands in for it.
+    """
+    entry = {"note": 1, "about": "the boat", "kind": kind, "reason": said}
+    answer = ollama.side_effect(None, "", payload={}, timeout=1)
+    answer.json.return_value["response"] = json.dumps({"verdicts": [entry]})
+    ollama.side_effect = None
+    ollama.return_value = answer
+
+    found = LiminalJudge.of(route).decisions([Passage(_fragment("a"), "The boat.")])
+
+    assert [verdict.reason for verdict in found] == reasons
+
+
+def test_a_classification_is_held_to_its_values(
+    ollama: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And the reasoning, which comes first, is kept beside it (#2456)."""
+    monkeypatch.setattr(providers, "check_ollama_available", lambda *_a, **_k: True)
+
+    result = LLMClassifier(LLMConfig()).classify_with_reasoning(
+        _fragment("a"), content="Low water."
+    )
+
+    shape = ollama.call_args.kwargs["payload"]["format"]["properties"]
+    assert next(iter(shape)) == "reasoning"
+    assert shape["frequency"]["properties"]["primary"]["enum"] == list(Frequency)
+    assert result.succeeded
+    assert result.reasoning == "The river is low."
+    assert result.fragment.frequency.primary == "F1"
+    assert result.fragment.voice.confidence == "musing"
+    assert result.fragment.praxis_potential == "none"
+
+
+def test_no_prompt_shows_an_answer_to_copy() -> None:
+    """``llama3.2:3b`` called 45 of 48 notes ``forming``, as the example did."""
+    asked = "\n".join(
+        [
+            CLASSIFICATION_PROMPT,
+            DECISION_PROMPT,
+            CONTRADICTION_PROMPT,
+            COINCIDENCE_PROMPT,
+            PRESERVATION_PROMPT,
+            GLOSS_PROMPT,
+        ]
+    )
+
+    assert "confidence: forming" not in asked
+    assert "primary: F3" not in asked
+    assert not re.search(r'": (true|false)', asked)
 
 
 def test_the_voice_judge_reads_what_it_asked_for(

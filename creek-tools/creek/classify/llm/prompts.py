@@ -186,6 +186,22 @@ beside a ``confidence_scores`` block answers the schema's own example, and
 """
 
 
+_REGISTER_BLOCK: str = """\
+which of these the writing sounds like:
+   - confessional: owning up to something private about oneself
+   - analytical: reasoning about causes, comparing, explaining why
+   - playful: joking, teasing, enjoying the words
+   - prophetic: declaring a truth about people or the world, often in images
+   - instructional: telling a reader how to do something, step by step
+   - raw: feeling as it comes, unshaped, in broken or heated sentences
+   - conversational: everyday talk to someone, as in a message or a letter"""
+"""What each voice register is (#2456).
+
+Seven bare words left a small model to guess, and it guessed one of them for
+nearly everything.
+"""
+
+
 CLASSIFICATION_PROMPT: str = (
     """\
 You are a classification assistant for the Creek knowledge organization system.
@@ -213,8 +229,7 @@ __FREQUENCY_COLOR_BLOCK__
    ``"Social Anxiety"``, ``"Introspectivity"``). Leave as an empty string
    only when no descriptor fits — never invent one.
 
-8. **Voice Register**: confessional, analytical, playful, prophetic, \
-instructional, raw, conversational
+8. **Voice Register**: __REGISTER_BLOCK__
 
 9. **Confidence**: __CONFIDENCE_BLOCK__ —
    that goes in ``confidence_scores`` below.
@@ -226,10 +241,11 @@ instructional, raw, conversational
     direct message); ``mixed`` when it is both. Judge the writing itself, not
     where it was stored.
 
-11. **Praxis Potential**: explicit, latent, none — does this fragment state an
-    actionable insight, a practice, or a decision-in-progress? Use ``explicit``
-    when the fragment names something to *do*; ``latent`` when a practice is
-    implied but never stated outright; ``none`` otherwise. When it is
+11. **Praxis Potential**: none, latent, explicit — could a reader take a
+    practice from this fragment and do it again? Use ``none`` for what only
+    happened, was felt or was noticed, which is most fragments; ``latent`` when
+    a practice is implied but never stated outright; ``explicit`` when the
+    fragment itself states a practice, an insight to act on or a pledge. When it is
     ``explicit`` or ``latent``, also give its **type**: ``habit`` for a
     practice repeated on a daily rhythm, ``commitment`` for a pledge held
     over a season or longer, ``insight`` for a realisation to act on when a
@@ -269,29 +285,33 @@ you are about each gated dimension, on a 0.0-1.0 scale):
 
 ```yaml
 frequency:
-  primary: F3
-  secondary: [F5]
+  primary: <one of F1 to F10>
+  secondary: [<others strongly present, or leave empty>]
 wavelength:
-  phase: rising
-  mode: express
-  orientation: do
-  dosage: medicine
-  color: red
-  descriptor: Power-With
+  phase: <phase>
+  mode: <mode>
+  orientation: <orientation>
+  dosage: <dosage>
+  color: <color>
+  descriptor: <short phrase>
 voice:
-  voice_register: analytical
-  confidence: forming
-  audience: mixed
+  voice_register: <register>
+  confidence: <the author's stance>
+  audience: <audience>
 confidence_scores:
-  mode: 0.7
-  orientation: 0.7
-  dosage: 0.7
+  mode: <0.0 to 1.0>
+  orientation: <0.0 to 1.0>
+  dosage: <0.0 to 1.0>
 praxis:
-  potential: none
-  type: null
+  potential: <potential>
+  type: <type or null>
 texture:
-  emotional: [grief, resolve]
+  emotional: [<up to three tags>]
 ```
+
+Put your own answer in place of every <...>, without the angle brackets.
+If you answer in JSON, use these same keys and write Step 1 first, under
+``reasoning``.
 
 If a dimension is genuinely unclear, set ``unclassified`` rather than
 guessing (use an empty string ``""`` for descriptor when none fits).
@@ -308,6 +328,7 @@ Fragment content:
     )
     .replace("__FREQUENCY_COLOR_BLOCK__", _FREQUENCY_COLOR_BLOCK)
     .replace("__CONFIDENCE_BLOCK__", CONFIDENCE_BLOCK)
+    .replace("__REGISTER_BLOCK__", _REGISTER_BLOCK)
     .replace("__TEXTURE_BLOCK__", _TEXTURE_BLOCK)
 )
 """Prompt template for two-step LLM-based fragment classification (FEAT-017).

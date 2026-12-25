@@ -101,6 +101,12 @@ to locate the originating commit for any reference below.
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
   reports, the draft checks and `creek compile`.
+- **A small local model says no.** Creek showed the model a filled-in example, and
+  `llama3.2:3b` copied it: 45 of 48 notes came back as forming. It also said yes
+  to nearly every question, so ordinary notes became decisions and paradoxes.
+  Creek now shows blanks to fill, holds a local model to each dimension's own
+  values, and asks what kind of note or pair it's reading. A small model still
+  finds some paradoxes that aren't there; a larger one finds fewer (#2456).
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no
