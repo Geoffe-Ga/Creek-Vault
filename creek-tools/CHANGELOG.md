@@ -118,6 +118,9 @@ to locate the originating commit for any reference below.
   filed a text file, spreadsheet or web page again after the right type had, and
   the other way round. The type that filed a file first now keeps it, and
   `creek ingest` says how many files it left alone (#2474).
+- **A local model can't ramble until time runs out.** Now and then a small model
+  reasoned about one note without end, and Creek gave the note up after ten
+  minutes. The answer's shape now limits each text in it (#2476).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
