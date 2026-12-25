@@ -2935,8 +2935,11 @@ class _ProviderSpy:
         self.configs.append(config)
         return self
 
-    def complete(self, prompt: str) -> _CompletionStub:
-        """Record *prompt* and return the canned completion."""
+    def complete(
+        self, prompt: str, *, max_tokens: int | None = None
+    ) -> _CompletionStub:
+        """Record *prompt* and return the canned completion, uncapped."""
+        assert max_tokens is None
         self.prompts.append(prompt)
         return _CompletionStub(self.text)
 
