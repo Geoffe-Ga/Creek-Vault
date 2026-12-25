@@ -7,9 +7,10 @@ name a page with :func:`link_safe_name`, or link its file.
 A check has to read what a vault holds, and one can hold links by more than a
 filename. From #730 until #2455 the eddy and thread linkers wrote
 date-prefixed files (``2020-09-26-Messages.md``) and put the human-readable
-name in ``aliases:``; fragments then linked the alias form, ``[[Messages]]``. Two lint checks nevertheless resolved links against filename
-stems alone — ``BrokenLinkScanner`` in :mod:`creek.clean.hygiene` and the
-orphan-compiled check — each with its own copy of that answer.
+name in ``aliases:``; fragments then linked the alias form, ``[[Messages]]``.
+Two lint checks nevertheless resolved links against filename stems alone —
+``BrokenLinkScanner`` in :mod:`creek.clean.hygiene` and the orphan-compiled
+check — each with its own copy of that answer.
 
 The result (issue #887, demo vault, 2026-07-22) was a lint report that was
 almost entirely wrong: ``broken-links`` flagged 66,380 links of which 65,879
