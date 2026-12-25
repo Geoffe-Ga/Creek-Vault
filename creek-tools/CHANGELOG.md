@@ -148,6 +148,11 @@ to locate the originating commit for any reference below.
   samples of your writing, which only `creek report --type voice` saves. Its
   description now says so, and the docs no longer name a command Creek doesn't
   have (#2485).
+- **A local model can rewrite a text in your voice.** `creek.revoice` got its text
+  back wrapped in the model's own remarks, and one with headings or footnotes was
+  refused. A model on your computer now rewrites the paragraphs only, and Creek
+  keeps headings, quotations, footnotes, tables, code and pictures as they were. A rewrite
+  that drops a `[[link]]` to a note is no longer accepted (#2487).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

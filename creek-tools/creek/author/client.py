@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Final
 
 from creek.classify.llm.providers import Completion, build_provider
 from creek.classify.llm.router import NON_INTIMATE_ROUTE
+from creek.classify.structured import JSONProvider, complete_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from creek.classify.llm.answer_schema import JSONSchema
     from creek.classify.llm.base import LLMProvider
     from creek.classify.llm.router import ModelRouter
     from creek.config import AuthorConfig, LLMConfig
@@ -195,6 +197,11 @@ class AuthorLLMClient:
         """
         return self._provider.available
 
+    @property
+    def holds_a_shape(self) -> bool:
+        """Whether the wrapped provider can be held to a JSON schema (#2487)."""
+        return isinstance(self._provider, JSONProvider)
+
     def complete(self, prompt: str, *, max_tokens: int | None = None) -> str:
         """Return the completion text for *prompt*.
 
@@ -234,5 +241,31 @@ class AuthorLLMClient:
         return self._provider.complete(
             prompt,
             system=system,
+            max_tokens=max_tokens,
+        )
+
+    def complete_shaped(
+        self,
+        prompt: str,
+        *,
+        system: str,
+        schema: JSONSchema,
+        max_tokens: int | None = None,
+    ) -> Completion:
+        """Return the completion for *prompt*, held to *schema* (#2487).
+
+        Args:
+            prompt: The dynamic user prompt, which describes the shape too.
+            system: The static prefix, sent ahead of it.
+            schema: What the answer must look like.
+            max_tokens: Optional output-token ceiling.
+
+        Returns:
+            The provider's :class:`Completion`, whose text is JSON.
+        """
+        return complete_json(
+            self._provider,
+            f"{system}\n\n{prompt}",
+            schema=schema,
             max_tokens=max_tokens,
         )

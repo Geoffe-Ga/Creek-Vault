@@ -31,7 +31,7 @@ retry is refused, as ``fidelity_violation``, without its text.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from creek.author.revoice_check import (
@@ -44,6 +44,7 @@ from creek.author.revoice_grounding import (
     OwnerGrounding,
     owner_grounding,
 )
+from creek.author.revoice_parts import split_passage
 from creek.author.revoice_style import render_profile
 from creek.author.voice import RevoiceGrounding, RevoicePrompt, split_revoice_prompt
 from creek.classify.llm.router import IntimateRoutingError
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from creek.author.client import AuthorLLMClient
+    from creek.author.revoice_parts import PassageParts
     from creek.classify.llm.completion import Completion
     from creek_mcp.provenance import InferenceProvenance
 
@@ -174,20 +176,46 @@ def _add_usage(total: dict[str, int], usage: dict[str, int] | None) -> None:
         total[key] = total.get(key, 0) + value
 
 
+def _call(
+    client: AuthorLLMClient, prompt: RevoicePrompt, parts: PassageParts | None
+) -> Completion:
+    """Send *prompt*, and return the whole rewritten passage.
+
+    An answer in parts that lacks one becomes an empty text, which the caller
+    refuses like any other unusable output.
+    """
+    if parts is None:
+        return client.complete_with_usage(
+            prompt.dynamic, system=prompt.static, max_tokens=MAX_REVOICE_OUTPUT_TOKENS
+        )
+    answer = client.complete_shaped(
+        prompt.dynamic,
+        system=prompt.static,
+        schema=parts.schema,
+        max_tokens=MAX_REVOICE_OUTPUT_TOKENS,
+    )
+    return replace(answer, text=parts.join(answer.text) or "")
+
+
 def _complete(
     request: _Request, client: AuthorLLMClient, grounding: RevoiceGrounding
 ) -> tuple[RevoicePrompt, Completion] | None:
-    """Make one bounded model call, or return ``None`` for an unusable output."""
+    """Make one bounded model call, or return ``None`` for an unusable output.
+
+    A model that can be held to a shape rewrites the passage part by part, and
+    never sees what has to come back as it was (#2487).
+    """
+    passage = split_passage(request.text)
+    parts = passage if client.holds_a_shape and passage.prose else None
     prompt = split_revoice_prompt(
         request.text,
         request.vault,
         phase=request.phase,
         register=request.register,
         grounding=grounding,
+        parts=parts,
     )
-    completion = client.complete_with_usage(
-        prompt.dynamic, system=prompt.static, max_tokens=MAX_REVOICE_OUTPUT_TOKENS
-    )
+    completion = _call(client, prompt, parts)
     if (
         completion.stop_reason == "max_tokens"
         or not completion.text.strip()

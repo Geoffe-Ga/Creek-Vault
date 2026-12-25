@@ -26,6 +26,7 @@ _FOOTNOTE_REFERENCE: Final = re.compile(r"\[\^[^\]]+\]")
 _NUMERIC_CITATION: Final = re.compile(r"\[\d+(?:\s*[,\u2013-]\s*\d+)*\]")
 _AUTHOR_YEAR: Final = re.compile(r"\([^()]*\b(?:1[5-9]|20)\d{2}[a-z]?\b[^()]*\)")
 _MARKDOWN_LINK: Final = re.compile(r"(!?)\[([^\]]*)\]\(([^)]*)\)")
+_WIKILINK: Final = re.compile(r"!?\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]")
 _BARE_URL: Final = re.compile(r"https?://[^\s)\]>]+")
 _HEADING: Final = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])[\"'\u201d\u2019)]*\s+")
@@ -41,9 +42,9 @@ _SHORT_SENTENCE_WORDS: Final = 9
 def citation_markers(text: str) -> frozenset[str]:
     """Return every citation, footnote reference and link target in *text*.
 
-    These are the apparatus a revoice must carry through unchanged. They are
-    compared as whitespace-normalized strings, so reflowing a line is not a
-    loss.
+    A wikilink counts by the note it opens, whatever words it shows. These are
+    the apparatus a revoice must carry through unchanged. They are compared as
+    whitespace-normalized strings, so reflowing a line is not a loss.
 
     Args:
         text: Markdown prose.
@@ -57,8 +58,55 @@ def citation_markers(text: str) -> frozenset[str]:
     found.update(
         target.strip() for _bang, _label, target in _MARKDOWN_LINK.findall(text)
     )
+    found.update(target.strip() for target in _WIKILINK.findall(text))
     found.update(_BARE_URL.findall(_MARKDOWN_LINK.sub(" ", text)))
     return frozenset(marker for marker in found if marker)
+
+
+def citation_spans(text: str) -> tuple[str, ...]:
+    """Return each citation, footnote reference and link as *text* writes it.
+
+    What :func:`citation_markers` compares, whole: a link with its brackets, so
+    a model can be shown exactly what to copy.
+
+    Args:
+        text: Markdown prose.
+
+    Returns:
+        The distinct spans, in the order they appear.
+    """
+    rest = text
+    found: list[tuple[int, str]] = []
+    for pattern in (
+        _MARKDOWN_LINK,
+        _WIKILINK,
+        _FOOTNOTE_REFERENCE,
+        _NUMERIC_CITATION,
+        _AUTHOR_YEAR,
+        _BARE_URL,
+    ):
+        found.extend((match.start(), match.group()) for match in pattern.finditer(rest))
+        rest = pattern.sub(lambda match: " " * len(match.group()), rest)
+    return tuple(dict.fromkeys(span for _at, span in sorted(found)))
+
+
+def link_labels(text: str) -> list[tuple[str, str, str]]:
+    """Return every link of *text* with the words it shows and what it opens.
+
+    Args:
+        text: Markdown prose.
+
+    Returns:
+        ``(link, words, target)`` triples: Markdown links, then wikilinks.
+    """
+    found = [
+        (match.group(), match[2].strip(), match[3].strip())
+        for match in _MARKDOWN_LINK.finditer(text)
+    ]
+    for match in _WIKILINK.finditer(text):
+        shown = match.group().rstrip("]").rpartition("|")[2].lstrip("![")
+        found.append((match.group(), shown.strip(), match[1].strip()))
+    return found
 
 
 def headings(text: str) -> tuple[str, ...]:

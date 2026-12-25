@@ -451,7 +451,7 @@ Two deterministic checks run on the finished text:
 | Check | On failure | Diagnostic |
 |---|---|---|
 | The rewrite's **voice rating** against the vault's fingerprint (`creek report --type fingerprint`): `voice_distance` at or under `ai_style.voice_distance_upper` | **returned** with the rating; never retried or refused (#2162) | `off_voice` |
-| Every heading and every citation, footnote reference and link target survives | retried once, then refused as `fidelity_violation` | `headings_changed`, `citations_dropped` |
+| Every heading and every citation, footnote reference and link target (a wikilink's included) survives | retried once, then refused as `fidelity_violation` | `headings_changed`, `citations_dropped` |
 
 A first attempt that lost headings or citations gets **exactly one** retry.
 The retry adds up to three owner excerpts (admitted samples only) and fixed
@@ -460,6 +460,16 @@ two model calls; the first attempt that kept its apparatus is returned. Since
 #2162 the AI-style tells are report-only measurements: an off-voice rating
 neither earns the retry nor picks between attempts, and the fingerprint's
 voice divergences are no longer sent to the model.
+
+**A local model rewrites the prose and nothing else (#2487).** Ollama can be held
+to the shape of its answer, so Creek cuts the passage into paragraphs and list
+items, asks for one text for each, and names the links and citations each must
+keep. Headings, quotations, footnote texts, tables, code and images stay with
+Creek, which puts the passage together again. A link whose words came back
+without its address gets it back. An answer that lacks a part is an error, not a
+rewrite. The prompt is shorter too: of a canonical signature only the
+description goes in, and the retry sends no owner excerpts, because a small model
+copies both into the text. A cloud model gets the passage whole.
 
 **Off-voice is reported and logged, never refused or retried.** Refusing would discard a
 rewrite the owner asked for, often when the point was resonance with the

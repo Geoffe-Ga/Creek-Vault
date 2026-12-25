@@ -264,7 +264,8 @@ def test_local_revoice_preserves_voice_and_care_in_ollama_payload(vault: Path) -
     _skills(vault)
     with patch("creek.classify.llm.httpx.Client") as client_type:
         response = MagicMock(status_code=200)
-        response.json.return_value = {"response": OUTPUT, "done_reason": "stop"}
+        answer = json.dumps({"1": OUTPUT})
+        response.json.return_value = {"response": answer, "done_reason": "stop"}
         client = client_type.return_value.__enter__.return_value
         client.post.return_value = response
         local = AuthorLLMClient(OllamaProvider(LLMConfig()))
@@ -276,8 +277,9 @@ def test_local_revoice_preserves_voice_and_care_in_ollama_payload(vault: Path) -
             register="conversational",
             privacy_tier_ceiling=TierCeiling.INTIMATE,
         )
-    assert result["status"] == "ok"
+    assert (result["status"], result["text"]) == ("ok", OUTPUT)
     payload = client.post.call_args.kwargs["json"]
+    assert payload["format"]["required"] == ["1"]
     assert CARE_POLICY in payload["prompt"]
     assert "VOICE_CORE_SENTINEL" in payload["prompt"]
     assert "PHASE_SENTINEL" in payload["prompt"]
