@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 import frontmatter
 
@@ -41,6 +41,7 @@ from creek.classify.privacy_filter import (
     tier_of,
 )
 from creek.classify.privacy_pass import PRIVACY_TIER_KEY, escalate
+from creek.classify.structured import complete_json, object_schema
 from creek.compile.provenance import ProvenanceEntry, merge_provenance
 from creek.hierarchy import (
     LevelPolicy,
@@ -54,6 +55,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
 from creek.vault.tier_reading import DEFAULT_TIER, UNREADABLE_TIER, parse_tier
 
 if TYPE_CHECKING:
+    from creek.classify.structured import JSONSchema
     from creek.config import LLMConfig
 
 logger = logging.getLogger(__name__)
@@ -687,6 +689,25 @@ def _build_prompt(
     return "\n".join(sections)
 
 
+_STRING: Final[dict[str, object]] = {"type": "string"}
+_IDS: Final[dict[str, object]] = {"type": "array", "items": _STRING}
+
+COMPILE_SCHEMA: Final[JSONSchema] = object_schema(
+    {
+        "claims": {
+            "type": "array",
+            "items": object_schema(
+                {"id": _STRING, "text": _STRING, "fragment_ids": _IDS}
+            ),
+        },
+        "paradoxes": {
+            "type": "array",
+            "items": object_schema({"description": _STRING, "fragment_ids": _IDS}),
+        },
+    }
+)
+"""The shape the compile prompt describes, for a model that can be held to it."""
+
 _JSON_FENCE_RE = re.compile(
     r"```(?:json|JSON)?[ \t]*\r?\n?(.*?)\r?\n?[ \t]*```",
     re.DOTALL,
@@ -951,7 +972,7 @@ def default_llm(config: LLMConfig) -> CompileLLM:
         # ``complete`` is the provider-neutral protocol method (every provider
         # implements it); ``.call`` is Anthropic-only, so routing to Ollama/etc.
         # must go through ``complete`` to stay backend-agnostic (#646).
-        return provider.complete(prompt).text
+        return complete_json(provider, prompt, schema=COMPILE_SCHEMA).text
 
     return _complete
 

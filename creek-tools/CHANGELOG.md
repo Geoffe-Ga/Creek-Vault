@@ -77,6 +77,10 @@ to locate the originating commit for any reference below.
 - **Running `creek process` again costs nothing for what is already filed.** It
   asked the model about every note each time and threw the answers away. It now
   asks only about new notes, and says how many it already had.
+- **Reports finish with a local model.** Small models often leave off a closing
+  bracket, and Creek then threw the whole answer away. It now tells Ollama the
+  exact shape of the answer for the decisions, paradox, synchronicity and voice
+  reports, the draft checks and `creek compile`.
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no

@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 
     from creek.classify.llm.base import LLMProvider
     from creek.classify.llm.request_key import RequestKey
+    from creek.classify.structured import JSONSchema
     from creek.config import LLMConfig
 
 logger = logging.getLogger(__name__)
@@ -1000,6 +1001,7 @@ def call_ollama(
     *,
     timeout: float,
     max_tokens: int | None = None,
+    schema: JSONSchema | None = None,
 ) -> Completion:
     """Send a prompt to a local Ollama instance and return its completion.
 
@@ -1010,6 +1012,8 @@ def call_ollama(
         timeout: HTTP request timeout in seconds.
         max_tokens: Optional output-token ceiling, mapped to Ollama's
             ``options.num_predict``.
+        schema: Optional JSON schema the answer is held to, sent as Ollama's
+            ``format``.
 
     Returns:
         The normalized response text and stop reason.
@@ -1025,6 +1029,8 @@ def call_ollama(
         "prompt": prompt,
         "stream": False,
     }
+    if schema is not None:
+        payload["format"] = schema
     options: dict[str, int] = {}
     if (context := _ollama_context(config, prompt, max_tokens)) is not None:
         options["num_ctx"] = context
@@ -1335,12 +1341,44 @@ class OllamaProvider:
         """
         if system:
             prompt = f"{system}\n\n{prompt}"
+        return self._call(prompt, max_tokens=max_tokens)
+
+    def complete_json(
+        self, prompt: str, *, schema: JSONSchema, max_tokens: int | None = None
+    ) -> Completion:
+        """Send *prompt* and hold the model to *schema* while it answers (#2432).
+
+        Args:
+            prompt: The fully-formatted prompt.
+            schema: The JSON schema of the answer.
+            max_tokens: Optional output-token ceiling.
+
+        Returns:
+            A :class:`Completion` whose text is whole JSON in that shape,
+            unless ``stop_reason`` is ``"max_tokens"``.
+
+        Raises:
+            httpx.HTTPStatusError: On HTTP error responses.
+            httpx.ReadTimeout: When no answer came in time, naming the setting.
+            httpx.HTTPError: On connection or transport errors.
+        """
+        return self._call(prompt, max_tokens=max_tokens, schema=schema)
+
+    def _call(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int | None,
+        schema: JSONSchema | None = None,
+    ) -> Completion:
+        """Call Ollama, naming the setting to change when it gives no answer."""
         try:
             return call_ollama(
                 self.config,
                 prompt,
                 timeout=self.request_timeout,
                 max_tokens=max_tokens,
+                schema=schema,
             )
         except httpx.TimeoutException as exc:
             message = (
