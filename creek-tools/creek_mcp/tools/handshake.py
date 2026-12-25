@@ -152,6 +152,7 @@ def handshake_tool(
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
     request_key_providers: Sequence[str] = (),
+    allow_intimate: bool = False,
 ) -> dict[str, Any]:
     """Negotiate vault presence, versions, tier model, and capability list.
 
@@ -169,10 +170,10 @@ def handshake_tool(
 
     ``tier_model.ceilings`` is answered by
     :func:`creek_mcp.policy.offered_ceilings` rather than by the full
-    :class:`~creek_mcp.tier_ceiling.TierCeiling` enum, so a network consumer is
-    offered the two ceilings ``admitted_ceiling`` will actually admit instead of
-    all four. The enum has not changed; what has changed is that the handshake
-    stops advertising the two members the remote cap refuses before dispatch.
+    :class:`~creek_mcp.tier_ceiling.TierCeiling` enum, so a capped consumer —
+    every network one, and a local one unless the owner passed
+    ``--allow-intimate`` — is offered the two ceilings ``admitted_ceiling`` will
+    actually admit, and never the two it refuses before dispatch.
 
     Args:
         vault_path: Vault root. Presence of ``00-Creek-Meta`` under it
@@ -209,6 +210,9 @@ def handshake_tool(
             conservative answer: an agent told nothing is told generation is
             pool-or-local only, which is true of every server that cannot
             spend a key.
+        allow_intimate: Whether the owner opened this local server to ceilings
+            above ``personal``. Defaults to the capped answer, which is true of
+            every server not started with ``--allow-intimate``.
 
     Returns:
         A dict with at least ``available``, ``contract_version``,
@@ -235,7 +239,12 @@ def handshake_tool(
         "ontology_version": ONTOLOGY_VERSION,
         "tiers": _content_tiers(),
         "tier_model": {
-            "ceilings": [ceiling.value for ceiling in offered_ceilings(transport)],
+            "ceilings": [
+                ceiling.value
+                for ceiling in offered_ceilings(
+                    transport, allow_intimate=allow_intimate
+                )
+            ],
             "default": TierCeiling.OPEN.value,
             "intimate_never_egresses": True,
         },

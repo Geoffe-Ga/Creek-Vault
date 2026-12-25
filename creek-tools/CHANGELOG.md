@@ -9,6 +9,15 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **An assistant on your own computer can no longer ask for Intimate notes.**
+  Claude Desktop, Claude Code and other assistants start `creek-tools-mcp` on
+  your computer and send what they read to the company that runs their model.
+  Such an assistant could ask for `intimate` or `all` and get the notes. A
+  local server now refuses both before reading anything, as a network server
+  always has, and records the attempt. `creek.handshake` offers `open` and
+  `personal` only. **If you relied on this,** start the server with
+  `--allow-intimate`; CrawDad needs it only if you declared a channel
+  `intimate` or `all`. Your own `creek` commands are not affected.
 - **A small vault has the CPU to answer a reflection (#2388, RCA in
   `docs/rca/reflection-deadline-on-a-throttled-vault.md`).** On a managed vault
   whose CPU allowance was spent, a reflection ran past its 30 seconds. Three

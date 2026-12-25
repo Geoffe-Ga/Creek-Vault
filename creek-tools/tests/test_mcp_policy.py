@@ -52,6 +52,7 @@ import pytest
 
 from creek_mcp import policy
 from creek_mcp.policy import (
+    LOCAL_CEILING_REFUSAL_REASON,
     REMOTE_ADMITTED_CEILINGS,
     REMOTE_CEILING_REFUSAL_REASON,
     Admission,
@@ -72,7 +73,10 @@ if TYPE_CHECKING:
 
 # A remote caller is a value, not a transport: one dataclass, no MCP context.
 _REMOTE = CallerIdentity(consumer="adepthood", is_remote=True)
+# A local caller as an adapter states it by default: held to the same cap.
 _LOCAL = CallerIdentity(consumer=None, is_remote=False)
+# The same caller once the owner started the server with ``--allow-intimate``.
+_LOCAL_ALLOWED = CallerIdentity(consumer=None, is_remote=False, allows_intimate=True)
 
 # The consumer a *local* stdio call is audited under (the process-global
 # CREEK_MCP_CONSUMER, passed in by the adapter rather than read here).
@@ -84,6 +88,10 @@ _LOCAL_DEFAULT = "creek-cli"
 _PUBLISHED_REFUSAL_REASON = (
     "remote consumers may not request a ceiling above 'personal'; "
     "intimate content is not reachable over the network"
+)
+_PUBLISHED_LOCAL_REFUSAL_REASON = (
+    "this server may not be asked for a ceiling above 'personal'; the vault's "
+    "owner has not allowed intimate content for connected assistants"
 )
 
 # Values that do not parse as a TierCeiling at all. Wrong case, surrounding
@@ -155,9 +163,9 @@ _REMOTE_ADMITTED_IDS: tuple[str, ...] = (
     "personal-member",
 )
 
-# A local caller may request every ceiling. Derived from the enum so a new
-# member is covered the day it is added; the coverage test below pins that the
-# derivation actually reaches INTIMATE and ALL.
+# A local caller the owner allowed may request every ceiling. Derived from the
+# enum so a new member is covered the day it is added; the coverage test below
+# pins that the derivation actually reaches INTIMATE and ALL.
 _LOCAL_ADMITTED_CASES: tuple[tuple[object, TierCeiling], ...] = tuple(
     (requested_spelling, member)
     for member in TierCeiling
@@ -373,8 +381,72 @@ def test_remote_admits_open_and_personal(
 
 
 # --------------------------------------------------------------------------- #
-# Group 4 -- the local (stdio) half: uncapped, and not policy's to validate
+# Group 4 -- the local (stdio) half: capped unless the owner allowed intimate
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "requested",
+    _REMOTE_REFUSED_REQUESTS,
+    ids=_REMOTE_REFUSED_IDS,
+)
+def test_local_refuses_every_non_admitted_request_by_default(
+    requested: object,
+) -> None:
+    """A local caller nobody opened the server for is held to the same cap.
+
+    The usual stdio caller is an AI assistant that declares its own ceiling and
+    sends what it reads to its own provider, so "on the owner's computer" is no
+    reason to serve it ``intimate``. The refused table is the remote one, value
+    for value, and the reason is the local one: "over the network" would be
+    false here.
+
+    Args:
+        requested: The value the local caller supplied as its ceiling.
+    """
+    expected = Refusal(reason=LOCAL_CEILING_REFUSAL_REASON)
+    assert admitted_ceiling(_LOCAL, requested) == expected
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    _REMOTE_ADMITTED_CASES,
+    ids=_REMOTE_ADMITTED_IDS,
+)
+def test_local_admits_open_and_personal_by_default(
+    requested: object,
+    expected: TierCeiling,
+) -> None:
+    """The local cap is a ceiling, not a denial: the two lower tiers still work.
+
+    Args:
+        requested: The ceiling as the caller spelled it (string or member).
+        expected: The ``TierCeiling`` member the admission must carry.
+    """
+    assert admitted_ceiling(_LOCAL, requested) == Admission(ceiling=expected)
+
+
+@pytest.mark.parametrize(
+    "requested",
+    _REMOTE_REFUSED_REQUESTS,
+    ids=_REMOTE_REFUSED_IDS,
+)
+def test_the_owners_local_setting_never_lifts_the_remote_cap(
+    requested: object,
+) -> None:
+    """``allows_intimate`` on a remote identity changes nothing.
+
+    No adapter sets it there. If one ever did, the network boundary must still
+    hold, so the flag is read for local callers only.
+
+    Args:
+        requested: The value the remote caller supplied as its ceiling.
+    """
+    identity = CallerIdentity(
+        consumer="adepthood", is_remote=True, allows_intimate=True
+    )
+    expected = Refusal(reason=REMOTE_CEILING_REFUSAL_REASON)
+    assert admitted_ceiling(identity, requested) == expected
 
 
 @pytest.mark.parametrize(
@@ -382,21 +454,20 @@ def test_remote_admits_open_and_personal(
     _LOCAL_ADMITTED_CASES,
     ids=_LOCAL_ADMITTED_IDS,
 )
-def test_local_admits_every_ceiling_including_intimate_and_all(
+def test_an_allowed_local_caller_is_admitted_at_every_ceiling(
     requested: object,
     expected: TierCeiling,
 ) -> None:
-    """A local stdio caller is not capped -- ``intimate`` and ``all`` included.
+    """``--allow-intimate`` lifts the local cap -- ``intimate`` and ``all`` included.
 
-    The cap exists because the *network* is the boundary, not because
-    ``intimate`` is unreadable. The operator at their own machine keeps full
-    reach, so every member parses to an admission naming itself.
+    The owner keeps a deliberate way to give a local program full reach, so
+    every member parses to an admission naming itself.
 
     Args:
         requested: The ceiling as the caller spelled it (string or member).
         expected: The ``TierCeiling`` member the admission must carry.
     """
-    result = admitted_ceiling(_LOCAL, requested)
+    result = admitted_ceiling(_LOCAL_ALLOWED, requested)
     assert result == Admission(ceiling=expected)
     assert isinstance(result, Admission)
     assert result.ceiling is expected
@@ -408,8 +479,8 @@ def test_local_admitted_cases_cover_intimate_and_all() -> None:
     ``_LOCAL_ADMITTED_CASES`` is a comprehension over ``TierCeiling``; if the
     derivation ever narrowed, the sweep above would shrink silently and still
     pass. Naming ``INTIMATE`` and ``ALL`` explicitly keeps the test saying
-    something even then -- they are the two the remote cap withholds and the
-    two whose local admission is the point.
+    something even then -- they are the two the cap withholds and the two
+    whose admission is the point of the owner's setting.
     """
     covered = {expected for _, expected in _LOCAL_ADMITTED_CASES}
     assert covered == set(TierCeiling)
@@ -418,10 +489,10 @@ def test_local_admitted_cases_cover_intimate_and_all() -> None:
 
 
 @pytest.mark.parametrize("requested", _UNPARSEABLE_REQUESTS, ids=_UNPARSEABLE_IDS)
-def test_local_unparseable_request_is_an_uncapped_admission_not_a_refusal(
+def test_allowed_local_unparseable_request_is_an_uncapped_admission(
     requested: object,
 ) -> None:
-    """Garbage from a local caller is *not* policy's to refuse.
+    """Garbage from an uncapped local caller is *not* policy's to refuse.
 
     ``Admission(ceiling=None)`` states "policy imposes no cap; this value is
     not policy's to validate". The value then falls through to the adapter's
@@ -429,16 +500,15 @@ def test_local_unparseable_request_is_an_uncapped_admission_not_a_refusal(
     ``privacy_tier_ceiling: TierCeiling`` parameter -- which is what raises on
     it, and which is where argument-shape validation belongs.
 
-    This asymmetry is deliberate and load-bearing. Turning it into a
-    ``Refusal`` would move schema validation into the security policy and
-    change today's local behaviour; turning it into a *ceiling* would be
-    worse. The ``not isinstance(..., Refusal)`` assertion is what stops a
-    future "tidy-up" from collapsing the two halves of the table into one.
+    With no cap to protect, a ``Refusal`` would only move schema validation
+    into the security policy; turning it into a *ceiling* would be worse.
+    Under the cap the same values are refused -- see
+    :func:`test_local_refuses_every_non_admitted_request_by_default`.
 
     Args:
         requested: A value that does not parse as a ``TierCeiling``.
     """
-    result = admitted_ceiling(_LOCAL, requested)
+    result = admitted_ceiling(_LOCAL_ALLOWED, requested)
     assert isinstance(result, Admission)
     assert not isinstance(result, Refusal)
     assert result.ceiling is None
@@ -465,7 +535,9 @@ def test_unhashable_requests_are_decided_without_hashing(requested: object) -> N
     """
     refusal = Refusal(reason=REMOTE_CEILING_REFUSAL_REASON)
     assert admitted_ceiling(_REMOTE, requested) == refusal
-    assert admitted_ceiling(_LOCAL, requested) == Admission(ceiling=None)
+    local_refusal = Refusal(reason=LOCAL_CEILING_REFUSAL_REASON)
+    assert admitted_ceiling(_LOCAL, requested) == local_refusal
+    assert admitted_ceiling(_LOCAL_ALLOWED, requested) == Admission(ceiling=None)
 
 
 # --------------------------------------------------------------------------- #
@@ -500,27 +572,57 @@ def test_refusal_reason_is_the_exact_published_literal() -> None:
     assert REMOTE_CEILING_REFUSAL_REASON == _PUBLISHED_REFUSAL_REASON
 
 
-def test_refusal_reason_is_not_a_format_string() -> None:
+def test_local_refusal_reason_is_the_exact_published_literal() -> None:
+    """The local wording is pinned the same way, against a literal."""
+    assert LOCAL_CEILING_REFUSAL_REASON == _PUBLISHED_LOCAL_REFUSAL_REASON
+
+
+def test_local_refusal_reason_does_not_name_the_setting_that_lifts_it() -> None:
+    """The refusal points at the owner, never at the way round.
+
+    Its reader is usually an AI assistant, and some of those can edit the file
+    that starts this server.
+    """
+    assert "--" not in LOCAL_CEILING_REFUSAL_REASON
+    assert "allow-intimate" not in LOCAL_CEILING_REFUSAL_REASON
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [REMOTE_CEILING_REFUSAL_REASON, LOCAL_CEILING_REFUSAL_REASON],
+    ids=["remote", "local"],
+)
+def test_refusal_reason_is_not_a_format_string(reason: str) -> None:
     """The reason may never be a template waiting for a caller's value (#1090).
 
     A brace or a percent placeholder in this constant is how an echo gets
     introduced later: someone adds ``.format(requested)`` at one call site and
     the refusal starts carrying the caller's input -- or, worse, a fragment's
     tier.
+
+    Args:
+        reason: The published reason for one side of the network.
     """
-    assert "{" not in REMOTE_CEILING_REFUSAL_REASON
-    assert "}" not in REMOTE_CEILING_REFUSAL_REASON
-    assert "%" not in REMOTE_CEILING_REFUSAL_REASON
+    assert "{" not in reason
+    assert "}" not in reason
+    assert "%" not in reason
 
 
-def test_refusal_reason_names_no_specific_content() -> None:
+@pytest.mark.parametrize(
+    "reason",
+    [REMOTE_CEILING_REFUSAL_REASON, LOCAL_CEILING_REFUSAL_REASON],
+    ids=["remote", "local"],
+)
+def test_refusal_reason_names_no_specific_content(reason: str) -> None:
     """The reason describes the *rule*, never a piece of content.
 
     It may say the word ``intimate`` -- that is the rule's name. It may not
     carry a fragment id, a vault path, a filename or a number, because a
     refusal that names what it refused has already leaked it.
+
+    Args:
+        reason: The published reason for one side of the network.
     """
-    reason = REMOTE_CEILING_REFUSAL_REASON
     assert "/" not in reason
     assert "\\" not in reason
     assert ".md" not in reason
@@ -559,16 +661,18 @@ def test_caller_identity_fields_declare_no_defaults() -> None:
 
     ``grants`` (#1964) is the one field that *does* default, and only because
     its default fails closed: the empty set, which refuses every tool to a
-    remote identity. That is pinned here too, so the default can never drift
-    to something that admits.
+    remote identity. ``allows_intimate`` defaults to ``False`` for the same
+    reason: forgetting it leaves the cap on. Both are pinned here too, so
+    neither default can drift to something that admits.
     """
     declared = {field.name: field for field in fields(CallerIdentity)}
-    assert set(declared) == {"consumer", "is_remote", "grants"}
+    assert set(declared) == {"consumer", "is_remote", "grants", "allows_intimate"}
     for name in ("consumer", "is_remote"):
         assert declared[name].default is MISSING
         assert declared[name].default_factory is MISSING
     assert declared["grants"].default is MISSING
     assert declared["grants"].default_factory is frozenset
+    assert declared["allows_intimate"].default is False
 
 
 def test_caller_identity_is_frozen() -> None:

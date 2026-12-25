@@ -222,7 +222,9 @@ def test_intimate_text_only_ever_reaches_a_local_model(
     The first two assertions are the controls. Without them a tool that called
     no model, or dropped the intimate text, would pass the third.
     """
-    server = build_server(transport=Transport.STDIO, vault_path=vault)
+    server = build_server(
+        transport=Transport.STDIO, vault_path=vault, allow_intimate=True
+    )
 
     for arguments in ROUTED_CALLS[tool]:
         asyncio.run(server.call_tool(tool, arguments))

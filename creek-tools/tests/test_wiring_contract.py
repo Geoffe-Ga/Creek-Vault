@@ -871,6 +871,8 @@ class Bench:
             self._runner.invoke(app, [part.format(**slots) for part in step])
         server = build_server(
             transport=Transport.STDIO,
+            # Most rows call at ``all``, which only the owner's setting admits.
+            allow_intimate=True,
             vault_path=vault,
             draft_llm_factory=lambda _tier: lambda _prompt: _LLM_CANARY,
             compile_llm_factory=lambda _tier: lambda _prompt: _LLM_CANARY,

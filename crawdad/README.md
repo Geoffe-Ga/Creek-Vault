@@ -67,7 +67,7 @@ allowed_channel_ids:
 | Key | Required | Default | Notes |
 |---|---|---|---|
 | `vault_path` | yes | — | Absolute path to the Obsidian vault root. |
-| `mcp_server_command` | no | `[creek-tools-mcp]` | argv for the MCP subprocess. |
+| `mcp_server_command` | no | `[creek-tools-mcp]` | argv for the MCP subprocess. Add `--allow-intimate` after it if `attachments.channel_privacy_tiers` declares any channel `intimate` or `all`: without it `creek-tools-mcp` refuses to scan or ingest files from that channel. |
 | `allowed_user_ids` | yes | — | Discord user ids permitted to message the bot. |
 | `allowed_channel_ids` | yes | — | Channels the bot will respond in. |
 | `attachments` | no | see source | Per-attachment limits, allow/deny lists, channel privacy tiers (FEAT-027/035). `staging_subpath` must stay under `00-Creek-Meta/Inbound/`: `creek.redact.scan` is scoped to that subtree (#972), so anywhere else is ranked as intimate content and the safety pass never runs. A non-conforming value is refused at config-parse time (#1088). |

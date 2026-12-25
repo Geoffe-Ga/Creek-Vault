@@ -64,7 +64,8 @@ Two fail-closed rules, deliberately distinct — collapsing them breaks one:
   therefore fails in the safe direction. Note ``PurgeEngine.purge_fragment``
   leaves a dangling ledger record (#1080), so this branch is reachable in
   normal operation; recovery is one broader call, not a ledger hand-edit —
-  true only for a **local stdio** caller, per the consequence below.
+  true only for a **local stdio** caller on a server started with
+  ``--allow-intimate``, per the consequence below.
 
 Consequence to know: that recovery does not exist for a remote consumer.
 ``_BoundedFastMCP.call_tool`` caps every remote request at
@@ -108,7 +109,8 @@ The fix is **preventive only**: a body already clobbered by the pre-#970
 behaviour survives nowhere (provenance records hashes and paths, not content).
 Operator recovery for an already-clobbered vault is documented in
 ``docs/mcp.md`` — re-send the original entry at ``ceiling=intimate``/``all``
-from a **local stdio** caller (Adepthood cannot do this step itself: it is a
+from a **local stdio** caller on a server started with
+``--allow-intimate`` (Adepthood cannot do this step itself: it is a
 remote consumer capped at ``ceiling=personal``, per the consequence above),
 or restore from a vault-level backup. A pre-image backup is deliberately NOT
 taken: it would mint a second plaintext copy of intimate content, i.e. a new

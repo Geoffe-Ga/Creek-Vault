@@ -167,10 +167,9 @@ _LEGACY_CEILING_KEY = "privacy_tier_floor"
 # server-side set ever changes.
 #
 # The server-side cap does not back this one up: CrawDad reaches the MCP
-# server over **stdio**, which ``creek_mcp/server.py::_caller_identity``
-# classifies as a LOCAL caller (``is_remote=False``), so the remote cap
-# never fires here. (Prose reference only — crawdad has no Python
-# dependency on creek-tools.)
+# server over **stdio**, where an owner who declared an ``intimate``
+# channel lifts the server's cap with ``--allow-intimate``. (Prose
+# reference only — crawdad has no Python dependency on creek-tools.)
 #
 # Membership (``in``), never a rank comparison: ``crawdad.intents`` owns
 # the single tier-ordering table (:data:`~crawdad.intents.CEILING_RANK`)
