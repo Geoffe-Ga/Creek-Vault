@@ -69,3 +69,33 @@ the trap #1027 documented. ``tests/test_wiring_contract.py``'s
 ``test_report_error_message_lists_exactly_the_declared_types`` pins this tuple
 against the dispatch dict so the two cannot drift apart either.
 """
+
+_NO_VOICE_YET: Final[str] = (
+    "no qualifying exemplars found. A note counts once it is your own writing "
+    "and a model has sorted it, giving it a voice register and reading it as "
+    "settled or conviction"
+)
+
+REPORT_NOTHING_WRITTEN: Final[dict[str, str]] = {
+    "voice": f"No voice profiles generated: {_NO_VOICE_YET}.",
+    "lexicon": f"No lexicon generated: {_NO_VOICE_YET}.",
+    "rhetorical-patterns": f"No rhetorical patterns written: {_NO_VOICE_YET}.",
+    "decisions": "No decision notes generated: no new decision candidates found.",
+    "mode-profiles": (
+        "No mode profiles written: no classified-mode fragments found. A model "
+        "has to sort your notes first."
+    ),
+    "paradox": (
+        "No paradox notes generated: no contradictory fragment pairs beyond "
+        "those already recorded in 10-Liminal/Paradoxes/."
+    ),
+    "synchronicity": (
+        "No synchronicity notes generated: no cross-source pair a model judged "
+        "a meaningful coincidence beyond those already recorded."
+    ),
+}
+"""Why a report type wrote no file, in the words every frontend uses (#2430).
+
+The other types always write one. An assistant told only ``ok`` and an empty
+list tells the owner that the report was made.
+"""

@@ -102,7 +102,7 @@ from creek.link.embeddings import (
     EmbeddingLinker,
     EmbeddingModelUnavailableError,
 )
-from creek.surface_modes import REPORT_TYPES
+from creek.surface_modes import REPORT_NOTHING_WRITTEN, REPORT_TYPES
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response, to_privacy_override
@@ -679,6 +679,9 @@ def report_tool(
             prefix=_CONFIG_UNAVAILABLE_PREFIX,
             exc=exc.cause,
         )
+    if not written_paths and report_type in REPORT_NOTHING_WRITTEN:
+        reason = REPORT_NOTHING_WRITTEN[report_type]
+        extra_fields = {"nothing_written": reason} | extra_fields
     relative_paths = [str(p.relative_to(vault_path)) for p in written_paths]
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
