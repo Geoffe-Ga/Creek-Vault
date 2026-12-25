@@ -25,14 +25,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import frontmatter
+import pytest
 
 from creek.purge import PurgeEngine, engine
 from creek.purge.engine import VAULT_PURGE_CONFIRMATION
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 OUTSIDE_ID = "frag-outside-the-vault"
 """The id declared by the planted out-of-vault file.
@@ -680,9 +679,11 @@ def test_the_lexicon_sweep_never_reads_a_note_linked_out_of_the_vault(
     assert str(outside_note) not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "named", ["[[frag-a]]", "[[a-page|A page]] %%frag-a%%", "frag-a"]
+)
 def test_an_in_vault_lexicon_note_quoting_the_id_is_still_removed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
 ) -> None:
     """Counterweight for the lexicon guard: containment, not link-phobia.
 
@@ -694,7 +695,9 @@ def test_an_in_vault_lexicon_note_quoting_the_id_is_still_removed(
     lexicon.mkdir(parents=True, exist_ok=True)
     _write_fragment(vault, "frag-a", "Inside")
     note = lexicon / "glossary.md"
-    note.write_text("- [[frag-a]] - a sentence\n", encoding="utf-8")
+    note.write_text(f"- {named} - a sentence\n", encoding="utf-8")
+    longer = lexicon / "another.md"
+    longer.write_text("- frag-a-1 - a sentence\n", encoding="utf-8")
     seen = _spy_on_match_reads(monkeypatch)
 
     result = PurgeEngine(vault).purge_fragment("frag-a")
@@ -702,6 +705,7 @@ def test_an_in_vault_lexicon_note_quoting_the_id_is_still_removed(
     assert note in seen
     assert result.voice_artifacts_removed == 1
     assert not note.exists()
+    assert longer.exists()
 
 
 def test_the_profile_sweep_never_reads_a_profile_linked_out_of_the_vault(

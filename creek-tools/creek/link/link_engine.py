@@ -891,7 +891,6 @@ def _name_write_and_stamp(
         for cluster_id, ids in members_by_id.items()
     }
     pages = existing_pages(vault_path, kind.name)
-    others = existing_pages(vault_path, "eddy" if kind.name == "thread" else "thread")
     with stage.hold.released():
         outcome = name_clusters(
             models,
@@ -899,7 +898,7 @@ def _name_write_and_stamp(
             namer=None if namer is None else namer.with_bodies(_body_reader(stage)),
             pages=pages,
             kind=kind.name,
-            taken={page.title for page in others.values()},
+            taken=_other_kind_titles(vault_path, kind.name),
         )
     kept, outcome = _still_whole(models, members_by_id, outcome, stage)
     outcome = drop_placeholder_pages(kept, outcome, pages)
@@ -921,6 +920,15 @@ def _name_write_and_stamp(
     live = {f"[[{model.title}]]" for model in written}
     _drop_replaced_links(replaced, live=live, stage=stage, links_field=field)
     return written, fragments_updated, outcome.pending
+
+
+def _other_kind_titles(vault_path: Path, kind: str) -> set[str]:
+    """Return every eddy's title for a thread, and every thread's for an eddy.
+
+    A page is found by its name alone, so the two can't share one (#2455).
+    """
+    other = "eddy" if kind == "thread" else "thread"
+    return {page.title for page in existing_pages(vault_path, other).values()}
 
 
 def _still_whole(

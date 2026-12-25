@@ -84,7 +84,7 @@ Generated rather than hand-typed, so they do not make a note "edited", and
 nothing reads them, so a rebuilt note goes without.
 """
 
-_BODY_LINK_RE: Final[re.Pattern[str]] = re.compile(r"\[\[([^\]|#]+)")
+_NOTE_ID_RE: Final[re.Pattern[str]] = re.compile(r"\bfrag-[\w-]+")
 
 _ENERGY_SECTION_RE: Final[re.Pattern[str]] = re.compile(
     r"^## What energy remains$(.*?)^## Related Fragments$",
@@ -163,7 +163,7 @@ class _Note:
     def named_ids(self) -> frozenset[str]:
         """Return every id the note names, in its frontmatter or its body."""
         return frozenset(self.fragment_ids) | frozenset(
-            _BODY_LINK_RE.findall(self.post.content)
+            _NOTE_ID_RE.findall(self.post.content)
         )
 
 
