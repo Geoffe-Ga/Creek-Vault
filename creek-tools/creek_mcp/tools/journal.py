@@ -128,11 +128,10 @@ import frontmatter
 
 from creek._fslock import VaultLockTimeoutError, vault_lock
 from creek.classify.privacy_filter import max_source_tier, source_tiers
-from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR
+from creek.ingest.journal_staging import JOURNAL_STAGING_RELDIR, journal_note_name
 from creek.ingest.markdown import MarkdownIngestor
 from creek.ingest.pipeline import derive_source_key, ledger_for_source, run_ingest
 from creek.models import PrivacyTier
-from creek.time import LA_TZ
 from creek.vault.mutations import (
     CONTENT_MUTATION_LOCK_RELPATH,
     content_mutation_lock_path,
@@ -245,27 +244,6 @@ def _stage_entry(
     )
     staged.write_text(frontmatter.dumps(post), encoding="utf-8")
     return staged
-
-
-def _entry_name(timestamp: str | None) -> str:
-    """Return what an entry's note is called: the day it was written.
-
-    The day and nothing the entry says, because a title is shown in more places
-    than a body.
-
-    Args:
-        timestamp: The entry's ISO-8601 time, or ``None`` for now.
-
-    Returns:
-        ``Journal`` and the date, in the zone the time was given in.
-    """
-    try:
-        written = (
-            datetime.fromisoformat(timestamp) if timestamp else datetime.now(LA_TZ)
-        )
-    except ValueError:
-        return "Journal"
-    return f"Journal {written.date().isoformat()}"
 
 
 def _resolve_fragment_id(vault_path: Path, staged: Path) -> str | None:
@@ -531,7 +509,7 @@ def _ingest_validated_entry(
             source_type=_SOURCE_TYPE,
             input_path=staged,
             vault_path=vault_path,
-            source_name=_entry_name(timestamp),
+            source_name=journal_note_name(timestamp),
         )
     except FileNotFoundError:
         return refusal_response(
