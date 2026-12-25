@@ -21,11 +21,21 @@ to locate the originating commit for any reference below.
   said, or the `conversations.json` inside it. `creek process --source
   ~/exports` finds an export in any folder below, zipped or not. `creek purge
   source --source-path <archive>.zip` erases everything that came out of one.
+- **A local model reads the whole of a long note.** Creek asks Ollama for the
+  room each prompt needs. Ollama's own default holds Creek's instructions and
+  about 900 words, and it dropped the instructions first when a note was longer.
+  `llm.context_tokens` sets the size by hand, for a computer short of memory. A
+  managed vault keeps its container's setting.
 - **Creek reads the file claude.ai sends you.** `--type claude`, `creek process`
   and an upload read claude.ai's own `conversations.json`: a list of
   conversations with their messages under `chat_messages`. Creek only knew a
   shape claude.ai does not write, so a real export gave no notes and no error.
   The shapes it read before still work.
+- **Four smaller repairs.** `creek classify --calibrate` works in an installed
+  Creek, because its examples come with it. `creek classify` says why the model
+  gave no verdict, as `creek process` does. A Google Drive sync follows the
+  vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
+  the Claude export claude.ai really sends.
 - **Creek installs with one command and checks itself.** `install.sh` installs a
   numbered release on a Mac with an Apple chip (macOS 14 or later) or on Linux,
   with the package versions the release was tested with. It needs no Python and
@@ -38,11 +48,9 @@ to locate the originating commit for any reference below.
   carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
   Desktop starts the Creek you installed, with no settings file to edit. The
   Intimate notes limit applies as it does to every assistant.
-- **Four smaller repairs.** `creek classify --calibrate` works in an installed
-  Creek, because its examples come with it. `creek classify` says why the model
-  gave no verdict, as `creek process` does. A Google Drive sync follows the
-  vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
-  the Claude export claude.ai really sends.
+- **A scan sent through an assistant is read.** `creek.upload` and
+  `creek.ingest` stored a scanned PDF as an empty note, and read pictures even in
+  a vault with `ocr.enabled: false`. Both now follow the vault's `ocr` settings.
 - **Creek waits for a model on an ordinary computer.** It gave the local model 30
   seconds for each note. Without a graphics chip the default model needs longer
   than that to read one, so nothing was ever classified there. It now waits ten
