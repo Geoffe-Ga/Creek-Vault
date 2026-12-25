@@ -63,7 +63,8 @@ class IngestRunResult:
         created / updated / unchanged: Per-action tallies of the idempotent write.
         tombed: Ledgered units soft-tombed because a full-source pass no longer
             saw them.
-        skipped: Units skipped by incremental/``since`` filtering.
+        skipped: Units left out by incremental/``since`` filtering (#677), and
+            those of a file another type filed (#2474).
         warnings: Non-fatal operator advisories. Unlike *errors*, these do not
             mean anything failed — they mean the run detected a vault state
             that will cause trouble if left alone (#1329). Written for an
@@ -2295,6 +2296,7 @@ def run_ingest(
     Returns:
         An :class:`IngestRunResult` with the write tallies and any errors.
     """
+    from creek.ingest.file_readers import leave_what_others_filed
     from creek.vault.writer import VaultWriter
 
     writer = VaultWriter(vault_path=vault_path)
@@ -2362,10 +2364,13 @@ def run_ingest(
     errors: list[str] = [f"[{source_type}] {err}" for err in ingest_result.errors]
     fragment_ids: list[str] = []
     written = 0
-    skipped = 0
     counts: dict[str, int] = {}
     seen_keys: set[str] = set()
-    for parsed in ingest_result.fragments:
+    fragments, left_alone = leave_what_others_filed(
+        ingest_result.fragments, source_type, ledger_source, writer, vault_path
+    )
+    skipped = len(ingest_result.fragments) - len(fragments)
+    for parsed in fragments:
         try:
             assembled = assemble_ingested_fragment(parsed)
         except (KeyError, ValueError) as exc:
@@ -2419,7 +2424,7 @@ def run_ingest(
         if action != "unchanged":
             tally.add(assembled)
 
-    for found in tally.advisories():
+    for found in (*left_alone, *tally.advisories()):
         warn(found, ceiling_safe=found)
 
     tombed = tomb_missing_units(

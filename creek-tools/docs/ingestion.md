@@ -64,6 +64,10 @@ Two consequences worth knowing:
   source path, timestamp and content, so the arbitration decides the body
   text, the id, and the `YYYY-MM-DD-` prefix on the vault filename.
 
+A file that already has a note keeps the ingestor that made it, whatever its
+place in that order, so an edit lands in the one note. `creek ingest --type`
+leaves such a file alone when another type made its note, and says so (#2474).
+
 Before this behaviour existed (issue #1304) every claimant's output was
 written, so a `.txt`, `.html`, `.csv`, `.py` or README-shaped `.md` file
 produced two or three fragments per run.
@@ -252,7 +256,7 @@ creek ingest --type code         --input ~/projects/diary     --vault ~/Obsidian
 - `SourcePlatform.OTHER` is a metadata label, not a standalone ingestor — `DocumentIngestor` assigns it to HTML / TXT inputs too, and it is also reserved for downstream-synthesised fragments.
 - The fragment id is derived from the file's **mtime**, not the wall-clock time you ran `creek ingest` — re-ingesting an unchanged file reuses the same mtime and therefore the same id, so the write is a genuine no-op. (Wall clock is used only as a fallback for a pathless/synthetic document where `stat()` fails.)
 - `created` and `authored_at` in the frontmatter are both the file's mtime, kept in UTC.
-- Known limitation: this source has no ingest ledger (see [Idempotency](#idempotency)), so a bare `touch` — or any edit — bumps the mtime and mints a *new* fragment rather than updating the existing one. Tracked in [#953](https://github.com/Geoffe-Ga/Creek-Vault/issues/953).
+- An edited file updates the note it already has. See [Idempotency](#idempotency).
 
 ## Google Drive
 
@@ -351,7 +355,7 @@ still writing ([#2079](https://github.com/Geoffe-Ga/Creek-Vault/issues/2079)).
 
 Fragment IDs are deterministic — `SHA-256(source, timestamp, content)[:12]` — so identity is stable only if `timestamp` is. Every ingestor derives `timestamp` from the source itself rather than from wall clock: the message's own epoch for conversation exports (Claude/ChatGPT/Discord), and the file's own metadata (frontmatter date, creation time, or modification time, depending on the ingestor) for file-based sources. Re-running `creek ingest` against unchanged input reuses the same ids and writes nothing new, which is what lets `creek process` be safe to run on a cron.
 
-The caveat: a source keyed on mtime treats *any* filesystem touch as a change, not just a meaningful edit — see [Generic](#generic-generic) for the concrete case. Ledger-backed sources avoid this: the markdown (journal) source tracks a stable `source_key` per file in a per-source ledger and, on a changed mtime, **updates the existing fragment in place** (preserving its id, classifications, and links) instead of minting a duplicate — see [`docs/idempotent-ingest.md`](idempotent-ingest.md). `generic` doesn't have a ledger yet, so for it, mtime-keyed identity only buys "unchanged file re-ingests as a no-op," not "edited file updates in place" ([#953](https://github.com/Geoffe-Ga/Creek-Vault/issues/953)).
+An edited file is the harder case. The `markdown`, `document` and `generic` types keep a ledger: a stable `source_key` for each file, so an edit **updates the existing note in place** (keeping its id, classifications and links) instead of making a second one. See [`docs/idempotent-ingest.md`](idempotent-ingest.md). The other types have none, so an edited spreadsheet or program is a new note.
 
 ## AI-chat attribution (per turn)
 
