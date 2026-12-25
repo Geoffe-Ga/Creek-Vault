@@ -91,7 +91,6 @@ llm:
   provider: ollama                       # or "anthropic"
   model: mistral                         # optional; omit for the provider default
   batch_size: 50
-  max_concurrent: 5
   unclassified_threshold: 0.55           # FEAT-017: bias for Mode / Orientation / Dosage
 ```
 

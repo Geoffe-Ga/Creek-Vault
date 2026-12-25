@@ -1037,9 +1037,9 @@ def _build_classify_throttle(
     throttle: dict[int, threading.BoundedSemaphore] = {}
     workers = 0
     for classifier in tier_classifiers.distinct():
-        max_concurrent = classifier.config.max_concurrent
-        throttle[id(classifier)] = threading.BoundedSemaphore(max_concurrent)
-        workers += max_concurrent
+        width = classifier.config.concurrency
+        throttle[id(classifier)] = threading.BoundedSemaphore(width)
+        workers += width
     return throttle, workers
 
 

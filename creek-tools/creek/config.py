@@ -151,6 +151,10 @@ def selected_config_file(vault: Path | None) -> Path | None:
     return CWD_CONFIG_PATH if CWD_CONFIG_PATH.exists() else None
 
 
+_REMOTE_CONCURRENCY: Final[int] = 5
+"""Requests in flight to a provider that answers them side by side."""
+
+
 class LLMConfig(BaseModel):
     """LLM provider configuration."""
 
@@ -248,8 +252,14 @@ class LLMConfig(BaseModel):
     the embeddings pass (``creek/link/embeddings.py``) and process nothing, so
     the misconfig fails fast at load time instead of silently doing no work."""
 
-    max_concurrent: int = Field(default=5, ge=1)
-    """Maximum number of concurrent LLM requests.
+    max_concurrent: int | None = Field(default=None, ge=1)
+    """Maximum number of concurrent LLM requests; :attr:`concurrency` reads it.
+
+    ``None`` (the default) sends ``ollama`` one at a time and any other
+    provider five. Ollama answers one at a time unless it is started with
+    ``OLLAMA_NUM_PARALLEL``, and a request it is holding back uses up its own
+    :attr:`request_timeout_seconds` while it waits: on a computer without a
+    graphics chip, 35 of 52 notes were given up on that way (#2466).
 
     Must be at least 1: a value below 1 would build a ``BoundedSemaphore(0)``
     in the per-provider classify pool (PR #799) and hang forever on the first
@@ -265,6 +275,18 @@ class LLMConfig(BaseModel):
     lenient; tighten it once a calibration set exists (FEAT-017b) and
     the per-dimension agreement rate on your corpus is known.
     """
+
+    @property
+    def concurrency(self) -> int:
+        """How many requests to have in flight at once.
+
+        Returns:
+            :attr:`max_concurrent` when the owner set it, else what suits the
+            provider.
+        """
+        if self.max_concurrent is not None:
+            return self.max_concurrent
+        return 1 if self.provider == "ollama" else _REMOTE_CONCURRENCY
 
     @field_validator("provider")
     @classmethod

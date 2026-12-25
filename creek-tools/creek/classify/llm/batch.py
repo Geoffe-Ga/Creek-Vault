@@ -58,7 +58,7 @@ def run_batch(
     """Drive a concurrent batch classification through ``classifier``.
 
     Submits one ``classifier.classify`` task per fragment to a thread
-    pool sized by ``classifier.config.max_concurrent``, paces
+    pool sized by ``classifier.config.concurrency``, paces
     submissions by ``classifier.RATE_LIMIT_DELAY`` to avoid bursting
     the provider, and aggregates per-fragment outcomes into a
     :class:`BatchStats` summary logged on completion.
@@ -78,7 +78,7 @@ def run_batch(
     ordered: list[Fragment] = fragments.copy()
 
     with ThreadPoolExecutor(
-        max_workers=classifier.config.max_concurrent,
+        max_workers=classifier.config.concurrency,
     ) as executor:
         futures: dict[Future[Fragment], int] = {}
         for idx, frag in enumerate(fragments):

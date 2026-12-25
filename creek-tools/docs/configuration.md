@@ -65,7 +65,7 @@ llm:
   model: mistral          # optional; omit to use the provider's own default
   ollama_url: http://localhost:11434
   batch_size: 50
-  max_concurrent: 5
+  max_concurrent: 1       # optional; see below
 ```
 
 | Field            | Default   | Notes |
@@ -76,7 +76,7 @@ llm:
 | `request_timeout_seconds` | 600 | How long to wait for one answer from Ollama. A computer without a graphics chip can take minutes over one note; raise it for a slower computer or a larger model. A managed vault waits 30. |
 | `context_tokens` | *(unset)* | How much Ollama is asked to read at once, in tokens. Unset, Creek asks for what each prompt needs, from 8,192 to 32,768. A lower number uses less memory, and Ollama then cuts long prompts from the start. |
 | `batch_size`     | `50`      | Items per batch call. |
-| `max_concurrent` | `5`       | Concurrent requests in flight. |
+| `max_concurrent` | *(unset)* | Requests in flight at once. Unset, Creek sends Ollama one at a time and any other provider five. Ollama answers one at a time unless you start it with `OLLAMA_NUM_PARALLEL`, and a note waiting its turn uses up its own `request_timeout_seconds`. |
 
 When `provider: anthropic`, set `ANTHROPIC_API_KEY` in the environment. Local Ollama models require nothing in the environment beyond the server being running.
 
