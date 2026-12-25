@@ -166,12 +166,15 @@ def parse_posts_rows(lines: Iterable[str]) -> dict[str, dict[str, str]]:
             strings :class:`csv.DictReader` accepts.
 
     Returns:
-        The known columns of every joinable row, keyed by its ``post_id``
-        cell exactly as written.
+        The known columns of every joinable row, keyed as
+        :func:`~creek.ingest._detection.extract_post_id` keys a post's file.
+        Substack writes the file's whole stem, ``<id>.<slug>``, in that cell
+        (#2434); an older export holds the id alone.
     """
     metadata: dict[str, dict[str, str]] = {}
     for row in csv.DictReader(lines):
-        post_id = (row.get("post_id") or "").strip()
+        cell = (row.get("post_id") or "").strip()
+        post_id = extract_post_id(cell) or cell
         if not post_id:
             continue
         metadata[post_id] = {
@@ -190,7 +193,7 @@ def _parse_posts_csv(csv_path: Path) -> dict[str, dict[str, str]]:
     """
     if not csv_path.is_file():
         return {}
-    with csv_path.open(newline="", encoding="utf-8") as handle:
+    with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         return parse_posts_rows(handle)
 
 

@@ -14,14 +14,13 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from creek.models import SourcePlatform
 from creek.vault.reader import iter_vault_fragments
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from creek.models import Fragment
     from creek.vault.writer import VaultWriter
 
@@ -103,17 +102,26 @@ def _words_of(fragment: Fragment, body: str) -> _Words | None:
         body: Its body.
 
     Returns:
-        The platform, conversation, channel, moment and a digest of the body.
-        ``None`` for a note that is not from an export, or that carries no date
-        of its own: two undated notes saying "yes" are not known to be one.
+        The platform, conversation, channel, moment (or post) and a digest of the body.
+        ``None`` for a note that is not from an export, or for an undated
+        message: two of those saying "yes" are not known to be one. A post is
+        known by its file's name in place of a date, because Creek once lost
+        the date of every post it read (#2434) and the same post now arrives
+        with one.
     """
-    if fragment.source.platform not in _EXPORT_PLATFORMS or not fragment.authored_at:
+    if fragment.source.platform not in _EXPORT_PLATFORMS:
+        return None
+    if fragment.source.platform == SourcePlatform.SUBSTACK:
+        moment = Path(fragment.source.original_file or "").name
+    elif fragment.authored_at is not None:
+        moment = fragment.authored_at.astimezone(UTC).isoformat()
+    else:
         return None
     return (
         str(fragment.source.platform),
         fragment.source.conversation_id,
         fragment.source.channel,
-        fragment.authored_at.astimezone(UTC).isoformat(),
+        moment,
         hashlib.sha256(body.strip().encode()).hexdigest(),
     )
 

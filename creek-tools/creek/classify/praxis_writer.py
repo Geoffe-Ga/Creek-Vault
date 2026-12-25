@@ -88,6 +88,12 @@ _LINE_MARKER_RE: Final[re.Pattern[str]] = re.compile(
 )
 """Markdown heading, quote, list and task-checkbox prefixes on a line."""
 
+_EMBED_RE: Final[re.Pattern[str]] = re.compile(r"!\[\[[^\]\n]*\]\]")
+"""An embedded picture or page, which opens the note of every scan (#2435)."""
+
+_CODES_RE: Final[re.Pattern[str]] = re.compile(r"\*\*|`")
+"""Bold and code marks, which open the note of every function."""
+
 _SENTENCE_END_RE: Final[re.Pattern[str]] = re.compile(r"[.!?](?=\s|$)")
 """A sentence terminator followed by whitespace or the end of the text."""
 
@@ -152,14 +158,13 @@ def praxis_title(fragment: Fragment, body: str) -> str:
         body: The fragment's markdown body.
 
     Returns:
-        The first sentence of *body*'s first line of prose (markdown line
-        markers stripped, whitespace collapsed; a line break ends a sentence
-        too), bounded to :data:`PRAXIS_TITLE_MAX_CHARS`.
+        The first sentence of *body*'s first line of prose (embeds and
+        Markdown marks stripped, whitespace collapsed; a line break ends a
+        sentence too), bounded to :data:`PRAXIS_TITLE_MAX_CHARS`.
         Falls back to the fragment's own title when the body has no prose.
     """
-    lines = (
-        " ".join(line.split()) for line in _LINE_MARKER_RE.sub("", body).splitlines()
-    )
+    plain = _LINE_MARKER_RE.sub("", _CODES_RE.sub("", _EMBED_RE.sub("", body)))
+    lines = (" ".join(line.split()) for line in plain.splitlines())
     prose = next((line for line in lines if line), "")
     end = _SENTENCE_END_RE.search(prose)
     sentence = prose[: end.end()] if end else prose

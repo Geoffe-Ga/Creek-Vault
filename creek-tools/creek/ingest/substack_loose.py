@@ -125,10 +125,8 @@ def is_substack_manifest(filename: str, raw: bytes) -> bool:
 def parse_manifest_rows(raw: bytes) -> dict[str, dict[str, str]]:
     """Parse a manifest's rows, keyed by the numeric post id.
 
-    Some exports spell a ``post_id`` cell ``<id>.<slug>``, the post file's
-    stem; others the bare id. Both are keyed by the leading digits, which is
-    what a post filename yields, and a row with no leading digits cannot be
-    joined and is dropped.
+    A row whose ``post_id`` has no leading digits cannot be joined to a post's
+    file, and is dropped.
 
     Args:
         raw: The manifest's bytes.
@@ -137,12 +135,8 @@ def parse_manifest_rows(raw: bytes) -> dict[str, dict[str, str]]:
         ``{post_id: {column: value}}`` over Substack's known columns.
     """
     text = raw.decode("utf-8-sig", errors="replace")
-    rows: dict[str, dict[str, str]] = {}
-    for cell, row in parse_posts_rows(io.StringIO(text, newline="")).items():
-        post_id = extract_post_id(cell)
-        if post_id is not None:
-            rows[post_id] = row
-    return rows
+    rows = parse_posts_rows(io.StringIO(text, newline=""))
+    return {key: row for key, row in rows.items() if extract_post_id(key) == key}
 
 
 def _entry_from_json(value: object) -> ManifestEntry | None:

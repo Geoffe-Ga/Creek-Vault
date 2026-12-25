@@ -82,6 +82,14 @@ to locate the originating commit for any reference below.
   Desktop starts the server from another one, so it answered as if there were no
   vault. `creek-tools-mcp --vault <path>` names the vault, and refuses a folder
   that isn't one. Setups that already work need no change.
+- **An RTF file reads as its words.** It was kept as raw formatting codes. Import
+  the file again and its note is corrected.
+- **Substack posts keep their title and date.** Every post in an export was filed
+  under its file name and the day you imported it. To correct posts you imported
+  before, remove them with `creek purge source substack` and import the
+  export again.
+- **A practice page is named in words.** One made from a scan or a program was
+  named after the codes at the top of its note.
 - **What an assistant sends keeps its name.** An uploaded `letter.pdf` becomes a
   note called `letter`. It was called after the id the assistant sent with it.
   A journal entry's note is called `Journal` and the day it was written.
