@@ -38,6 +38,11 @@ to locate the originating commit for any reference below.
   carries `creek.mcpb`. Open it on a Mac, choose your vault's folder, and Claude
   Desktop starts the Creek you installed, with no settings file to edit. The
   Intimate notes limit applies as it does to every assistant.
+- **Four smaller repairs.** `creek classify --calibrate` works in an installed
+  Creek, because its examples come with it. `creek classify` says why the model
+  gave no verdict, as `creek process` does. A Google Drive sync follows the
+  vault's `ocr` settings, so a synced scan is read. `docs/seeding.md` describes
+  the Claude export claude.ai really sends.
 - **Creek waits for a model on an ordinary computer.** It gave the local model 30
   seconds for each note. Without a graphics chip the default model needs longer
   than that to read one, so nothing was ever classified there. It now waits ten

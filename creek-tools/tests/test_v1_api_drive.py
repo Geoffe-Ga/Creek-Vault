@@ -34,6 +34,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import frontmatter
@@ -45,6 +47,7 @@ from creek.config import _READONLY_SCOPES, GoogleDriveConfig
 from creek.ingest import INGESTOR_REGISTRY
 from creek.ingest import gdrive as gdrive_module
 from creek.ingest.gdrive import _REVOKE_URL, DriveFile, RevokeResult
+from creek.ingest.images import OCR_ENGINES, OcrResult
 from creek.ingest.pipeline import run_ingest
 from creek.vault.mutations import CONTENT_MUTATION_BUSY_REASON
 from creek_mcp.api.bundle import build_bundle
@@ -81,8 +84,6 @@ from tests.v1_api_support import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     import httpx
 
 # --------------------------------------------------------------------------- #
@@ -2811,3 +2812,62 @@ def test_a_content_busy_sync_never_reads_as_a_deletion_to_a_staging_ingest(
     orphaned = vault / "10-Liminal" / "Orphaned"
     assert again.tombed == 0
     assert sorted(orphaned.rglob("*.md")) == []
+
+
+class _FixedOcrEngine:
+    """An OCR engine that reads one sentence off every picture."""
+
+    def __init__(self, language: str = "eng") -> None:
+        """Accept the language the vault's settings name."""
+        self.language = language
+
+    def is_available(self) -> bool:
+        """Report the engine usable."""
+        return True
+
+    def extract_text(self, image_path: Path) -> OcrResult:
+        """Return the fixed reading."""
+        del image_path
+        return OcrResult(text="The gate code is on the barn door", confidence=0.95)
+
+    def extract_pdf_pages(self, pdf_path: Path) -> list[OcrResult]:
+        """Read nothing: these tests sync a picture."""
+        del pdf_path
+        return []
+
+
+@pytest.mark.parametrize(
+    ("ocr", "status", "read"),
+    [
+        ("", HTTPStatus.OK, True),
+        ("ocr:\n  engine: noticeboard\n", HTTPStatus.OK, True),
+        ("ocr:\n  enabled: false\n", HTTPStatus.OK, False),
+        ("ocr:\n  engine: no-such-engine\n", HTTPStatus.SERVICE_UNAVAILABLE, False),
+    ],
+)
+def test_a_synced_picture_follows_the_vaults_ocr_settings(
+    vault: Path,
+    configured: Path,
+    token_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ocr: str,
+    status: HTTPStatus,
+    read: bool,
+) -> None:
+    """On, it is read; off, it isn't; a mistyped engine fetches nothing (#2420)."""
+    del configured
+    config = Path(os.environ["CREEK_CONFIG"])
+    config.write_text(config.read_text(encoding="utf-8") + ocr, encoding="utf-8")
+    engine = "noticeboard" if "noticeboard" in ocr else "pytesseract"
+    monkeypatch.setitem(OCR_ENGINES, engine, _FixedOcrEngine)
+    _connect(token_path)
+    stub = _StubDrive([_drive_file("id-1", "barn.png")], {"id-1": b"not looked at"})
+    _stubbed(monkeypatch, stub)
+
+    with client(vault_path=vault) as test_client:
+        response = _sync(test_client)
+
+    assert response.status_code == status, response.text
+    notes = [note.read_text("utf-8") for note in (vault / "01-Fragments").rglob("*.md")]
+    assert any("barn door" in note for note in notes) is read
+    assert bool(stub.downloads) is (status == HTTPStatus.OK)

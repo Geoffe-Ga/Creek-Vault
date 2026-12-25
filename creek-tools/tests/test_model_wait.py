@@ -150,4 +150,6 @@ def test_classify_fails_the_same_way(
     result = CliRunner().invoke(app, ["classify", "--vault", str(vault)])
 
     assert result.exit_code == 1, result.output
-    assert "gave no verdict on 1 of 1 note(s)" in " ".join(result.output.split())
+    said = " ".join(result.output.split())
+    assert "gave no verdict on 1 of 1 note(s)" in said
+    assert "llm.request_timeout_seconds" in said

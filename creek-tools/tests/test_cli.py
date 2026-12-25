@@ -9,7 +9,7 @@ import frontmatter
 import pytest
 from typer.testing import CliRunner
 
-from creek.cli import app, console
+from creek.cli import _DEFAULT_CALIBRATION_FIXTURE, app, console
 from creek.ingest.base import IngestResult
 from creek.ingest.gdrive import DownloadResult, DriveFile
 
@@ -1209,9 +1209,7 @@ def test_classify_calibrate_renders_report(
 ) -> None:
     """`--calibrate` runs the fixture and prints a per-dimension table."""
     _stub_fixed_label_classifier_in_cli(monkeypatch)
-    fixture = (
-        Path(__file__).parent / "fixtures" / "classification" / "calibration_set.yaml"
-    )
+    fixture = _DEFAULT_CALIBRATION_FIXTURE
     result = runner.invoke(
         app,
         [
@@ -1274,9 +1272,7 @@ def test_classify_calibrate_enforce_floors_passes_on_perfect_agreement(
         "creek.classify.calibration.run_calibration",
         _perfect_report,
     )
-    fixture = (
-        Path(__file__).parent / "fixtures" / "classification" / "calibration_set.yaml"
-    )
+    fixture = _DEFAULT_CALIBRATION_FIXTURE
     result = runner.invoke(
         app,
         [
@@ -1317,9 +1313,7 @@ def test_classify_calibrate_enforce_floors_fails_on_breach(
         "creek.classify.calibration.run_calibration",
         _below_floor_report,
     )
-    fixture = (
-        Path(__file__).parent / "fixtures" / "classification" / "calibration_set.yaml"
-    )
+    fixture = _DEFAULT_CALIBRATION_FIXTURE
     result = runner.invoke(
         app,
         [

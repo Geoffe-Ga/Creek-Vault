@@ -103,7 +103,7 @@ Per-fragment LLM classification is noisy. To turn that noise into a gauge an ope
 creek classify --calibrate
 ```
 
-The fixture path defaults to `tests/fixtures/classification/calibration_set.yaml`, resolved from the `creek-tools/` source layout regardless of your current working directory. To point at a custom fixture, pass `--calibration-fixture`:
+The examples come with Creek (`creek/classify/examples/calibration_set.yaml` in the source). To point at a custom fixture, pass `--calibration-fixture`:
 
 ```bash
 creek classify --calibrate --calibration-fixture path/to/my_fixture.yaml

@@ -389,6 +389,7 @@ class ClassifySummary:
             re-classify. Only its privacy tier and hashtags may still be
             written. Non-zero means the corpus is under-classified and the
             run is worth repeating.
+        llm_failure_reason: Why the last of those calls produced nothing.
         errors: Human-readable error messages (one per failure).
         privacy_tiers_assigned: Fragments that carried no privacy tier (or an
             explicit ``unclassified``) and were given one (issue #876).
@@ -457,6 +458,7 @@ class ClassifySummary:
     praxis_written: int = 0
     split_route: bool = False
     withheld_above_ceiling: int = 0
+    llm_failure_reason: str = ""
 
 
 @dataclass
@@ -478,6 +480,7 @@ class _RunCounts:
     healed_unearned_llm: int = 0
     withheld_above_ceiling: int = 0
     changed_mid_pass: int = 0
+    llm_failure_reason: str = ""
     unreadable: int = 0
     """Files that could not be read; each is also one entry in :attr:`errors`."""
     """Verdicts dropped because their fragment changed or went away while the
@@ -979,6 +982,7 @@ def _run_classify_with_content_lock_held(
         praxis_marked=counts.praxis_marked,
         tags_extracted=counts.tags_extracted,
         llm_call_failed=counts.llm_call_failed,
+        llm_failure_reason=counts.llm_failure_reason,
         healed_unearned_llm=counts.healed_unearned_llm,
         praxis_written=praxis.written,
         split_route=tier_classifiers.split(),
@@ -1873,6 +1877,7 @@ def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
         return
     prepared = staged.prepared
     if verdict.outcome is ClassifyOutcome.LLM_FAILED:
+        counts.llm_failure_reason = verdict.reasoning or counts.llm_failure_reason
         _record_failed_call(staged.md_file, prepared, counts)
         return
     new_fragment = verdict.new_fragment
@@ -2435,7 +2440,7 @@ def _classify_one(
         :attr:`ClassifyOutcome.LLM_FAILED` the fragment is *fragment*,
         unchanged, and the caller writes no verdict. ``reasoning`` is the
         LLM's reasoning trace (FEAT-017); empty string when the LLM
-        produced no preamble.
+        produced no preamble. On a failure it is why the call failed (#2410).
     """
     if llm is None:  # pragma: no cover  # no issue: defensive guard, unreachable
         msg = "a model classifier is required"
@@ -2447,7 +2452,7 @@ def _classify_one(
         # The call failed (provider unavailable / retries exhausted) and
         # returned the fragment unchanged. No verdict is written (#2156): not
         # a lying ``llm`` stamp (#744) and not a keyword verdict in its place.
-        return fragment, ClassifyOutcome.LLM_FAILED, ""
+        return fragment, ClassifyOutcome.LLM_FAILED, llm_result.failure
     return llm_result.fragment, ClassifyOutcome.CLASSIFIED, llm_result.reasoning
 
 
