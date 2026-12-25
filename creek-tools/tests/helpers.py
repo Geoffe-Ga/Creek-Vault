@@ -125,3 +125,12 @@ def write_raw_fragment_file(
         ),
         encoding="utf-8",
     )
+
+
+def put_note_in_thread(vault: Path, title: str, tier: str = "open") -> None:
+    """Write a note of *tier* that names the thread *title*."""
+    folder = vault / "01-Fragments" / "Notes"
+    folder.mkdir(parents=True, exist_ok=True)
+    note = frontmatter.Post("", privacy_tier=tier, threads=[f"[[{title}]]"])
+    path = folder / f"{title} {tier}.md"
+    path.write_text(frontmatter.dumps(note), encoding="utf-8")

@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 import frontmatter
 import pytest
 
+from tests.helpers import put_note_in_thread
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
@@ -897,15 +899,11 @@ class TestGenerateCompostReport:
             page = vault_path / "02-Threads" / folder / f"{title}.md"
             page.parent.mkdir(parents=True, exist_ok=True)
             page.write_text(
-                f"---\ntitle: {title}\nstatus: {status}\n---\n", encoding="utf-8"
+                f"---\ntype: thread\ntitle: {title}\nstatus: {status}\n---\n",
+                encoding="utf-8",
             )
             for tier in tiers:
-                note = vault_path / "01-Fragments" / f"{title} {tier}.md"
-                note.parent.mkdir(parents=True, exist_ok=True)
-                note.write_text(
-                    f"---\nprivacy_tier: {tier}\nthreads:\n- '[[{title}]]'\n---\n",
-                    encoding="utf-8",
-                )
+                put_note_in_thread(vault_path, title, tier)
         (vault_path / "02-Threads" / "broken-thread.md").write_bytes(b"\x00\x01")
 
         path = tracker.generate_compost_report(vault_path)

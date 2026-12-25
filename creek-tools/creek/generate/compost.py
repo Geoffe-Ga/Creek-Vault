@@ -1120,9 +1120,9 @@ class CompostTracker:
         active: list[tuple[str, str]] = []
         for md_file in vault_markdown(vault_path, threads_dir):
             meta = read_header_meta(md_file)
-            title = str(meta.get("title") or md_file.stem)
-            if meta.get("status") != ThreadStatus.ACTIVE.value:
+            if (meta.get("type"), meta.get("status")) != ("thread", "active"):
                 continue
+            title = str(meta.get("title") or md_file.stem)
             if max_source_tier(tiers.get(title, [])) is not PrivacyTier.INTIMATE:
                 active.append((link_safe_name(title), md_file.stem))
         return active

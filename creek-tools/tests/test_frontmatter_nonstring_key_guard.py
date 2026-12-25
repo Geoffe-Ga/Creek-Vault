@@ -45,7 +45,7 @@ from creek.models import (
     SourcePlatform,
 )
 from creek.vault.writer import VaultWriter
-from tests.helpers import write_fragment_file
+from tests.helpers import put_note_in_thread, write_fragment_file
 
 # The three headers that crash ``frontmatter.load``. Each is a *whole*
 # frontmatter block so a fixture can be written verbatim.
@@ -1225,13 +1225,14 @@ def test_compost_note_and_thread_scans_survive(tmp_path: Path) -> None:
     )
     assert notes == [("Kept", "good")]
 
-    threads_dir = tmp_path / "threads"
+    threads_dir = tmp_path / "02-Threads" / "Active"
+    put_note_in_thread(tmp_path, "Live")
     _write_note(
         threads_dir / "t.md",
         "type: thread\nstatus: active\ntitle: Live\nid: thread-1\n",
     )
     _scatter_bad_notes(threads_dir)
-    assert CompostTracker._load_active_threads(threads_dir) == [
+    assert CompostTracker._load_active_threads(tmp_path) == [
         ("Live", "t"),
     ]
 
