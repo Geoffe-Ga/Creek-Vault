@@ -22,12 +22,13 @@ from dataclasses import dataclass
 from typing import Final
 
 _FOOTNOTE_DEFINITION: Final = re.compile(r"^\[\^[^\]]+\]:.*$", re.MULTILINE)
+_FOOTNOTE_LABEL: Final = re.compile(r"^\[\^[^\]]+\]:", re.MULTILINE)
 _FOOTNOTE_REFERENCE: Final = re.compile(r"\[\^[^\]]+\]")
 _NUMERIC_CITATION: Final = re.compile(r"\[\d+(?:\s*[,\u2013-]\s*\d+)*\]")
 _AUTHOR_YEAR: Final = re.compile(r"\([^()]*\b(?:1[5-9]|20)\d{2}[a-z]?\b[^()]*\)")
 _MARKDOWN_LINK: Final = re.compile(r"(!?)\[([^\]]*)\]\(([^)]*)\)")
 _WIKILINK: Final = re.compile(r"!?\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]")
-_BARE_URL: Final = re.compile(r"https?://[^\s)\]>]+")
+_BARE_URL: Final = re.compile(r"https?://[^\s)\]>]*[^\s)\]>.,;:!?]")
 _HEADING: Final = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])[\"'\u201d\u2019)]*\s+")
 _SPACE_BEFORE_PUNCTUATION: Final = re.compile(r"[ \t]+([.,;:!?])")
@@ -44,7 +45,9 @@ def citation_markers(text: str) -> frozenset[str]:
 
     A wikilink counts by the note it opens, whatever words it shows. These are
     the apparatus a revoice must carry through unchanged. They are compared as
-    whitespace-normalized strings, so reflowing a line is not a loss.
+    whitespace-normalized strings, so reflowing a line is not a loss. The label
+    that opens a footnote's own text is no reference to it, or a lost mark would
+    pass while the footnote is still there (#2489).
 
     Args:
         text: Markdown prose.
@@ -52,6 +55,7 @@ def citation_markers(text: str) -> frozenset[str]:
     Returns:
         The distinct markers.
     """
+    text = _FOOTNOTE_LABEL.sub(" ", text)
     found: set[str] = set()
     for pattern in (_FOOTNOTE_REFERENCE, _NUMERIC_CITATION, _AUTHOR_YEAR):
         found.update(" ".join(match.split()) for match in pattern.findall(text))
