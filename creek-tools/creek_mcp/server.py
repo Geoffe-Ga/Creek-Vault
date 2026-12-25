@@ -219,7 +219,7 @@ def _operator_grant_in_flight() -> OperatorGrant | None:
     return OperatorGrant(consumer=token.client_id, reason=reason)
 
 
-def _caller_identity() -> CallerIdentity:
+def _caller_identity(*, allow_intimate: bool = False) -> CallerIdentity:
     """Answer :mod:`creek_mcp.policy`'s two questions with MCP's facts.
 
     The MCP half of the #1073 split: policy decides, this states which side of
@@ -239,10 +239,21 @@ def _caller_identity() -> CallerIdentity:
     uncapping every remote call thereafter. That is the highest-consequence
     failure mode of this arrangement, and ``tests/test_mcp_remote.py`` pins it
     by driving two bearers through one built server.
+
+    Args:
+        allow_intimate: Whether the owner started this server with
+            ``--allow-intimate``. A fact about the server rather than the
+            request, and stated on a local identity only, so it can never
+            travel with a bearer.
+
+    Returns:
+        The identity of the call in flight.
     """
     token = _current_access_token()
     if token is None:
-        return CallerIdentity(consumer=None, is_remote=False)
+        return CallerIdentity(
+            consumer=None, is_remote=False, allows_intimate=allow_intimate
+        )
     return CallerIdentity(
         consumer=token.client_id,
         is_remote=True,
@@ -264,7 +275,7 @@ def _effective_consumer(default: str) -> str:
 
 
 class _BoundedFastMCP(FastMCP):
-    """The MCP adapter for :mod:`creek_mcp.policy`'s remote admission rules.
+    """The MCP adapter for :mod:`creek_mcp.policy`'s admission rules.
 
     Every tool call flows through :meth:`call_tool`, the one MCP-side chokepoint
     at which the tool name and the requested ceiling are still raw arguments.
@@ -282,10 +293,12 @@ class _BoundedFastMCP(FastMCP):
     exactly the tools it may call — including through ``creek.handshake``,
     whose capability list is read from it.
 
-    A refused remote call is refused **before dispatch**, so intimate content is
-    never even read for it, and an out-of-profile tool never runs at all. Local
-    stdio calls pass through unchanged — the default per-tool ``OPEN`` ceiling
-    still applies.
+    A refused call is refused **before dispatch**, so intimate content is never
+    even read for it, and an out-of-profile tool never runs at all. A local
+    stdio call holds no grants and is offered every tool, but it is held to the
+    same tier cap as a remote one unless the owner started the server with
+    ``--allow-intimate``: the caller is usually an AI assistant that sends what
+    it reads to its own provider.
 
     It is also where a writer's request-scoped key is **extracted** (#1967,
     ADR-0015): for the three
@@ -310,6 +323,7 @@ class _BoundedFastMCP(FastMCP):
         resource_server: ResourceServerConfig | None = None,
         reads_request_keys: bool = False,
         vault_passes: JobRuntime | None = None,
+        allow_intimate: bool = False,
     ) -> None:
         """Build the adapter over *vault*, auditing refusals there.
 
@@ -332,6 +346,8 @@ class _BoundedFastMCP(FastMCP):
             vault_passes: The job runtime whose one slot a ``creek.classify``
                 or ``creek.link`` call must hold (#1606), or ``None`` on stdio,
                 where the owner's own calls are not limited.
+            allow_intimate: Whether a local caller may ask for a ceiling above
+                ``personal``. Never lifts the cap on a remote caller.
         """
         super().__init__(name, token_verifier=token_verifier, auth=auth)
         self._audit_vault = vault
@@ -339,6 +355,7 @@ class _BoundedFastMCP(FastMCP):
         self._resource_server = resource_server
         self._reads_request_keys = reads_request_keys
         self._vault_passes = vault_passes
+        self._allow_intimate = allow_intimate
 
     def streamable_http_app(self) -> Starlette:
         """Return the SDK's streamable-HTTP app, publishing this resource (#1963).
@@ -424,7 +441,7 @@ class _BoundedFastMCP(FastMCP):
     async def _admit_and_dispatch(
         self, name: str, arguments: dict[str, Any]
     ) -> Sequence[ContentBlock] | dict[str, Any]:
-        """Refuse out-of-profile and over-ceiling remote calls, else dispatch.
+        """Refuse out-of-profile and over-ceiling calls, else dispatch.
 
         The tool verdict is asked first: a tool the caller was not granted is
         refused whatever ceiling it named, and audited as refused under the
@@ -459,7 +476,7 @@ class _BoundedFastMCP(FastMCP):
         consumer the elevated token remains its only gate. Do not rely on the
         ceiling gate — or on :mod:`creek_mcp.policy` — for purge protection.
         """
-        identity = _caller_identity()
+        identity = _caller_identity(allow_intimate=self._allow_intimate)
         granted = admitted_tool(identity, name)
         # Dispatch on the POSITIVE verdict, never on "not a refusal". If policy
         # ever grows a third verdict, this falls to the refusal branch instead
@@ -550,7 +567,7 @@ class _BoundedFastMCP(FastMCP):
         """Audit a pre-dispatch refusal as refused, then answer the refusal.
 
         Shared by every pre-dispatch refusal — an out-of-profile tool (#1964),
-        an over-ceiling remote call (#1968) and a malformed request-scoped key
+        an over-ceiling call (#1968) and a malformed request-scoped key
         (#1967) — so they cannot drift into different shapes of refused entry.
 
         The audit entry carries the tool name and
@@ -1154,6 +1171,7 @@ def build_server(
     token_verifier: TokenVerifier | None = None,
     resource_server: ResourceServerConfig | None = None,
     job_runtime: JobRuntime | None = None,
+    allow_intimate: bool = False,
 ) -> FastMCP:
     """Construct a :class:`FastMCP` instance with all FEAT-010/011 tools.
 
@@ -1212,6 +1230,11 @@ def build_server(
             ``state.pipeline_jobs`` so one consumer holds one slot across both
             surfaces. The synchronous deadline is read from
             ``CREEK_MCP_SYNC_DEADLINE_SECONDS`` here, at build time.
+        allow_intimate: Whether a local caller may ask for ``intimate`` or
+            ``all``, from the owner's ``--allow-intimate``. Off by default: a
+            stdio caller is usually an AI assistant that sends what it reads to
+            its own provider. Refused on the network transport, where no
+            setting lifts the cap.
 
     Raises:
         ValueError: When a ``token_verifier`` is supplied for a non-network
@@ -1221,8 +1244,16 @@ def build_server(
             here rather than served. Also when a *resource_server* is supplied
             without a *token_verifier*: metadata inviting clients to sign in to
             a server that authenticates nobody is the same kind of
-            misdescription.
+            misdescription. Also when *allow_intimate* is set for the network
+            transport, which would promise the owner something no remote caller
+            is given.
     """
+    if allow_intimate and transport.is_remote:
+        msg = (
+            f"allow_intimate is only served on {Transport.STDIO.value!r}; "
+            "intimate content is never reachable over the network"
+        )
+        raise ValueError(msg)
     if token_verifier is not None and not transport.is_remote:
         # A verifier is only ever wired up for the authenticated network
         # transport, so this combination means the caller stated one thing and
@@ -1271,6 +1302,7 @@ def build_server(
             consumer=consumer,
             reads_request_keys=transport.is_remote,
             vault_passes=vault_passes,
+            allow_intimate=allow_intimate,
         )
     )
     # Each default builder is bound to the vault this server serves (#1409).
@@ -1295,6 +1327,7 @@ def build_server(
         auth=_auth_mode(named, resource_server),
         reflect_factory=reflect_factory,
         index_warmer=IndexWarmer(),
+        allow_intimate=allow_intimate,
     )
     _register_authoring_tools(
         server,
@@ -1511,6 +1544,7 @@ def _register_conversation_tools(
     auth: AuthMode,
     reflect_factory: _ScopedFactory[_LLMFactory],
     index_warmer: IndexWarmer,
+    allow_intimate: bool,
 ) -> None:
     """Register the five conversational tools on *server*.
 
@@ -1545,6 +1579,8 @@ def _register_conversation_tools(
             ``creek.reflect`` call hands slow index work to. Constructed by
             ``build_server`` and threaded in rather than built here, so one
             server has exactly one, and a test can observe or replace it.
+        allow_intimate: Whether this server admits a local caller above
+            ``personal``. ``creek.handshake`` publishes the ceilings it leaves.
     """
 
     @server.tool(name="creek.handshake")
@@ -1564,6 +1600,7 @@ def _register_conversation_tools(
             privacy_tier_ceiling=privacy_tier_ceiling,
             consumer=_effective_consumer(consumer),
             request_key_providers=_advertised_request_key_providers(transport),
+            allow_intimate=allow_intimate,
         )
 
     @server.tool(name="creek.reflect")
@@ -2266,6 +2303,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--allow-intimate",
+        action="store_true",
+        help=(
+            "Let the program that starts this local server ask for intimate "
+            "content. Off by default, because an AI assistant sends what it "
+            "reads to its own provider. Not available with --transport network."
+        ),
+    )
+    parser.add_argument(
         "--host",
         default="127.0.0.1",
         help=(
@@ -2488,6 +2534,11 @@ def main(argv: list[str] | None = None) -> None:
     _require_strong_elevated_token(parser)
 
     if args.transport is Transport.NETWORK:
+        if args.allow_intimate:
+            parser.error(
+                "--allow-intimate is not available with --transport network: "
+                "intimate content is never reachable over the network"
+            )
         verifier, resource_server = _network_credentials(parser)
         _require_transport_confidentiality(parser, args)
         # A rotation window has to be closed again, and an operator who cannot
@@ -2508,7 +2559,9 @@ def main(argv: list[str] | None = None) -> None:
         server.settings.port = args.port
         _serve_network(server, args)
     else:
-        build_server(transport=args.transport).run(transport="stdio")
+        build_server(transport=args.transport, allow_intimate=args.allow_intimate).run(
+            transport="stdio"
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via the entry point

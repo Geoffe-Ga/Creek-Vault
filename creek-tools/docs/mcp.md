@@ -218,8 +218,9 @@ the vault holds above-ceiling content.
 Recovery is one command and loses nothing: call `creek.state.render` (which
 re-renders and re-stamps at the caller's ceiling), or run `creek state
 --include-tier open` from the CLI. The ISO-week archive files are untouched,
-and `ceiling=all` admits every stamp — including the unstamped legacy one — so
-no report is ever permanently unreachable.
+and `ceiling=all`, on a local server started with `--allow-intimate`, admits
+every stamp — including the unstamped legacy one — so no report is ever
+permanently unreachable.
 
 **Cache thrash, stated on the tin.** `latest.md` is a single slot shared across
 ceilings, kept single deliberately: per-ceiling filenames would multiply
@@ -245,7 +246,7 @@ so admission has to hold at the lowest of them. Every other in-vault target
 `ceiling=intimate` or `all` admits it.
 
 That escape hatch doubles as the recovery path. A local stdio caller at
-`ceiling=intimate`/`all` can scan any vault path, and a bad path there gets
+`ceiling=intimate`/`all`, on a server started with `--allow-intimate`, can scan any vault path, and a bad path there gets
 the precise "resolves outside the vault root" diagnostic rather than the
 generic out-of-scope refusal. A **remote** consumer token is capped at
 `ceiling=personal` (see "INTIMATE is never reachable remotely" below), so it
@@ -689,7 +690,7 @@ Jobs reuse the `/v1` durable job store (`creek_mcp/httpapi/jobs.py`, kinds
 | `creek.report`          | `report_type` (all eleven of `creek.surface_modes.REPORT_TYPES`), `period` (`wavelength` only) | The accepted types are the CLI's, derived not retyped ([#1253](https://github.com/Geoffe-Ga/Creek-Vault/issues/1253)); this tool used to advertise six of eleven, so `unnamed`, `fingerprint`, `paradox`, `synchronicity` and `wavelength` read to a caller as though they were not report types at all. Every type is served at the caller's own ceiling: `unnamed`, `fingerprint`, `paradox` and `synchronicity` were served only at `ceiling=all`, which no remote caller may declare, until their generators took a `PrivacyTierOverride` ([#2241](https://github.com/Geoffe-Ga/Creek-Vault/issues/2241)); a managed vault now fills `10-Liminal/Paradoxes`, `10-Liminal/Synchronicities` and `10-Liminal/Unnamed/Digests` through this tool. `wavelength` takes a `period` (`weekly`\|`monthly`\|`YYYY-Www`\|`YYYY-MM`) and shares `creek.generate.wavelength.generate_phase_map` with the CLI. Ceiling is enforced on the *inputs* of every filterable generator (#968): a note enters the artifact only if its raw front matter is within `ceiling`, and a missing `privacy_tier` fails closed to `intimate`. Consequence for `tags`: the Tag Garden scans five directories, and the four beyond `01-Fragments` hold note types with no `privacy_tier` field at all, so **a ceiling-filtered tag garden is fragment-derived only**. `tag-history.json` entries record the `tier_ceiling` they were taken under, and growth is only ever compared between entries at the same ceiling. `unnamed` embeds the week's fragments before it writes, so when the local embedding model cannot load it answers the fixed `embedding model unavailable` refusal — no digest, no history record, no audit entry, and none of the engine's model or cache detail ([#2065](https://github.com/Geoffe-Ga/Creek-Vault/issues/2065)). `paradox` and `synchronicity` are **cache-only**: they score the parquet embeddings cache and never load the model, so they cannot reach that refusal. A `decisions` answer also carries `withheld`, how many fragments the unconditional intimate screen refused, and, when that is not zero, `notice`, the sentence `creek report --type decisions` prints ([#1511](https://github.com/Geoffe-Ga/Creek-Vault/issues/1511), contract 0.60): counts only, and always zero below `ceiling=intimate`. |
 | `creek.skills.refresh`  | none beyond `ceiling`                                       | Voice-skill tree regen. The ceiling is converted with `to_privacy_override` and threaded into `SkillTreeGenerator` as a **hard rank cutoff** (#971): an above-ceiling fragment is **omitted** from exemplar harvesting, never summarised, because a `[Personal-tier summary: <title>]` stub written into `## Exemplar Passages` would be a fabricated voice exemplar carrying the very title it claims to protect. **Thread and eddy skills are gated too, on a derived tier** ([#1284](https://github.com/Geoffe-Ga/Creek-Vault/issues/1284)): `Thread` and `Eddy` carry no `privacy_tier` field, but their titles, descriptions and member lists are computed from their member fragments, so each is ranked at the maximum tier of every fragment whose `threads`/`eddies` wikilinks name its title — equivalently, a thread or eddy skill is written only when **every fragment naming it** clears the ceiling. The reduction runs over the *unfiltered* corpus (an eddy with one `open` and one `intimate` member is `intimate`), empty evidence reduces to `intimate` (so an orphaned thread left behind by a partial `creek link` needs `ceiling=intimate`), `skill_count` no longer moves with above-ceiling thread/eddy cardinality, and an admitted eddy's rendered "Member threads" line lists only threads that were themselves admitted. That last detail matters on the response, not just on disk: a thread's slugified title *is* its filename, so those `skill_paths` entries were the one place this tool's envelope carried content. For the four fragment-derived categories it returns only a count and fixed skill names, so their evidence is the bytes under the untiered `<vault>/creek-skills`. `unclassified` ranks with `personal` (#876), so a vault that has never been through `creek classify` yields a complete tree whose `## Exemplar Passages` sections all carry the "no qualifying exemplars" placeholder at `ceiling=open`; a broader ceiling recovers them. `intimate` needs more than a ceiling: it additionally requires the Python-API `allow_intimate` consent opt-in, which this tool never passes, so intimate exemplars are unreachable over MCP at **every** ceiling, `all` included. |
 | `creek.compile`         | `fragment_ids`, `target_kind`, `target_id`, `target_title`  | Gates the *source* fragments' tier, not the compiled page's tier — a source above `ceiling` refuses the whole call (#848). Idempotent per FEAT-003; no-op re-runs do not log a duplicate. Refusal reasons, each fixed or creek-written ([#2074](https://github.com/Geoffe-Ga/Creek-Vault/issues/2074)): `source fragments exceed tier ceiling` (the only **audited** one); `vault content mutation busy` (unaudited, accepted under [#2071](https://github.com/Geoffe-Ga/Creek-Vault/issues/2071)); `LLM provider call failed for compile` for any provider failure, an Ollama `httpx` error included; `compile failed` for any other engine failure, such as an `OSError` writing the page; the engine's own not-found, target-escape and malformed-LLM-payload text, which echoes only ids the caller sent; and the router's `IntimateRoutingError` text, the documented residual `creek.draft` and `creek.author` keep too. Provider and engine text stays on the traceback of the `creek_mcp.tools.compile` operator log record, whose message names the exception type only. |
-| `creek.journal`         | `content`, `external_id`, `timestamp?`, `tier`              | Stages an Adepthood entry then ledger-ingests it (#754); `external_id` is the idempotency key. `tier` is **required** on every call; an omitted `tier` is refused outright (`status: refused`), not defaulted ([#1494](https://github.com/Geoffe-Ga/Creek-Vault/issues/1494)). Two gates, in this order. (1) The *incoming* entry's tier is honored — a ceiling that would not admit it is refused, never downgraded. (2) An `external_id` that already maps to a fragment is an **update-in-place**, so the tier of the fragment it would destroy is ranked too: **you may only overwrite what you could have read** (#970). That second gate reads the fragment's *current* vault tier (not the caller's declared tier, not the staged copy's stamp) and refuses through the shared `read_gate.refuse_above_ceiling`, so the refusal names neither the fragment nor its tier. It sits **above** staging, so a refusal leaves the staged entry under `00-Creek-Meta/adepthood/journal/` untouched as well. Fail-closed rules: an `external_id` with no ledger record at all is a plain **creation** and still works at every ceiling; an `external_id` whose ledger record points at a fragment that no longer resolves ranks as `intimate` and is refused below `ceiling=intimate` — recovery is one re-send at a broader ceiling from a **local stdio** caller only (remote consumers cannot; see "INTIMATE is never reachable remotely" and the consequence spelled out under "Read-side posture" below), not a ledger hand-edit. The success response also carries `warnings` — the ingest run's content-free advisory channel ([#1372](https://github.com/Geoffe-Ga/Creek-Vault/issues/1372)). An advisory that crosses this boundary is content-free **by construction at the producer**: `run_ingest`'s internal `warn` closure requires every advisory it records to state a `ceiling_safe` rendering or `None`, and this tool's response is built only from `IngestRunResult.ceiling_safe_warnings` — the operator-facing `warnings`, which may name real vault fragment ids, is never echoed over MCP. `warnings` is an empty list, never omitted, when the run produced no advisory. |
+| `creek.journal`         | `content`, `external_id`, `timestamp?`, `tier`              | Stages an Adepthood entry then ledger-ingests it (#754); `external_id` is the idempotency key. `tier` is **required** on every call; an omitted `tier` is refused outright (`status: refused`), not defaulted ([#1494](https://github.com/Geoffe-Ga/Creek-Vault/issues/1494)). Two gates, in this order. (1) The *incoming* entry's tier is honored — a ceiling that would not admit it is refused, never downgraded. (2) An `external_id` that already maps to a fragment is an **update-in-place**, so the tier of the fragment it would destroy is ranked too: **you may only overwrite what you could have read** (#970). That second gate reads the fragment's *current* vault tier (not the caller's declared tier, not the staged copy's stamp) and refuses through the shared `read_gate.refuse_above_ceiling`, so the refusal names neither the fragment nor its tier. It sits **above** staging, so a refusal leaves the staged entry under `00-Creek-Meta/adepthood/journal/` untouched as well. Fail-closed rules: an `external_id` with no ledger record at all is a plain **creation** and still works at every ceiling; an `external_id` whose ledger record points at a fragment that no longer resolves ranks as `intimate` and is refused below `ceiling=intimate` — recovery is one re-send at a broader ceiling from a **local stdio** caller on a server started with `--allow-intimate` only (remote consumers cannot; see "INTIMATE is never reachable remotely" and the consequence spelled out under "Read-side posture" below), not a ledger hand-edit. The success response also carries `warnings` — the ingest run's content-free advisory channel ([#1372](https://github.com/Geoffe-Ga/Creek-Vault/issues/1372)). An advisory that crosses this boundary is content-free **by construction at the producer**: `run_ingest`'s internal `warn` closure requires every advisory it records to state a `ceiling_safe` rendering or `None`, and this tool's response is built only from `IngestRunResult.ceiling_safe_warnings` — the operator-facing `warnings`, which may name real vault fragment ids, is never echoed over MCP. `warnings` is an empty list, never omitted, when the run produced no advisory. |
 | `creek.upload`          | `filename`, `content_base64`, `external_id`, `timestamp?`, `tier` | Stages one Adepthood **document**'s base64 bytes then ledger-ingests them (#1023) — the `creek.journal` shape for things that are not text. The bytes are written verbatim, **flat**, under `00-Creek-Meta/adepthood/uploads/` at `safe_stem(external_id)` plus the sanitised suffix of `filename`; only that suffix is trusted, and only to pick an ingestor via `route_to_ingestor` — there is deliberately **no** `source_type` override, because the directory-only ingestors would discover nothing from a single file and report it as a silent success. `tier` is **required** on every call; an omitted `tier` is refused outright (`status: refused`), not defaulted ([#1494](https://github.com/Geoffe-Ga/Creek-Vault/issues/1494)). Four gates, in this order. (1) The *incoming* `tier` is checked by `write_tier_allowed` **before a single byte is decoded**, so an `intimate` upload at `ceiling=open` never materialises in memory. (2) A `MAX_UPLOAD_BYTES` (10 MiB) cap — encoded length first, then decoded length — before anything is written. (3) The same **you may only overwrite what you could have read** gate `creek.journal` uses (#970), on the *current vault tier* of the fragment the `external_id` already resolves to, refused through `read_gate.refuse_above_ceiling` so the refusal names neither fragment nor tier. (4) The unsupported-format gate ([#1526](https://github.com/Geoffe-Ga/Creek-Vault/issues/1526)): an extension `route_to_ingestor` refuses — a `.json` conversation export, a `.tar`/`.gz`/`.7z` archive, a legacy binary `.doc`/`.xls`/`.ppt` — is turned away with a remedy naming `creek ingest --type <chatgpt|claude|discord|substack> --input <export-dir>`, instead of routing to `generic` and filing the whole export as one undifferentiated blob. A `.zip` is the documented exception: the archive fork (#1525) claims it *above* this gate and unpacks it, so on this surface it is expanded rather than turned away, even though `route_to_ingestor` alone would refuse it. So is a loose `.json` whose **contents** are a ChatGPT, Claude or Discord export ([#2148](https://github.com/Geoffe-Ga/Creek-Vault/issues/2148)): it is laid out the way that export's ingestor expects and takes the archive path, never staged, answering with the archive's keys; a `.json` matching no export still reaches this gate and is turned away unchanged. All four sit **above** staging, so a refusal leaves previously staged bytes untouched — and the refused export's bytes never reach the staging directory at all. Since [#2069](https://github.com/Geoffe-Ga/Creek-Vault/issues/2069) everything from gate (3) through the ingest — the #970 tier read, the extension-conflict check, the archive fork, gate (4), staging, the ingest, the discard of bytes that produced nothing, and the success audit — runs inside **one** hold of the vault content-mutation lock, the lock `creek classify` escalates tiers under, so a concurrent escalation cannot land between the #970 admission and the overwrite it admitted. When another writer holds that lock past its 10-second bound the call answers `vault content mutation busy` (retry later): **not audited**, and nothing is staged or ingested. Only a timeout *acquiring* that lock is reported that way; a timeout raised under the hold, after staging, propagates as it always did rather than claiming nothing was written. The declared tier reaches a *binary* fragment only through `run_ingest(privacy_tier=...)` — no ingestor emits `privacy_tier` and a `.docx` has no frontmatter to carry one — and that channel is escalate-only and effectively **create-branch-only**: an update preserves the on-disk frontmatter, so a re-upload at a higher tier does not rewrite the persisted one. Ingest runs against the upload's own `00-Creek-Meta/State/ingest/upload.jsonl` ledger, which is what stamps `source.origin_key` on the fragment — and that key is what puts the staged bytes inside the RTBF purge sweep (see [Cleaning and purge](./cleaning-and-purge.md)); without it the sweep would silently no-op. An identical re-send is a true no-op (the staged bytes are compared and left alone, preserving mtime, which the fragment id is derived from). `generic` remains the right ingestor for genuinely plain-text-ish content under an extension nothing else claims (`.yaml`, `.log`, an extensionless `README`) — #1526 refuses *unrecognised structured* formats, it does not retire the fallback. A file that yields no fragment anyway — an unmapped binary extension — is an honest **refusal**, never `status: ok` with `written: 0`. **Staged upload bytes are NOT redacted before ingest**: the ingest pipeline offers no redaction hook and `creek redact --apply` would corrupt a `.docx`/`.xlsx` ZIP container, so the plaintext sits under the staging dir until purged — tracked in [#1228](https://github.com/Geoffe-Ga/Creek-Vault/issues/1228). The success response also carries `warnings` — the ingest run's content-free advisory channel, sourced from `IngestRunResult.ceiling_safe_warnings` and never from the operator-facing `warnings`, which may name real vault fragment ids and is never echoed over MCP ([#1372](https://github.com/Geoffe-Ga/Creek-Vault/issues/1372)). This is the surface that most needs it: the pre-#1305 collapsed-unit advisory reports actual data loss — a fragment written before #1305, when every sheet of a multi-sheet workbook shared one id and only the first reached disk — and it fires precisely on the multi-sheet-workbook path, which is this tool's path. **A Substack export sent as loose files** ([#2123](https://github.com/Geoffe-Ga/Creek-Vault/issues/2123), contract `0.33.0`) is recognised file by file, below the archive fork: a `posts.csv` whose header carries `post_id`, `post_date` and `is_published` returns `status: "manifest"` (`source_type: "substack"`, `manifest_posts`), is never staged and writes no fragment — its rows are kept in `00-Creek-Meta/adepthood/substack-manifest.json` at the declared tier; a `<post_id>.<slug>.html` upload carrying Substack's editor markup, or listed in a stored manifest row its own tier admits, is staged and ledgered like any document but read by the Substack ingestor, landing in `01-Fragments/Writing/Substack` titled and dated from that row (else from its slug and its own `datePublished`). A post-shaped name with neither kind of evidence stays a `document`. A manifest row is joined only into a post declared at the manifest's tier or a more sensitive one. **A busy vault is waited for, never queued** ([#2325](https://github.com/Geoffe-Ga/Creek-Vault/issues/2325)). `POST /v1/uploads` answers `202 staged` with a job to poll when a classify or link pass holds the vault (contract `0.59.0`); this tool does not. It waits up to 10 seconds (`DEFAULT_LOCK_TIMEOUT_SECONDS`) for the content lock and then refuses with `vault content mutation busy`, with nothing written: send the same call again. It answers the same refusal while an earlier copy of the same `external_id`, sent over `/v1`, is still waiting to be ingested, because the older copy would otherwise land on top of the newer one. An MCP call ends with its answer, and no tool here reads a `/v1` upload job, so a staged reply would leave the agent unable to learn whether its document landed. |
 
 ### Purge tools (FEAT-012, elevated authorization required)
@@ -768,7 +769,10 @@ The ladder goes `open` (publishable) → `personal` (summarised
 personal allowed, and untiered content — see below) → `intimate`
 (everything self-authored) → `all` (every tier). Content above the
 ceiling is omitted or returned as a title-only stub — the ceiling
-cannot be bypassed by the caller.
+cannot be bypassed by the caller. `intimate` and `all` are refused unless the
+vault's owner started a local server with
+[`--allow-intimate`](#an-assistant-on-your-computer-cannot-read-your-intimate-notes),
+and always refused over the network.
 
 Across the whole MCP surface, an `unclassified` (untiered) fragment
 ranks with `personal`, not with `open` (#876, extended to the MCP
@@ -951,7 +955,8 @@ so an unchanged idempotent re-sync is refused identically to a genuine edit.
 Adepthood, the primary journal producer, is itself a remote consumer, so this
 is the single operational consequence of #970 most likely to bite in
 production — the earlier "recovery is one re-send" language elsewhere on this
-page holds only for a **local stdio** caller. #1082 tracks a possible
+page holds only for a **local stdio** caller on a server started with
+`--allow-intimate`. #1082 tracks a possible
 content-hash carve-out that would let an unchanged re-send through below
 `ceiling=intimate`; that is a design decision for a later architecture pass,
 not implemented here.
@@ -960,12 +965,13 @@ not implemented here.
 body overwritten by the pre-#970 behaviour survives nowhere in the vault:
 provenance records hashes and paths, not content. In order of preference:
 
-1. **Re-send at `ceiling=intimate`/`all`, from a local stdio caller.**
+1. **Re-send at `ceiling=intimate`/`all`, from a local stdio caller on a
+   server started with `--allow-intimate`.**
    Adepthood is the system of record for the original content, but it cannot
    perform this step itself — it is a remote consumer, and remote requests
    are capped at `ceiling=personal` (see "INTIMATE is never reachable
    remotely" below), so it can never request `ceiling=intimate`/`all`. An
-   operator with local stdio access re-sends the original entry with the
+   operator with that local server re-sends the original entry with the
    same `external_id` at that ceiling. The body is restored, and the
    fragment's persisted `intimate` tier is kept, because an update never
    changes a tier.
@@ -1172,10 +1178,44 @@ This is the local stdio registration, for a vault on the same computer. To
 connect Claude Code to a vault over the network, see
 [Agents](#agents-connecting-openclaw-claude-code-or-chatgpt-to-a-vault-1961).
 
+### An assistant on your computer cannot read your Intimate notes
+
+An assistant sends what it reads to the company that runs its model. So a local
+server is held to `personal`, the same cap a network caller has: a call at
+`intimate` or `all` is refused before any note is read, and the refusal is
+recorded in the audit log. `creek.handshake` offers `open` and `personal` only.
+Your own `creek` commands in a terminal are not affected.
+
+If you want a program on your computer to reach your Intimate notes, start the
+server for it with `--allow-intimate`:
+
+```json
+{
+  "mcpServers": {
+    "creek-tools": {
+      "command": "creek-tools-mcp",
+      "args": ["--allow-intimate"],
+      "env": {"CREEK_MCP_CONSUMER": "my-local-program"}
+    }
+  }
+}
+```
+
+Anything that program reads goes wherever the program sends it. Use the flag for
+a program that stays on your computer, or for one job, and take it out
+afterwards. It cannot be combined with `--transport network`.
+
+The flag is a setting in your config file, not a lock. An assistant you have
+allowed to edit files or run commands on your computer could change that file,
+or open the notes directly, so keep your vault out of the folders such an
+assistant may use.
+
 ## Claude Desktop / Cursor / Zed
 
 All three read the same `mcp.json` schema; the registration entry
-above works verbatim. Drop it in the host's MCP config location. For a remote
+above works verbatim. Drop it in the host's MCP config location. The same
+[Intimate notes limit](#an-assistant-on-your-computer-cannot-read-your-intimate-notes)
+applies. For a remote
 vault, see the client-support matrix under
 [Agents](#agents-connecting-openclaw-claude-code-or-chatgpt-to-a-vault-1961).
 
@@ -1185,6 +1225,12 @@ CrawDad (FEAT-013+) treats this server's tool registry as its
 `intents` schema (FEAT-014). The Discord bot spawns the server as a
 stdio child process. Set `CREEK_MCP_CONSUMER=crawdad` in the bot's
 environment so the audit trail distinguishes Discord-driven calls.
+
+CrawDad's own requests stop at `personal`, with one exception: files dropped in
+a channel you declared `intimate` or `all` are scanned and ingested at that
+level. If you have such a channel, add `--allow-intimate` to
+`mcp_server_command`; without it, files from that channel are refused and stay
+where they were saved.
 
 ## Agents: connecting OpenClaw, Claude Code or ChatGPT to a vault (#1961)
 
@@ -1819,10 +1865,10 @@ routable by design and requires TLS.
   read for a network consumer. The refusal is audited as refused
   (`"outcome": "refused"`) under the tool name only, with no argument summary
   and the transport-default `open` ceiling rather than the one asked for, so
-  the owner sees the attempt on `GET /v1/agent-activity` (#1968). Stdio calls
-  are unaffected — the
-  per-tool `open` default still applies locally, and `intimate` remains
-  reachable for the local owner. `_BoundedFastMCP.call_tool` is still the
+  the owner sees the attempt on `GET /v1/agent-activity` (#1968). A local stdio
+  call is held to the same cap, with its own refusal reason, unless the owner
+  started that server with `--allow-intimate`; no setting lifts the cap over the
+  network. `_BoundedFastMCP.call_tool` is still the
   MCP-side chokepoint that enforces this; it now renders a verdict
   `creek_mcp/policy.py` decides rather than deciding it itself. The `/v1`
   surface of epic #1071 is specified to reach the same verdict through the
@@ -2377,5 +2423,8 @@ an identical target page.
   pass `--tls-cert`/`--tls-key` (both, pointing at existing files) for a
   routable bind.
 - **Fewer mine seeds than expected:** the ceiling is filtering intimate
-  fragments by design. Raise the ceiling to `intimate` or `all` only
-  when the caller is authorised.
+  fragments by design. `intimate` and `all` need a local server started with
+  `--allow-intimate`; use them only when the caller is authorised.
+- **"this server may not be asked for a ceiling above 'personal'":** the caller
+  asked for your Intimate notes. See
+  [An assistant on your computer cannot read your Intimate notes](#an-assistant-on-your-computer-cannot-read-your-intimate-notes).

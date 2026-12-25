@@ -357,7 +357,9 @@ def test_mcp_tool_refuses_an_unloadable_config_without_its_path(
     caplog.set_level(logging.DEBUG)
     audit_before = _audit_lines(vault)
     files_before = _files(vault)
-    server = build_server(transport=Transport.STDIO, vault_path=vault)
+    server = build_server(
+        transport=Transport.STDIO, vault_path=vault, allow_intimate=True
+    )
 
     answer = asyncio.run(server.call_tool(tool, args))
 
@@ -389,7 +391,9 @@ def test_a_report_that_reads_no_config_is_unaffected_by_a_broken_one(
     """The refusal is per generator, never an eager read in ``report_tool``."""
     del type_name
     _unloadable_config(case, vault, tmp_path, monkeypatch)
-    server = build_server(transport=Transport.STDIO, vault_path=vault)
+    server = build_server(
+        transport=Transport.STDIO, vault_path=vault, allow_intimate=True
+    )
 
     answer = asyncio.run(
         server.call_tool(
@@ -543,7 +547,9 @@ def test_a_report_generator_os_error_after_a_good_config_still_escapes(
             raise failure
 
     monkeypatch.setattr(report_mod, "VoiceProfileGenerator", _BrokenVoice)
-    server = build_server(transport=Transport.STDIO, vault_path=vault)
+    server = build_server(
+        transport=Transport.STDIO, vault_path=vault, allow_intimate=True
+    )
 
     with pytest.raises(
         ToolError, match=rf"^creek\.report failed \({type(failure).__name__}\)$"
@@ -569,7 +575,9 @@ def test_a_redact_scan_os_error_after_a_good_config_still_escapes(
     monkeypatch.setattr(
         redact_mod.RedactionScanner, "scan_file", _raising(PermissionError("scan bug"))
     )
-    server = build_server(transport=Transport.STDIO, vault_path=vault)
+    server = build_server(
+        transport=Transport.STDIO, vault_path=vault, allow_intimate=True
+    )
 
     with pytest.raises(
         ToolError, match=r"^creek\.redact\.scan failed \(PermissionError\)$"

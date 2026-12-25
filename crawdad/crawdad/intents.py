@@ -124,9 +124,10 @@ def cap_ceiling(requested: PrivacyTierCeiling) -> PrivacyTierCeiling:
     (vault fragments ``creek ingest`` built from third-party ChatGPT /
     Discord / Substack exports) are appended to the conversation history
     and rendered verbatim into the router prompt, so attacker-authored
-    text can ask for ``intimate``. Nothing downstream stops it — CrawDad
-    speaks MCP over stdio, which the server classifies as a LOCAL caller,
-    so its remote cap never fires (#1152).
+    text can ask for ``intimate``. The server cannot be relied on to stop
+    it: CrawDad speaks MCP over stdio, and an owner who declared an
+    ``intimate`` channel starts that server with ``--allow-intimate``,
+    which lifts its cap (#1152).
 
     Clamps rather than refuses. Refusing would let one poisoned vault
     fragment permanently DoS the bot: ``AgentLoop.run`` catches only

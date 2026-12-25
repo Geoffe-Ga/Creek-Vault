@@ -280,18 +280,31 @@ def test_a_network_handshake_offers_only_the_remotely_admitted_ceilings(
     assert TierCeiling.ALL.value not in tier_model["ceilings"]
 
 
-def test_a_stdio_handshake_still_offers_every_ceiling(tmp_path: Path) -> None:
-    """A local caller is not capped, so it is still offered all four ceilings.
-
-    The remote cap is about the *network*, not about the tier — narrowing the
-    published list for a local consumer would be a different lie, and would take
-    ``intimate`` away from the operator's own vault.
-    """
+def test_a_stdio_handshake_offers_only_what_it_serves(tmp_path: Path) -> None:
+    """A local caller is capped by default, so it is offered the capped menu."""
     tier_model = _call(_vault(tmp_path, creek=True), transport=Transport.STDIO)[
         "tier_model"
     ]
     assert isinstance(tier_model, dict)
+    assert tier_model["ceilings"] == ["open", "personal"]
+
+
+def test_an_allowed_stdio_handshake_offers_every_ceiling(tmp_path: Path) -> None:
+    """Once the owner allowed intimate content, all four ceilings are offered."""
+    tier_model = _call(
+        _vault(tmp_path, creek=True), transport=Transport.STDIO, allow_intimate=True
+    )["tier_model"]
+    assert isinstance(tier_model, dict)
     assert tier_model["ceilings"] == [ceiling.value for ceiling in TierCeiling]
+
+
+def test_a_network_handshake_ignores_the_local_setting(tmp_path: Path) -> None:
+    """Nothing widens the menu a network consumer is shown."""
+    tier_model = _call(
+        _vault(tmp_path, creek=True), transport=Transport.NETWORK, allow_intimate=True
+    )["tier_model"]
+    assert isinstance(tier_model, dict)
+    assert tier_model["ceilings"] == ["open", "personal"]
 
 
 def test_the_transport_argument_has_no_default(tmp_path: Path) -> None:

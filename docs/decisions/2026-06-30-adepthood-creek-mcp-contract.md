@@ -66,7 +66,7 @@ argument parser's own published choices.
 <!-- capability-set: mcp-transports -->
 | `--transport` | What it is | Auth | Remote tier cap |
 |---|---|---|---|
-| `stdio` (default) | JSON-RPC over stdio; the consumer launches the server as a child process and no socket is bound. | None. Whoever can spawn the process is the operator. | None — a local caller is not capped. |
+| `stdio` (default) | JSON-RPC over stdio; the consumer launches the server as a child process and no socket is bound. | None. Whoever can spawn the process is the operator. | None remote. A local caller is held to `open` and `personal` too, unless the owner starts the server with `--allow-intimate`. |
 | `network` | Authenticated **streamable-HTTP**. Binds `--host`/`--port` (default `127.0.0.1:8000`) and serves `server.run(transport="streamable-http")`. The same server is also mounted at `/mcp` inside every `/v1` process (#1962); see [Agents over `/mcp`](#agents-over-mcp-epic-1961). | **Required.** Per-consumer bearer tokens from `CREEK_MCP_CONSUMER_TOKENS`, Adepthood-issued OAuth access tokens when `CREEK_MCP_RESOURCE_URL` and `CREEK_MCP_AUTHORIZATION_SERVER` are set (#1963), or both; the process refuses to start with neither. A non-loopback `--host` additionally requires `--tls-cert`/`--tls-key`. | `open` and `personal` only. See [Tier ceiling semantics](#tier-ceiling-semantics). |
 <!-- /capability-set -->
 
@@ -98,8 +98,8 @@ again.
 The same fix narrowed `tier_model.ceilings`: a `network` handshake advertises
 `creek_mcp.policy.REMOTE_ADMITTED_CEILINGS` (`open`, `personal`) rather than all
 four `TierCeiling` members, so the menu a remote consumer is shown is the one
-`admitted_ceiling` will actually serve. A `stdio` handshake still offers all
-four — the cap is about the network, not about the tier.
+`admitted_ceiling` will actually serve. A `stdio` handshake offers the same two,
+or all four when the owner started that server with `--allow-intimate`.
 
 ## Consumer identity & auth model
 
@@ -352,10 +352,9 @@ The example below is the **`stdio`** handshake, and is machine-checked twice
 over: its `contract_version` and `ontology_version` must equal the runtime
 constants, and its **key set** must equal the key set of a real
 `handshake_tool(...)` call, so a field added to or removed from the handshake
-cannot sit undocumented here. Two of its *values* vary with the transport — a
-`network` handshake reads `"transport": "network"` and
-`"ceilings": ["open", "personal"]` — and the paragraph after the fence says
-which.
+cannot sit undocumented here. One of its *values* varies with the transport — a
+`network` handshake reads `"transport": "network"` — and `ceilings` varies with
+the owner's `--allow-intimate`; the paragraph after the fence says how.
 
 <!-- capability-set: handshake-example -->
 ```json
@@ -370,7 +369,7 @@ which.
   "contract_version": "0.64.0",
   "ontology_version": "aptitude-wavelength/2026-05-23",
   "tiers": ["open", "personal", "intimate"],
-  "tier_model": { "ceilings": ["open", "personal", "intimate", "all"],
+  "tier_model": { "ceilings": ["open", "personal"],
                   "default": "open", "intimate_never_egresses": true },
   "capabilities": ["creek.classify", "creek.handshake", "creek.ingest", "..."],
   "request_key_providers": []
@@ -379,18 +378,18 @@ which.
 <!-- /capability-set -->
 
 `tiers` is the tiers *content* can hold (`PrivacyTier` minus `unclassified`).
-`tier_model.ceilings` is what a *caller* may request **on this transport**: all
-four `TierCeiling` members over `stdio`, as the example above shows, and only
-`open` and `personal` over `network`, which is `REMOTE_ADMITTED_CEILINGS`
-verbatim. On `/v1` only those two are constructible at all — see below. Since
+`tier_model.ceilings` is what a *caller* may request **on this server**: `open`
+and `personal`, which is `REMOTE_ADMITTED_CEILINGS` verbatim, or all four
+`TierCeiling` members over `stdio` when the owner started the server with
+`--allow-intimate`. On `/v1` only those two are constructible at all — see below. Since
 #1583 the field no longer advertises the two ceilings a remote caller would be
 refused before dispatch.
 
 `transport` names the channel this server was started on — `stdio` or `network`,
 per [Transport](#transport) — and since #1583 it is live rather than a constant.
 It answers "which channel am I on?", which is not the same question as "am I
-capped?": the cap is decided per call from `CallerIdentity.is_remote`, asserted
-by the adapter, and a consumer that wants to know what it may request should
+capped?": the cap is decided per call from `CallerIdentity.is_remote` and, for a
+local caller, the owner's `--allow-intimate`, both asserted by the adapter, and a consumer that wants to know what it may request should
 read `tier_model.ceilings` above rather than infer it from this field.
 
 `auth` (#1963) names how this server's callers authenticate: `oauth` when the
@@ -669,18 +668,21 @@ Three properties a consumer should rely on:
   never coerced to `open` and dispatched.
 - **It is enforced before dispatch**, in `_BoundedFastMCP.call_tool`
   (`creek_mcp/server.py`), which dispatches only on the positive `Admission`
-  verdict. Local stdio callers are not capped: *the network is the boundary,
-  not the tier.*
+  verdict. A local stdio caller is held to the same two ceilings, refused with
+  `LOCAL_CEILING_REFUSAL_REASON`, unless the owner started the server with
+  `--allow-intimate`: it is usually an AI assistant that sends what it reads to
+  its own provider. No setting lifts the cap over the network.
 - **On `/v1` the two forbidden members are not constructible at all.**
   `creek_mcp.api.models.WireTierCeiling` has exactly two members, `open` and
   `personal`, which is why the `/v1` handshake advertises
-  `tier_model.ceilings == ["open", "personal"]` while the MCP handshake
-  advertises all four.
+  `tier_model.ceilings == ["open", "personal"]`. The MCP handshake advertises
+  the same two, and all four only on a local server its owner opened.
 
 The original draft said an Adepthood consumer "must explicitly request
 `ceiling=intimate` (or `all`), which the user/operator controls". That is true
-of a **local stdio** consumer and false of a remote one, for which no request
-can reach intimate content. See
+of a **local stdio** consumer whose operator started the server with
+`--allow-intimate`, and false of a remote one, for which no request can reach
+intimate content. See
 [Open questions](#open-questions-resolve-before-accepted) — this is the
 divergence from Adepthood's ratified Decisions (b) and (c), and it is not
 resolved here.
@@ -960,6 +962,7 @@ not upgrade it to a semantic identity.
 | `0.57.0` | 2026-12-10 | **An upload can refuse to replace a different document under its id (#2308, consumer adepthood#3869), additive.** adepthood derives a loose file's `external_id` from the account and the bare filename, so two different `notes.md` files share one id, and the second silently replaced the first (`updated`, same `fragment_id`, the first text gone). `POST /v1/uploads` now takes an optional `if_exists` (`UploadIfExists`): `replace`, the default and the only behaviour before this minor, or `refuse`. With `refuse`, a single document whose id already holds different bytes — decided on the decoded bytes against those already staged for the id, before anything is staged and without running the ingestor, and counting a ledger record whose staged bytes are gone as different — is refused under the content-mutation lock with the new `409 document_exists` (terminal, a constant message naming neither the id nor the document), audited like any refusal, and the staged bytes, ledger, fragment and index are left byte-identical. A first upload still answers `created` and identical bytes `unchanged`. The check runs below the write-ceiling gate, the #970 overwrite gate and the one-id-one-extension rule, so it discloses nothing a caller not admitted to that id's content could not already learn. An export archive, a loose export `.json` and a Substack manifest never replace, so `if_exists` is accepted there and changes nothing. A request with no `if_exists` is served exactly as before at every minor; a caller below `0.57` that sends one (either value) is refused `invalid_request` and is never served the code. `0.56` stays served. |
 | `0.62.0` | 2026-12-23 | **A draft's deletion can be confirmed, and voice jobs are listed (#1854, #2359), additive.** `DELETE /v1/voice-drafts/{external_id}` answered `privacy_refused` for a draft that was absent, the same as for one above the ceiling, so a caller whose acknowledgement was lost could never learn that the withdrawal had happened. For a caller declaring `0.62` an empty slot answers the delete's own body, `action: "deleted"`. Before either answer the draft's sidecar index row, cached embeddings and ledger rows are removed and read back as absent; a store that cannot be cleared or checked is `503 temporarily_unavailable`, and the same request finishes the work. An above-ceiling draft is still `privacy_refused` and untouched, so on this verb a caller can tell "above your ceiling" from "absent" for an id it already holds: the alternative is to say `deleted` about a draft that is still there. `GET` keeps the collapsed refusal. `GET /v1/pipeline/status` lists the caller's voice jobs in `jobs` (`kind` and `method` `"voice"`), which it left out because the published `kind` could not name one; for an earlier minor they are left out before the list is capped, so they never use up its rows. Recorded with this minor and changing no wire shape: a whole-vault purge erases job records, so polling a staged upload's job afterwards is answered as an unknown id, `503 unavailable`, where a one-document purge answers `failed` with `purged` (#2324); and `creek.upload` over MCP keeps waiting for a busy vault and then refusing, because an MCP call cannot be told later how a staged upload ended (#2325). No route, status or error code is added; `0.61` stays served. |
 | `0.64.0` | 2026-12-24 | **An erased note leaves its pair notes too, and a remote pass is bounded (#2366, #1606, #1748), additive.** `creek.purge.*` results gain the integer `pair_notes_erased`: a paradox or synchronicity note holds both fragments' titles and a model's sentence about them, so erasing either fragment now erases the note, or keeps only what the owner wrote under its reflection prompt. `creek.classify` gains the integer `withheld_above_ceiling`: a fragment recorded above the caller's ceiling is not shown to an off-device model, is not judged by anything else, and waits for a pass that may; a local model is still shown it, and one with no recorded tier goes through. Its `errors` now holds one fixed sentence per file, because the engine's own text names files after note titles. On the network transport `creek.classify` and `creek.link` are refused while any whole-vault pass is running. **No `/v1` route, capability, wire model or error code moves** (the OpenAPI golden changes only `info.version` and the served minors); a `/v1/classifications` job is held to its declared ceiling the same way, so a job at `open` skips `personal` notes and reports `complete: false`. `0.63` stays served. |
+| *(no contract change)* | 2026-12-24 | **A local server holds the `personal` cap by default.** A stdio caller is usually an AI assistant that sends what it reads to its own model provider, so `creek-tools-mcp` now refuses `intimate` and `all` over stdio before dispatch, with `LOCAL_CEILING_REFUSAL_REASON`, unless the vault's owner starts it with `--allow-intimate`. The stdio handshake's `tier_model.ceilings` follows the setting. **No minor.** A network consumer, which is what Adepthood is, sees nothing move: same cap, same reason, same handshake. No tool, field, status or error code is added, removed or renamed. |
 | `0.63.0` | 2026-12-23 | **A reflection names the past notes it draws on (#2288), additive.** A reflection is read beside at most three of the owner's own past notes, found by frequency, phase and dosage ([ADR-0022](../../creek-tools/docs/architecture/ADR/0022-reflections-read-beside-past-notes.md)). `ReflectionNote` may now carry `past_note` (`fragment_id`, `external_id`, `title`, `written_on`, `relation`, `quote`), its `quote` checked verbatim against the passage the model was sent; it is absent when a note draws on none. `external_id` is the caller's own journal id when the past note is an entry it upserted, by the `GET /v1/praxis` rule, and `null` otherwise. Each past note is looked up again before the answer is sent, and one deleted or raised above the ceiling meanwhile is left out. `ReflectionResponse` may carry `past_notes_unavailable: true` when the fragment index could not answer, so a client can tell "nothing fits" from "not looked up". `ReflectionRequest` takes an optional `journal_external_id` beside `content`: the id the caller wrote the entry under. The vault then does not read the entry beside itself, uses the labels it saved for it instead of a model call, and holds past notes to its privacy level. It resolves only inside the caller's own journal namespace, and an id that names nothing is answered exactly like an entry above the ceiling: ignored. A caller below `0.63` that sends the id is `invalid_request` and is sent neither response field. Two wire models join the bundle (`PastNoteReference`, `PastNoteRelation` nested in it); no route, status or error code is added, and `0.62` stays in the window. |
 | `0.61.0` | 2026-12-22 | **A classification pass says when it used two routes (#1921), additive.** `inference_source` names one route for the whole pass, but a stage that may not see `intimate` content — the pool, a cloud key, a writer's key — has its `intimate` fragments sent to the vault's own model, so a pass over mixed tiers used two routes and named one. `ClassificationResponse`, read inside `JobStatusResponse.result`, gains `split_route`: `true` when any fragment went to a route other than the one `inference_source` names, `false` when none did. It records what was dialled, not what is configured, and a call that was made and failed counts. The label still only ever over-states what left: no pass that reached the pool says `local`. `true` also tells the caller the vault holds `intimate` content, as `intimate_skipped` on `LinkResponse` has since `0.46`, and nothing else about it. The MCP tool `creek.classify` returns the same key. The key is omitted for a caller declaring `0.60` or earlier, whose body is byte-identical, and for a job recorded before this minor. No route, status or error code moves; `0.60` stays served. |
 | `0.60.0` | 2026-12-22 | **Two MCP results and the handshake stop overstating (#1511, #1923), additive.** `creek.report` with `report_type="decisions"` answered `report_paths: []` both when there was nothing to report and when the unconditional intimate screen had refused fragments. It now also carries `withheld`, the number refused, and `notice`, the sentence the CLI prints, present only when that is not zero. Both are counts only — never an id, a title or a path — and structurally zero below `ceiling=intimate`, because the ceiling is applied before that screen. `creek.reflect` gains `grounding_dropped`, present only when retrieved snippets were dropped to fit the prompt cap; on both surfaces a dropped neighbour no longer selects a `related_praxis`, `related_eddies` or `related_threads` entry, so "related" cannot name something the prompt never carried. `GET /v1/capabilities` serves `inference_pool: true` only when the vault's own `generation` stage resolves to the pinned pool, which is what its published description says; a vault with a pool pinned but another route used to serve `true` and then answer with a different `inference_source`. **No `/v1` route, wire field, status or error code moves**, and `0.59` stays served. |

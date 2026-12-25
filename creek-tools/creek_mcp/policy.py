@@ -124,7 +124,9 @@ REMOTE_ADMITTED_CEILINGS: Final[frozenset[TierCeiling]] = frozenset(
 ``INTIMATE`` and ``ALL`` are excluded so intimate content can never be reached
 over the network — the load-bearing boundary of #759, and the reason
 :class:`creek_mcp.api.models.WireTierCeiling` has exactly these two members.
-Local callers are not capped: the *network* is the boundary, not the tier.
+No setting widens this for a remote caller. A local caller is held to the same
+set unless the owner started the server with ``--allow-intimate``; see
+:func:`admitted_ceiling`.
 """
 
 REMOTE_CEILING_REFUSAL_REASON: Final[str] = (
@@ -142,8 +144,25 @@ channel, so the tests pin the wording against a hard-coded literal and pin that
 it carries no ``{``, ``}`` or ``%``.
 """
 
+LOCAL_CEILING_REFUSAL_REASON: Final[str] = (
+    "this server may not be asked for a ceiling above "
+    f"'{TierCeiling.PERSONAL.value}'; the vault's owner has not allowed "
+    "intimate content for connected assistants"
+)
+"""The single reason a local caller is refused a ceiling above the cap.
 
-def offered_ceilings(transport: Transport) -> tuple[TierCeiling, ...]:
+A constant on the #1090 rule, like :data:`REMOTE_CEILING_REFUSAL_REASON`. It
+says whose decision this is and does not name the setting that changes it: the
+reader is usually an AI assistant, some of which can edit the very file that
+starts this server, and a refusal should send it back to the owner rather than
+hand it the way round. The setting is documented for the owner in
+``docs/mcp.md``.
+"""
+
+
+def offered_ceilings(
+    transport: Transport, *, allow_intimate: bool = False
+) -> tuple[TierCeiling, ...]:
     """The tier ceilings a caller on *transport* may actually request.
 
     The negotiation half of :data:`REMOTE_ADMITTED_CEILINGS`, and its only
@@ -161,15 +180,17 @@ def offered_ceilings(transport: Transport) -> tuple[TierCeiling, ...]:
 
     Args:
         transport: The channel the server was started on.
+        allow_intimate: Whether the owner started a local server with
+            ``--allow-intimate``. Ignored on the network, where nothing widens
+            the cap.
 
     Returns:
         The requestable ceilings, least- to most-permissive: every member for a
-        local ``stdio`` server, and :data:`REMOTE_ADMITTED_CEILINGS` for a
-        networked one.
+        local ``stdio`` server whose owner allowed intimate content, and
+        :data:`REMOTE_ADMITTED_CEILINGS` for every other server.
     """
-    admitted = (
-        REMOTE_ADMITTED_CEILINGS if transport.is_remote else frozenset(TierCeiling)
-    )
+    uncapped = allow_intimate and not transport.is_remote
+    admitted = frozenset(TierCeiling) if uncapped else REMOTE_ADMITTED_CEILINGS
     return tuple(ceiling for ceiling in TierCeiling if ceiling in admitted)
 
 
@@ -354,6 +375,9 @@ class CallerIdentity:
     (``/v1``'s ceiling middleware) need not invent an answer to a question they
     do not ask.
 
+    ``allows_intimate`` defaults to ``False`` for the same reason: an adapter
+    that never heard of the setting gets the capped answer.
+
     Frozen because the answer must not change between the adapter's assertion
     and the decision: a mutable identity is a time-of-check/time-of-use hole
     where a handler could flip ``is_remote`` on the way past.
@@ -367,11 +391,15 @@ class CallerIdentity:
             adapter from its own transport, never inferred here.
         grants: What the caller's credential grants (#1964), normally from
             :func:`granted_by_scopes`. Consulted for remote callers only.
+        allows_intimate: Whether the vault's owner opened this local server to
+            ceilings above ``personal``. Consulted for local callers only: a
+            remote caller stays capped even if an adapter sets it.
     """
 
     consumer: str | None
     is_remote: bool
     grants: GrantSet = field(default_factory=frozenset)
+    allows_intimate: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,7 +422,8 @@ class Refusal:
     """The call is refused before dispatch, and this is all the caller is told.
 
     Attributes:
-        reason: :data:`REMOTE_CEILING_REFUSAL_REASON` from
+        reason: :data:`REMOTE_CEILING_REFUSAL_REASON` or
+            :data:`LOCAL_CEILING_REFUSAL_REASON` from
             :func:`admitted_ceiling`, or :data:`TOOL_NOT_GRANTED_REASON` from
             :func:`admitted_tool`. Carried as a field rather than looked up by
             the adapter so the second rule needed no adapter branch — and each
@@ -407,8 +436,9 @@ class Refusal:
 def admitted_tool(identity: CallerIdentity, tool_name: str) -> Admission | Refusal:
     """Decide whether *identity* may reach the tool named *tool_name* (#1964).
 
-    A local (stdio) identity is never restricted: the network is the boundary,
-    exactly as for the tier cap. A remote identity marked :data:`UNGATED` is
+    A local (stdio) identity is never restricted here: grants belong to a
+    credential, and a local caller has none. The tier cap is a separate
+    question, and does apply to it. A remote identity marked :data:`UNGATED` is
     not restricted either — that is a static consumer configured before grants
     existed, and it keeps the reach it had (the elevated token still guards
     purge for it, as before). Every other remote identity is admitted only to a
@@ -558,24 +588,29 @@ def admitted_ceiling(
 ) -> Admission | Refusal:
     """Decide whether *identity* may make this call at *requested*.
 
-    A remote caller gets the cap: only :data:`REMOTE_ADMITTED_CEILINGS` passes,
-    and **anything else is refused, unrecognised values included**. That
+    A capped caller may ask only for :data:`REMOTE_ADMITTED_CEILINGS`, and
+    **anything else is refused, unrecognised values included**. That
     direction is the whole point — an unparseable ceiling must never be
     quietly coerced to ``open`` and dispatched, because coercion is how a
     typo'd or hostile value ends up admitted at *some* ceiling rather than at
     none.
 
-    A local caller is not capped at all, and an unrecognised value from one is
-    an ``Admission(ceiling=None)`` rather than a :class:`Refusal`. The
-    asymmetry is deliberate: ``None`` states "policy imposes no cap, and this
-    value is not policy's to validate". Argument *shape* belongs to the
-    adapter's schema layer — FastMCP's pydantic coercion of the
-    ``privacy_tier_ceiling: TierCeiling`` parameter — which is what raises on
-    it, one layer down, exactly as it does today. Refusing here instead would
-    move schema validation into the security policy and would change local
-    behaviour, which this extraction is not permitted to do; answering with a
-    *ceiling* would be worse still, since policy would then be inventing a cap
-    nobody asked for out of a value nobody understood.
+    **Every remote caller is capped, always. A local caller is capped unless
+    the owner started the server with ``--allow-intimate``.** Being on the
+    owner's computer does not make a caller the owner: the usual stdio caller
+    is an AI assistant such as Claude Desktop or Claude Code, which declares
+    its own ceiling and sends what it reads to its own model provider. So a
+    local caller could ask for ``intimate`` and carry the answer off the
+    machine, past every rule that keeps Intimate writing away from a cloud
+    model. The owner can still open a local server deliberately.
+
+    An uncapped local caller's unrecognised value is an
+    ``Admission(ceiling=None)`` rather than a :class:`Refusal`: ``None`` states
+    "policy imposes no cap, and this value is not policy's to validate".
+    Argument *shape* belongs to the adapter's schema layer — FastMCP's pydantic
+    coercion of the ``privacy_tier_ceiling: TierCeiling`` parameter — which is
+    what raises on it, one layer down. Under the cap the value is refused here
+    instead, so the cap never rests on two parsers agreeing.
 
     Args:
         identity: Who is calling, and from which side of the network.
@@ -584,18 +619,20 @@ def admitted_ceiling(
 
     Returns:
         An :class:`Admission` naming the parsed member, or a :class:`Refusal`
-        carrying the one published reason. The parsed member is offered so an
-        adapter *need* not re-parse the raw value; the MCP adapter currently
-        does not take it up, because FastMCP's own schema layer coerces the
-        argument one step later anyway. For the remote-admitted set the two
-        parses cannot disagree — both accept exactly ``open`` and ``personal``.
+        carrying the one published reason for that side of the network. The
+        parsed member is offered so an adapter *need* not re-parse the raw
+        value; the MCP adapter currently does not take it up, because FastMCP's
+        own schema layer coerces the argument one step later anyway. For the
+        admitted set the two parses cannot disagree — both accept exactly
+        ``open`` and ``personal``.
     """
     member = _parse_ceiling(requested)
+    uncapped = identity.allows_intimate and not identity.is_remote
+    if uncapped or member in REMOTE_ADMITTED_CEILINGS:
+        return Admission(ceiling=member)
     if identity.is_remote:
-        if member in REMOTE_ADMITTED_CEILINGS:
-            return Admission(ceiling=member)
         return Refusal(reason=REMOTE_CEILING_REFUSAL_REASON)
-    return Admission(ceiling=member)
+    return Refusal(reason=LOCAL_CEILING_REFUSAL_REASON)
 
 
 def effective_consumer(identity: CallerIdentity, default: str) -> str:

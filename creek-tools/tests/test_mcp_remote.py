@@ -11,8 +11,10 @@ Security properties under test:
   even read for a network consumer. ``open`` / ``personal`` pass through.
 - **Per-consumer identity** — a remote call is audited under the consumer its
   bearer token identifies, not the process-env default.
-- **Stdio is unchanged** — with no verifier wired, ``get_access_token()`` is
-  ``None`` so the cap never engages and a local ``intimate`` call dispatches.
+- **Stdio opens only for the owner** — with no verifier wired,
+  ``get_access_token()`` is ``None``, and a server the owner started with
+  ``--allow-intimate`` dispatches a local ``intimate`` call. The default local
+  server holds the same cap; ``tests/test_mcp_local_ceiling.py`` pins that.
 - **Tokens expire** (#837) — a verified bearer carries a finite ``expires_at``
   (default TTL 3600s; ``CREEK_MCP_TOKEN_TTL_SECONDS`` overrides; invalid values
   fall back to the default), never ``None``.
@@ -480,13 +482,14 @@ def test_remote_call_is_audited_under_token_consumer(
     assert wheel[-1]["consumer"] == "adepthood"  # token identity, not env default
 
 
-def test_local_stdio_call_is_not_capped(
+def test_an_allowed_local_stdio_call_is_not_capped(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no token (stdio), an ``intimate`` ceiling is *not* refused."""
+    """With no token and the owner's setting, ``intimate`` is *not* refused."""
     monkeypatch.setattr(server_mod, "_current_access_token", lambda: None)
     server = build_server(
         transport=Transport.STDIO,
+        allow_intimate=True,
         vault_path=vault,
         draft_llm_factory=lambda tier: lambda prompt: "ignored",
     )
@@ -1786,6 +1789,10 @@ _VALID_CEILING_IDS = ["absent", "open", "personal", "intimate", "all"]
 def _pin_server(vault: Path) -> FastMCP:
     """Build the server every characterization pin drives through ``call_tool``.
 
+    Built with the owner's ``allow_intimate`` on, which makes these the hardest
+    remote cases: one server that serves ``intimate`` to a local call and must
+    still refuse it to a remote one.
+
     Args:
         vault: The seeded vault root the tools read and audit under.
 
@@ -1795,6 +1802,7 @@ def _pin_server(vault: Path) -> FastMCP:
     """
     return build_server(
         transport=Transport.STDIO,
+        allow_intimate=True,
         vault_path=vault,
         draft_llm_factory=lambda tier: lambda prompt: "ignored",
     )
@@ -2020,7 +2028,7 @@ def test_remote_call_without_the_ceiling_key_dispatches_and_audits(
 
 
 # --------------------------------------------------------------------------- #
-# Pin: stdio is outside the cap entirely
+# Pin: stdio is outside the cap once the owner allowed intimate content
 # --------------------------------------------------------------------------- #
 
 
@@ -2050,11 +2058,10 @@ def test_local_call_never_produces_the_cap_refusal(
 def test_local_call_dispatches_at_every_valid_ceiling(
     vault: Path, monkeypatch: pytest.MonkeyPatch, arguments: dict[str, object]
 ) -> None:
-    """All four ceilings — plus an absent key — dispatch for a local caller.
+    """All four ceilings — plus an absent key — dispatch for an allowed local caller.
 
-    ``intimate`` and ``all`` are exactly the two the remote cap refuses, so
-    this is the pin that stops the extraction from widening the cap onto the
-    stdio path.
+    ``intimate`` and ``all`` are exactly the two the cap refuses, so this is
+    the pin that the owner's setting really does open the stdio path.
 
     Args:
         vault: Seeded vault root.
