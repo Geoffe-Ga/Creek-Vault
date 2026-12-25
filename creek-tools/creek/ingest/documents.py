@@ -47,6 +47,7 @@ from creek.ingest.base import (
 )
 from creek.ingest.html import extract_html_authored_at, parse_html_to_markdown
 from creek.ingest.images import ImageIngestor
+from creek.ingest.rtf import rtf_to_text
 from creek.models import Authorship, SourcePlatform
 
 if TYPE_CHECKING:
@@ -905,7 +906,9 @@ class DocumentIngestor(Ingestor):
             return parse_html_to_markdown(text)
         if file_type == ".txt":
             return _wrap_txt_with_structure(text)
-        # RTF and other formats: return raw text
+        if file_type == ".rtf":
+            words = rtf_to_text(raw_bytes)
+            return text if words is None else words
         return text
 
     def _extract_pdf_content(self, raw_bytes: bytes) -> str:

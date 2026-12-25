@@ -104,16 +104,23 @@ def _words_of(fragment: Fragment, body: str) -> _Words | None:
 
     Returns:
         The platform, conversation, channel, moment and a digest of the body.
-        ``None`` for a note that is not from an export, or that carries no date
-        of its own: two undated notes saying "yes" are not known to be one.
+        ``None`` for a note that is not from an export, or for an undated
+        message: two of those saying "yes" are not known to be one. A post is
+        known by its words alone, because Creek once lost the date of every
+        post it read (#2434) and the same post now arrives with one.
     """
-    if fragment.source.platform not in _EXPORT_PLATFORMS or not fragment.authored_at:
+    if fragment.source.platform not in _EXPORT_PLATFORMS:
         return None
+    moment = ""
+    if fragment.source.platform != SourcePlatform.SUBSTACK:
+        if fragment.authored_at is None:
+            return None
+        moment = fragment.authored_at.astimezone(UTC).isoformat()
     return (
         str(fragment.source.platform),
         fragment.source.conversation_id,
         fragment.source.channel,
-        fragment.authored_at.astimezone(UTC).isoformat(),
+        moment,
         hashlib.sha256(body.strip().encode()).hexdigest(),
     )
 
