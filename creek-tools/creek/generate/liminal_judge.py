@@ -51,12 +51,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from creek.classify.llm.providers import PROVIDER_CALL_FAILURES
+from creek.classify.structured import complete_json, object_schema
 from creek.link.cluster_names import NamingRoute, stage_routes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.structured import JSONSchema
     from creek.config import CreekConfig
     from creek.generate.ontology_glossary import OntologyTerm
     from creek.models import Fragment, PrivacyTier
@@ -86,7 +88,10 @@ MAX_REASON_CHARS: Final[int] = 300
 """Longest reason or tension description kept."""
 
 ANSWER_MAX_TOKENS: Final[int] = 1024
-"""Completion ceiling for one judgment call."""
+"""Completion ceiling for one judgment call of a few candidates."""
+
+VERDICT_MAX_TOKENS: Final[int] = 80
+"""Completion ceiling for one verdict, when a call carries many."""
 
 DECISION_PROMPT: Final[str] = (
     "You read notes from one person's private journal. For each note, say "
@@ -369,8 +374,12 @@ class LiminalJudge:
                     f"Note {n}\nTitle: {p.fragment.title}\n{_excerpt(p.body)}"
                     for n, p in enumerate(batch, 1)
                 )
-                answer = _ask(route, DECISION_PROMPT.format(notes=notes))
-                verdicts = _verdicts(answer, "note", "decision", "reason", len(batch))
+                verdicts = _ask(
+                    route,
+                    DECISION_PROMPT.format(notes=notes),
+                    ("note", "decision", "reason"),
+                    len(batch),
+                )
                 self.judged.update(p.fragment.id for p in batch)
                 for index, reason in verdicts:
                     found.append(
@@ -447,10 +456,13 @@ class LiminalJudge:
                     f"Passage B: {_excerpt(pair[1].body)}"
                     for n, pair in enumerate(batch, 1)
                 )
-                answer = _ask(route, prompt.format(pairs=listing))
-                for index, reason in _verdicts(
-                    answer, "pair", flag, reason_key, len(batch)
-                ):
+                verdicts = _ask(
+                    route,
+                    prompt.format(pairs=listing),
+                    ("pair", flag, reason_key),
+                    len(batch),
+                )
+                for index, reason in verdicts:
                     a, b = batch[index][0], batch[index][1]
                     found.append(
                         Verdict(
@@ -540,12 +552,11 @@ class LiminalJudge:
                     f"{question.header} {n}\n{line}"
                     for n, (_index, line, _tiers) in enumerate(batch, 1)
                 )
-                answer = _ask(
+                verdicts = _ask(
                     route,
                     question.prompt.format(**{"draft": text, question.slot: listing}),
-                )
-                verdicts = _verdicts(
-                    answer, question.header.lower(), question.flag, "reason", len(batch)
+                    (question.header.lower(), question.flag, "reason"),
+                    len(batch),
                 )
                 judged.update(index for index, _line_shown, _tiers in batch)
                 for position, reason in verdicts:
@@ -610,13 +621,75 @@ def _excerpt(body: str) -> str:
     return " ".join(body.split())[:MAX_EXCERPT_CHARS]
 
 
-def _ask(route: NamingRoute, prompt: str) -> str:
-    """Send *prompt* to *route*; refuse on a failed call."""
+def _ask(
+    route: NamingRoute, prompt: str, keys: tuple[str, str, str], count: int
+) -> list[tuple[int, str]]:
+    """Send *prompt* to *route* and return the yeses in its answer.
+
+    Args:
+        route: The route to ask.
+        prompt: The whole prompt.
+        keys: The number, boolean and reason field names of one verdict.
+        count: How many candidates the prompt carries.
+
+    Returns:
+        ``(0-based index, reason)`` for every yes, in number order.
+
+    Raises:
+        LiminalJudgmentRefusedError: When the call failed or the answer is
+            unusable.
+    """
     try:
-        return route.provider.complete(prompt, max_tokens=ANSWER_MAX_TOKENS).text
+        answer = complete_json(
+            route.provider,
+            prompt,
+            schema=_verdict_schema(keys, count),
+            max_tokens=max(ANSWER_MAX_TOKENS, count * VERDICT_MAX_TOKENS),
+        )
     except PROVIDER_CALL_FAILURES as exc:
         logger.warning("A liminal judgment call failed: %s", type(exc).__name__)
         raise LiminalJudgmentRefusedError(unavailable=False) from None
+    try:
+        return _verdicts(answer.text, *keys, count)
+    except LiminalJudgmentRefusedError:
+        # The stop reason only: the answer quotes the owner's notes.
+        logger.warning(
+            "A liminal judgment answer was unusable (stopped: %s)", answer.stop_reason
+        )
+        raise
+
+
+def _verdict_schema(keys: tuple[str, str, str], count: int) -> JSONSchema:
+    """Return the shape of an answer with one verdict for each candidate.
+
+    Each entry's number is fixed, so a model held to this can't leave a
+    candidate out or answer one twice (#2432).
+
+    Args:
+        keys: The number, boolean and reason field names.
+        count: How many candidates the prompt carries.
+
+    Returns:
+        The schema :func:`_verdicts` parses.
+    """
+    key, flag, reason_key = keys
+    entries = [
+        object_schema(
+            {
+                key: {"const": number},
+                flag: {"type": "boolean"},
+                reason_key: {"type": "string"},
+            }
+        )
+        for number in range(1, count + 1)
+    ]
+    verdicts = {
+        "type": "array",
+        "prefixItems": entries,
+        "minItems": count,
+        "maxItems": count,
+    }
+    return object_schema({"verdicts": verdicts})
 
 
 def _verdicts(

@@ -45,12 +45,14 @@ from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     RequestKeyRejectedError,
 )
+from creek.classify.structured import complete_json, object_schema
 from creek.link.cluster_names import NamingRoute, stage_routes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.structured import JSONSchema
     from creek.config import CreekConfig
     from creek.generate.voice import Exemplar
 
@@ -146,6 +148,49 @@ EXTRACT_PROMPT: Final[str] = (
     "{passages}"
 )
 """The extraction prompt."""
+
+MAX_FINDINGS: Final[int] = 8
+"""Entries of one kind an extraction may list, so an answer always ends."""
+
+MAX_FINDING_QUOTES: Final[int] = 4
+"""Quotations, or figurative expressions, one entry may list."""
+
+_TEXT: Final[JSONSchema] = {"type": "string"}
+
+
+def _array(items: JSONSchema, most: int) -> JSONSchema:
+    """Return the schema of a list of at most *most* of *items*."""
+    return {"type": "array", "items": items, "maxItems": most}
+
+
+_QUOTES: Final[JSONSchema] = _array(
+    object_schema({"note": {"type": "integer"}, "sentence": _TEXT}),
+    MAX_FINDING_QUOTES,
+)
+
+
+def _findings(**fields: JSONSchema) -> JSONSchema:
+    """Return the schema of one section: findings with *fields* and quotations."""
+    return _array(object_schema({**fields, "quotes": _QUOTES}), MAX_FINDINGS)
+
+
+EXTRACT_SCHEMA: Final[JSONSchema] = object_schema(
+    {
+        "metaphor_families": _findings(
+            domain=_TEXT, expressions=_array(_TEXT, MAX_FINDING_QUOTES)
+        ),
+        "rhetorical_moves": _findings(name=_TEXT, description=_TEXT),
+        "coinages": _findings(term=_TEXT, gloss=_TEXT),
+        "borrowed_terms": _findings(term=_TEXT, tradition=_TEXT),
+    }
+)
+"""The shape :data:`EXTRACT_PROMPT` describes (#2432)."""
+
+
+def _rank_schema(limit: int) -> JSONSchema:
+    """Return the shape :data:`RANK_PROMPT` describes, for at most *limit*."""
+    return object_schema({"ranked": _array({"type": "integer"}, limit)})
+
 
 _JSON_OBJECT_RE: Final[re.Pattern[str]] = re.compile(r"\{.*\}", re.DOTALL)
 """The outermost JSON object in an answer a model wrapped in prose or fences."""
@@ -369,6 +414,7 @@ class VoiceJudge:
                 route,
                 EXTRACT_PROMPT.format(count=len(batch), passages=_passages(batch)),
                 EXTRACT_MAX_TOKENS,
+                EXTRACT_SCHEMA,
             )
             merged.add(parse_extraction(answer, batch))
         return merged.result()
@@ -459,19 +505,22 @@ class VoiceJudge:
             limit=limit,
             candidates=listing,
         )
-        answer = self._ask(route, prompt, RANK_MAX_TOKENS)
+        answer = self._ask(route, prompt, RANK_MAX_TOKENS, _rank_schema(limit))
         return [candidates[n - 1] for n in parse_ranking(answer, len(candidates))][
             :limit
         ]
 
     @staticmethod
-    def _ask(route: NamingRoute, prompt: str, max_tokens: int) -> str:
+    def _ask(
+        route: NamingRoute, prompt: str, max_tokens: int, schema: JSONSchema
+    ) -> str:
         """Send *prompt* to *route* and return the answer's text.
 
         Args:
             route: The route to ask.
             prompt: The prompt.
             max_tokens: The completion ceiling.
+            schema: The shape of the answer.
 
         Returns:
             The completion text.
@@ -481,7 +530,9 @@ class VoiceJudge:
             RequestKeyRejectedError: When the writer's relayed key was refused.
         """
         try:
-            return route.provider.complete(prompt, max_tokens=max_tokens).text
+            return complete_json(
+                route.provider, prompt, schema=schema, max_tokens=max_tokens
+            ).text
         except RequestKeyRejectedError:
             raise
         except PROVIDER_CALL_FAILURES as exc:
