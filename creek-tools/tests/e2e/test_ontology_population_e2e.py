@@ -76,6 +76,7 @@ from creek.cli import app as cli_app
 from creek.ingest.images import OcrResult
 from creek.link import embeddings as embeddings_module
 from creek.vault.folder_writers import ONTOLOGY_FOLDERS
+from creek.vault.links import extract_wikilinks
 from creek_mcp import server as server_mod
 from creek_mcp.api.models import PipelineStage
 from tests.canned_model import (
@@ -763,6 +764,30 @@ def _voice_problems(vault: Path) -> list[str]:
     return problems
 
 
+def _link_problems(vault: Path) -> list[str]:
+    """Return each link that Obsidian would answer with a new empty note (#2455).
+
+    Obsidian opens a file by its name, never by its ``title`` or ``aliases``,
+    so this asks nothing of Creek's own link index, which reads both. A
+    picture's embed is left out: whether the vault keeps the picture is
+    undecided (#2436).
+
+    Args:
+        vault: The populated vault.
+
+    Returns:
+        One line per link that names no file.
+    """
+    pages = list(vault.rglob("*.md"))
+    names = {page.stem.casefold() for page in pages}
+    return [
+        f"{page.relative_to(vault)} links to [[{target}]], which is no file's name"
+        for page in pages
+        for target in extract_wikilinks(page.read_text(encoding="utf-8"))
+        if target.casefold() not in names and "." not in target
+    ]
+
+
 def _status_problems(status: dict[str, Any], counts: dict[str, int]) -> list[str]:
     """Check ``GET /v1/pipeline/status``'s folders against the registry and disk."""
     rows = {row["path"]: row for row in status["folders"]}
@@ -865,6 +890,7 @@ def test_every_ontology_folder_is_populated_or_writerless(
         *_document_problems(status["documents"], run.uploaded),
         *_praxis_problems(vault, run.uploaded.get(corpus.PRAXIS_DECOY_FILE)),
         *_voice_problems(vault),
+        *_link_problems(vault),
     ]
     print(  # The run names every known gap, every time (#2185).
         "known failing on a managed vault:",

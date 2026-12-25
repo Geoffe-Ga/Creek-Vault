@@ -26,9 +26,11 @@ from pydantic import ValidationError
 from creek._containment import contained_markdown
 from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
+from creek.generate.note_links import open_note_links
 from creek.hierarchy import LevelPolicy, select_by_policy
 from creek.models import Dosage, Fragment, Frequency, Mode, Phase
 from creek.time import effective_authored_date
+from creek.vault.links import link_safe_name
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -719,6 +721,7 @@ class WavelengthTracker:
         )
 
         note_path = target_dir / f"{stamp.isoformat()}-{period}.md"
+        post.content = open_note_links(post.content, vault_path)
         atomic_rewrite_text(note_path, frontmatter.dumps(post))
         return note_path
 
@@ -821,6 +824,7 @@ class WavelengthTracker:
         target_dir = vault_path.joinpath(*_PHASE_MAP_SUBPATH)
         target_dir.mkdir(parents=True, exist_ok=True)
         note_path = target_dir / f"{iso_year}-W{iso_week:02d}-wavelength.md"
+        post.content = open_note_links(post.content, vault_path)
         atomic_rewrite_text(note_path, frontmatter.dumps(post))
         return note_path
 
@@ -883,6 +887,7 @@ class WavelengthTracker:
         target_dir = vault_path.joinpath(*_PHASE_MAP_SUBPATH)
         target_dir.mkdir(parents=True, exist_ok=True)
         note_path = target_dir / f"{month.year}-{month.month:02d}-wavelength.md"
+        post.content = open_note_links(post.content, vault_path)
         atomic_rewrite_text(note_path, frontmatter.dumps(post))
         return note_path
 
@@ -1157,7 +1162,7 @@ def _render_notable_fragments(fragments: list[Fragment]) -> list[str]:
     )
     for fragment in ranked[:_NOTABLE_FRAGMENT_LIMIT]:
         lines.append(
-            f"- [[{fragment.id}]] — *{fragment.title}* "
+            f"- [[{fragment.id}|{link_safe_name(fragment.title)}]] "
             f"(phase: {fragment.wavelength.phase})",
         )
     lines.append("")

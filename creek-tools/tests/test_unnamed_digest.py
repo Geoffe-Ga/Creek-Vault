@@ -401,7 +401,7 @@ class TestGenerateWeeklyDigest:
         content = path.read_text(encoding="utf-8")
         assert "## Fragments This Week" in content
         assert "A curious recurring feeling" in content
-        assert "[[frag-alpha-1]]" in content
+        assert "frag-alpha-1" in content
         assert "Body content for alpha" in content
 
     def test_digest_includes_prompt_section(
@@ -460,8 +460,8 @@ class TestGenerateWeeklyDigest:
         content = path.read_text(encoding="utf-8")
         assert "## Similarity Clusters" in content
         assert "Cluster 1" in content
-        assert "[[frag-a]]" in content
-        assert "[[frag-b]]" in content
+        assert "frag-a" in content
+        assert "frag-b" in content
 
     def test_digest_reports_no_clusters_when_none_found(
         self,
@@ -506,8 +506,8 @@ class TestGenerateWeeklyDigest:
         )
         path = generator.generate_weekly_digest(vault, week_start)
         content = path.read_text(encoding="utf-8")
-        assert "[[frag-in]]" in content
-        assert "[[frag-out]]" not in content
+        assert "frag-in" in content
+        assert "frag-out" not in content
 
     def test_digest_handles_empty_week(
         self,
@@ -734,7 +734,7 @@ class TestGenerateWeeklyDigest:
         second = generator.generate_weekly_digest(vault, week_start)
         assert second == first
         assert second.stat().st_mtime >= first_mtime
-        assert "[[frag-beta]]" in second.read_text(encoding="utf-8")
+        assert "frag-beta" in second.read_text(encoding="utf-8")
 
 
 class TestRenderFragmentsSectionBucketsByAuthoredAt:
@@ -1114,7 +1114,7 @@ class TestDigestExcerptRendering:
         path = generator.generate_weekly_digest(vault, week_start)
         content = path.read_text(encoding="utf-8")
 
-        assert "[[frag-hollow]]" in content
+        assert "frag-hollow" in content
         assert _excerpt_lines(content) == []
 
     def test_multiline_body_collapses_newlines_to_spaces(
@@ -1242,7 +1242,7 @@ class TestDigestExcerptResolutionCorrectness:
         path = generator.generate_weekly_digest(vault, week_start)
         content = path.read_text(encoding="utf-8")
 
-        assert "[[frag-empty]]" in content
+        assert "frag-empty" in content
         assert "STRAY BODY." not in content
         assert _excerpt_lines(content) == []
 

@@ -56,6 +56,7 @@ from creek.generate.compost import (
     _unwrap_source_id,
 )
 from creek.generate.compost_scan import _load_fragments, _load_threads
+from creek.generate.note_links import bare_note_ids, open_note_links
 from creek.time import effective_authored_date
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
@@ -306,7 +307,7 @@ def _as_written(note: _Note) -> tuple[CompostCandidate, date] | None:
         ``(candidate, composted date)`` for an untouched note, else ``None``.
     """
     metadata = {
-        key: value
+        key: _bare(value)
         for key, value in note.post.metadata.items()
         if key not in _LEGACY_KEYS
     }
@@ -319,9 +320,24 @@ def _as_written(note: _Note) -> tuple[CompostCandidate, date] | None:
     matches = (
         len(candidate.energy_excerpts) == len(candidate.energy_fragment_ids)
         and rendered.metadata == metadata
-        and rendered.content.strip() == note.post.content.strip()
+        and _same_words(rendered.content, note.post.content)
     )
     return (candidate, composted) if matches else None
+
+
+def _bare(value: object) -> object:
+    """Return a frontmatter value with a link to an id, or a list of them, as ids.
+
+    They were written as links before #2455.
+    """
+    if isinstance(value, list):
+        return [_bare(item) for item in value]
+    return _unwrap_source_id(value) if isinstance(value, str) else value
+
+
+def _same_words(rendered: str, content: str) -> bool:
+    """Report whether two bodies say the same, however they link their notes."""
+    return bare_note_ids(rendered).strip() == bare_note_ids(content).strip()
 
 
 def _candidate_from(note: _Note) -> CompostCandidate:
@@ -331,7 +347,7 @@ def _candidate_from(note: _Note) -> CompostCandidate:
     comes back different, and the comparison in :func:`_as_written` finds it.
     """
     metadata = note.post.metadata
-    section = _ENERGY_SECTION_RE.search(note.post.content)
+    section = _ENERGY_SECTION_RE.search(bare_note_ids(note.post.content))
     energy = section.group(1).splitlines() if section is not None else []
     similarity = metadata.get("embedding_similarity")
     reasoning = metadata.get("verifier_reasoning")
@@ -341,9 +357,7 @@ def _candidate_from(note: _Note) -> CompostCandidate:
         title=str(metadata.get("title")),
         reason=str(metadata.get("reason")),
         fragment_ids=list(note.fragment_ids),
-        energy_fragment_ids=[
-            _unwrap_source_id(line[2:]) for line in energy if line.startswith("- ")
-        ],
+        energy_fragment_ids=[line[2:] for line in energy if line.startswith("- ")],
         energy_excerpts=[line[2:] for line in energy if line.startswith("> ")],
         similarity=similarity if isinstance(similarity, float) else None,
         verifier_reasoning=reasoning if isinstance(reasoning, str) else None,
@@ -498,7 +512,9 @@ def plan_compost_rewrite(
     )
 
 
-def _rewrite_note(path: Path, candidate: CompostCandidate, composted: date) -> None:
+def _rewrite_note(
+    path: Path, candidate: CompostCandidate, composted: date, vault_path: Path
+) -> None:
     """Write *candidate* over the note at *path*, renaming it if it is retitled.
 
     The new file is written before the old one is removed, so an interruption
@@ -511,6 +527,7 @@ def _rewrite_note(path: Path, candidate: CompostCandidate, composted: date) -> N
         recorded = _compost_source_of(post)
         assert recorded is not None  # nosec B101  # build_note always records one
         target = _resolve_compost_note_path(path.parent, stem, recorded)
+    post.content = open_note_links(post.content, vault_path, keep_ids=True)
     atomic_rewrite_text(target, frontmatter.dumps(post))
     if target != path:
         path.unlink()
@@ -536,6 +553,6 @@ def apply_compost_rewrite(
     for path in plan.removals:
         path.unlink()
     for path, candidate, composted in plan.rewrites:
-        _rewrite_note(path, candidate, composted)
+        _rewrite_note(path, candidate, composted, vault_path)
     if plan.report_stale:
         CompostTracker(now=now).generate_compost_report(vault_path)

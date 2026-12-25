@@ -677,10 +677,10 @@ class TestCreateCompostNote:
         path = tracker.create_compost_note(candidate, vault_path)
         post = frontmatter.load(str(path))
         assert post["type"] == "compost"
-        assert post["original_thread"] == "[[thread-dormant1]]"
+        assert post["original_thread"] == "thread-dormant1"
         assert post["composted_date"] == reference_now.date().isoformat()
         assert post["reason"] == "Dormant for 244 days"
-        assert post["fragments"] == ["[[frag-1]]", "[[frag-2]]"]
+        assert post["fragments"] == ["frag-1", "frag-2"]
 
     def test_note_body_has_required_sections(
         self,
@@ -719,7 +719,7 @@ class TestCreateCompostNote:
         )
         path = tracker.create_compost_note(candidate, vault_path)
         body = frontmatter.load(str(path)).content
-        assert "[[frag-1]]" in body
+        assert "frag-1" in body
         assert "Key insight about fermentation" in body
 
     def test_note_tagged_compost(
@@ -778,7 +778,7 @@ class TestCreateCompostNote:
         path = tracker.create_compost_note(candidate, vault_path)
         post = frontmatter.load(str(path))
         assert "original_thread" not in post.metadata
-        assert post["original_fragment"] == "[[frag-abandon]]"
+        assert post["original_fragment"] == "frag-abandon"
         assert post["embedding_similarity"] == pytest.approx(0.91)
         assert post["verifier_reasoning"] == "Self-honest naming of a release."
 
@@ -1899,8 +1899,8 @@ class TestCompostNoteIdentityCollision:
         assert first.name == f"{stamp}-{_COMPOST_SLUG}.md"
         assert second.name == f"{stamp}-{_COMPOST_SLUG}-1.md"
         assert {_compost_identity(path) for path in _compost_notes(vault_path)} == {
-            ("original_fragment", "[[frag-a]]"),
-            ("original_fragment", "[[frag-b]]"),
+            ("original_fragment", "frag-a"),
+            ("original_fragment", "frag-b"),
         }
 
     def test_recreating_the_same_candidate_refreshes_the_one_note(
@@ -1925,7 +1925,7 @@ class TestCompostNoteIdentityCollision:
         assert second == first
         assert not first.stem.endswith("-1")
         assert _compost_notes(vault_path) == [first]
-        assert _compost_identity(first) == ("original_fragment", "[[frag-refresh]]")
+        assert _compost_identity(first) == ("original_fragment", "frag-refresh")
 
     def test_titles_colliding_only_after_truncation_get_two_notes(
         self,
@@ -1958,8 +1958,8 @@ class TestCompostNoteIdentityCollision:
         assert first.name == f"{stamp}-{_COLLIDING_COMPOST_STEM}.md"
         assert second.name == f"{stamp}-{_COLLIDING_COMPOST_STEM}-1.md"
         assert {_compost_identity(path) for path in _compost_notes(vault_path)} == {
-            ("original_fragment", "[[frag-f1]]"),
-            ("original_fragment", "[[frag-f2]]"),
+            ("original_fragment", "frag-f1"),
+            ("original_fragment", "frag-f2"),
         }
 
     def test_both_empty_titled_candidates_get_their_own_note(
@@ -1990,8 +1990,8 @@ class TestCompostNoteIdentityCollision:
         assert first.name == f"{stamp}-compost.md"
         assert second.name == f"{stamp}-compost-1.md"
         assert {_compost_identity(path) for path in _compost_notes(vault_path)} == {
-            ("original_fragment", "[[frag-g1]]"),
-            ("original_fragment", "[[frag-g2]]"),
+            ("original_fragment", "frag-g1"),
+            ("original_fragment", "frag-g2"),
         }
 
     def test_a_title_ending_in_dash_one_does_not_hijack_an_ordinal(
@@ -2026,11 +2026,11 @@ class TestCompostNoteIdentityCollision:
         assert first.name == f"{stamp}-{_COMPOST_SLUG}.md"
         assert second.name == f"{stamp}-{_COMPOST_SLUG}-1.md"
         assert third.name == f"{stamp}-{_COMPOST_SLUG}-1-1.md"
-        assert _compost_identity(second) == ("original_fragment", "[[frag-b]]")
+        assert _compost_identity(second) == ("original_fragment", "frag-b")
         assert {_compost_identity(path) for path in _compost_notes(vault_path)} == {
-            ("original_fragment", "[[frag-a]]"),
-            ("original_fragment", "[[frag-b]]"),
-            ("original_fragment", "[[frag-c]]"),
+            ("original_fragment", "frag-a"),
+            ("original_fragment", "frag-b"),
+            ("original_fragment", "frag-c"),
         }
 
 
@@ -2068,7 +2068,7 @@ class TestCompostDamagedNeighbour:
 
         assert written.name == f"{stem}-1.md"
         assert neighbour.read_bytes() == original_bytes
-        assert _compost_identity(written) == ("original_fragment", "[[frag-new]]")
+        assert _compost_identity(written) == ("original_fragment", "frag-new")
         assert len(_compost_notes(vault_path)) == 2
 
 
@@ -2150,7 +2150,7 @@ class TestCompostOrdinalCap:
         )
 
         assert written.name == f"{stem}-2.md"
-        assert _compost_identity(written) == ("original_fragment", "[[frag-late]]")
+        assert _compost_identity(written) == ("original_fragment", "frag-late")
         assert len(_compost_notes(vault_path)) == 3
 
 

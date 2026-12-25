@@ -722,5 +722,5 @@ def test_the_compost_active_scan_needs_both_relocation_and_a_status_key(
     # Both stages: claimed.
     _restamp(unstatused, status="active")
     assert compost.CompostTracker._load_active_threads(threads_root) == [
-        (_PAGE_TITLE, _INJECTED_ID)
+        (_PAGE_TITLE, unstatused.stem)
     ]

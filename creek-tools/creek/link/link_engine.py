@@ -891,6 +891,7 @@ def _name_write_and_stamp(
         for cluster_id, ids in members_by_id.items()
     }
     pages = existing_pages(vault_path, kind.name)
+    others = existing_pages(vault_path, "eddy" if kind.name == "thread" else "thread")
     with stage.hold.released():
         outcome = name_clusters(
             models,
@@ -898,6 +899,7 @@ def _name_write_and_stamp(
             namer=None if namer is None else namer.with_bodies(_body_reader(stage)),
             pages=pages,
             kind=kind.name,
+            taken={page.title for page in others.values()},
         )
     kept, outcome = _still_whole(models, members_by_id, outcome, stage)
     outcome = drop_placeholder_pages(kept, outcome, pages)

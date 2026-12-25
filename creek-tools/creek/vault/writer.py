@@ -34,9 +34,11 @@ from creek.audit import AuditLog
 from creek.models import (
     Authorship,
     DecisionStatus,
+    Eddy,
     PraxisType,
     PrivacyTier,
     SourcePlatform,
+    Thread,
 )
 from creek.time import LA_TZ, ensure_aware
 from creek.vault.authors import (
@@ -44,7 +46,7 @@ from creek.vault.authors import (
     load_author_manifest_or_default,
 )
 from creek.vault.index import index_fragment_removed, index_fragment_written
-from creek.vault.links import ARCHIVE_RELPARTS
+from creek.vault.links import ARCHIVE_RELPARTS, link_safe_name
 from creek.vault.page_digest import is_untouched, stamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
 from creek.vault.tier_reading import DEFAULT_TIER
@@ -58,10 +60,8 @@ if TYPE_CHECKING:
     from creek.models import (
         AuthorManifest,
         Decision,
-        Eddy,
         Fragment,
         Praxis,
-        Thread,
     )
 
 # Vault-relative roots this writer routes models into. Every destination is
@@ -154,6 +154,9 @@ _ARCHIVED_DECISION_SUBFOLDER: str = "Archive"
 
 _MAX_FILENAME_LENGTH = 80
 """Maximum character length for sanitised filename components."""
+
+_MAX_PAGE_NAME: Final[int] = 120
+"""Longest name of a thread or eddy page. Every title Creek gives one is shorter."""
 
 _ACTIVE_DECISION_STATUSES: set[str] = {
     DecisionStatus.SENSING,
@@ -2119,8 +2122,8 @@ class VaultWriter:
             thread,
             target_dir,
             body=_render_thread_body(thread),
-            # Alias the bare title so fragments' ``[[<title>]]`` thread links
-            # resolve to the date-prefixed page filename in stock Obsidian.
+            # Suggested by Obsidian while its owner types, and read by Creek's
+            # own link index. What a link opens is the file's name.
             extra_frontmatter={"aliases": [thread.title]},
             record_digest=True,
         )
@@ -2142,8 +2145,8 @@ class VaultWriter:
             eddy,
             target_dir,
             body=_render_eddy_body(eddy),
-            # Alias the bare title so fragments' ``[[<title>]]`` eddy links
-            # resolve to the date-prefixed page filename in stock Obsidian.
+            # Suggested by Obsidian while its owner types, and read by Creek's
+            # own link index. What a link opens is the file's name.
             extra_frontmatter={"aliases": [eddy.title]},
             record_digest=True,
         )
@@ -2275,8 +2278,7 @@ class VaultWriter:
             target_dir: The vault directory to write the file to.
             body: Markdown body to render below the frontmatter block.
             extra_frontmatter: Optional non-model keys merged into the YAML
-                frontmatter (e.g. ``aliases`` so an Obsidian ``[[Title]]`` link
-                resolves to a ``{date}-{title}`` filename). Keys here override
+                frontmatter, such as ``aliases``. Keys here override
                 model-dumped keys of the same name.
             record_digest: Whether to stamp the page with a digest of itself,
                 so a later edit by its owner can be told (#1381).
@@ -2324,8 +2326,6 @@ class VaultWriter:
 
             data = model.model_dump(mode="json")
             if extra_frontmatter:
-                # Non-model frontmatter (e.g. ``aliases`` so an Obsidian
-                # ``[[Title]]`` link resolves to a ``{date}-{title}`` filename).
                 data.update(extra_frontmatter)
             post = frontmatter.Post(content=body, **data)
             content = frontmatter.dumps(post)
@@ -3246,9 +3246,16 @@ class VaultWriter:
 
     @staticmethod
     def _compute_base_name(model: BaseModel) -> str:
-        """Return the ``{date}-{title}`` filename stem for *model*."""
+        """Return the filename stem for *model*: ``{date}-{title}``, mostly.
+
+        A thread or an eddy is linked by its title from every note in it, and
+        Obsidian opens the file with that name, so its title is its file's
+        name (#2455).
+        """
         date_str = _extract_date_str(model)
         title = getattr(model, "title", "")
+        if isinstance(model, (Eddy, Thread)):
+            return link_safe_name(title)[:_MAX_PAGE_NAME].strip() or date_str
         sanitized = _sanitize_title(title)
         return f"{date_str}-{sanitized}" if sanitized else date_str
 

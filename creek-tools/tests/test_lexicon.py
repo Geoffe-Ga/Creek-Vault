@@ -377,7 +377,7 @@ class TestWriteLexicon:
         text = target.read_text(encoding="utf-8")
         assert "polygnosticism" in text
         assert "- **Gloss:** holding many knowings at once" in text
-        assert "[[frag-001]]" in text
+        assert "frag-001" in text
         assert "dharma" in text
         assert "buddhist" in text.lower()
 
@@ -507,7 +507,7 @@ class TestWriteMetaphorIndex:
         water = next(p for p in paths if p.name == "water.md")
         text = water.read_text(encoding="utf-8")
         assert "creek" in text
-        assert "[[frag-001]]" in text
+        assert "frag-001" in text
         assert "The creek flows." in text
 
 

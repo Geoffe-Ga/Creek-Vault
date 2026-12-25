@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import yaml
 
@@ -137,6 +137,29 @@ class LinkIndex:
     def __contains__(self, target: object) -> bool:
         """Return whether *target* is a string naming some page in the vault."""
         return isinstance(target, str) and self.resolve(target) is not None
+
+
+_NOT_IN_A_FILE_NAME: Final[re.Pattern[str]] = re.compile(
+    r"[\[\]|#^\\/:*?\"<>\x00-\x1f]"
+)
+"""What would end or bend a ``[[wiki-link]]``, or can't be in a file's name."""
+
+
+def link_safe_name(text: str) -> str:
+    """Return *text* as a name a page can be saved under and linked by (#2455).
+
+    Obsidian finds a page by its file's name and nothing else: an ``aliases``
+    entry is offered while you type and never followed. So a page meant to be
+    linked by its title needs a title its file can have.
+
+    Args:
+        text: Any title.
+
+    Returns:
+        One line, with a space for each character that a link or a file name
+        can't hold, and no dot in front, which would hide the file.
+    """
+    return " ".join(_NOT_IN_A_FILE_NAME.sub(" ", text).split()).lstrip(". ")
 
 
 WIKILINK_PATTERN: re.Pattern[str] = re.compile(

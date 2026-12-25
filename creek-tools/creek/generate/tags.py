@@ -50,6 +50,7 @@ import frontmatter
 
 from creek._containment import vault_markdown
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
+from creek.generate.note_links import open_note_links
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -409,6 +410,7 @@ class TagGardenGenerator:
 
         output_path = self.vault_path / "00-Creek-Meta" / "Tag-Garden.md"
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        body = open_note_links(body, self.vault_path, in_table=True)
         output_path.write_text(_build_note(front, body), encoding="utf-8")
 
         self._save_history(scan)

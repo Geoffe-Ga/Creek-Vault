@@ -40,8 +40,10 @@ from pydantic import ValidationError
 
 from creek._containment import vault_markdown
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
+from creek.generate.note_links import open_note_links
 from creek.models import Fragment
 from creek.time import effective_authored_at, effective_authored_date
+from creek.vault.links import link_safe_name
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -409,6 +411,7 @@ class UnnamedDigestGenerator:
         filename = f"{iso_year}-W{iso_week:02d}.md"
         week_end = week_start + timedelta(days=_WEEK_LENGTH_DAYS - 1)
         digest_path = digests_dir / filename
+        body = open_note_links(body, vault_path)
         post = frontmatter.Post(
             content=body,
             type="unnamed-digest",
@@ -803,7 +806,7 @@ def _render_clusters_section(clusters: list[list[Fragment]]) -> str:
     for index, cluster in enumerate(clusters, start=1):
         lines.append(f"### Cluster {index}\n")
         for frag in cluster:
-            lines.append(f"- [[{frag.id}]] — {frag.title}")
+            lines.append(f"- [[{frag.id}|{link_safe_name(frag.title)}]]")
         lines.append("")
     return "\n".join(lines) + "\n"
 

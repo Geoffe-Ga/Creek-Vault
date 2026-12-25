@@ -272,7 +272,7 @@ def test_confirmed_fragment_lands_in_the_canonical_compost_folder(
     written = _notes_in(vault, _CANONICAL_RELDIR)
     assert len(written) == 1
     post = frontmatter.load(str(written[0]))
-    assert post.get("original_fragment") == "[[frag-yes]]"
+    assert post.get("original_fragment") == "frag-yes"
     assert post.get("type") == "compost"
 
 
@@ -380,7 +380,7 @@ def test_thread_candidates_stay_canonical_without_a_verifier(vault: Path) -> Non
     assert result.review_queued == []
     assert len(result.composted) == 1
     post = frontmatter.load(str(result.composted[0]))
-    assert post.get("original_thread") == "[[thread-quiet]]"
+    assert post.get("original_thread") == "thread-quiet"
 
 
 # ---- Privacy: intimate content never reaches the verifier ----
@@ -700,7 +700,7 @@ def test_a_dormant_thread_with_no_fragments_at_all_still_composts(
 
     assert len(result.composted) == 1
     assert frontmatter.load(str(result.composted[0])).get("original_thread") == (
-        "[[thr-lonely]]"
+        "thr-lonely"
     )
 
 
@@ -1131,8 +1131,8 @@ def test_three_consecutive_scans_settle_with_one_note_per_fragment(
         f"{_STAMP}-{_OSCILLATION_SLUG}-1.md",
     }
     assert {_recorded_fragment(path) for path in _queued_notes(vault, config)} == {
-        "[[frag-a]]",
-        "[[frag-b]]",
+        "frag-a",
+        "frag-b",
     }
     assert _notes_in(vault, _CANONICAL_RELDIR) == []
 
@@ -1163,7 +1163,7 @@ def test_a_vault_already_in_the_post_collision_state_heals_without_loss(
     assert first.skipped_existing == 1
     healed = first.review_queued[0]
     assert healed.name == f"{_STAMP}-{_OSCILLATION_SLUG}-1.md"
-    assert _recorded_fragment(healed) == "[[frag-a]]"
+    assert _recorded_fragment(healed) == "frag-a"
 
     assert survivor.read_bytes() == original_bytes
     post = frontmatter.load(str(survivor))
@@ -1226,7 +1226,7 @@ def test_a_fragment_and_a_project_sharing_an_id_get_separate_notes(
 
     notes = _notes_in(vault, _CANONICAL_RELDIR)
     assert {path.name: _compost_identity(path) for path in notes} == {
-        f"{_STAMP}-Portland.md": ("original_fragment", "[[Portland]]"),
+        f"{_STAMP}-Portland.md": ("original_fragment", "Portland"),
         f"{_STAMP}-Portland-1.md": ("original_project", "Portland"),
     }
 
@@ -1261,6 +1261,6 @@ def test_a_settled_vault_stops_re_spending_llm_calls(vault: Path) -> None:
         f"{_STAMP}-{_OSCILLATION_SLUG}-1.md",
     }
     assert {_recorded_fragment(path) for path in notes} == {
-        "[[frag-a]]",
-        "[[frag-b]]",
+        "frag-a",
+        "frag-b",
     }

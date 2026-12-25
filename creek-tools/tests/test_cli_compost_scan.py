@@ -287,7 +287,7 @@ def test_scan_writes_a_canonical_note_for_a_confirmed_candidate(
     assert result.exit_code == 0, result.output
     written = _notes_in(vault, _CANONICAL_RELDIR)
     assert len(written) == 1
-    assert frontmatter.load(str(written[0])).get("original_fragment") == "[[frag-scan]]"
+    assert frontmatter.load(str(written[0])).get("original_fragment") == "frag-scan"
 
 
 def test_scan_is_registered_as_a_compost_subcommand() -> None:

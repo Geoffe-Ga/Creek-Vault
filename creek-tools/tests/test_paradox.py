@@ -303,8 +303,8 @@ class TestCreateParadoxNote:
         note_path = detector.create_paradox_note(paradox, tmp_path)
         body = frontmatter.load(str(note_path)).content
 
-        assert "[[frag-a]]" in body
-        assert "[[frag-b]]" in body
+        assert "frag-a" in body
+        assert "frag-b" in body
 
     def test_body_contains_both_excerpts(
         self,
@@ -399,8 +399,8 @@ class TestIntimateParadoxIsRedacted:
 
         assert not [words for words in self._WORDS if words in text]
         assert post["privacy_tier"] == "intimate"
-        assert "[[frag-a]]" in post.content
-        assert "[[frag-b]]" in post.content
+        assert "frag-a" in post.content
+        assert "frag-b" in post.content
         assert REFLECTION_PROMPT in post.content
 
         pointer = post["saved_from"]["intimate_body_pointer"]

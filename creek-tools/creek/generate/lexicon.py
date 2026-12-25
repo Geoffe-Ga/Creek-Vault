@@ -30,6 +30,7 @@ import frontmatter
 
 from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.derivation import DERIVED_BY_KEY, DERIVED_BY_MODEL
+from creek.generate.note_links import open_note_links
 from creek.generate.voice_judge import VoiceJudgmentRefusedError
 
 if TYPE_CHECKING:
@@ -446,6 +447,7 @@ class LexiconGenerator:
             tags=["voice", "lexicon"],
         )
         post.metadata[DERIVED_BY_KEY] = DERIVED_BY_MODEL
+        post.content = open_note_links(post.content, vault_path, keep_ids=True)
         target.write_text(frontmatter.dumps(post), encoding="utf-8")
         return target
 
@@ -474,7 +476,9 @@ class LexiconGenerator:
         written: list[Path] = []
         for inv in lexicon.metaphors:
             target = target_dir / f"{inv.domain}.md"
-            body = _render_metaphor_note(inv)
+            body = open_note_links(
+                _render_metaphor_note(inv), vault_path, keep_ids=True
+            )
             post = frontmatter.Post(
                 content=body,
                 type="metaphor-family",
