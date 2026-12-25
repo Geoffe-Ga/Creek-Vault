@@ -1451,8 +1451,8 @@ def test_systemd_and_cron_start_the_creek_that_wrote_the_job(
     assert f"WorkingDirectory={folder}\n" in unit
     assert f'Environment="{path}"\n' in unit
     assert f"ExecStart={command}\n" in unit
-    cron = printed.replace("\n", "")
-    assert f'cd "{folder}" && {path.replace("=", chr(61) + chr(34), 1)}" ' in cron
+    places = path.removeprefix("PATH=")
+    assert f'* cd "{folder}" && PATH="{places}" {command}\n' in printed
 
 
 def test_a_creek_in_a_folder_with_a_space_is_one_word() -> None:

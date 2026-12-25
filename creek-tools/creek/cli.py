@@ -1735,7 +1735,8 @@ def _print_cron_alternative(vault_path: Path, minutes: int, hour: int) -> None:
     else:
         console.print("# Or as cron (crontab -e):")
         for line in cron.splitlines():
-            console.print(f"#   {line}")
+            # Unwrapped: half a crontab line is not a crontab line.
+            console.print(f"#   {line}", soft_wrap=True)
 
 
 def _install_systemd(
