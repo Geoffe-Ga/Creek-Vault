@@ -10,7 +10,7 @@ Every ingestor is registered in `creek.ingest.INGESTOR_REGISTRY`. The table maps
 |-----------------|----------------------------------------------------------------------|-------------------------------|
 | `claude`        | Claude's data export: the `.zip`, its folder, or its `conversations.json`. | none                     |
 | `chatgpt`       | ChatGPT's data export: the `.zip`, its folder, or its `conversations.json`. | none                    |
-| `discord`       | Discord's data package: the `.zip` or its folder.                     | none                          |
+| `discord`       | Discord's data package: the `.zip` or its folder. Also a channel saved by DiscordChatExporter as `.json` or `.html`. | for `.html`, `beautifulsoup4` |
 | `substack`      | A Substack export: the `.zip` or its folder.                          | none                          |
 | `code`          | A directory tree of source files. Python gives its docstrings and significant comments; a program in another common language (`.ts`, `.go`, `.rs`, …) is one note; so are a README, `CLAUDE.md` and decision records. | none |
 | `document`      | `.docx`, `.pdf`, `.html`, `.txt` and `.rtf`. An image-only PDF, one page or many, is OCR'd page by page. | `python-docx`, `pdfminer.six`; for scanned PDFs also `pytesseract`, `pdf2image`, system `tesseract`, `poppler` |

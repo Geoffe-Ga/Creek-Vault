@@ -336,7 +336,8 @@ here:
 - **ChatGPT** wants each conversation's `mapping` of message nodes wired
   together by `parent` / `children`.
 - **Discord** wants `<root>/messages/<channel-id>/messages.json` alongside
-  `channel.json`.
+  `channel.json`, or a channel saved by DiscordChatExporter as `.json` or
+  `.html`, anywhere under the folder.
 - **Substack** rglobs `*.html` and **skips any file whose name does not start
   with the post id** — `on-silt.html` is ignored, `164523.on-silt.html` is
   ingested.
@@ -506,7 +507,9 @@ Its **contents** are read before extension routing: a ChatGPT
 `conversations.json`, a Claude export, or a Discord channel's `messages.json`
 is handed to that export's ingestor and answers like an archive
 (`source_type` is `chatgpt`, `claude` or `discord`). The filename decides
-nothing. Any other `.json` reaches the refusal unchanged.
+nothing. Any other `.json` reaches the refusal unchanged. A Discord channel
+saved by DiscordChatExporter is recognised the same way, as `.json` or `.html`;
+any other `.html` is a document.
 
 ### `POST /v1/upload-bundles` — many loose documents in one request
 

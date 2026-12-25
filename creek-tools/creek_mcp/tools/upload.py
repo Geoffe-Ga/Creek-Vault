@@ -131,7 +131,7 @@ from creek.ingest.journal_staging import (
     UPLOAD_LEDGER_SOURCE,
     UPLOAD_STAGING_RELDIR,
 )
-from creek.ingest.json_loose import is_loose_json, lay_out_loose_export
+from creek.ingest.json_loose import lay_out_loose_export, may_be_loose_export
 from creek.ingest.ledger import SourceLedger
 from creek.ingest.pipeline import derive_source_key, run_ingest
 from creek.ingest.source_unit import split_source_unit
@@ -1410,11 +1410,14 @@ def _admitted_upload_outcome(
         )
 
     # The loose conversation export (#2148): a ``.json`` whose CONTENTS are a
-    # ChatGPT, Claude or Discord export takes the archive path with a
+    # ChatGPT, Claude or Discord export, or a Discord channel saved as a web
+    # page (#2397), takes the archive path with a
     # one-file "unpack". Decided here, above the format gate, because that
     # gate's only answer for a ``.json`` is the refusal; a ``.json`` that
     # matches no export falls through to it and is refused exactly as before.
-    loose_export = detect_document_export_type(raw) if is_loose_json(filename) else None
+    loose_export = (
+        detect_document_export_type(raw) if may_be_loose_export(filename) else None
+    )
     if loose_export is not None:
         return _archive_outcome(
             vault_path=vault_path,
@@ -1539,7 +1542,7 @@ def _not_a_loose_document_reason(filename: str, raw: bytes) -> str | None:
     """
     if is_subscriber_csv(Path(filename)):
         return SUBSCRIBER_DATA_REASON
-    loose_export = is_loose_json(filename) and detect_document_export_type(raw)
+    loose_export = may_be_loose_export(filename) and detect_document_export_type(raw)
     if (
         is_supported_archive(filename)
         or loose_export

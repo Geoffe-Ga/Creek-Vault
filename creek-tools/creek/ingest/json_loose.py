@@ -1,4 +1,4 @@
-"""Lay out a conversation export that arrives as one LOOSE ``.json`` file (#2148).
+"""Lay out a conversation export that arrives as one LOOSE file (#2148).
 
 ChatGPT, Claude and Discord each hand a person ``.json`` files. Zipped, the
 export is identified from its contents by
@@ -15,7 +15,9 @@ single recognised document the directory its ingestor's ``discover()`` walks:
   finds;
 * ``discord`` — ``messages/<channel>/messages.json``, with no ``channel.json``
   beside it, so the channel falls back to its directory name exactly as a
-  channel directory without one does.
+  channel directory without one does. A channel saved by DiscordChatExporter
+  names itself, so it is laid out at the root instead, as ``.json`` or as the
+  ``.html`` it also writes (#2397).
 
 Which export a file is, is decided by
 :func:`creek.ingest.archive.detect_document_export_type` — from the bytes,
@@ -30,9 +32,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Final
 
-LOOSE_JSON_SUFFIX: Final[str] = ".json"
-"""The one extension a loose export is looked for under.
+from creek.ingest.discord_exporter import (
+    EXPORTER_SUFFIXES,
+    is_exporter_file,
+    is_exporter_page,
+)
 
+LOOSE_EXPORT_SUFFIXES: Final[frozenset[str]] = EXPORTER_SUFFIXES
+"""The extensions a loose export is looked for under.
+
+The same two DiscordChatExporter writes (#2397); the other exports are ``.json``.
 ``.jsonl`` and ``.ndjson`` are not conversation exports any of these
 platforms write, and keep the #1526 refusal unexamined.
 """
@@ -54,16 +63,31 @@ LOOSE_EXPORT_LAYOUT: Final[dict[str, Path]] = {
 """Where each family's single document sits, relative to the ingest root."""
 
 
-def is_loose_json(filename: str) -> bool:
-    """Return whether *filename* carries the extension a loose export has.
+def may_be_loose_export(filename: str) -> bool:
+    """Return whether *filename* carries an extension a loose export has.
 
     Args:
         filename: The caller's filename; only its suffix is read.
 
     Returns:
-        ``True`` for ``.json`` in any letter case.
+        ``True`` for ``.json`` and ``.html`` in any letter case.
     """
-    return Path(filename).suffix.lower() == LOOSE_JSON_SUFFIX
+    return Path(filename).suffix.lower() in LOOSE_EXPORT_SUFFIXES
+
+
+def _saved_channel_name(raw: bytes) -> str | None:
+    """Return the name a channel saved by DiscordChatExporter is laid out under.
+
+    Args:
+        raw: The export document's bytes.
+
+    Returns:
+        A fixed name for each of its two formats, or ``None`` for any other
+        export.
+    """
+    if not is_exporter_file(raw):
+        return None
+    return "channel.html" if is_exporter_page(raw) else "channel.json"
 
 
 def lay_out_loose_export(source_type: str, raw: bytes, root: Path) -> Path:
@@ -78,7 +102,7 @@ def lay_out_loose_export(source_type: str, raw: bytes, root: Path) -> Path:
     Returns:
         The directory to hand the ingestor, which is *root* itself.
     """
-    target = root / LOOSE_EXPORT_LAYOUT[source_type]
+    target = root / (_saved_channel_name(raw) or LOOSE_EXPORT_LAYOUT[source_type])
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(raw)
     return root

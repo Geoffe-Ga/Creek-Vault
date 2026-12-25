@@ -689,6 +689,7 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "anthropic" },
+    { name = "beautifulsoup4" },
     { name = "google-api-python-client" },
     { name = "google-auth-oauthlib" },
     { name = "google-genai" },
@@ -711,6 +712,7 @@ anthropic = [
 dev = [
     { name = "anthropic" },
     { name = "bandit" },
+    { name = "beautifulsoup4" },
     { name = "detect-secrets" },
     { name = "google-api-python-client" },
     { name = "google-auth-oauthlib" },
@@ -752,6 +754,7 @@ dev = [
     { name = "xenon" },
 ]
 documents = [
+    { name = "beautifulsoup4" },
     { name = "markdownify" },
     { name = "pdfminer-six" },
     { name = "python-docx" },
@@ -792,6 +795,7 @@ requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.125.0,<1.0.0" },
     { name = "anyio", specifier = ">=4.14.2" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.9.4,<2" },
+    { name = "beautifulsoup4", marker = "extra == 'documents'", specifier = ">=4.15.0" },
     { name = "chardet", specifier = ">=7.6.0" },
     { name = "creek-tools", extras = ["all"], marker = "extra == 'dev'" },
     { name = "creek-tools", extras = ["anthropic", "openai", "gemini", "embeddings", "embeddings-cache", "ocr", "documents", "spreadsheets", "presentations", "gdrive"], marker = "extra == 'all'" },
