@@ -61,6 +61,7 @@ from creek.generate.mining_similarity import (
     cosine,
     require,
 )
+from creek.generate.state_tiers import wikilink_targets
 from creek.generate.synchronicity import recorded_pair
 from creek.models import (
     Dosage,
@@ -755,14 +756,17 @@ class IdeaMiner:
         Source fragments are read from the compiled thread page's
         provenance when one exists; otherwise the miner falls back to
         scanning raw-fragment ``threads`` membership and records the
-        gap so ``creek lint`` can surface it later.
+        gap so ``creek lint`` can surface it later. A fragment names its
+        thread by title, as ``creek link`` writes it (#2467).
         """
         compiled_thread = compiled.thread(thread.id)
         if compiled_thread is not None:
             linked = compiled.fragment_ids_for(compiled_thread)
         else:
             linked = tuple(
-                frag.id for frag, _body in fragments if thread.id in frag.threads
+                frag.id
+                for frag, _body in fragments
+                if thread.title in wikilink_targets(frag.threads)
             )
             if not compiled.bypassed:
                 record_compile_gap(
