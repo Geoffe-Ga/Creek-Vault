@@ -1421,6 +1421,7 @@ def test_report_decisions_says_how_many_fragments_were_withheld(
     assert result["report_paths"] == []
     assert result["withheld"] == 2
     assert result["notice"] == withheld_notice(2)
+    assert "this report could read" in result["nothing_written"]
     rendered = json.dumps(result)
     assert _WITHHELD_CANARY not in rendered
     assert "frag-withheld" not in rendered

@@ -166,6 +166,26 @@ _FREQUENCY_COLOR_BLOCK: str = _build_frequency_color_block()
 """Pre-rendered Frequency-to-Color mapping baked into the prompt template."""
 
 
+CONFIDENCE_BLOCK: str = """\
+musing, exploring, forming, settled, conviction
+   — the AUTHOR'S STANCE TOWARD THEIR OWN CLAIM, as evidenced in the
+   text: how firmly the writer holds what they are saying.
+   - musing: wondering aloud ("maybe I'm just tired")
+   - exploring: turning a question over, more than one answer in play
+   - forming: a view taking shape, still hedged ("I'm starting to think")
+   - settled: stated plainly, as something known, decided or done
+   - conviction: held as true of oneself or the world ("this is who I am")
+   Plain statements and instructions with no hedging are settled. This is
+   NOT your certainty about the classification"""
+"""What ``voice.confidence`` means, for both classification prompts (#2429).
+
+The voice reports learn only from ``settled`` and ``conviction``
+(:mod:`creek.generate.voice`). A model shown the five words with no meaning
+beside a ``confidence_scores`` block answers the schema's own example, and
+``07-Voice`` stays empty.
+"""
+
+
 CLASSIFICATION_PROMPT: str = (
     """\
 You are a classification assistant for the Creek knowledge organization system.
@@ -196,7 +216,8 @@ __FREQUENCY_COLOR_BLOCK__
 8. **Voice Register**: confessional, analytical, playful, prophetic, \
 instructional, raw, conversational
 
-9. **Confidence**: musing, exploring, forming, settled, conviction
+9. **Confidence**: __CONFIDENCE_BLOCK__ —
+   that goes in ``confidence_scores`` below.
 
 10. **Audience**: audience-facing, private, mixed — was this written *for
     readers*? Use ``audience-facing`` for writing meant to be read by others
@@ -286,6 +307,7 @@ Fragment content:
         _COLOR_BLOCK,
     )
     .replace("__FREQUENCY_COLOR_BLOCK__", _FREQUENCY_COLOR_BLOCK)
+    .replace("__CONFIDENCE_BLOCK__", CONFIDENCE_BLOCK)
     .replace("__TEXTURE_BLOCK__", _TEXTURE_BLOCK)
 )
 """Prompt template for two-step LLM-based fragment classification (FEAT-017).

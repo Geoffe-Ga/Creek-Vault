@@ -58,7 +58,7 @@ from creek.pipeline import (
     resolve_tier_b_plan,
 )
 from creek.save import SaveTarget
-from creek.surface_modes import LINK_METHODS, REPORT_TYPES
+from creek.surface_modes import LINK_METHODS, REPORT_TYPES, nothing_written
 from creek.vault.mutations import (
     CONTENT_MUTATION_BUSY_REASON,
     ContentMutationBusyError,
@@ -4373,10 +4373,7 @@ def _report_voice(vault_path: Path, override: PrivacyTierOverride) -> None:
             f"[yellow]Stale register samples pruned ({len(pruned)})[/yellow]",
         )
     if not profile_paths:
-        console.print(
-            "[yellow]No voice profiles generated: "
-            "no qualifying exemplars found.[/yellow]",
-        )
+        console.print(nothing_written("voice"), style="yellow")
         return
     names = ", ".join(path.stem for path in profile_paths)
     console.print(
@@ -4450,12 +4447,9 @@ def _report_decisions(vault_path: Path, override: PrivacyTierOverride) -> None:
         # tails; only the reason varies, because claiming there were no
         # candidates over a vault this report could not fully read is the
         # falsehood #1487 exists to remove.
-        tail = (
-            "no new candidates among the fragments this report could read."
-            if report.withheld
-            else "no new decision candidates found."
+        console.print(
+            nothing_written("decisions", withheld=report.withheld), style="yellow"
         )
-        console.print(f"[yellow]No decision notes generated: {tail}[/yellow]")
     if report.archived:
         moved = ", ".join(str(p.relative_to(vault_path)) for p in report.archived)
         console.print(
@@ -4494,9 +4488,7 @@ def _report_lexicon(vault_path: Path, override: PrivacyTierOverride) -> None:
     except VoiceJudgmentRefusedError as refusal:
         _refuse_voice_judgment("Lexicon", refusal, ())
     if lexicon is None or not written_paths:
-        console.print(
-            "[yellow]No lexicon generated: no qualifying exemplars found.[/yellow]",
-        )
+        console.print(nothing_written("lexicon"), style="yellow")
         return
     glossary = written_paths[0]
     console.print(
@@ -4540,10 +4532,7 @@ def _report_rhetorical_patterns(
         refusal = min(unjudged.values(), key=lambda found: not found.unavailable)
         _refuse_voice_judgment("Rhetorical patterns", refusal, list(unjudged))
     if not written_paths:
-        console.print(
-            "[yellow]No rhetorical patterns written: "
-            "no qualifying exemplars found.[/yellow]",
-        )
+        console.print(nothing_written("rhetorical-patterns"), style="yellow")
         return
     names = ", ".join(str(p.relative_to(vault_path)) for p in written_paths)
     console.print(
@@ -4570,10 +4559,7 @@ def _report_mode_profiles(vault_path: Path, override: PrivacyTierOverride) -> No
         override=override,
     )
     if not written_paths:
-        console.print(
-            "[yellow]No mode profiles written: "
-            "no classified-mode fragments found.[/yellow]",
-        )
+        console.print(nothing_written("mode-profiles"), style="yellow")
         return
     names = ", ".join(str(p.relative_to(vault_path)) for p in written_paths)
     console.print(
@@ -4630,10 +4616,7 @@ def _report_wavelength(
         override=override,
     )
     if wavelength_path is None:
-        console.print(
-            "[yellow]No wavelength phase-map written: none of your fragments "
-            "has a wavelength phase yet. Run `creek classify` first.[/yellow]",
-        )
+        console.print(nothing_written("wavelength"), style="yellow")
         return
 
     console.print(
@@ -4669,10 +4652,7 @@ def _report_fingerprint(vault_path: Path, override: PrivacyTierOverride) -> None
         override=override,
     )
     if fingerprint.fragment_count == 0:
-        console.print(
-            "[yellow]No voice fingerprint built: no self-authored "
-            "fragments found in the vault.[/yellow]",
-        )
+        console.print(nothing_written("fingerprint"), style="yellow")
         return
     path = save_fingerprint(fingerprint, vault_path, config)
     thin = (
@@ -5004,11 +4984,7 @@ def _report_paradox(vault_path: Path, override: PrivacyTierOverride) -> None:
         # and every pair that exists is already recorded. `generate_paradoxes`
         # returns `[]` for both and the difference does not change what the
         # operator should do — the notes they want are in the folder either way.
-        console.print(
-            "[yellow]No paradox notes generated: no contradictory fragment "
-            "pairs beyond those already recorded in "
-            "10-Liminal/Paradoxes/.[/yellow]",
-        )
+        console.print(nothing_written("paradox"), style="yellow")
         return
     console.print(
         f"[bold green]Paradox notes generated ({len(written)}) "
@@ -5048,11 +5024,7 @@ def _report_synchronicity(vault_path: Path, override: PrivacyTierOverride) -> No
     except LiminalJudgmentRefusedError as refusal:
         _refuse_liminal_judgment("Synchronicity", refusal)
     if not written:
-        console.print(
-            "[yellow]No synchronicity notes generated: no cross-source pair "
-            "a model judged a meaningful coincidence beyond those already "
-            "recorded.[/yellow]",
-        )
+        console.print(nothing_written("synchronicity"), style="yellow")
         return
     console.print(
         f"[bold green]Synchronicity notes generated ({len(written)}) "
