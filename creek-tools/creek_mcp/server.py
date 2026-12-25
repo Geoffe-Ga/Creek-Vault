@@ -1979,9 +1979,9 @@ def _register_composition_tools(
         rated on its own.
 
         ``no_owner_voice`` means the vault holds too few saved samples of the
-        owner's writing. The owner saves them by running ``creek report --type
-        voice`` in a terminal, once their notes are classified; the ``voice``
-        report here doesn't.
+        owner's writing: it takes three, with 150 words between them. The owner
+        saves them by running ``creek report --type voice`` in a terminal, once
+        their notes are classified; the ``voice`` report here doesn't.
         """
         caller = _effective_consumer(consumer)
         provenance = InferenceProvenance()
