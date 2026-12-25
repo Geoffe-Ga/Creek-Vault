@@ -111,7 +111,7 @@ from creek._fslock import (
     vault_lock,
 )
 from creek.classify.privacy_filter import max_source_tier, source_tiers
-from creek.config import load_vault_config
+from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.ingest import (
     INGESTOR_REGISTRY,
     UnsupportedSourceError,
@@ -152,6 +152,7 @@ from creek.vault.mutations import (
     content_mutation_lock_path,
 )
 from creek_mcp.audit import MCPAuditLog
+from creek_mcp.config_refusal import config_unavailable_refusal
 from creek_mcp.read_gate import refuse_above_ceiling
 from creek_mcp.staged_names import safe_stem, safe_suffix
 from creek_mcp.tier_ceiling import (
@@ -178,6 +179,9 @@ if TYPE_CHECKING:
     _Unpacker = Callable[[bytes, Path], tuple[str, Path] | str]
 
 TOOL_NAME = "creek.upload"
+
+CONFIG_UNAVAILABLE_PREFIX = "upload unavailable: "
+"""How an upload to a vault whose settings cannot be loaded is refused."""
 
 MAX_UPLOAD_BYTES: Final[int] = 10 * 1024 * 1024
 """Largest decoded document this tool will stage."""
@@ -872,6 +876,15 @@ def _ingest_outcome(
     """
     runner = run if run is not None else run_ingest
     try:
+        ocr = load_vault_config(vault_path).ocr
+    except CONFIG_LOAD_FAILURES as exc:
+        return config_unavailable_refusal(
+            tool=TOOL_NAME,
+            ceiling=ceiling,
+            prefix=CONFIG_UNAVAILABLE_PREFIX,
+            exc=exc,
+        )
+    try:
         result = runner(
             ingestor_cls=ingestor_cls,
             source_type=source_type,
@@ -879,7 +892,7 @@ def _ingest_outcome(
             vault_path=vault_path,
             ledger_source=UPLOAD_LEDGER_SOURCE,
             privacy_tier=upload_tier,
-            ocr=load_vault_config(vault_path).ocr,
+            ocr=ocr,
         )
     except FileNotFoundError:
         return refusal_response(

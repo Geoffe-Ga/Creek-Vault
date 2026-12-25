@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from creek._containment import EscapingSymlinkError
-from creek.config import load_vault_config
+from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.ingest import INGESTOR_REGISTRY
 from creek.ingest.images import OCR_SETTINGS_REASON, OcrConfigError
 from creek.ingest.pipeline import run_ingest
@@ -60,6 +60,7 @@ from creek.vault.mutations import (
     hold_content_mutation,
 )
 from creek_mcp.audit import MCPAuditLog
+from creek_mcp.config_refusal import config_unavailable_refusal
 from creek_mcp.path_confinement import resolve_within_vault
 from creek_mcp.tier_ceiling import (
     TierCeiling,
@@ -69,6 +70,7 @@ from creek_mcp.tier_ceiling import (
 
 TOOL_NAME = "creek.ingest"
 DEFAULT_INGEST_TIER = PrivacyTier.PERSONAL
+_CONFIG_UNAVAILABLE_PREFIX = "ingest unavailable: "
 
 
 def ingest_tool(
@@ -169,6 +171,15 @@ def ingest_tool(
         )
 
     try:
+        ocr = load_vault_config(vault_path).ocr
+    except CONFIG_LOAD_FAILURES as exc:
+        return config_unavailable_refusal(
+            tool=TOOL_NAME,
+            ceiling=privacy_tier_ceiling,
+            prefix=_CONFIG_UNAVAILABLE_PREFIX,
+            exc=exc,
+        )
+    try:
         with hold_content_mutation(vault_path):
             result = run_ingest(
                 ingestor_cls=ingestor_cls,
@@ -177,7 +188,7 @@ def ingest_tool(
                 vault_path=vault_path,
                 privacy_tier=DEFAULT_INGEST_TIER,
                 may_tomb=False,
-                ocr=load_vault_config(vault_path).ocr,
+                ocr=ocr,
             )
     except ContentMutationBusyError:
         # ACQUISITION only (#2079): the helper raises this solely when taking

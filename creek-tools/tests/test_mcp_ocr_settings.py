@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
@@ -11,6 +12,8 @@ from typer.testing import CliRunner
 
 from creek.ingest.images import OCR_ENGINES, OCR_SETTINGS_REASON, OcrResult
 from creek.main import app
+from creek_mcp.api.models import ErrorCode
+from creek_mcp.httpapi.upload import upload_refusal_code
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.ingest import ingest_tool
 from creek_mcp.tools.upload import upload_tool
@@ -146,3 +149,28 @@ def test_settings_creek_cannot_use_are_refused_plainly(tmp_path: Path) -> None:
     )
 
     assert uploaded["reason"] == ingested["reason"] == OCR_SETTINGS_REASON
+    code = upload_refusal_code(OCR_SETTINGS_REASON)
+    assert code is ErrorCode.TEMPORARILY_UNAVAILABLE
+
+
+@pytest.mark.parametrize("broken", ["ocr: [unclosed", "no_such_setting: hunter2\n"])
+def test_settings_that_cannot_load_say_nothing_of_the_file(
+    tmp_path: Path, broken: str
+) -> None:
+    """Neither the path, the bad line nor the stray key reaches the caller."""
+    vault = _vault(tmp_path)
+    (vault / "00-Creek-Meta" / "creek_config.yaml").write_text(broken, encoding="utf-8")
+
+    uploaded = _upload(vault, "note.md", b"# A note")
+    ingested = ingest_tool(
+        vault_path=vault,
+        source_type="markdown",
+        input_path="00-Creek-Meta",
+        privacy_tier_ceiling=TierCeiling.PERSONAL,
+    )
+
+    for refused, prefix in ((uploaded, "upload"), (ingested, "ingest")):
+        assert refused["status"] == "refused"
+        assert re.fullmatch(rf"{prefix} unavailable: \w+", refused["reason"])
+    code = upload_refusal_code(uploaded["reason"])
+    assert code is ErrorCode.TEMPORARILY_UNAVAILABLE
