@@ -144,6 +144,10 @@ to locate the originating commit for any reference below.
   space, and `creek purge` erases one with its note. Import your pictures again and
   the notes you have get theirs. `creek lint` no longer calls a link to a picture
   or PDF in the vault broken (#2436).
+- **An assistant can say why it can't write in your voice.** `creek.revoice` needs
+  samples of your writing, which only `creek report --type voice` saves. Its
+  description now says so, and the docs no longer name a command Creek doesn't
+  have (#2485).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

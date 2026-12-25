@@ -1977,6 +1977,11 @@ def _register_composition_tools(
         ``no_owner_voice`` or ``fidelity_violation`` returns no text. Inputs
         over 16,000 characters must be split at headings, and each part is
         rated on its own.
+
+        ``no_owner_voice`` means the vault holds too few saved samples of the
+        owner's writing. The owner saves them by running ``creek report --type
+        voice`` in a terminal, once their notes are classified; the ``voice``
+        report here doesn't.
         """
         caller = _effective_consumer(consumer)
         provenance = InferenceProvenance()
