@@ -30,7 +30,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from creek._containment import assert_source_contained
 from creek.classify.tags_pass import apply_tags
-from creek.ingest._detection import is_subscriber_csv, subscriber_lists_notice
+from creek.ingest._detection import (
+    is_chatgpt_page,
+    is_subscriber_csv,
+    subscriber_lists_notice,
+)
 from creek.ingest.encoding import UndecodableBytesError, decode_bytes
 from creek.ingest.source_unit import compose_source_unit
 from creek.models import Fragment, FragmentLevel
@@ -866,25 +870,34 @@ def create_provenance_entry(
     )
 
 
-def _without_subscriber_lists(
-    documents: list[RawDocument], result: IngestResult
+def _worth_reading(
+    documents: list[RawDocument], source_path: Path, result: IngestResult
 ) -> list[RawDocument]:
-    """Leave out the lists of subscribers a Substack export holds (#2493).
+    """Leave out what no reader should file.
 
-    Here, for every reader, because the ones that claim any ``.csv`` cannot
-    know they are looking at half an export.
+    Here, for every reader, because the ones that claim any ``.csv`` or
+    ``.html`` cannot know they are looking at part of an export.
 
     Args:
         documents: What a reader found.
-        result: The run's result, told how many lists were left out.
+        source_path: What the owner named.
+        result: The run's result, told how many subscriber lists were left
+            out (#2493).
 
     Returns:
-        The documents that are not lists of other people's addresses.
+        The documents that are neither a list of other people's addresses nor
+        a page repeating the conversations beside it (#2508). That page is read
+        when it is what the owner named.
     """
-    kept = [document for document in documents if not is_subscriber_csv(document.path)]
-    if left_out := len(documents) - len(kept):
-        result.notices.append(subscriber_lists_notice(left_out))
-    return kept
+    lists = sum(is_subscriber_csv(document.path) for document in documents)
+    if lists:
+        result.notices.append(subscriber_lists_notice(lists))
+    return [
+        document
+        for document in documents
+        if not is_subscriber_csv(document.path)
+        and (document.path == source_path or not is_chatgpt_page(document.path))
+    ]
 
 
 # ---- Abstract Base Class ----
@@ -1012,8 +1025,8 @@ class Ingestor(abc.ABC):
         now = datetime.now(tz=LA_TZ)
 
         # Stage 1: Discover
-        raw_docs = _without_subscriber_lists(
-            self._discover_safe(source_path, result), result
+        raw_docs = _worth_reading(
+            self._discover_safe(source_path, result), source_path, result
         )
         result.discovered = len(raw_docs)
 

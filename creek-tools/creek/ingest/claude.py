@@ -201,13 +201,14 @@ def _collapse_run(
 
 def _pair_turns(
     messages: list[dict[str, Any]],
-) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+) -> list[tuple[dict[str, Any], dict[str, Any] | None]]:
     """Pair human turns with their corresponding assistant responses.
 
     Skips system prompts. **Consecutive human messages are merged** into
     one human turn, and consecutive assistant messages into one assistant
     turn, joined by :data:`~creek.ingest.turns.TURN_TEXT_SEPARATOR`. A
-    trailing human message without an assistant response is discarded.
+    trailing human message without an assistant response is a turn with no
+    answer (#2506).
 
     Until #1333 this function kept only *one* message per run — the last
     human, the first assistant — and dropped the others without a word.
@@ -235,7 +236,8 @@ def _pair_turns(
 
     Returns:
         List of (human_message, assistant_message) tuples, one per turn,
-        each carrying its run's merged text.
+        each carrying its run's merged text. The last one's assistant message
+        is ``None`` when the model never answered.
     """
     runs = group_turn_runs(
         messages,
@@ -246,7 +248,7 @@ def _pair_turns(
     return [
         (
             _collapse_run(human_run, human_run[-1]),
-            _collapse_run(assistant_run, assistant_run[0]),
+            _collapse_run(assistant_run, assistant_run[0]) if assistant_run else None,
         )
         for human_run, assistant_run in runs
     ]
@@ -369,8 +371,8 @@ class ClaudeIngestor(ExportIngestor):
         """Extract conversation turn pairs from a Claude export document.
 
         Each human+assistant turn pair becomes one ``ParsedFragment``.
-        System messages are skipped. Trailing human turns without
-        assistant responses are discarded.
+        System messages are skipped. A trailing human turn without an
+        assistant response is filed alone.
 
         Args:
             raw: A ``RawDocument`` containing Claude export JSON bytes.
@@ -542,7 +544,7 @@ class ClaudeIngestor(ExportIngestor):
         self,
         *,
         human_msg: dict[str, Any],
-        assistant_msg: dict[str, Any],
+        assistant_msg: dict[str, Any] | None,
         turn_index: int,
         conv_id: str,
         conv_name: str,
@@ -560,7 +562,8 @@ class ClaudeIngestor(ExportIngestor):
 
         Args:
             human_msg: The human message dict.
-            assistant_msg: The assistant message dict.
+            assistant_msg: The assistant message dict, or ``None`` when the
+                model never answered.
             turn_index: Zero-based index of this turn pair.
             conv_id: Conversation UUID.
             conv_name: Conversation name/title.
@@ -569,10 +572,10 @@ class ClaudeIngestor(ExportIngestor):
             source_path: Original file path.
 
         Returns:
-            ``[human_fragment, ai_fragment]`` for this turn.
+            ``[human_fragment, ai_fragment]`` for this turn, or the first
+            alone.
         """
         human_text = _extract_text(human_msg.get("content", ""))
-        assistant_text = _extract_text(assistant_msg.get("content", ""))
 
         ts_string = _resolve_timestamp(human_msg, fallback_ts)
         timestamp = normalize_timestamp(ts_string, source_tz=None)
@@ -590,17 +593,15 @@ class ClaudeIngestor(ExportIngestor):
         if model is not None:
             base["model"] = model
 
+        said = [(_ROLE_SELF, human_text)]
+        if assistant_msg is not None:
+            said.append((_ROLE_AI, _extract_text(assistant_msg.get("content", ""))))
         return [
             ParsedFragment(
-                content=human_text,
-                metadata=base | {"author_role": _ROLE_SELF, "turn_text": human_text},
+                content=text,
+                metadata=base | {"author_role": role, "turn_text": text},
                 source_path=source_path,
                 timestamp=timestamp,
-            ),
-            ParsedFragment(
-                content=assistant_text,
-                metadata=base | {"author_role": _ROLE_AI, "turn_text": assistant_text},
-                source_path=source_path,
-                timestamp=timestamp,
-            ),
+            )
+            for role, text in said
         ]

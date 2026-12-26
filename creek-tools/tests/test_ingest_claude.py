@@ -505,11 +505,15 @@ class TestParse:
         )
         raw = _raw_doc_from_export(_make_claude_export([conv]))
         fragments = ingestor.parse(raw)
-        # The one complete pair yields human + AI; the trailing human turn
-        # (no assistant reply) produces nothing.
-        assert len(fragments) == 2
-        assert "Unanswered question" not in fragments[0].content
-        assert "Unanswered question" not in fragments[1].content
+        # The one complete pair yields human + AI; the trailing human turn is
+        # the owner's writing whether or not it was answered (#2506).
+        assert [one.content for one in fragments] == [
+            "First question",
+            "First answer",
+            "Unanswered question",
+        ]
+        assert fragments[2].metadata["author_role"] == "self"
+        assert fragments[2].metadata["turn_index"] == 1
 
     def test_single_conversation_format_parse(self, ingestor: ClaudeIngestor) -> None:
         """parse() should handle the single-conversation format."""

@@ -775,7 +775,7 @@ class TestChatGPTEdgeCases:
         assert "Actual text" in fragments[0].content
 
     def test_user_without_following_assistant(self) -> None:
-        """parse() should skip unpaired user messages at the end."""
+        """An unanswered message at the end is filed alone (#2506)."""
         conv: dict[str, Any] = {
             "title": "Unpaired User",
             "create_time": 1700042400.0,
@@ -806,8 +806,8 @@ class TestChatGPTEdgeCases:
         raw = _make_raw_doc([conv])
         ingestor = ChatGPTIngestor()
         fragments = ingestor.parse(raw)
-        # No assistant response, so no paired fragment
-        assert fragments == []
+        assert [one.content for one in fragments] == ["Hello?"]
+        assert fragments[0].metadata["author_role"] == "self"
 
     def test_empty_mapping_dict(self) -> None:
         """parse() should handle an empty mapping dict."""

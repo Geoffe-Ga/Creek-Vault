@@ -185,6 +185,13 @@ to locate the originating commit for any reference below.
 - **Import notices are said once, and mean something.** An ordinary link to a
   document or a song is no longer counted as a random-looking secret, and each
   notice prints once instead of twice (#2500).
+- **A ChatGPT conversation is the one ChatGPT shows.** After an edit or a second
+  try, Creek filed whichever version had the most messages. It now follows the
+  one on screen and says how many messages stand in the others. A last question
+  that was never answered is kept, from Claude too. A spoken message is its
+  words, a picture or a file is a line with its name, and neither is a piece of
+  code. An unzipped export's `chat.html`, a second copy of everything, is no
+  longer filed as one enormous note (#2505, #2506, #2507, #2508).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

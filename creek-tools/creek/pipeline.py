@@ -62,7 +62,7 @@ from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
 from creek.ingest import INGESTOR_REGISTRY
-from creek.ingest._detection import is_discord_companion, is_subscriber_csv
+from creek.ingest._detection import is_discord_companion, is_left_unread
 from creek.ingest.already_filed import FiledNotes
 from creek.ingest.base import (
     IngestedFragment,
@@ -346,8 +346,8 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
     Returns:
         Sorted absolute paths, excluding machinery per
         :func:`_is_authored_content`, the subscriber lists a notice counts, and
-        the files that only name a Discord package's channels, which its reader
-        does read.
+        the files that only name a Discord package's channels or repeat a
+        ChatGPT export's conversations, which their readers do read.
     """
     # A document read out of an archive is recorded at ``<archive>/<member>``.
     read = seen | {str(parent) for path in seen for parent in Path(path).parents}
@@ -357,7 +357,7 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
         if str(path) not in read
         and _is_authored_content(path, source_path)
         and not is_discord_companion(path)
-        and not is_subscriber_csv(path)
+        and not is_left_unread(path)
     ]
 
 
@@ -889,7 +889,7 @@ class Pipeline:
 
         # A list no reader will open is no reason to stop (#2493).
         matches = [
-            match for match in summary.matches if not is_subscriber_csv(match.file_path)
+            match for match in summary.matches if not is_left_unread(match.file_path)
         ]
         if not matches:
             return file_count
