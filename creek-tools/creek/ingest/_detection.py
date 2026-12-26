@@ -164,19 +164,29 @@ def is_discord_companion(path: Path) -> bool:
     )
 
 
-def is_chatgpt_page(path: Path) -> bool:
-    """Report whether *path* is a ChatGPT export's second copy of itself (#2508).
+def belongs_to_the_export(path: Path) -> bool:
+    """Report whether *path* only describes or repeats the export beside it.
 
-    The export holds every conversation as JSON and again as one web page. Read
-    as a document, the page is one note holding all of them.
+    Read as a document, each of these is a note the owner never wrote: ChatGPT's
+    ``chat.html`` holds every conversation a second time (#2508), Substack's
+    ``posts.csv`` is a table of the posts, and Discord's ``README.txt`` is
+    Discord's own (#2513).
 
     Args:
         path: A file of a source folder.
 
     Returns:
-        ``True`` for ``chat.html`` beside the conversations.
+        ``True`` for such a file, when its export stands beside it.
     """
-    return path.name == "chat.html" and any(path.parent.glob("conversations*.json"))
+    folder = path.parent
+    if path.name == "chat.html":
+        return any(folder.glob("conversations*.json"))
+    if path.name == "README.txt":
+        return any(
+            is_discord_companion(folder / messages / "index.json")
+            for messages in DISCORD_MESSAGES_FOLDERS
+        )
+    return path.name == POSTS_CSV_FILENAME and is_substack_export(folder)
 
 
 def is_left_unread(path: Path) -> bool:
@@ -186,9 +196,9 @@ def is_left_unread(path: Path) -> bool:
         path: The file.
 
     Returns:
-        ``True`` for a list of subscribers and for a second copy of an export.
+        ``True`` for a list of subscribers and for a file about an export.
     """
-    return is_subscriber_csv(path) or is_chatgpt_page(path)
+    return is_subscriber_csv(path) or belongs_to_the_export(path)
 
 
 CLAUDE_MESSAGES_KEY = "chat_messages"
