@@ -2426,7 +2426,7 @@ def run_ingest(
         if action != "unchanged":
             tally.add(assembled)
 
-    for found in (*left_alone, *tally.advisories()):
+    for found in (*ingest_result.notices, *left_alone, *tally.advisories()):
         warn(found, ceiling_safe=found)
 
     tombed = tomb_missing_units(
