@@ -180,6 +180,17 @@ to locate the originating commit for any reference below.
   being erased. What is erased, and what the audit records, is unchanged
   (#2503). A thread or eddy also stops counting a note that was erased, which it
   never did for a note that names the page by a link (#2504).
+- **A Substack post keeps its subtitle and what it embeds.** The subtitle now
+  stands under the title. A video, a song, a gallery or a card for another post
+  leaves a link where it stood, and a person mentioned by name keeps the name:
+  all of these used to vanish from the text. The note also says whether the post
+  was ever published and who may read it, and importing no longer prints a
+  warning for every post. Import the same export again and the notes already in
+  your vault gain what they lacked, in place. Saved web pages keep their embeds
+  too (#2498, #2499).
+- **Import notices are said once, and mean something.** An ordinary link to a
+  document or a song is no longer counted as a random-looking secret, and each
+  notice prints once instead of twice (#2500).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

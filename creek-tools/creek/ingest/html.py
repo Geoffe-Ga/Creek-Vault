@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import re
 
+from creek.ingest.embeds import embeds_as_links
+
 # Regex for a single ``<meta name|property="..." content="...">`` tag.
 # We accept either ordering of name/property + content because real-world
 # HTML mixes the two; ``re.IGNORECASE | re.DOTALL`` covers multi-line
@@ -58,13 +60,16 @@ _HTML_AUTHORED_AT_META_KEYS: tuple[str, ...] = (
 )
 
 
-def parse_html_to_markdown(html: str) -> str:
+def parse_html_to_markdown(html: str, *, embeds: bool = True) -> str:
     """Convert an HTML string to clean ATX-style markdown.
 
-    Uses ``markdownify`` with ATX heading style for consistent output.
+    Uses ``markdownify`` with ATX heading style for consistent output. What a
+    page embeds, such as a video, becomes a link where it stood (#2499).
 
     Args:
         html: The HTML content to convert.
+        embeds: Whether to leave those links. ``False`` reads the page as an
+            older Creek did, to know a note it filed.
 
     Returns:
         A markdown-formatted string.
@@ -81,7 +86,8 @@ def parse_html_to_markdown(html: str) -> str:
             "Install with: pip install creek-tools[documents]"
         )
         raise ImportError(msg) from exc
-    result: str = markdownify.markdownify(html, heading_style="ATX")
+    page = embeds_as_links(html) if embeds else html
+    result: str = markdownify.markdownify(page, heading_style="ATX")
     return result
 
 

@@ -93,6 +93,19 @@ list, so a random-looking string is only reported beside a run of this shape.
 """
 
 
+_ORDINARY_ADDRESS: Final[re.Pattern[str]] = re.compile(
+    r"https?://(?![^\s<>()]*[?&#;][\w-]*"
+    r"(?:token|key|secret|sig|auth|pass|pwd|code|credential|session)[\w-]*=)"
+    r"[^\s<>()]+",
+    re.IGNORECASE,
+)
+"""A web address with nothing in it named like a secret (#2500).
+
+The address of a document, a song or a map carries an id that looks random. On
+a blog that is most notes, so such an address is not read for random strings.
+"""
+
+
 def settle_tier(own: PrivacyTier, declared: PrivacyTier | None) -> PrivacyTier:
     """Return the tier an incoming fragment is filed at.
 
@@ -176,9 +189,16 @@ class SecretScan:
     def _kinds_in(self, text: str) -> set[str]:
         """Return the kinds of finding in *text* worth telling the owner about."""
         kinds = self._redactor.kinds_in(text)
-        if not _TOKEN_SHAPED.search(text):
+        if HIGH_ENTROPY_PATTERN_NAME in kinds and not self._holds_a_token(text):
             kinds.discard(HIGH_ENTROPY_PATTERN_NAME)
         return kinds
+
+    def _holds_a_token(self, text: str) -> bool:
+        """Report whether a random string stands outside *text*'s addresses."""
+        rest = _ORDINARY_ADDRESS.sub(" ", text)
+        return _TOKEN_SHAPED.search(
+            rest
+        ) is not None and HIGH_ENTROPY_PATTERN_NAME in self._redactor.kinds_in(rest)
 
 
 @dataclass
