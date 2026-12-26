@@ -678,7 +678,8 @@ def _pair_messages_to_fragments(
     source_path: str,
     conversation_id: str | None = None,
     conversation_create_time: float | None = None,
-    former_title: str | None = None,
+    *,
+    former_title: str,
 ) -> list[ParsedFragment]:
     """Pair user+assistant turns into fragments.
 
@@ -714,8 +715,7 @@ def _pair_messages_to_fragments(
         conversation_id: Optional ChatGPT conversation ID for metadata.
         conversation_create_time: Raw epoch float from the conversation's
             ``create_time`` for the FEAT-031 ``authored_at`` fallback.
-        former_title: The title an older Creek gave the conversation, when it
-            is another one.
+        former_title: The title an older Creek gave the conversation.
 
     Returns:
         A list of ``ParsedFragment`` objects, two per answered turn.
@@ -740,7 +740,7 @@ def _pair_messages_to_fragments(
                 source_path=source_path,
                 conversation_id=conversation_id,
                 conv_authored_at=conv_authored_at,
-                former_title=title if former_title is None else former_title,
+                former_title=former_title,
             )
         )
     return fragments

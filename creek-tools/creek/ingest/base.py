@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from creek._containment import assert_source_contained
 from creek.classify.tags_pass import apply_tags
 from creek.ingest._detection import (
-    is_chatgpt_page,
+    belongs_to_the_export,
     is_subscriber_csv,
     subscriber_lists_notice,
 )
@@ -886,7 +886,7 @@ def _worth_reading(
 
     Returns:
         The documents that are neither a list of other people's addresses nor
-        a page repeating the conversations beside it (#2508). That page is read
+        a file about the export beside it (#2508, #2513). Such a file is read
         when it is what the owner named.
     """
     lists = sum(is_subscriber_csv(document.path) for document in documents)
@@ -896,7 +896,7 @@ def _worth_reading(
         document
         for document in documents
         if not is_subscriber_csv(document.path)
-        and (document.path == source_path or not is_chatgpt_page(document.path))
+        and (document.path == source_path or not belongs_to_the_export(document.path))
     ]
 
 

@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from creek.cli import app
 from creek.config import CreekConfig
-from creek.ingest._detection import is_chatgpt_page
+from creek.ingest._detection import belongs_to_the_export
 from creek.ingest.chatgpt import ChatGPTIngestor
 from creek.ingest.documents import DocumentIngestor
 from creek.pipeline import Pipeline
@@ -215,9 +215,12 @@ def test_what_a_message_holds_beside_its_text(
     assert _said(_export(tmp_path, talk)) == [words]
 
 
-def test_a_conversation_without_a_title_is_not_called_none(tmp_path: Path) -> None:
-    """A null title is no title."""
-    talk = _conversation({"q": _node("root", "user", "Hm")}, "q", title=None)
+@pytest.mark.parametrize("title", [None, ""])
+def test_a_conversation_without_a_title_is_not_called_none(
+    tmp_path: Path, title: str | None
+) -> None:
+    """A null title is no title, and nor is an empty one."""
+    talk = _conversation({"q": _node("root", "user", "Hm")}, "q", title=title)
 
     [turn] = ChatGPTIngestor().ingest(_export(tmp_path, talk)).fragments
 
@@ -285,5 +288,5 @@ class TestTheWebPage:
         page = tmp_path / "chat.html"
         page.write_text("<p>Minutes of a chat</p>", encoding="utf-8")
 
-        assert not is_chatgpt_page(page)
+        assert not belongs_to_the_export(page)
         assert len(DocumentIngestor().ingest(tmp_path).fragments) == 1

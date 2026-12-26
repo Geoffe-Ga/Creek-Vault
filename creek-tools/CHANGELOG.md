@@ -201,7 +201,8 @@ to locate the originating commit for any reference below.
   that was never answered is kept, from Claude too. A spoken message is its
   words, a picture or a file is a line with its name, and neither is a piece of
   code. An unzipped export's `chat.html`, a second copy of everything, is no
-  longer filed as one enormous note (#2505, #2506, #2507, #2508).
+  longer filed as one enormous note (#2505, #2506, #2507, #2508). Nor are a
+  Substack export's table of posts and Discord's own readme filed (#2513).
 - **Redacting a chat export no longer takes it apart.** `creek redact --apply`
   took most message ids for random secrets and overwrote them, and a ChatGPT
   conversation could not be followed after that. An id in the standard form
