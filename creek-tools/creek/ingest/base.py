@@ -347,7 +347,8 @@ class IngestResult(BaseModel):
     source's words, because it also reaches callers under a tier ceiling."""
 
     discovered: int = 0
-    """Count of inputs ``discover()`` found.
+    """Count of inputs ``discover()`` found, without those a notice says were
+    left out (#2493).
 
     Lets callers distinguish "no inputs found" (``discovered == 0``) from
     "inputs found but nothing parsed" (``discovered > 0`` yet ``fragments``
