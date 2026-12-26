@@ -240,6 +240,15 @@ def take_in(
         extra[FLAGGED_KEY] = sorted(kinds)
     tier = settle_tier(PrivacyTier(item.fragment.privacy_tier), declared)
     fragment = item.fragment.model_copy(update={"title": title, "privacy_tier": tier})
+    # Scanned too: the note it is looked for among was scanned when it was filed.
+    earlier = item.earlier and item.earlier.model_copy(
+        update={"body": scan.scan(item.earlier.body)[0]}
+    )
     return item.model_copy(
-        update={"fragment": fragment, "body": body, "extra_frontmatter": extra}
+        update={
+            "fragment": fragment,
+            "body": body,
+            "extra_frontmatter": extra,
+            "earlier": earlier,
+        }
     )

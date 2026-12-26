@@ -27,8 +27,12 @@ import json
 import logging
 import re
 import shutil
+from collections import Counter
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from operator import itemgetter
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,6 +43,8 @@ from creek._containment import EscapingSymlinkError
 from creek.clean.filters.discord import DiscordFilter, DiscordFilterConfig
 from creek.ingest._detection import discord_messages_dir
 from creek.ingest.base import (
+    EARLIER_FORM_KEY,
+    EarlierForm,
     IngestResult,
     ParsedFragment,
     RawDocument,
@@ -67,7 +73,120 @@ _SAVED_CHANNEL = "saved_channel"
 """Metadata key marking a DiscordChatExporter file, which names its own channel."""
 
 
+_CHANNEL_INDEX = "index.json"
+"""The package's own list of its channels, by id, beside their folders."""
+
+_LEFT_OUT_REASONS: Final[dict[str, str]] = {
+    "media_only": "only an attachment",
+    "link_dump": "only a link",
+    "emoji_only": "only emoji",
+    "below_min_length": "too short",
+    "command_invocation": "a command",
+    "bot_message": "from a bot",
+}
+"""What the owner is told for each reason :class:`DiscordFilter` gives."""
+
+
+# ---- What a channel is called ----
+
+
+class _ChannelName(NamedTuple):
+    """What one channel is called, and what an older Creek called it.
+
+    Attributes:
+        name: The name.
+        heading: How the name stands at the top of a note.
+        former: The name an older Creek used (#2497).
+    """
+
+    name: str
+    heading: str
+    former: str
+
+
+def _name_in_index(entry: object, channel_id: str) -> str:
+    """Return what the package's own index calls a channel.
+
+    Discord writes ``Direct Message with <who>``, ``Unknown channel in
+    <server>`` for one the owner has left, and ``None`` for a group without a
+    name. Many channels can share one of the last two, so those also carry the
+    end of the channel's number.
+
+    Args:
+        entry: The index's text for the channel, if it has one.
+        channel_id: The channel's number.
+
+    Returns:
+        A name no other channel of the package has by default.
+    """
+    # "#0" ends the name of everyone who has no old four-digit tag.
+    said = re.sub(r"#0$", "", str(entry or ""))
+    if said and "unknown" not in said.lower() and said != "None":
+        return said
+    nameless = "Group message" if said == "None" else "Unknown channel"
+    return f"{nameless if said in {'', 'None'} else said} ({channel_id[-4:]})"
+
+
+def _channel_index(messages_dir: Path) -> dict[str, Any]:
+    """Return the package's list of its channels.
+
+    Args:
+        messages_dir: The folder that holds the channels' folders.
+
+    Returns:
+        ``{channel id: name}``, empty when the list is missing or unreadable.
+    """
+    try:
+        index = json.loads((messages_dir / _CHANNEL_INDEX).read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return index if isinstance(index, dict) else {}
+
+
+# ---- Attachments ----
+
+
+def _attachments_of(listed: object) -> list[dict[str, Any]]:
+    """Return a data package message's attachments as the other formats list them.
+
+    Args:
+        listed: The package's ``Attachments``: addresses parted by spaces.
+
+    Returns:
+        One ``{"url": ...}`` for each.
+    """
+    return [{"url": address} for address in str(listed or "").split()]
+
+
+def _format_attachment(attachment: object) -> str:
+    """Write one attachment as a line of Markdown.
+
+    Args:
+        attachment: The export's entry for it.
+
+    Returns:
+        Its name, linked when it is on the web. A channel saved with its files
+        names them by where they lie beside it, which leads nowhere from a
+        note. Empty for an entry that is neither.
+    """
+    if not isinstance(attachment, dict):
+        return ""
+    address = str(attachment.get("url") or "")
+    parts = urlsplit(address)
+    given = attachment.get("fileName") or PurePosixPath(unquote(parts.path)).name
+    name = re.sub(r"[\[\]\s]+", " ", str(given)).strip()
+    if parts.scheme in {"http", "https"}:
+        return f"Attachment: [{name or 'file'}](<{address}>)"
+    return f"Attachment: {name}" if name else ""
+
+
 # ---- Discord formatting helpers ----
+
+
+def _list_in(msg: dict[str, Any], key: str) -> list[Any]:
+    """Return the list a message keeps under *key*, or an empty one."""
+    listed = msg.get(key)
+    return listed if isinstance(listed, list) else []
 
 
 def _format_discord_content(content: str) -> str:
@@ -136,15 +255,19 @@ def _parse_msg_timestamp(msg: dict[str, Any]) -> datetime | None:
         msg: A Discord message dict.
 
     Returns:
-        A timezone-aware datetime, or ``None`` if parsing fails.
+        A timezone-aware datetime, or ``None`` if parsing fails. Discord's
+        times are UTC where they name no zone.
     """
     ts_str = _safe_timestamp(msg)
     if not ts_str:
         return None
     try:
-        return datetime.fromisoformat(ts_str)
+        moment = datetime.fromisoformat(ts_str)
+        if moment.tzinfo is None:
+            moment = datetime.fromisoformat(_normalize_timestamp(ts_str))
     except ValueError:
         return None
+    return moment
 
 
 _SELF_AUTHOR_NAME = "self"
@@ -189,6 +312,8 @@ def _normalize_message(msg: dict[str, Any]) -> dict[str, Any]:
     normalized = msg.copy()
     if "Contents" in msg:
         normalized["content"] = msg.get("Contents", "")
+    if "Attachments" in msg:
+        normalized["attachments"] = _attachments_of(msg["Attachments"])
     if "ID" in msg:
         normalized["id"] = str(msg.get("ID", ""))
     if "Timestamp" in msg:
@@ -198,6 +323,28 @@ def _normalize_message(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---- Grouping logic ----
+
+
+def _oldest_first(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put a channel's messages in the order they were written (#2494).
+
+    Discord's own package runs newest first.
+
+    Args:
+        messages: The messages, in the order the file has them.
+
+    Returns:
+        The messages by time, and by id within one second. In the file's order
+        when any of them has no time, since no place for it could be right.
+    """
+    dated: list[tuple[datetime, int, dict[str, Any]]] = []
+    for message in messages:
+        moment = _parse_msg_timestamp(message)
+        if moment is None:
+            return messages
+        number = str(message.get("id", ""))
+        dated.append((moment, int(number) if number.isdecimal() else 0, message))
+    return [message for *_order, message in sorted(dated, key=itemgetter(0, 1))]
 
 
 def _build_message_index(messages: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -271,6 +418,47 @@ def _group_messages(
     return groups
 
 
+class _EarlierGroups:
+    """The groups an older Creek made of one channel, each found once (#2494).
+
+    It read the file in its own order. Where that runs one way the groups are
+    the same ones; where it turns about, a few are drawn differently.
+    """
+
+    def __init__(self, messages: list[dict[str, Any]]) -> None:
+        """Group *messages* as they stand.
+
+        Args:
+            messages: The messages, in the order the file has them.
+        """
+        # A message without a number cannot be told from another, so its group
+        # is not looked for.
+        self._by_message = {
+            number: group
+            for group in _group_messages(messages)
+            for message in group
+            if (number := str(message.get("id", "")))
+        }
+
+    def claim(self, group: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return the older group *group* takes the place of.
+
+        Args:
+            group: A group of this Creek's.
+
+        Returns:
+            The first one holding a message of it that no other group has
+            claimed, or *group* itself when there is none.
+        """
+        for message in group:
+            older = self._by_message.get(str(message.get("id", "")))
+            if older is not None:
+                for claimed in older:
+                    self._by_message.pop(str(claimed.get("id", "")), None)
+                return older
+        return group
+
+
 def _should_join_group(
     msg: dict[str, Any],
     current_group: list[dict[str, Any]],
@@ -323,6 +511,41 @@ def _is_time_proximate(msg: dict[str, Any], last_msg: dict[str, Any]) -> bool:
 # ---- DiscordIngestor ----
 
 
+def _name_of(channel: dict[str, Any]) -> _ChannelName:
+    """Return what a channel is called.
+
+    Args:
+        channel: Its metadata, as a document carries it.
+
+    Returns:
+        Its name now, on a note's first line, and to an older Creek.
+    """
+    name = str(channel.get("channel_name", "unknown"))
+    former = channel.get("former_name")
+    # "#" is how a server's channel is written. A direct message has none, and
+    # would be read as a hashtag.
+    heading = f"#{name}" if former is None else name
+    return _ChannelName(name=name, heading=heading, former=former or name)
+
+
+def _is_how_it_reads_now(earlier: EarlierForm, fragment: ParsedFragment) -> bool:
+    """Report whether an older Creek already read *fragment* rightly.
+
+    Args:
+        earlier: What it would have written.
+        fragment: What is written now.
+
+    Returns:
+        ``True`` when nothing about the note has changed.
+    """
+    now = fragment.metadata
+    return (
+        earlier.channel == now["channel_name"]
+        and earlier.authored_at == now["authored_at"]
+        and earlier.body.endswith(f"\n\n{fragment.content}")
+    )
+
+
 class DiscordIngestor(ExportIngestor):
     """Ingestor for Discord data export packages.
 
@@ -351,6 +574,25 @@ class DiscordIngestor(ExportIngestor):
         self.discord_filter = DiscordFilter(
             config=discord_filter_config,
         )
+        self._left_out: Counter[str] = Counter()
+
+    def left_out(self) -> list[str]:
+        """Say how many messages the owner's rules left out, and why (#2496).
+
+        Returns:
+            One sentence, or nothing when every message was filed.
+        """
+        counts, self._left_out = self._left_out, Counter()
+        if not counts:
+            return []
+        listed = ", ".join(
+            f"{count} {_LEFT_OUT_REASONS.get(reason, reason)}"
+            for reason, count in counts.most_common()
+        )
+        return [
+            f"Left out {counts.total()} Discord message(s): {listed}. The rules "
+            "are under cleaning.discord in creek_config.yaml."
+        ]
 
     def discover_tree(self, root: Path) -> list[RawDocument]:
         """Find Discord's own package and channels saved by DiscordChatExporter.
@@ -373,8 +615,9 @@ class DiscordIngestor(ExportIngestor):
             document
             for directory in directories
             if (messages_dir := discord_messages_dir(directory)) is not None
+            for index in (_channel_index(messages_dir),)
             for channel_dir in sorted(messages_dir.iterdir())
-            for document in self._read_channel(channel_dir)
+            for document in self._read_channel(channel_dir, index)
         ]
         return packaged + [
             document
@@ -406,11 +649,14 @@ class DiscordIngestor(ExportIngestor):
             )
         ]
 
-    def _read_channel(self, channel_dir: Path) -> list[RawDocument]:
+    def _read_channel(
+        self, channel_dir: Path, index: dict[str, Any]
+    ) -> list[RawDocument]:
         """Read one channel's messages, when the folder holds any.
 
         Args:
             channel_dir: An entry of the package's messages folder.
+            index: The package's own list of its channels.
 
         Returns:
             The channel's document, or nothing.
@@ -422,38 +668,48 @@ class DiscordIngestor(ExportIngestor):
             RawDocument(
                 path=messages_file,
                 content=messages_file.read_bytes(),
-                metadata=self._load_channel_metadata(channel_dir)
+                metadata=self._load_channel_metadata(channel_dir, index)
                 | {"channel_dir": str(channel_dir)},
                 detected_encoding="utf-8",
             )
         ]
 
-    def _load_channel_metadata(self, channel_dir: Path) -> dict[str, Any]:
+    def _load_channel_metadata(
+        self, channel_dir: Path, index: dict[str, Any]
+    ) -> dict[str, Any]:
         """Load channel metadata from ``channel.json`` if it exists.
 
         Args:
             channel_dir: The directory containing channel files.
+            index: The package's own list of its channels, which names the
+                direct messages and the servers ``channel.json`` does not.
 
         Returns:
             A dict of channel metadata, or defaults if file is missing.
         """
+        data: dict[str, Any] = {}
         channel_file = channel_dir / "channel.json"
         if channel_file.is_file():
             try:
-                data = json.loads(channel_file.read_bytes())
+                read = json.loads(channel_file.read_bytes())
             except (json.JSONDecodeError, OSError):
                 logger.warning("Failed to parse channel.json in %s", channel_dir)
             else:
-                return {
-                    "channel_id": str(data.get("id", channel_dir.name)),
-                    "channel_name": str(data.get("name", channel_dir.name)),
-                    "channel_type": str(data.get("type", "text")),
-                }
+                data = read if isinstance(read, dict) else {}
 
-        return {
-            "channel_id": channel_dir.name,
-            "channel_name": channel_dir.name,
-            "channel_type": "unknown",
+        channel_id = str(data.get("id", channel_dir.name))
+        channel = {
+            "channel_id": channel_id,
+            "channel_name": str(data.get("name") or channel_dir.name),
+            "channel_type": str(data.get("type", "text" if data else "unknown")),
+        }
+        if data.get("name") or not index:
+            return channel
+        listed = index.get(channel_id.removeprefix("c"))
+        return channel | {
+            "channel_name": _name_in_index(listed, channel_id),
+            # A group whose name is null was called "None".
+            "former_name": str(data.get("name", channel_dir.name)),
         }
 
     def parse(self, raw: RawDocument) -> list[ParsedFragment]:
@@ -473,28 +729,68 @@ class DiscordIngestor(ExportIngestor):
             return []
 
         # Apply pre-ingestion filter to remove noise before grouping
-        messages, _stats = self.discord_filter.filter_messages(messages)
+        messages, stats = self.discord_filter.filter_messages(messages)
+        self._left_out.update(stats.reasons)
         if not messages:
             return []
 
         msg_index = _build_message_index(messages)
-        groups = _group_messages(messages)
-        channel_name = channel.get("channel_name", "unknown")
+        filed_before = _EarlierGroups(messages)
+        name = _name_of(channel)
         channel_id = channel.get("channel_id", "unknown")
 
         fragments: list[ParsedFragment] = []
-        for group in groups:
+        for group in _group_messages(_oldest_first(messages)):
             fragment = self._group_to_fragment(
                 group=group,
                 msg_index=msg_index,
-                channel_name=channel_name,
+                channel=name,
                 channel_id=channel_id,
                 source_path=str(raw.path),
             )
-            if fragment is not None:
-                fragments.append(fragment)
+            if fragment is None:
+                continue
+            earlier = self._earlier_form(
+                filed_before.claim(group), msg_index, name.former
+            )
+            if not _is_how_it_reads_now(earlier, fragment):
+                fragment.metadata[EARLIER_FORM_KEY] = earlier
+            fragments.append(fragment)
 
         return fragments
+
+    def _earlier_form(
+        self,
+        group: list[dict[str, Any]],
+        msg_index: dict[str, dict[str, Any]],
+        channel_name: str,
+    ) -> EarlierForm:
+        """Return the note Creek wrote for *group* before #2494.
+
+        In the file's order, without attachments (#2495), and under the
+        channel's number where it had no name (#2497).
+
+        Args:
+            group: The group's messages, in the order the file has them.
+            msg_index: Lookup index for all messages (for reply context).
+            channel_name: What the channel was called then.
+
+        Returns:
+            The note as it may stand in the vault.
+        """
+        bare = [message | {"attachments": None} for message in group]
+        content = "\n\n".join(
+            part for msg in bare if (part := self._format_message(msg, msg_index))
+        )
+        first = _safe_timestamp(group[0])
+        authored_at = self._resolve_authored_at(first)
+        day = (authored_at or self._resolve_timestamp(first)).date()
+        return EarlierForm(
+            body=f"# #{channel_name}\n\n{content}",
+            title=f"{channel_name} {day.isoformat()}",
+            channel=channel_name,
+            authored_at=authored_at,
+        )
 
     def _read_document(
         self, raw: RawDocument
@@ -551,7 +847,7 @@ class DiscordIngestor(ExportIngestor):
         self,
         group: list[dict[str, Any]],
         msg_index: dict[str, dict[str, Any]],
-        channel_name: str,
+        channel: _ChannelName,
         channel_id: str,
         source_path: str,
     ) -> ParsedFragment | None:
@@ -560,7 +856,7 @@ class DiscordIngestor(ExportIngestor):
         Args:
             group: The list of message dicts in this group.
             msg_index: Lookup index for all messages (for reply context).
-            channel_name: The channel display name.
+            channel: What the channel is called.
             channel_id: The channel ID string.
             source_path: Path to the source file.
 
@@ -591,7 +887,8 @@ class DiscordIngestor(ExportIngestor):
         return ParsedFragment(
             content=content,
             metadata={
-                "channel_name": channel_name,
+                "channel_name": channel.name,
+                "channel_heading": channel.heading,
                 "channel_id": channel_id,
                 "authors": sorted(authors),
                 "message_count": len(group),
@@ -631,20 +928,12 @@ class DiscordIngestor(ExportIngestor):
 
         parts.append(f"**{author}**: {content}")
 
-        # Handle embeds
-        embeds = msg.get("embeds")
-        if isinstance(embeds, list):
-            for embed in embeds:
-                embed_text = self._format_embed(embed)
-                if embed_text:
-                    parts.append(embed_text)
-
-        # Handle reactions
-        reactions = msg.get("reactions")
-        if isinstance(reactions, list) and reactions:
-            reaction_text = self._format_reactions(reactions)
-            if reaction_text:
-                parts.append(reaction_text)
+        parts.extend(
+            filter(None, map(_format_attachment, _list_in(msg, "attachments")))
+        )
+        parts.extend(filter(None, map(self._format_embed, _list_in(msg, "embeds"))))
+        if reaction_text := self._format_reactions(_list_in(msg, "reactions")):
+            parts.append(reaction_text)
 
         return "\n".join(parts)
 
@@ -745,8 +1034,8 @@ class DiscordIngestor(ExportIngestor):
             A Markdown-formatted string with channel header.
         """
         channel = fragment.metadata.get("channel_name", "unknown")
-        header = f"# #{channel}\n\n"
-        return header + fragment.content
+        heading = fragment.metadata.get("channel_heading", f"#{channel}")
+        return f"# {heading}\n\n{fragment.content}"
 
     def generate_frontmatter(self, fragment: ParsedFragment) -> dict[str, Any]:
         """Generate YAML frontmatter metadata for a Discord fragment.
@@ -807,6 +1096,25 @@ class DiscordIngestor(ExportIngestor):
 # parser rewrite, the helpers below reshape the capture dir into the
 # Data-Package layout (``messages/<channel>/messages.json`` + ``channel.json``)
 # that :meth:`DiscordIngestor.discover` expects.
+
+
+def discord_rules(vault: Path) -> DiscordFilterConfig | None:
+    """Return which messages the owner of *vault* wants left out (#2496).
+
+    Args:
+        vault: The vault root.
+
+    Returns:
+        Its ``cleaning.discord`` settings, or ``None``, which means the default
+        rules, for a config that will not load. The commands that need the
+        config say so themselves.
+    """
+    from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
+
+    try:
+        return load_vault_config(vault).cleaning.discord
+    except CONFIG_LOAD_FAILURES:
+        return None
 
 
 def _capture_sort_key(message: dict[str, Any]) -> str:
@@ -914,6 +1222,8 @@ def write_fragments(result: IngestResult, vault: Path) -> list[Path]:
     # Constructed before the hold so a vault without its folders is refused
     # before the lock scaffolds ``00-Creek-Meta/locks/`` into it.
     writer = VaultWriter(vault_path=vault)
+    for notice in result.notices:
+        logger.warning("%s", notice)
     scan = SecretScan.for_vault(vault)
     filed = FiledNotes(writer, vault)
     paths: list[Path] = []
@@ -934,7 +1244,9 @@ def write_fragments(result: IngestResult, vault: Path) -> list[Path]:
             # today (#1392): every assemble->write chain carries the same
             # contract, so Discord capture cannot silently diverge from
             # `creek ingest`.
-            held = filed.find(assembled.fragment, assembled.body)
+            held = filed.put_right(assembled) or filed.find(
+                assembled.fragment, assembled.body
+            )
             if held is not None:
                 assembled.fragment.id = held
             paths.append(
@@ -1025,7 +1337,7 @@ def ingest_capture_dir(capture_dir: Path, vault: Path) -> int:
     staging.mkdir(parents=True, exist_ok=True)
     stage_capture_as_data_package(capture_dir, staging)
     try:
-        documents = DiscordIngestor().ingest(staging)
+        documents = DiscordIngestor(discord_rules(vault)).ingest(staging)
     except EscapingSymlinkError as exc:
         _print_containment_refusal(exc)
         raise
@@ -1063,7 +1375,7 @@ def run_discord_data_package(vault: Path, package: Path) -> int:
     fragments_root = vault / "01-Fragments"
     before = set(fragments_root.rglob("*.md")) if fragments_root.is_dir() else set()
     try:
-        documents = DiscordIngestor().ingest(package)
+        documents = DiscordIngestor(discord_rules(vault)).ingest(package)
     except EscapingSymlinkError as exc:
         _print_containment_refusal(exc)
         raise

@@ -261,6 +261,31 @@ every fragment from every ingestor — the way ``author_name``, ``channel`` and
 """
 
 
+class EarlierForm(BaseModel):
+    """What an older Creek filed for something this Creek now reads better.
+
+    An export is imported again whole. A note is known in it by its words, so
+    a fix to how those words are read would file every one of them a second
+    time beside the first. The ingestor that knows what it used to write says
+    so here, and the note already filed is put right in its place (#2494).
+
+    Attributes:
+        body: The body it wrote.
+        title: The title it gave.
+        channel: The channel it named, for a source that has one.
+        authored_at: The moment it dated the note.
+    """
+
+    body: str
+    title: str
+    channel: str | None = None
+    authored_at: datetime | None = None
+
+
+EARLIER_FORM_KEY: Final = "earlier_form"
+"""Where an ingestor leaves an :class:`EarlierForm` in a fragment's metadata."""
+
+
 class IngestedFragment(BaseModel):
     """A pipeline-ready fragment paired with its converted markdown body.
 
@@ -280,11 +305,14 @@ class IngestedFragment(BaseModel):
             actually emitted (#1392). Empty for every ingestor that
             emitted none, so a fragment never gains a key its source
             had nothing to say about.
+        earlier: What an older Creek filed for the same thing, when that
+            differs from this (#2494).
     """
 
     fragment: Fragment
     body: str
     extra_frontmatter: dict[str, Any] = Field(default_factory=dict)
+    earlier: EarlierForm | None = None
 
 
 DISCOVERY_ERROR_PREFIX = "discover error: "
@@ -319,7 +347,8 @@ class IngestResult(BaseModel):
     source's words, because it also reaches callers under a tier ceiling."""
 
     discovered: int = 0
-    """Count of inputs ``discover()`` found.
+    """Count of inputs ``discover()`` found, without those a notice says were
+    left out (#2493).
 
     Lets callers distinguish "no inputs found" (``discovered == 0``) from
     "inputs found but nothing parsed" (``discovered > 0`` yet ``fragments``
@@ -742,7 +771,12 @@ def assemble_ingested_fragment(parsed: ParsedFragment) -> IngestedFragment:
         for key in PASSTHROUGH_FRONTMATTER_KEYS
         if key in frontmatter_dict
     }
-    return IngestedFragment(fragment=fragment, body=body, extra_frontmatter=extras)
+    return IngestedFragment(
+        fragment=fragment,
+        body=body,
+        extra_frontmatter=extras,
+        earlier=parsed.metadata.get(EARLIER_FORM_KEY),
+    )
 
 
 def file_modified_time(path: Path) -> datetime:
@@ -971,8 +1005,18 @@ class Ingestor(abc.ABC):
         # Stages 2-4: Parse, Convert, Frontmatter
         for raw_doc in raw_docs:
             self._process_document(raw_doc, result, ingestor_name, now)
+        result.notices.extend(self.left_out())
 
         return result
+
+    def left_out(self) -> list[str]:
+        """Say what this run read and chose not to file (#2496).
+
+        Returns:
+            One sentence for each kind of thing left out, holding counts and
+            no names. Nothing, for an ingestor that files all it reads.
+        """
+        return []
 
     def _discover_safe(
         self, source_path: Path, result: IngestResult
