@@ -72,17 +72,23 @@ from creek.purge.meta import (
 )
 from creek.purge.page_records import ErasedPages, forget_page_records
 from creek.purge.pair_notes import PAIR_NOTE_RELDIR, erase_from_pair_note
+from creek.purge.references import PageReferences
 from creek.vault.index import (
     index_fragment_removed,
     index_fragment_scrubbed,
     index_fragment_written,
 )
-from creek.vault.links import ARCHIVE_RELPARTS, page_names, read_header_meta
+from creek.vault.links import (
+    ARCHIVE_RELPARTS,
+    declared_names,
+    page_names,
+    read_header_meta,
+)
 from creek.vault.page_digest import restamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from contextlib import AbstractContextManager
 
 logger = logging.getLogger(__name__)
@@ -759,6 +765,54 @@ def _link_target_page_name(url: str) -> str:
     return name
 
 
+def _wikilink_page_name(target: bytes) -> str:
+    """Return the page name a wikilink's target spells.
+
+    Args:
+        target: The raw bytes between ``[[`` and ``]]``.
+
+    Returns:
+        The name without its ``#heading`` and ``|alias``, or ``""`` for bytes
+        that are not UTF-8, which can spell no name.
+    """
+    try:
+        decoded = target.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    return decoded.split("|", 1)[0].split("#", 1)[0].strip()
+
+
+def _markdown_page_names(target: bytes) -> list[str]:
+    """Return the page names a markdown link's target could spell.
+
+    Args:
+        target: The raw bytes between ``(`` and ``)``.
+
+    Returns:
+        One for each way of reading it, or none for bytes that are not UTF-8.
+    """
+    try:
+        decoded = target.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    return [_link_target_page_name(url) for url in _link_target_urls(decoded)]
+
+
+def _linked_names(data: bytes) -> Iterator[str]:
+    """Yield every page name a file links to, as :class:`_WikilinkScrub` reads it.
+
+    Args:
+        data: One file's raw bytes.
+
+    Yields:
+        The exact-case names, of both link syntaxes.
+    """
+    for target in _WIKILINK_RE.findall(data):
+        yield _wikilink_page_name(target)
+    for target in _MDLINK_RE.findall(data):
+        yield from _markdown_page_names(target)
+
+
 @dataclass(frozen=True)
 class _WikilinkScrub:
     """Decide, link by link, whether a wikilink names the purged page.
@@ -833,11 +887,7 @@ class _WikilinkScrub:
         Returns:
             ``True`` when this link should be removed.
         """
-        try:
-            decoded = target.decode("utf-8")
-        except UnicodeDecodeError:
-            return False
-        return self._claims(decoded.split("|", 1)[0].split("#", 1)[0].strip())
+        return self._claims(_wikilink_page_name(target))
 
     def _targets_the_purged_page(self, target: bytes) -> bool:
         """Report whether a markdown link's *URL* resolves to the purged page.
@@ -859,14 +909,7 @@ class _WikilinkScrub:
         Returns:
             ``True`` when this link should be removed.
         """
-        try:
-            decoded = target.decode("utf-8")
-        except UnicodeDecodeError:
-            return False
-        return any(
-            self._claims(_link_target_page_name(url))
-            for url in _link_target_urls(decoded)
-        )
+        return any(map(self._claims, _markdown_page_names(target)))
 
     def apply(self, data: bytes) -> tuple[bytes, int]:
         """Remove every wikilink naming the purged page.
@@ -889,6 +932,39 @@ class _WikilinkScrub:
             A ``(scrubbed_bytes, markdown_links_removed)`` pair.
         """
         return _remove_matching_links(_MDLINK_RE, self._targets_the_purged_page, data)
+
+
+def _membership_keys(listed: list[str]) -> set[str]:
+    """Return what a note's ``threads`` or ``eddies`` call each page (#2504).
+
+    Args:
+        listed: The entries. The linker writes a link; a note may also hold the
+            page's id.
+
+    Returns:
+        The case-folded name of each link, and any other entry as it is.
+    """
+    links = (
+        (entry, _WIKILINK_RE.fullmatch(entry.strip().encode())) for entry in listed
+    )
+    return {
+        _wikilink_page_name(link[1]).casefold() if link else entry
+        for entry, link in links
+    }
+
+
+def _page_keys(page: Path, meta: dict[str, object]) -> set[str]:
+    """Return what a note can call a thread or eddy page.
+
+    Args:
+        page: The page.
+        meta: Its parsed header.
+
+    Returns:
+        Its id, and its case-folded names.
+    """
+    names = {name.casefold() for name in (page.stem, *declared_names(meta))}
+    return names | {str(meta.get("id"))}
 
 
 _OPENING_FENCE_RE: re.Pattern[bytes] = re.compile(rb"---[ \t]*\r?\n")
@@ -1282,6 +1358,9 @@ class PurgeEngine:
         # of the private helpers.
         self._ledger = DryRunLedger()
         self._erased = ErasedPages()
+        # Set while many notes are erased in one operation, and only then.
+        self._references: PageReferences | None = None
+        self._counted_pages: dict[str, dict[str, list[Path]]] = {}
 
     # -- Fragment purge ---------------------------------------------------
 
@@ -1377,8 +1456,7 @@ class PurgeEngine:
         def body() -> None:
             """Run the per-source destructive ops, mutating ``result``."""
             matches = self._fragments_from_source(source_type)
-            for frag_file, post in matches:
-                self._purge_single(frag_file, post, result)
+            self._purge_each(matches, result)
             self._purge_scoped_tail(result)
 
         return self._run_audited(result, body)
@@ -1429,8 +1507,7 @@ class PurgeEngine:
         def body() -> None:
             """Run the source-path destructive ops, mutating ``result``."""
             matches = self._fragments_from_source_path(source_path, match=match)
-            for frag_file, post in matches:
-                self._purge_single(frag_file, post, result)
+            self._purge_each(matches, result)
             self._purge_scoped_tail(result)
 
         return self._run_audited(result, body)
@@ -1522,6 +1599,7 @@ class PurgeEngine:
 
         def body() -> None:
             """Run the date-range destructive ops, mutating ``result``."""
+            matches: list[tuple[Path, frontmatter.Post]] = []
             for frag_file in self._list_fragment_files():
                 post = self._load_frontmatter_for_match(frag_file)
                 if post is None:
@@ -1529,7 +1607,8 @@ class PurgeEngine:
                 created = _coerce_date(post.get("created"))
                 if created is None or not (start <= created <= end):
                     continue
-                self._purge_single(frag_file, post, result)
+                matches.append((frag_file, post))
+            self._purge_each(matches, result)
             self._purge_scoped_tail(result)
 
         return self._run_audited(result, body)
@@ -1949,6 +2028,53 @@ class PurgeEngine:
             self._ledger.mark_removed(path)
             return
         path.unlink()
+
+    def _purge_each(
+        self,
+        matches: list[tuple[Path, frontmatter.Post]],
+        result: PurgeResult,
+    ) -> None:
+        """Purge many fragments, reading the vault once for all of them (#2503).
+
+        One fragment is purged with a walk of its own: reading what every page
+        links to costs more than the walk does.
+
+        Args:
+            matches: Each fragment file with its parsed frontmatter.
+            result: Result object being accumulated.
+        """
+        if len(matches) > 1:
+            ids = [post.get("id") for _file, post in matches]
+            self._references = PageReferences(
+                self._list_vault_md_files(),
+                ids=[one for one in ids if isinstance(one, str)],
+                read=self._scrub_input_bytes,
+                links_in=_linked_names,
+                names_of=page_names,
+            )
+        try:
+            for frag_file, post in matches:
+                self._purge_single(frag_file, post, result)
+        finally:
+            self._references = None
+            self._counted_pages.clear()
+
+    def _pages_mentioning(self, root: Path, fragment_id: str) -> list[Path]:
+        """Return the pages under *root* that may hold a fragment's id.
+
+        Args:
+            root: A folder of the vault.
+            fragment_id: The id of the fragment being purged.
+
+        Returns:
+            Those known to hold it, when this operation has read the vault, and
+            otherwise every page there. Either way in path order.
+        """
+        references = self._references
+        known = references.mentioning(fragment_id) if references is not None else None
+        if known is None:
+            return _contained_md_files(root, vault_path=self.vault_path)
+        return [page for page in known if page.is_relative_to(root) and page.exists()]
 
     def _purge_single(
         self,
@@ -2497,7 +2623,7 @@ class PurgeEngine:
         root = self.vault_path / _PRAXIS_RELDIR
         if not fragment_id or not root.is_dir():
             return
-        for page in _contained_md_files(root, vault_path=self.vault_path):
+        for page in self._pages_mentioning(root, fragment_id):
             if praxis_page_sources(page) != [fragment_id]:
                 continue
             if self._skip_as_removed(page):
@@ -2525,7 +2651,7 @@ class PurgeEngine:
         root = self.vault_path / PAIR_NOTE_RELDIR
         if not fragment_id or not root.is_dir():
             return
-        for note in _contained_md_files(root, vault_path=self.vault_path):
+        for note in self._pages_mentioning(root, fragment_id):
             data = (
                 None if self._skip_as_removed(note) else self._scrub_input_bytes(note)
             )
@@ -3168,14 +3294,14 @@ class PurgeEngine:
         # One walk, reused twice: the claimant scan below reads only the
         # header of each file, and repeating the walk to get at them
         # would break this pass's pinned once-per-fragment property.
-        md_files = self._list_vault_md_files()
+        md_files = self._pages_to_walk()
         wiki_scrub = self._build_wikilink_scrub(title, exclude, md_files)
         if wiki_scrub is None is prov_pattern:
             return 0, 0, 0
         wiki_total = 0
         md_total = 0
         prov_total = 0
-        for md_file in md_files:
+        for md_file in self._pages_naming(wiki_scrub, fragment_id, md_files):
             # Two separate concerns: *exclude* is the file being deleted
             # right now, while the ledger names the files an apply run
             # would already have deleted earlier in this operation — a
@@ -3193,11 +3319,44 @@ class PurgeEngine:
             prov_total += prov_count
         return wiki_total, md_total, prov_total
 
+    def _pages_to_walk(self) -> list[Path] | None:
+        """Return every page of the vault, or ``None`` when it has been read."""
+        return self._list_vault_md_files() if self._references is None else None
+
+    def _pages_naming(
+        self,
+        wiki_scrub: _WikilinkScrub | None,
+        fragment_id: str,
+        walked: list[Path] | None,
+    ) -> list[Path]:
+        """Return the pages that may link to a purged page or hold its id.
+
+        Args:
+            wiki_scrub: The purged page's names, if it has any.
+            fragment_id: The purged fragment's id, or ``""`` for none.
+            walked: Every page of the vault, when this operation walks it for
+                each fragment.
+
+        Returns:
+            *walked*, or those of the vault this operation has read that name
+            the fragment, still on disk and in the order a walk visits them.
+            Every page when only a walk can say.
+        """
+        references = self._references
+        if walked is not None or references is None:
+            return walked or []
+        mentioning = references.mentioning(fragment_id) if fragment_id else []
+        if mentioning is None:
+            return self._list_vault_md_files()
+        folded = wiki_scrub.folded_names if wiki_scrub is not None else ()
+        found = references.linking(folded) | set(mentioning)
+        return sorted(page for page in found if page.exists())
+
     def _build_wikilink_scrub(
         self,
         title: str,
         frag_file: Path,
-        md_files: list[Path],
+        md_files: list[Path] | None,
     ) -> _WikilinkScrub | None:
         """Build the wikilink matcher for the fragment being purged.
 
@@ -3247,7 +3406,8 @@ class PurgeEngine:
                 :func:`creek.vault.links.page_names`.
             md_files: The vault walk the caller has already performed,
                 reused rather than repeated — one walk per fragment is a
-                pinned property of this pass.
+                pinned property of this pass. ``None`` when this operation
+                has read the vault already (#2503).
 
         Returns:
             A matcher, or ``None`` when the fragment has no linkable
@@ -3266,7 +3426,7 @@ class PurgeEngine:
         self,
         folded: frozenset[str],
         exclude: Path,
-        md_files: list[Path],
+        md_files: list[Path] | None,
     ) -> frozenset[str]:
         """Return the exact-case spellings some surviving page claims.
 
@@ -3285,21 +3445,41 @@ class PurgeEngine:
             folded: The case-folded names the purge is about to scrub.
             exclude: The fragment file being deleted, which claims
                 nothing once the purge completes.
-            md_files: Every markdown file in the vault.
+            md_files: Every markdown file in the vault, or ``None`` when this
+                operation has read their names already (#2503).
 
         Returns:
             Exact-case names claimed by pages that outlive this purge.
             The caller subtracts the purged page's own spellings from
             this set before sheltering anything by it.
         """
-        claimed: set[str] = set()
-        for md_file in md_files:
-            if md_file == exclude or self._skip_as_removed(md_file):
-                continue
-            claimed.update(
-                name for name in page_names(md_file) if name.casefold() in folded
-            )
-        return frozenset(claimed)
+        return frozenset(
+            name
+            for page, name in self._claims_on(folded, md_files)
+            if page != exclude and not self._skip_as_removed(page) and page.exists()
+        )
+
+    def _claims_on(
+        self, folded: frozenset[str], md_files: list[Path] | None
+    ) -> Iterable[tuple[Path, str]]:
+        """Return each page that answers to one of some names, with its spelling.
+
+        Args:
+            folded: The names, case-folded.
+            md_files: The pages to ask, or ``None`` when this operation has
+                read their names already.
+
+        Returns:
+            Pairs of a page and an exact-case name of it.
+        """
+        if self._references is not None:
+            return self._references.claimants(folded)
+        return (
+            (page, name)
+            for page in md_files or ()
+            for name in page_names(page)
+            if name.casefold() in folded
+        )
 
     def _scrub_one_file(
         self,
@@ -3401,6 +3581,8 @@ class PurgeEngine:
             md_file: Markdown file that was scrubbed.
             data: Its scrubbed contents.
         """
+        if self._references is not None:
+            self._references.note(md_file, data)
         if self.dry_run:
             self._ledger.set_bytes(md_file, data)
             return
@@ -3431,32 +3613,56 @@ class PurgeEngine:
 
         Args:
             subfolder: ``02-Threads`` or ``03-Eddies``.
-            ids: IDs of files whose counts should decrement.
+            ids: The pages whose counts should decrement, as the note lists
+                them: a link to each, or its id (#2504).
 
         Returns:
             Number of files updated.
         """
         if not ids:
             return 0
-        id_set = set(ids)
+        belongs_to = _membership_keys(ids)
         updated = 0
-        archive = self.vault_path.joinpath(*ARCHIVE_RELPARTS)
-        for md_file in (
-            page
-            for root in (self.vault_path, archive)
-            if (root / subfolder).is_dir()
-            for page in _contained_md_files(
-                root / subfolder, vault_path=self.vault_path
-            )
-        ):
+        for md_file in self._pages_with_a_count(subfolder, belongs_to):
             meta = read_header_meta(md_file)
-            if meta.get("id") not in id_set:
+            if belongs_to.isdisjoint(_page_keys(md_file, meta)):
                 continue
             raw_count = meta.get("fragment_count", 0)
             current = int(raw_count) if isinstance(raw_count, (int, float, str)) else 0
             if self._rewrite_fragment_count(md_file, max(0, current - 1)):
                 updated += 1
         return updated
+
+    def _pages_with_a_count(self, subfolder: str, keys: set[str]) -> list[Path]:
+        """Return the thread or eddy pages that may answer to one of *keys*.
+
+        Args:
+            subfolder: ``02-Threads`` or ``03-Eddies``.
+            keys: What the note calls them, from :func:`_membership_keys`.
+
+        Returns:
+            Every page there, archived ones too. In a purge of many, whose
+            pages' names were read the first time, only those that answer.
+        """
+        known = self._counted_pages.get(subfolder)
+        if known is None:
+            archive = self.vault_path.joinpath(*ARCHIVE_RELPARTS)
+            pages = [
+                page
+                for root in (self.vault_path, archive)
+                if (root / subfolder).is_dir()
+                for page in _contained_md_files(
+                    root / subfolder, vault_path=self.vault_path
+                )
+            ]
+            if self._references is None:
+                return pages
+            known = {}
+            for page in pages:
+                for key in _page_keys(page, read_header_meta(page)):
+                    known.setdefault(key, []).append(page)
+            self._counted_pages[subfolder] = known
+        return sorted({page for key in keys for page in known.get(key, ())})
 
     def _rewrite_fragment_count(self, md_file: Path, new_count: int) -> bool:
         """Splice *new_count* into *md_file*'s header, or report that it cannot.

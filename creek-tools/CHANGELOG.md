@@ -174,6 +174,12 @@ to locate the originating commit for any reference below.
   a note of other people's email addresses. Every reader now leaves them out and
   the run says how many, and `creek process` no longer stops at its redaction
   gate because of them (#2493).
+- **Erasing a whole import takes minutes, not weeks.** `creek purge source` and
+  `creek purge daterange` reread every page of the vault for each note they
+  erased. They now read the vault once and visit only the pages that name a note
+  being erased. What is erased, and what the audit records, is unchanged
+  (#2503). A thread or eddy also stops counting a note that was erased, which it
+  never did for a note that names the page by a link (#2504).
 - **A Substack post keeps its subtitle and what it embeds.** The subtitle now
   stands under the title. A video, a song, a gallery or a card for another post
   leaves a link where it stood, and a person mentioned by name keeps the name:
