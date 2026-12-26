@@ -185,6 +185,10 @@ to locate the originating commit for any reference below.
 - **Import notices are said once, and mean something.** An ordinary link to a
   document or a song is no longer counted as a random-looking secret, and each
   notice prints once instead of twice (#2500).
+- **Reports finish with a local model.** Small models often leave off a closing
+  bracket, and Creek then threw the whole answer away. It now tells Ollama the
+  exact shape of the answer for the decisions, paradox, synchronicity and voice
+  reports, the draft checks and `creek compile`.
 - **A ChatGPT conversation is the one ChatGPT shows.** After an edit or a second
   try, Creek filed whichever version had the most messages. It now follows the
   one on screen and says how many messages stand in the others. A last question
@@ -196,10 +200,6 @@ to locate the originating commit for any reference below.
   took most message ids for random secrets and overwrote them, and a ChatGPT
   conversation could not be followed after that. An id in the standard form
   (a UUID) is now left alone (#2511).
-- **Reports finish with a local model.** Small models often leave off a closing
-  bracket, and Creek then threw the whole answer away. It now tells Ollama the
-  exact shape of the answer for the decisions, paradox, synchronicity and voice
-  reports, the draft checks and `creek compile`.
 - **A small local model says no.** Creek showed the model a filled-in example, and
   `llama3.2:3b` copied it: 45 of 48 notes came back as forming. It also said yes
   to nearly every question, so ordinary notes became decisions and paradoxes.
