@@ -28,7 +28,7 @@ import logging
 import re
 import shutil
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from operator import itemgetter
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
@@ -263,9 +263,11 @@ def _parse_msg_timestamp(msg: dict[str, Any]) -> datetime | None:
         return None
     try:
         moment = datetime.fromisoformat(ts_str)
+        if moment.tzinfo is None:
+            moment = datetime.fromisoformat(_normalize_timestamp(ts_str))
     except ValueError:
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return moment
 
 
 _SELF_AUTHOR_NAME = "self"
