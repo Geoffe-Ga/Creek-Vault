@@ -31,6 +31,7 @@ from creek.ingest.base import (
     assemble_ingested_fragment,
     generate_fragment_id,
 )
+from creek.ingest.discord import DiscordIngestor, discord_rules
 from creek.ingest.documents import DocumentIngestor
 from creek.ingest.generic import GenericIngestor
 from creek.ingest.images import ImageIngestor
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from creek.config import OCRConfig
+    from creek.config import DiscordFilterConfig, OCRConfig
     from creek.ingest.base import IngestedFragment, Ingestor, ParsedFragment
     from creek.ingest.ledger import LedgerRecord, SourceLedger
     from creek.models import Fragment, PrivacyTier
@@ -979,6 +980,43 @@ def write_fragment_idempotent(
     # Reported as unchanged so it never inflates the updated counter.
     writer.write_fragment(fragment, body=body, extra_frontmatter=extra_frontmatter)
     return "unchanged"
+
+
+def _file_note(
+    ledger: SourceLedger | None,
+    writer: VaultWriter,
+    item: IngestedFragment,
+    reclassify_threshold: float,
+    filed: FiledNotes,
+) -> str:
+    """Write one note, or put right the one an older Creek filed (#2494).
+
+    Args:
+        ledger: The source ledger, or ``None`` for an unledgered run. A
+            ledgered note is known by its file, so a better reading of it is
+            already an update.
+        writer: The vault writer.
+        item: The note. Its id becomes that of the note the vault holds.
+        reclassify_threshold: Similarity below which a rewrite flags the
+            fragment for re-classification.
+        filed: The notes the vault holds.
+
+    Returns:
+        ``"created"``, ``"updated"`` or ``"unchanged"``.
+    """
+    held = filed.put_right(item) if ledger is None else None
+    if held is not None:
+        item.fragment.id = held
+        return "updated"
+    return write_fragment_idempotent(
+        ledger,
+        writer,
+        item.fragment,
+        item.body,
+        reclassify_threshold,
+        item.extra_frontmatter,
+        filed,
+    )
 
 
 def tombing_is_authorised(
@@ -2026,6 +2064,7 @@ def build_ingestor(
     *,
     ocr: OCRConfig | None = None,
     encodings: Mapping[Path, str] | None = None,
+    discord: DiscordFilterConfig | None = None,
 ) -> Ingestor:
     """Construct one ingestor, handing it only the config it can use.
 
@@ -2061,6 +2100,8 @@ def build_ingestor(
         encodings: ``CreekConfig.pinned_encodings()`` (#1610), handed to the
             two ingestors that read CSV files. ``None`` detects every file's
             encoding.
+        discord: The vault's ``cleaning.discord`` block (#2496). ``None`` leaves
+            the Discord ingestor on the default rules.
 
     Returns:
         A ready ingestor.
@@ -2087,6 +2128,8 @@ def build_ingestor(
         return SpreadsheetIngestor(OpenpyxlBackend(encodings=encodings))
     if encodings and issubclass(ingestor_cls, GenericIngestor):
         return GenericIngestor(encodings=encodings)
+    if discord is not None and issubclass(ingestor_cls, DiscordIngestor):
+        return DiscordIngestor(discord)
     return ingestor_cls()
 
 
@@ -2127,6 +2170,7 @@ def run_ingestor(
     *,
     ocr: OCRConfig | None = None,
     encodings: Mapping[Path, str] | None = None,
+    discord: DiscordFilterConfig | None = None,
 ) -> IngestResult:
     """Run one ingestor under the vault's config, or decline to run it.
 
@@ -2154,6 +2198,7 @@ def run_ingestor(
         source_path: Source directory or file to hand it.
         ocr: The vault's ``ocr`` block, when the caller has one.
         encodings: The CSV encodings the owner named, when the caller has them.
+        discord: The vault's ``cleaning.discord`` block, when the caller has it.
 
     Returns:
         The ingestor's :class:`~creek.ingest.base.IngestResult`, or an empty
@@ -2165,9 +2210,9 @@ def run_ingestor(
             ingestor_cls.__name__,
         )
         return IngestResult()
-    return build_ingestor(ingestor_cls, ocr=ocr, encodings=encodings).ingest(
-        source_path
-    )
+    return build_ingestor(
+        ingestor_cls, ocr=ocr, encodings=encodings, discord=discord
+    ).ingest(source_path)
 
 
 def _named_after(
@@ -2305,7 +2350,13 @@ def run_ingest(
     tally = IntakeTally()
     filed = FiledNotes(writer, vault_path)
 
-    ingest_result = run_ingestor(ingestor_cls, input_path, ocr=ocr, encodings=encodings)
+    ingest_result = run_ingestor(
+        ingestor_cls,
+        input_path,
+        ocr=ocr,
+        encodings=encodings,
+        discord=discord_rules(vault_path),
+    )
     ledger = _ledger_for_run(source_type, vault_path, ledger_source, input_path)
     filtering = since is not None or incremental
 
@@ -2401,15 +2452,7 @@ def run_ingest(
             skipped += 1
             continue
         try:
-            action = write_fragment_idempotent(
-                ledger,
-                writer,
-                assembled.fragment,
-                assembled.body,
-                reclassify_threshold,
-                assembled.extra_frontmatter,
-                filed,
-            )
+            action = _file_note(ledger, writer, assembled, reclassify_threshold, filed)
         except (OSError, KeyError) as exc:
             errors.append(
                 f"[{source_type}] failed to write {assembled.fragment.id}: {exc}",

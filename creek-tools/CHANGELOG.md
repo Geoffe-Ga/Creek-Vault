@@ -155,6 +155,19 @@ to locate the originating commit for any reference below.
   that drops a `[[link]]` to a note is no longer accepted (#2487),
   and neither is one that breaks the mark of a footnote. Moving an address away
   from the end of its sentence no longer counts as losing it (#2489).
+- **Discord conversations read forwards.** Discord's own package runs newest
+  message first, and Creek wrote each conversation in that order and dated it by
+  its last message. They are now written oldest first and dated by their first.
+  Each attachment's address is kept under its message, and a direct message, a
+  group or a channel you have left is titled with the name Discord gives it
+  rather than a long number. Import the same package again and the notes already
+  in your vault are put right in place, keeping their files, their links and
+  their classification; a note you have edited is left as it is (#2494, #2495,
+  #2497).
+- **An import says which Discord messages it left out.** Messages that are only
+  an attachment, a link or an emoji, or are very short, are left out by default,
+  and the run now says how many of each. The `cleaning.discord` settings that
+  govern it were read by nothing, and now work (#2496).
 - **An unzipped Substack export's subscriber lists are never imported.** Read
   as a folder by `creek process`, or by the spreadsheet and plain-text readers,
   the export's `email_list*.csv`, `*.delivers.csv` and `*.opens.csv` each became
