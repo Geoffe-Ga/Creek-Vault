@@ -232,6 +232,10 @@ to locate the originating commit for any reference below.
   `personal` only. **If you relied on this,** start the server with
   `--allow-intimate`; CrawDad needs it only if you declared a channel
   `intimate` or `all`. Your own `creek` commands are not affected.
+- **A vault can say which tracked habits an entry says were done (#2392).**
+  `POST /v1/completion-checks` (contract 0.66) reads one entry and the habits
+  and practices the caller tracks, and answers each one the writer says they did
+  with their own words. A model decides or the check is refused.
 - **A small vault has the CPU to answer a reflection (#2388, RCA in
   `docs/rca/reflection-deadline-on-a-throttled-vault.md`).** On a managed vault
   whose CPU allowance was spent, a reflection ran past its 30 seconds. Three

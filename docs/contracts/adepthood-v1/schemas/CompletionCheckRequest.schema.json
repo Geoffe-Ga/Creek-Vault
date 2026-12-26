@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "CompletionCandidate": {
+      "additionalProperties": false,
+      "description": "One habit or practice the caller tracks, addressed by its own ``index``.",
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "habit",
+            "practice"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the habit's goal counts; absent for a practice.",
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "kind"
+      ],
+      "title": "CompletionCandidate",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One entry, its privacy tier, and the habits and practices to look for.",
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/CompletionCandidate"
+      },
+      "maxItems": 60,
+      "minItems": 1,
+      "title": "Candidates",
+      "type": "array"
+    },
+    "content": {
+      "maxLength": 50000,
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "tier": {
+      "enum": [
+        "open",
+        "personal",
+        "intimate"
+      ],
+      "title": "Tier",
+      "type": "string"
+    }
+  },
+  "required": [
+    "content",
+    "tier",
+    "candidates"
+  ],
+  "title": "CompletionCheckRequest",
+  "type": "object"
+}

@@ -21,10 +21,11 @@
     "praxis",
     "stand-in-reset",
     "access-log",
-    "upload-bundle"
+    "upload-bundle",
+    "completion-checks"
   ],
-  "contract_minor": "0.65",
-  "contract_version": "0.65.0",
+  "contract_minor": "0.66",
+  "contract_version": "0.66.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -38,6 +39,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.66",
     "0.65",
     "0.64",
     "0.63",

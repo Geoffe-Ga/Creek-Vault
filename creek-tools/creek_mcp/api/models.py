@@ -73,6 +73,12 @@ from pydantic import (
 )
 
 from creek_mcp.api.base import WireModel as _WireModel
+from creek_mcp.api.completion_checks import (
+    CompletionCandidate,
+    CompletionCheckRequest,
+    CompletionCheckResponse,
+    CompletionHit,
+)
 from creek_mcp.api.inference import INFERENCE_SOURCE_PATTERN
 from creek_mcp.api.reading_recommendations import (
     ReadingCandidate,
@@ -107,6 +113,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.65",
     "0.64",
     "0.63",
     "0.62",
@@ -480,6 +487,9 @@ class Capability(StrEnum):
             declared ``external_id`` and ingested exactly as a lone upload of
             it would be, answered one outcome per member. Since contract 0.58
             (#2309).
+        COMPLETION_CHECKS: Which of the caller's tracked habits and practices
+            one entry says were done, read by a model. Since contract 0.66
+            (#2392).
     """
 
     CAPABILITIES = "capabilities"
@@ -500,6 +510,7 @@ class Capability(StrEnum):
     STAND_IN_RESET = "stand-in-reset"
     ACCESS_LOG = "access-log"
     UPLOAD_BUNDLE = "upload-bundle"
+    COMPLETION_CHECKS = "completion-checks"
 
 
 _FOUNDING_MINOR: Final[str] = "0.2"
@@ -747,6 +758,9 @@ acknowledgement converges. An earlier caller is still answered
 ``privacy_refused``, as its contract published. It is a literal for the reason
 :data:`_UPLOAD_MINOR` is.
 """
+
+_COMPLETION_CHECKS_MINOR: Final[str] = "0.66"
+"""First minor that publishes ``POST /v1/completion-checks`` (#2392)."""
 
 PAST_NOTES_SINCE_MINOR: Final[str] = "0.63"
 """First minor whose reflections name the past notes they draw on (#2288).
@@ -1055,6 +1069,7 @@ CAPABILITY_SINCE_MINOR: Final[dict[Capability, str]] = {
     Capability.STAND_IN_RESET: _STAND_IN_RESET_MINOR,
     Capability.ACCESS_LOG: ACCESS_LOG_SINCE_MINOR,
     Capability.UPLOAD_BUNDLE: UPLOAD_BUNDLE_SINCE_MINOR,
+    Capability.COMPLETION_CHECKS: _COMPLETION_CHECKS_MINOR,
 }
 """The contract minor each capability was first published at.
 
@@ -5351,6 +5366,10 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "ReadingRecommendationRequest": ReadingRecommendationRequest,
     "ReadingRecommendationResponse": ReadingRecommendationResponse,
     "ReadingSource": ReadingSource,
+    "CompletionCandidate": CompletionCandidate,
+    "CompletionCheckRequest": CompletionCheckRequest,
+    "CompletionCheckResponse": CompletionCheckResponse,
+    "CompletionHit": CompletionHit,
     "AccessLogHead": AccessLogHead,
     "AccessLogQuery": AccessLogQuery,
     "AccessLogResponse": AccessLogResponse,

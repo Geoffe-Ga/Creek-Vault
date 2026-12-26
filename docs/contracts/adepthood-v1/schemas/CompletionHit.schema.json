@@ -1,0 +1,68 @@
+{
+  "additionalProperties": false,
+  "description": "One candidate the writer says they did, resting on their own words.",
+  "properties": {
+    "amount": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A number the writer stated, never converted or estimated.",
+      "title": "Amount"
+    },
+    "index": {
+      "minimum": 0,
+      "title": "Index",
+      "type": "integer"
+    },
+    "quote": {
+      "description": "Verbatim span copied from the entry.",
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Quote",
+      "type": "string"
+    },
+    "unit": {
+      "anyOf": [
+        {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The writer's own word for what the amount counts.",
+      "title": "Unit"
+    },
+    "when": {
+      "anyOf": [
+        {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The writer's own phrase for the day, unresolved.",
+      "title": "When"
+    }
+  },
+  "required": [
+    "index",
+    "quote"
+  ],
+  "title": "CompletionHit",
+  "type": "object"
+}

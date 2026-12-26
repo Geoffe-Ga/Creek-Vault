@@ -1,0 +1,12 @@
+{
+  "hits": [
+    {
+      "amount": 64.0,
+      "index": 0,
+      "quote": "I drank 64 oz of water yesterday",
+      "unit": "oz",
+      "when": "yesterday"
+    }
+  ],
+  "status": "checked"
+}

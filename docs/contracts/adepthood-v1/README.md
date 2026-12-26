@@ -119,6 +119,16 @@ When 100 uploads or 100 MiB are already waiting, you get the `503
 temporarily_unavailable` with `Retry-After` you got before. A caller below
 `0.59` is answered exactly as before.
 
+## Which tracked habits an entry says were done (`completion-checks`, contract `0.66`)
+
+`POST /v1/completion-checks` takes one entry, its tier and up to 60 habits and
+practices the caller tracks, each with an `index` of the caller's choosing. A
+hit names one of those indexes and quotes the entry word for word; `amount`,
+`unit` and `when` are the writer's own, never converted or resolved
+(`examples/completion-checks/`). `status: "not_checked"` means the entry carried
+a care signal and no model was asked. Show it as "not checked", never as nothing
+done, and treat every refusal the same way.
+
 ## Many loose documents in one request (`upload-bundle`, contract `0.58`)
 
 `POST /v1/upload-bundles` takes one base64 ZIP and its declared members,

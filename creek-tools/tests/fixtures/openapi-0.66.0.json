@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Creek Adepthood /v1 application API",
-    "version": "0.65.0",
+    "version": "0.66.0",
     "description": "Authenticated HTTP/JSON access to Creek's Adepthood-facing capabilities. Every response this application builds carries Vary: X-Creek-Tier-Ceiling, Authorization, X-Creek-Contract-Version and Cache-Control: no-store — do not enable caching for /v1 on an intermediary. Every error is the ErrorEnvelope, and retryability is the static retry-policy.json table keyed on the error code alone."
   },
   "security": [
@@ -3201,6 +3201,191 @@
         }
       }
     },
+    "/v1/completion-checks": {
+      "post": {
+        "operationId": "checkCompletions",
+        "summary": "Say which of the caller's habits an entry says were done.",
+        "parameters": [
+          {
+            "name": "X-Creek-Contract-Version",
+            "in": "header",
+            "required": true,
+            "description": "Contract major.minor; matched by strict membership.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-On-Behalf-Of",
+            "in": "header",
+            "required": false,
+            "description": "Opaque session id the caller acts for, from 0.53; ^[A-Za-z0-9_-]{1,128}$, recorded on the access log, never interpreted.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Tier-Ceiling",
+            "in": "header",
+            "required": false,
+            "description": "Declared tier ceiling; absent reads as 'open'.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Provider",
+            "in": "header",
+            "required": false,
+            "description": "Vendor of a writer's own key: 'anthropic' or 'openai'. Sent only with X-Creek-Provider-Key.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Creek-Provider-Key",
+            "in": "header",
+            "required": false,
+            "description": "A writer's own provider key, used on a managed vault for this request's open and personal model calls only. Never stored, logged or echoed; intimate content never reaches the vendor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Say which of the caller's habits an entry says were done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionCheckResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "the request carried no valid consumer credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "resolved content exceeds the declared tier ceiling",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such endpoint on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the requested contract minor is not served here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the request does not satisfy the published schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "424": {
+            "description": "the writer's own provider key was refused by its vendor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "this vault is over its model-call allowance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Advisory wait before retrying, as integer delta-seconds (RFC 9110 §10.2.3). Always the constant 60: a value derived from this vault's own recent model calls would answer 'how much of your allowance is spent?' to anyone willing to probe. Deliberately outside retry-policy.json, which says whether to retry and is contract; this says when and is a hint.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "the server failed to complete this request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the service is briefly unable to answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Advisory wait before retrying, as integer delta-seconds (RFC 9110 §10.2.3). Sent to callers declaring contract 0.31 or later, and always the constant 30: the commonest cause is the vault's content-mutation lock, held for the whole of a classify or link pass, and a wait derived from that pass's progress would tell a prober how much work the vault holds. Deliberately outside retry-policy.json, which says whether to retry and is contract; this says when and is a hint.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "example": 30
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompletionCheckRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/export": {
       "get": {
         "operationId": "exportVault",
@@ -4253,6 +4438,121 @@
         "title": "ReadingRecommendation",
         "type": "object"
       },
+      "CompletionCandidate": {
+        "additionalProperties": false,
+        "description": "One habit or practice the caller tracks, addressed by its own ``index``.",
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "habit",
+              "practice"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What the habit's goal counts; absent for a practice.",
+            "title": "Unit"
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "kind"
+        ],
+        "title": "CompletionCandidate",
+        "type": "object"
+      },
+      "CompletionHit": {
+        "additionalProperties": false,
+        "description": "One candidate the writer says they did, resting on their own words.",
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "quote": {
+            "description": "Verbatim span copied from the entry.",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A number the writer stated, never converted or estimated.",
+            "title": "Amount"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The writer's own word for what the amount counts.",
+            "title": "Unit"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The writer's own phrase for the day, unresolved.",
+            "title": "When"
+          }
+        },
+        "required": [
+          "index",
+          "quote"
+        ],
+        "title": "CompletionHit",
+        "type": "object"
+      },
       "AccessLogHead": {
         "additionalProperties": false,
         "description": "The head of the whole log, whatever page was asked for.\n\nAttributes:\n    seq: The last row's ``seq``; 0 when the log is empty.\n    hash: SHA-256 of the last row's canonical line; zeroes when empty.",
@@ -4479,7 +4779,7 @@
         "type": "string"
       },
       "Capability": {
-        "description": "The capabilities ``/v1`` publishes.\n\nThe list was identical for every minor in\n:data:`SUPPORTED_CONTRACT_MINORS` up to and including 0.7: contract 0.3\ngrew the *MCP* tool surface (``creek.upload``, #1023) and added no ``/v1``\nroute, so a ``0.2`` client and a ``0.7`` client were answered from the same\nfour names. Contract 0.8 (#1524) ends that by publishing ``UPLOAD``, and\nthe list is therefore **no longer minor-independent**: what a caller is\ntold, and what it is served, are both keyed on\n:data:`CAPABILITY_SINCE_MINOR`.\n\nThe values are also the directory names of the example matrix in\n:mod:`creek_mcp.api.bundle`, so the advertised capability list and the\ndocumented fixtures cannot name different things.\n\nAttributes:\n    CAPABILITIES: Version and feature handshake; safe before any read.\n    JOURNAL_UPSERT: Idempotent journal entry create/update.\n    REFLECTIONS: Margin notes on an entry, care-guarded.\n    WHEEL: Aggregate APTITUDE frequency distribution.\n    UPLOAD: Idempotent document upload — base64 bytes plus a filename,\n        dispatched to an ingestor by extension. Since contract 0.8.\n    DRIVE_CONNECTOR: The read-only Google Drive connector's *state* and\n        its two verbs — one incremental sync, and disconnection. Since\n        contract 0.9 (#1527). Three routes rather than one, and one\n        capability rather than three, because a client cannot usefully\n        negotiate \"may I read the connector's state\" separately from \"may\n        I sync it\": they are one feature, and splitting them would let a\n        server advertise half a connector.\n\n        **It does not include authorisation.** No route begins, completes\n        or carries an OAuth flow; the credential is minted locally by\n        ``creek gdrive --download`` and never leaves the host.\n    PIPELINE: Whole-vault classification and linking — the two passes that\n        turn ingested bytes into a *usable* corpus. Since contract 0.10\n        (#1570). Two routes and one capability, for the\n        ``drive-connector`` reason: a consumer cannot usefully negotiate\n        \"may I classify\" apart from \"may I link\", because a classified\n        corpus with no resonances is as inert as an unclassified one, and\n        a server advertising half the pipeline would be advertising a\n        vault it cannot finish.\n\n        **It is the tightening half of the surface, not a widening one.**\n        :data:`creek_mcp.tier_ceiling._TIER_RANK` admits ``unclassified``\n        at ceiling ``personal``, so a network-seeded corpus is *already*\n        readable by a remote consumer; classification is what can move a\n        fragment up to ``intimate`` and out of that reach. Neither\n        response carries a fragment id, a path or a byte of prose, which\n        is what makes running the whole vault under a remote ceiling\n        disclose nothing.\n    VOICE_DRAFTS: AI-attributed draft upsert, recall, and retraction by a\n        caller-owned external id. Since contract 0.15 (#1727).\n    JOURNAL_WITHDRAW: Consumer-scoped, idempotent journal erasure. Since\n        contract 0.16 (#1799).\n    LETTERS: The vault writes one margin note's Voice Draft letter and\n        stores it at a caller-owned external id. Since contract 0.17\n        (#1862).\n    AGENT_ACTIVITY: A content-free projection of the MCP audit chain —\n        who asked the vault for what, when, and whether it was admitted.\n        Since contract 0.22 (#1968).\n    READING_RECOMMENDATIONS: A grounded reading suggestion. Since 0.25.\n    EXPORT: The owner's own vault-held content — staged documents and\n        every fragment, at every tier — paged by an opaque cursor. Since\n        contract 0.27 (#2033). Served only to the vault's sole configured\n        consumer, because uploads are not consumer-scoped on disk and\n        nothing else can prove the caller owns them.\n    VOICE_PROFILES: The owner's voice profiles and register samples,\n        built from the corpus by a durable job whose result is counts\n        only. Since contract 0.45 (#2153).\n    PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each\n        with its sources and how it was derived: a listing and a read by\n        page id. Since contract 0.49 (#2184).\n    STAND_IN_RESET: The owner's reset of what the removed keyword and\n        rules stand-ins wrote, dry run first, counts only. Since contract\n        0.51 (#2163). Served only to the vault's sole configured consumer.\n    ACCESS_LOG: The content-free, separately hash-chained record of every\n        request that reached a tool, paged by ``seq`` with the chain head,\n        so the owner's side can copy it off the vault and check it has not\n        changed. Since contract 0.53 (#2210). Served only to the vault's\n        sole configured consumer.\n    UPLOAD_BUNDLE: One ZIP of loose documents, each under its own\n        declared ``external_id`` and ingested exactly as a lone upload of\n        it would be, answered one outcome per member. Since contract 0.58\n        (#2309).",
+        "description": "The capabilities ``/v1`` publishes.\n\nThe list was identical for every minor in\n:data:`SUPPORTED_CONTRACT_MINORS` up to and including 0.7: contract 0.3\ngrew the *MCP* tool surface (``creek.upload``, #1023) and added no ``/v1``\nroute, so a ``0.2`` client and a ``0.7`` client were answered from the same\nfour names. Contract 0.8 (#1524) ends that by publishing ``UPLOAD``, and\nthe list is therefore **no longer minor-independent**: what a caller is\ntold, and what it is served, are both keyed on\n:data:`CAPABILITY_SINCE_MINOR`.\n\nThe values are also the directory names of the example matrix in\n:mod:`creek_mcp.api.bundle`, so the advertised capability list and the\ndocumented fixtures cannot name different things.\n\nAttributes:\n    CAPABILITIES: Version and feature handshake; safe before any read.\n    JOURNAL_UPSERT: Idempotent journal entry create/update.\n    REFLECTIONS: Margin notes on an entry, care-guarded.\n    WHEEL: Aggregate APTITUDE frequency distribution.\n    UPLOAD: Idempotent document upload — base64 bytes plus a filename,\n        dispatched to an ingestor by extension. Since contract 0.8.\n    DRIVE_CONNECTOR: The read-only Google Drive connector's *state* and\n        its two verbs — one incremental sync, and disconnection. Since\n        contract 0.9 (#1527). Three routes rather than one, and one\n        capability rather than three, because a client cannot usefully\n        negotiate \"may I read the connector's state\" separately from \"may\n        I sync it\": they are one feature, and splitting them would let a\n        server advertise half a connector.\n\n        **It does not include authorisation.** No route begins, completes\n        or carries an OAuth flow; the credential is minted locally by\n        ``creek gdrive --download`` and never leaves the host.\n    PIPELINE: Whole-vault classification and linking — the two passes that\n        turn ingested bytes into a *usable* corpus. Since contract 0.10\n        (#1570). Two routes and one capability, for the\n        ``drive-connector`` reason: a consumer cannot usefully negotiate\n        \"may I classify\" apart from \"may I link\", because a classified\n        corpus with no resonances is as inert as an unclassified one, and\n        a server advertising half the pipeline would be advertising a\n        vault it cannot finish.\n\n        **It is the tightening half of the surface, not a widening one.**\n        :data:`creek_mcp.tier_ceiling._TIER_RANK` admits ``unclassified``\n        at ceiling ``personal``, so a network-seeded corpus is *already*\n        readable by a remote consumer; classification is what can move a\n        fragment up to ``intimate`` and out of that reach. Neither\n        response carries a fragment id, a path or a byte of prose, which\n        is what makes running the whole vault under a remote ceiling\n        disclose nothing.\n    VOICE_DRAFTS: AI-attributed draft upsert, recall, and retraction by a\n        caller-owned external id. Since contract 0.15 (#1727).\n    JOURNAL_WITHDRAW: Consumer-scoped, idempotent journal erasure. Since\n        contract 0.16 (#1799).\n    LETTERS: The vault writes one margin note's Voice Draft letter and\n        stores it at a caller-owned external id. Since contract 0.17\n        (#1862).\n    AGENT_ACTIVITY: A content-free projection of the MCP audit chain —\n        who asked the vault for what, when, and whether it was admitted.\n        Since contract 0.22 (#1968).\n    READING_RECOMMENDATIONS: A grounded reading suggestion. Since 0.25.\n    EXPORT: The owner's own vault-held content — staged documents and\n        every fragment, at every tier — paged by an opaque cursor. Since\n        contract 0.27 (#2033). Served only to the vault's sole configured\n        consumer, because uploads are not consumer-scoped on disk and\n        nothing else can prove the caller owns them.\n    VOICE_PROFILES: The owner's voice profiles and register samples,\n        built from the corpus by a durable job whose result is counts\n        only. Since contract 0.45 (#2153).\n    PRAXIS: The ``04-Praxis`` pages the caller's ceiling admits, each\n        with its sources and how it was derived: a listing and a read by\n        page id. Since contract 0.49 (#2184).\n    STAND_IN_RESET: The owner's reset of what the removed keyword and\n        rules stand-ins wrote, dry run first, counts only. Since contract\n        0.51 (#2163). Served only to the vault's sole configured consumer.\n    ACCESS_LOG: The content-free, separately hash-chained record of every\n        request that reached a tool, paged by ``seq`` with the chain head,\n        so the owner's side can copy it off the vault and check it has not\n        changed. Since contract 0.53 (#2210). Served only to the vault's\n        sole configured consumer.\n    UPLOAD_BUNDLE: One ZIP of loose documents, each under its own\n        declared ``external_id`` and ingested exactly as a lone upload of\n        it would be, answered one outcome per member. Since contract 0.58\n        (#2309).\n    COMPLETION_CHECKS: Which of the caller's tracked habits and practices\n        one entry says were done, read by a model. Since contract 0.66\n        (#2392).",
         "enum": [
           "capabilities",
           "journal-upsert",
@@ -4498,7 +4798,8 @@
           "praxis",
           "stand-in-reset",
           "access-log",
-          "upload-bundle"
+          "upload-bundle",
+          "completion-checks"
         ],
         "title": "Capability",
         "type": "string"
@@ -6327,6 +6628,83 @@
           "status"
         ],
         "title": "ReadingRecommendationResponse",
+        "type": "object"
+      },
+      "CompletionCheckRequest": {
+        "additionalProperties": false,
+        "description": "One entry, its privacy tier, and the habits and practices to look for.",
+        "properties": {
+          "content": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "open",
+              "personal",
+              "intimate"
+            ],
+            "title": "Tier",
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CompletionCandidate"
+            },
+            "maxItems": 60,
+            "minItems": 1,
+            "title": "Candidates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "content",
+          "tier",
+          "candidates"
+        ],
+        "title": "CompletionCheckRequest",
+        "type": "object"
+      },
+      "CompletionCheckResponse": {
+        "additionalProperties": false,
+        "description": "What a model read in the entry, or that no model read it.\n\n``not_checked`` is the answer for an entry whose care signal keeps it from a\nmodel: it is never spelled as ``checked`` with no hits, which would say the\nwriter did none of these things.",
+        "properties": {
+          "status": {
+            "enum": [
+              "checked",
+              "not_checked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/CompletionHit"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "inference_source": {
+            "anyOf": [
+              {
+                "pattern": "^(?:local|pool:creek|pool:attested:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|request_key:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inference Source"
+          }
+        },
+        "required": [
+          "status",
+          "hits"
+        ],
+        "title": "CompletionCheckResponse",
         "type": "object"
       },
       "AccessLogQuery": {
