@@ -6463,7 +6463,10 @@ def test_no_creek_ingestor_can_put_aliases_on_a_fragment(tmp_path: Path) -> None
     by #1639, when a scanned PDF started ingesting as one fragment per page,
     and the same test applies to both: ``page`` is an **integer** page index
     and ``scanned`` is a **boolean**, so neither is a string that could name
-    a vault page, and neither can become a link. The separate ``aliases``
+    a vault page, and neither can become a link. #2498 added four that say
+    what a Substack post is: ``published`` is a boolean, ``substack_audience``
+    one of Substack's own words, ``substack_post_id`` a number, and
+    ``podcast_url`` a web address, none of them a page. The separate ``aliases``
     assertion below is the guarantee itself, and it does not depend on the
     set's exact contents.
 
@@ -6473,7 +6476,20 @@ def test_no_creek_ingestor_can_put_aliases_on_a_fragment(tmp_path: Path) -> None
     """
     assert tmp_path.is_dir()
     assert "aliases" not in PASSTHROUGH_FRONTMATTER_KEYS
-    expected = frozenset({"sheet", "rows", "columns", "review", "page", "scanned"})
+    expected = frozenset(
+        {
+            "sheet",
+            "rows",
+            "columns",
+            "review",
+            "page",
+            "scanned",
+            "published",
+            "substack_audience",
+            "substack_post_id",
+            "podcast_url",
+        }
+    )
     assert expected == PASSTHROUGH_FRONTMATTER_KEYS
 
     fragment = Fragment.model_validate(

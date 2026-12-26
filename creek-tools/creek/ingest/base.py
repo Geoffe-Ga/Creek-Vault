@@ -186,7 +186,18 @@ class ProvenanceEntry(BaseModel):
 
 
 PASSTHROUGH_FRONTMATTER_KEYS: Final[frozenset[str]] = frozenset(
-    {"sheet", "rows", "columns", "review", "page", "scanned"}
+    {
+        "sheet",
+        "rows",
+        "columns",
+        "review",
+        "page",
+        "scanned",
+        "published",
+        "substack_audience",
+        "substack_post_id",
+        "podcast_url",
+    }
 )
 """Unmodelled frontmatter keys an ingestor may put on the vault file (#1392).
 
@@ -251,6 +262,10 @@ Tesseract — not provenance about *what the fragment is*. Admitting a number
 that only describes one ingestor's backend would make this allowlist a place
 to publish diagnostics, which is the drift toward ``extra="allow"`` it exists
 to prevent. They stay ingestor-internal and reachable through the logs.
+
+``published``, ``substack_audience``, ``substack_post_id`` and ``podcast_url``
+joined in #2498. They say what a post is, not how it was read: whether it ever
+went out, who may read it, and where it and its recording are.
 
 Note this is *not* a model field on ``Fragment`` or ``FragmentSource``.
 ``_write_model`` dumps with ``model_dump(mode="json")`` and no
