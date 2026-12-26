@@ -2458,6 +2458,8 @@ def process(
         f"[bold]Unclassified:[/bold] {result.unclassified} (no model verdict)"
     )
     _print_source_coverage(result, vault_path)
+    for notice in result.notices:
+        _print_ingest_warning(notice)
     error_count = len(result.errors)
     error_style = "red" if error_count else "dim"
     console.print(f"[bold {error_style}]Errors:[/bold {error_style}] {error_count}")
