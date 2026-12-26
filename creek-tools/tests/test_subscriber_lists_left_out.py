@@ -70,7 +70,7 @@ def test_no_reader_reads_a_subscriber_list(name: str, export: Path) -> None:
         for fragment in result.fragments
         if fragment.source_path.endswith(_LISTS)
     ]
-    assert result.errors == []
+    assert not result.errors
 
 
 @pytest.mark.parametrize("kind", ["spreadsheet", "generic"])
@@ -91,7 +91,7 @@ def test_one_list_named_on_its_own_is_left_out(export: Path) -> None:
     """Naming the file itself changes nothing, and one list is singular."""
     result = INGESTOR_REGISTRY["spreadsheet"]().ingest(export / _LISTS[0])
 
-    assert result.fragments == []
+    assert not result.fragments
     assert [notice.split(" (")[0] for notice in result.notices] == [
         "Left out 1 Substack subscriber list"
     ]
@@ -104,7 +104,7 @@ def test_a_folder_without_lists_gives_no_notice(tmp_path: Path) -> None:
     result = INGESTOR_REGISTRY["spreadsheet"]().ingest(tmp_path)
 
     assert len(result.fragments) == 1
-    assert result.notices == []
+    assert not result.notices
 
 
 def test_the_pipeline_reads_the_post_and_none_of_the_lists(
