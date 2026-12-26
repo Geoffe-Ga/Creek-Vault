@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from creek.ingest._detection import claude_conversations
 from creek.ingest.base import (
+    EARLIER_FORM_KEY,
+    EarlierForm,
     ParsedFragment,
     RawDocument,
     normalize_encoding,
@@ -33,6 +35,7 @@ from creek.models import Authorship
 from creek.time import LA_TZ
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from creek.clean.filters.chatbot import ChatbotFilter
@@ -69,6 +72,22 @@ class ChatGPTIngestor(ExportIngestor):
                 If ``None``, no filtering is applied.
         """
         self._chatbot_filter = chatbot_filter
+        self._on_other_branches = 0
+
+    def left_out(self) -> list[str]:
+        """Say how many messages stand in a version that was not filed (#2505).
+
+        Returns:
+            One sentence, or nothing when no conversation has another version.
+        """
+        count, self._on_other_branches = self._on_other_branches, 0
+        if not count:
+            return []
+        return [
+            f"Left out {count} ChatGPT message(s) from other versions of a "
+            "conversation, made by editing a message or asking again. The version "
+            "ChatGPT shows is the one that was read."
+        ]
 
     def discover_tree(self, root: Path) -> list[RawDocument]:
         """Find ChatGPT export JSON files in a folder and those below it.
@@ -116,7 +135,7 @@ class ChatGPTIngestor(ExportIngestor):
         Decodes the JSON content, iterates over conversations, and
         extracts user+assistant message pairs by traversing the
         tree-structured ``mapping``. For branching conversations,
-        the branch with the most messages is followed.
+        the branch ChatGPT shows is followed.
 
         Args:
             raw: A raw document containing ChatGPT JSON data.
@@ -146,9 +165,7 @@ class ChatGPTIngestor(ExportIngestor):
             A Markdown-formatted string with title and blockquoted content.
         """
         title = fragment.metadata.get("title", "Untitled Conversation")
-        lines = fragment.content.split("\n")
-        blockquoted = "\n".join(f"> {line}" if line.strip() else ">" for line in lines)
-        return f"# {title}\n\n{blockquoted}\n"
+        return _as_quote(title, fragment.content)
 
     def generate_frontmatter(self, fragment: ParsedFragment) -> dict[str, Any]:
         """Generate YAML frontmatter metadata for a ChatGPT fragment.
@@ -215,12 +232,15 @@ class ChatGPTIngestor(ExportIngestor):
         if not mapping:
             return []
 
-        title = conv.get("title", "Untitled Conversation")
+        title = conv.get("title") or "Untitled Conversation"
         create_time = conv.get("create_time", 0.0)
         timestamp = _epoch_to_la_datetime(create_time)
         conversation_id: str | None = conv.get("id")
 
-        ordered_messages = _linearize_tree(mapping)
+        ordered_messages = _linearize_tree(mapping, conv.get("current_node"))
+        self._on_other_branches += _count_said(
+            node.get("message") for node in mapping.values()
+        ) - _count_said(ordered_messages)
 
         # Apply chatbot filter if configured
         if self._chatbot_filter is not None:
@@ -239,6 +259,7 @@ class ChatGPTIngestor(ExportIngestor):
             source_path,
             conversation_id,
             conversation_create_time=create_time,
+            former_title=str(conv.get("title", title)),
         )
 
 
@@ -371,23 +392,80 @@ def _reconstruct_children_from_parents(mapping: dict[str, Any]) -> None:
         mapping[parent_id]["children"] = child_ids
 
 
+def _as_quote(title: str, content: str) -> str:
+    """Return a turn as it stands in a note: a heading, and the words quoted.
+
+    Args:
+        title: The turn's title.
+        content: Its words.
+
+    Returns:
+        The Markdown.
+    """
+    lines = (f"> {line}" if line.strip() else ">" for line in content.split("\n"))
+    quoted = "\n".join(lines)
+    return f"# {title}\n\n{quoted}\n"
+
+
+def _count_said(messages: Iterable[dict[str, Any] | None]) -> int:
+    """Count the messages a person or the model wrote words in.
+
+    Args:
+        messages: Messages of a conversation; ``None`` for a node without one.
+
+    Returns:
+        How many are the owner's or the model's and hold text.
+    """
+    return sum(
+        1
+        for message in messages
+        if message is not None
+        and _get_message_role(message) in {"user", "assistant"}
+        and _extract_message_text(message).strip()
+    )
+
+
+def _branch_to(node_id: object, mapping: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the messages on the way from the start to one node (#2505).
+
+    Args:
+        node_id: The conversation's ``current_node``, the last message of the
+            version ChatGPT shows.
+        mapping: The ``mapping`` dict from a ChatGPT conversation.
+
+    Returns:
+        The messages in order. None when the node is not in the conversation.
+    """
+    way: dict[str, dict[str, Any]] = {}
+    while isinstance(node_id, str) and node_id in mapping and node_id not in way:
+        way[node_id] = mapping[node_id]
+        node_id = mapping[node_id].get("parent")
+    messages = (node.get("message") for node in reversed(way.values()))
+    return [message for message in messages if message is not None]
+
+
 def _linearize_tree(
     mapping: dict[str, Any],
+    current_node: object = None,
 ) -> list[dict[str, Any]]:
     """Linearize a ChatGPT tree-structured mapping into an ordered message list.
 
-    Finds the root node (parent is None), then walks the tree
-    depth-first, always choosing the child branch with the most
+    Follows the branch that ends at *current_node*, which is the one ChatGPT
+    shows. Without a usable one it finds the root node (parent is None), then
+    walks the tree depth-first, always choosing the child branch with the most
     descendants when branching occurs. When the mapping carries no
     ``children`` arrays (current export format — parent pointers only), the
     children are first reconstructed from the ``parent`` links (#592).
 
     Args:
         mapping: The ``mapping`` dict from a ChatGPT conversation.
+        current_node: The conversation's ``current_node``, if it names one.
 
     Returns:
         An ordered list of message dicts (excluding null messages).
     """
+    if shown := _branch_to(current_node, mapping):
+        return shown
     if not any(node.get("children") for node in mapping.values()):
         _reconstruct_children_from_parents(mapping)
     root_id = _find_root_id(mapping)
@@ -499,7 +577,8 @@ def _count_descendants(node_id: str, mapping: dict[str, Any]) -> int:
 def _extract_message_text(msg: dict[str, Any]) -> str:
     """Extract the text content from a ChatGPT message dict.
 
-    Joins all non-None string parts from the message's content.
+    Joins the message's words, typed or spoken, and names what was sent with
+    them (#2507).
 
     Args:
         msg: A ChatGPT message dict.
@@ -507,12 +586,61 @@ def _extract_message_text(msg: dict[str, Any]) -> str:
     Returns:
         The joined text content, or an empty string if no text found.
     """
-    content = msg.get("content")
-    if content is None:
-        return ""
-    parts = content.get("parts", [])
-    text_parts = [str(p) for p in parts if p is not None]
-    return "\n".join(text_parts)
+    parts = _parts_of(msg)
+    return "\n".join(
+        [*filter(None, map(_words_of_part, parts)), *_sent_with(msg, parts)]
+    )
+
+
+def _parts_of(msg: dict[str, Any]) -> list[Any]:
+    """Return the parts of a message's content that hold anything."""
+    parts = (msg.get("content") or {}).get("parts") or []
+    return [part for part in parts if part is not None]
+
+
+def _former_message_text(msg: dict[str, Any]) -> str:
+    """Return a message as Creek wrote it before #2507, objects and all."""
+    return "\n".join(map(str, _parts_of(msg)))
+
+
+def _words_of_part(part: object) -> str | None:
+    """Return the words in one part of a message.
+
+    Args:
+        part: A string, or an object for something else than typed text.
+
+    Returns:
+        The text typed or spoken, or ``None`` for a picture or a recording.
+    """
+    if not isinstance(part, dict):
+        return str(part)
+    spoken = part.get("text")
+    return spoken if isinstance(spoken, str) else None
+
+
+def _sent_with(msg: dict[str, Any], parts: list[Any]) -> list[str]:
+    """Name the files sent with a message, a line each.
+
+    Args:
+        msg: A ChatGPT message dict.
+        parts: The parts of its content.
+
+    Returns:
+        The names the export gives. For a picture without one, only that there
+        was a picture.
+    """
+    listed = (msg.get("metadata") or {}).get("attachments")
+    names = [
+        " ".join(str(one["name"]).split())
+        for one in (listed if isinstance(listed, list) else [])
+        if isinstance(one, dict) and one.get("name")
+    ]
+    pictures = sum(
+        isinstance(part, dict) and part.get("content_type") == "image_asset_pointer"
+        for part in parts
+    )
+    unnamed = ["a picture"] * (0 if names else pictures)
+    return [f"Attachment: {name}" for name in (*names, *unnamed)]
 
 
 def _get_message_role(msg: dict[str, Any]) -> str:
@@ -550,13 +678,14 @@ def _pair_messages_to_fragments(
     source_path: str,
     conversation_id: str | None = None,
     conversation_create_time: float | None = None,
+    former_title: str | None = None,
 ) -> list[ParsedFragment]:
     """Pair user+assistant turns into fragments.
 
     Segments the ordered message list into ``(user_run, assistant_run)``
     turns via :func:`creek.ingest.turns.group_turn_runs`, merging each
     run's text. System and tool messages are skipped; an unanswered user
-    turn at the end is discarded. Each fragment title includes a turn
+    turn at the end is filed alone (#2506). Each fragment title includes a turn
     index to prevent collisions.
 
     Until #1333 this was an index walk that paired a user message only
@@ -585,9 +714,11 @@ def _pair_messages_to_fragments(
         conversation_id: Optional ChatGPT conversation ID for metadata.
         conversation_create_time: Raw epoch float from the conversation's
             ``create_time`` for the FEAT-031 ``authored_at`` fallback.
+        former_title: The title an older Creek gave the conversation, when it
+            is another one.
 
     Returns:
-        A list of ``ParsedFragment`` objects, two per turn.
+        A list of ``ParsedFragment`` objects, two per answered turn.
     """
     conv_authored_at = _epoch_to_authored_at(conversation_create_time)
     turns = group_turn_runs(
@@ -609,6 +740,7 @@ def _pair_messages_to_fragments(
                 source_path=source_path,
                 conversation_id=conversation_id,
                 conv_authored_at=conv_authored_at,
+                former_title=title if former_title is None else former_title,
             )
         )
     return fragments
@@ -624,6 +756,7 @@ def _build_turn_fragments(
     source_path: str,
     conversation_id: str | None,
     conv_authored_at: datetime | None,
+    former_title: str,
 ) -> list[ParsedFragment]:
     """Build the human and AI fragments for one ChatGPT turn.
 
@@ -642,12 +775,12 @@ def _build_turn_fragments(
         source_path: The source file path.
         conversation_id: Optional ChatGPT conversation ID for metadata.
         conv_authored_at: Conversation-level FEAT-031 fallback.
+        former_title: The title an older Creek gave the conversation.
 
     Returns:
-        ``[human_fragment, ai_fragment]`` for this turn.
+        ``[human_fragment, ai_fragment]`` for this turn, or the first alone
+        when the model never answered.
     """
-    user_text = merge_turn_texts([_extract_message_text(m) for m in user_run])
-    assistant_text = merge_turn_texts([_extract_message_text(m) for m in assistant_run])
     # The run's *last* user message stamps the turn — the one the reply
     # actually answered, and the one the pre-#1333 adjacency walk already
     # picked, so no already-correct fragment id churns.
@@ -665,25 +798,29 @@ def _build_turn_fragments(
     if conversation_id is not None:
         base_meta["conversation_id"] = conversation_id
 
-    return [
-        ParsedFragment(
-            content=user_text,
-            metadata=base_meta
-            | {
-                "title": f"{title} (turn {turn_idx})",
-                "author_role": _ROLE_SELF,
-            },
-            source_path=source_path,
-            timestamp=fragment_ts,
-        ),
-        ParsedFragment(
-            content=assistant_text,
-            metadata=base_meta
-            | {
-                "title": f"{title} (turn {turn_idx}, AI)",
-                "author_role": _ROLE_AI,
-            },
-            source_path=source_path,
-            timestamp=fragment_ts,
-        ),
-    ]
+    turn = f"turn {turn_idx}"
+    said = [(_ROLE_SELF, turn, user_run)]
+    if assistant_run:
+        said.append((_ROLE_AI, f"{turn}, AI", assistant_run))
+    fragments: list[ParsedFragment] = []
+    for role, which, run in said:
+        content = merge_turn_texts([_extract_message_text(m) for m in run])
+        titled = f"{title} ({which})"
+        former = f"{former_title} ({which})"
+        body = _as_quote(
+            former, merge_turn_texts([_former_message_text(m) for m in run])
+        )
+        metadata = base_meta | {"title": titled, "author_role": role}
+        if body != _as_quote(titled, content):
+            metadata[EARLIER_FORM_KEY] = EarlierForm(
+                body=body, title=former, authored_at=authored_at
+            )
+        fragments.append(
+            ParsedFragment(
+                content=content,
+                metadata=metadata,
+                source_path=source_path,
+                timestamp=fragment_ts,
+            )
+        )
+    return fragments

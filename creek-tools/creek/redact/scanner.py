@@ -867,6 +867,18 @@ def shannon_entropy(text: str) -> float:
     return _entropy_from_counts(Counter(text), len(text))
 
 
+_UUID: re.Pattern[str] = re.compile(
+    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
+)
+"""The id of a record, which is random and no secret (#2511).
+
+A chat export ties each message to the one before it by such ids. About three in
+four measure as random, so ``--apply`` overwrote them with one marker and the
+conversations fell apart. Only a whole run counts: anything written flush against
+an id is measured as before.
+"""
+
+
 def has_high_entropy_region(text: str, threshold: float) -> bool:
     """Report whether *text* carries a dense enough region to be a secret.
 
@@ -886,6 +898,8 @@ def has_high_entropy_region(text: str, threshold: float) -> bool:
     detector would flag standing alone stays flagged when concatenated to
     a neighbour".
 
+    A run that is a UUID and nothing more never qualifies (#2511).
+
     Args:
         text: The candidate run to measure.
         threshold: Entropy bar in bits/char, from
@@ -896,7 +910,7 @@ def has_high_entropy_region(text: str, threshold: float) -> bool:
         ``True`` when the whole run or any window of it reaches
         *threshold*; ``False`` for the empty string.
     """
-    if not text:
+    if not text or _UUID.fullmatch(text):
         return False
 
     counts = Counter(text)

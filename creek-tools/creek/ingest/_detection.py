@@ -164,6 +164,33 @@ def is_discord_companion(path: Path) -> bool:
     )
 
 
+def is_chatgpt_page(path: Path) -> bool:
+    """Report whether *path* is a ChatGPT export's second copy of itself (#2508).
+
+    The export holds every conversation as JSON and again as one web page. Read
+    as a document, the page is one note holding all of them.
+
+    Args:
+        path: A file of a source folder.
+
+    Returns:
+        ``True`` for ``chat.html`` beside the conversations.
+    """
+    return path.name == "chat.html" and any(path.parent.glob("conversations*.json"))
+
+
+def is_left_unread(path: Path) -> bool:
+    """Report whether no reader takes a file of a source folder.
+
+    Args:
+        path: The file.
+
+    Returns:
+        ``True`` for a list of subscribers and for a second copy of an export.
+    """
+    return is_subscriber_csv(path) or is_chatgpt_page(path)
+
+
 CLAUDE_MESSAGES_KEY = "chat_messages"
 """The key a claude.ai data export keeps one conversation's messages under."""
 

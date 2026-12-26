@@ -195,6 +195,17 @@ to locate the originating commit for any reference below.
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
   reports, the draft checks and `creek compile`.
+- **A ChatGPT conversation is the one ChatGPT shows.** After an edit or a second
+  try, Creek filed whichever version had the most messages. It now follows the
+  one on screen and says how many messages stand in the others. A last question
+  that was never answered is kept, from Claude too. A spoken message is its
+  words, a picture or a file is a line with its name, and neither is a piece of
+  code. An unzipped export's `chat.html`, a second copy of everything, is no
+  longer filed as one enormous note (#2505, #2506, #2507, #2508).
+- **Redacting a chat export no longer takes it apart.** `creek redact --apply`
+  took most message ids for random secrets and overwrote them, and a ChatGPT
+  conversation could not be followed after that. An id in the standard form
+  (a UUID) is now left alone (#2511).
 - **A small local model says no.** Creek showed the model a filled-in example, and
   `llama3.2:3b` copied it: 45 of 48 notes came back as forming. It also said yes
   to nearly every question, so ordinary notes became decisions and paradoxes.

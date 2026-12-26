@@ -54,7 +54,7 @@ The pattern set lives in `creek.redact.patterns.PATTERN_METADATA` and currently 
 - Discord bot tokens (three dot-separated base64url segments).
 - Stripe keys (`sk_live_…`, `sk_test_…`, `pk_…`, `rk_…`).
 - Anthropic keys (`sk-ant-…`) and OpenAI project keys (`sk-proj-…`).
-- Generic high-entropy strings (≥20 chars). A run is flagged when its *whole-run* Shannon entropy clears the `min_confidence`-derived threshold, or when any contiguous 20-character window of it does — so a secret can't be hidden by gluing predictable filler alongside it.
+- Generic high-entropy strings (≥20 chars). A run is flagged when its *whole-run* Shannon entropy clears the `min_confidence`-derived threshold, or when any contiguous 20-character window of it does — so a secret can't be hidden by gluing predictable filler alongside it. A run that is a UUID and nothing else is a record's id and is never flagged ([#2511](https://github.com/Geoffe-Ga/Creek-Vault/issues/2511)).
 - Email addresses and `email:password` combos.
 - US phone numbers.
 - Social Security numbers.

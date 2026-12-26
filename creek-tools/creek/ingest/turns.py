@@ -211,13 +211,12 @@ def group_turn_runs(
       said system messages were skipped.
     * **A leading assistant run is dropped.** With nobody to answer,
       there is no turn.
-    * **A trailing human run is dropped.** A question the model never
-      answered has no pair. Both ingestors already did this and both
-      docstrings already promised it.
+    * **A trailing human run is a turn without an answer.** It is the
+      owner's writing whether or not the model replied, so it comes last,
+      paired with an empty list (#2506).
 
-    For every input that previously yielded pairs at all, the number of
-    pairs is unchanged: a run collapses into the same single pair it
-    used to, so ``turn_index`` never renumbers.
+    A run collapses into one pair, and the unanswered turn comes after
+    every other, so ``turn_index`` never renumbers.
 
     Args:
         messages: The conversation's messages, in order.
@@ -229,8 +228,8 @@ def group_turn_runs(
         assistant_role: The role naming the model's messages.
 
     Returns:
-        The ``(human_run, assistant_run)`` pairs, in order. Both lists of
-        every returned pair are non-empty.
+        The ``(human_run, assistant_run)`` pairs, in order. No human run is
+        empty, and no assistant run but the last pair's can be.
     """
     pairs: list[tuple[list[_Message], list[_Message]]] = []
     human_run: list[_Message] = []
@@ -246,7 +245,7 @@ def group_turn_runs(
         elif role == assistant_role and human_run:
             assistant_run.append(message)
 
-    if assistant_run:
+    if human_run:
         pairs.append((human_run, assistant_run))
     return pairs
 

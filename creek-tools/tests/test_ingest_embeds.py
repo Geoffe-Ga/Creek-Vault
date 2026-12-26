@@ -49,6 +49,14 @@ def _read(html: str) -> str:
             "[Embedded from www.youtube.com](https://www.youtube.com/watch?v=abc123)",
         ),
         (
+            _box(
+                "youtube-wrap",
+                {"videoId": None},
+                '<div><iframe src="https://www.youtube.com/embed/xyz"></iframe></div>',
+            ),
+            "[Embedded from www.youtube.com](https://www.youtube.com/embed/xyz)",
+        ),
+        (
             _box("vimeo-wrap", {"videoId": "77"}),
             "[Embedded from vimeo.com](https://vimeo.com/77)",
         ),

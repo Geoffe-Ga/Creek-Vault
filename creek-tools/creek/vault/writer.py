@@ -1498,7 +1498,8 @@ class VaultWriter:
             reclassify_threshold: Body-similarity floor below which the edit is
                 material — classifications are cleared for re-classification and
                 the privacy tier is re-derived from the new body.
-            findings: What the scan said about the new body.
+            findings: What the scan said about the new body, and for a note
+                being put right, the header lines its reader gives it.
             instead_of: The title an older Creek gave this note, when it is
                 being put right rather than edited (#2494). The note then also
                 takes *fragment*'s dates and channel, and its title unless the
