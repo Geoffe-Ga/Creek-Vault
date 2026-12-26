@@ -117,7 +117,7 @@ class FiledNotes:
             self._writer.update_fragment(
                 fragment,
                 item.body,
-                findings=findings_of(item.extra_frontmatter),
+                findings=item.extra_frontmatter | findings_of(item.extra_frontmatter),
                 instead_of=item.earlier.title,
             )
             is None

@@ -2393,7 +2393,11 @@ def run_ingest(
                 ``None`` when it has none.
         """
         warnings.append(message)
-        logger.warning("%s", message)
+        # A caller that shows each advisory itself would show this one twice,
+        # since a warning reaches a terminal through logging too (#2500).
+        logger.log(
+            logging.WARNING if on_warning is None else logging.INFO, "%s", message
+        )
         if ceiling_safe is not None:
             ceiling_safe_warnings.append(ceiling_safe)
         if on_warning is not None:
