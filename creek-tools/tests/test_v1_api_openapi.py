@@ -118,9 +118,11 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.65.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.66.0.json"
 )
-"""The published document at contract 0.65.0.
+"""The published document at contract 0.66.0.
+
+0.66.0 (#2392) adds ``POST /v1/completion-checks`` and its four wire models.
 
 0.65.0 (#2430) moves nothing on ``/v1``: only the version and the served minors
 change (``creek.report`` gains an MCP result key).
@@ -591,6 +593,7 @@ def test_every_published_route_is_documented() -> None:
         AGENT_ACTIVITY_PATH,
         HEALTH_PATH,
         "/v1/reading-recommendations",
+        "/v1/completion-checks",
         EXPORT_PATH,
         "/v1/voice-profiles",
         "/v1/praxis",

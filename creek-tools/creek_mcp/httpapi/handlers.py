@@ -61,6 +61,7 @@ from creek_mcp.api.routes import (
     OP_AGENT_ACTIVITY,
     OP_CAPABILITIES,
     OP_CLASSIFY,
+    OP_COMPLETION_CHECKS,
     OP_DRIVE_AUTHORIZE,
     OP_DRIVE_AUTHORIZE_COMPLETE,
     OP_DRIVE_DISCONNECT,
@@ -91,6 +92,7 @@ from creek_mcp.api.routes import (
 from creek_mcp.httpapi.access_log import handle_access_log
 from creek_mcp.httpapi.agent_activity import handle_agent_activity
 from creek_mcp.httpapi.capabilities import handle_capabilities
+from creek_mcp.httpapi.completion_checks import handle_completion_checks
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.drive import (
     handle_drive_disconnect,
@@ -244,6 +246,7 @@ _IMPLEMENTED_HANDLERS: Final[dict[str, Handler]] = {
     OP_PRAXIS_READ: handle_praxis_read,
     OP_REFLECTIONS: handle_reflection,
     OP_READING_RECOMMENDATIONS: handle_reading_recommendations,
+    OP_COMPLETION_CHECKS: handle_completion_checks,
     OP_STAND_IN_RESET: handle_stand_in_reset,
     OP_UPLOAD: handle_upload,
     OP_UPLOAD_BUNDLE: handle_upload_bundle,

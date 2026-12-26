@@ -744,6 +744,13 @@ def test_intimate_with_a_key_and_a_cloud_default_raises_the_routing_error(
 # --------------------------------------------------------------------------- #
 
 
+_COMPLETION_BODY: Final[dict[str, Any]] = {
+    "content": ENTRY,
+    "tier": "personal",
+    "candidates": [{"index": 3, "name": "Morning walk", "kind": "habit"}],
+}
+
+
 def _assert_canary_absent(
     root: Path, logs: pytest.LogCaptureFixture, *responses: httpx.Response
 ) -> None:
@@ -822,8 +829,9 @@ def test_a_managed_reflection_without_a_key_is_still_unavailable(
                 "note": {"anchor_text": QUOTE, "kind": "pattern", "note": "Look."},
             },
         ),
+        ("POST", "/v1/completion-checks", _COMPLETION_BODY),
     ],
-    ids=["reflections", "classifications", "letters"],
+    ids=["reflections", "classifications", "letters", "completion-checks"],
 )
 def test_a_malformed_pair_is_invalid_request_on_every_keyed_route(
     tmp_path: Path,
@@ -872,6 +880,48 @@ def test_a_managed_letter_is_written_with_the_writers_key(
     assert response.status_code == HTTP_OK, response.text
     assert vendor.keys_sent() == [CANARY_KEY]
     _assert_canary_absent(tmp_path, every_log, response)
+
+
+def test_a_managed_completion_check_is_read_with_the_writers_key(
+    tmp_path: Path,
+    managed: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    every_log: pytest.LogCaptureFixture,
+) -> None:
+    """The check runs on the writer's key, and says which route read the entry."""
+    found = json.dumps({"hits": [{"index": 3, "quote": QUOTE}]})
+    monkeypatch.setattr(_Vendor, "_turn", staticmethod(lambda: found))
+    vendor = _Vendor(monkeypatch)
+
+    with _client(managed) as http:
+        response = http.post(
+            "/v1/completion-checks",
+            json=_COMPLETION_BODY,
+            headers=_key_headers(ceiling="personal"),
+        )
+
+    assert response.status_code == HTTP_OK, response.text
+    assert response.json()["hits"] == [{"index": 3, "quote": QUOTE}]
+    assert "anthropic" in response.json()["inference_source"]
+    assert vendor.keys_sent() == [CANARY_KEY]
+    _assert_canary_absent(tmp_path, every_log, response)
+
+
+def test_a_managed_completion_check_without_a_key_is_refused(
+    managed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No model is a refusal, never an answer that nothing was done."""
+    vendor = _Vendor(monkeypatch)
+
+    with _client(managed) as http:
+        response = http.post(
+            "/v1/completion-checks",
+            json=_COMPLETION_BODY,
+            headers=headers(ceiling="personal"),
+        )
+
+    assert response.status_code == HTTP_SERVICE_UNAVAILABLE
+    assert vendor.requests == []
 
 
 # --------------------------------------------------------------------------- #
@@ -1066,7 +1116,8 @@ def test_only_the_model_calling_routes_publish_the_key_headers() -> None:
 
     Links joined at contract 0.46 (#2154): its embedding stages embed on the
     writer's key when no pool answers. The voice pass joined at 0.50 (#2161):
-    a model judges it, on the writer's key first.
+    a model judges it, on the writer's key first. Completion checks joined at
+    0.66 (#2392): a check is read like a letter.
     """
     keyed = {(spec.method, spec.path) for spec in ROUTES if spec.accepts_request_key}
 
@@ -1076,6 +1127,7 @@ def test_only_the_model_calling_routes_publish_the_key_headers() -> None:
         ("POST", "/v1/classifications"),
         ("POST", "/v1/links"),
         ("POST", "/v1/voice-profiles"),
+        ("POST", "/v1/completion-checks"),
     }
     document = build_openapi()["paths"]
     for spec in ROUTES:

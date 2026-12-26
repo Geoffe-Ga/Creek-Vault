@@ -219,6 +219,7 @@ def test_a_present_vault_advertises_only_the_built_capabilities(
         "stand-in-reset",
         "access-log",
         "upload-bundle",
+        "completion-checks",
     ]
 
 

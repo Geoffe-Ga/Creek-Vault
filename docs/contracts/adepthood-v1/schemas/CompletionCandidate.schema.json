@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "description": "One habit or practice the caller tracks, addressed by its own ``index``.",
+  "properties": {
+    "index": {
+      "minimum": 0,
+      "title": "Index",
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "habit",
+        "practice"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "unit": {
+      "anyOf": [
+        {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the habit's goal counts; absent for a practice.",
+      "title": "Unit"
+    }
+  },
+  "required": [
+    "index",
+    "name",
+    "kind"
+  ],
+  "title": "CompletionCandidate",
+  "type": "object"
+}

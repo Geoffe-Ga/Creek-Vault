@@ -1233,6 +1233,21 @@ _ACCESS_LOG_EMPTY: Final[dict[str, Any]] = {
 # --------------------------------------------------------------------------
 
 _SUCCESS_EXAMPLES: Final[dict[str, _Example]] = {
+    Capability.COMPLETION_CHECKS.value: _Example(
+        model="CompletionCheckResponse",
+        payload={
+            "status": "checked",
+            "hits": [
+                {
+                    "index": 0,
+                    "quote": "I drank 64 oz of water yesterday",
+                    "amount": 64.0,
+                    "unit": "oz",
+                    "when": "yesterday",
+                }
+            ],
+        },
+    ),
     Capability.READING_RECOMMENDATIONS.value: _Example(
         model="ReadingRecommendationResponse",
         payload={
@@ -1326,6 +1341,10 @@ empty link below — so both of its response models are shown somewhere.
 """
 
 _EMPTY_EXAMPLES: Final[dict[str, _Example]] = {
+    Capability.COMPLETION_CHECKS.value: _Example(
+        model="CompletionCheckResponse",
+        payload={"status": "checked", "hits": []},
+    ),
     Capability.READING_RECOMMENDATIONS.value: _Example(
         model="ReadingRecommendationResponse",
         payload={"status": "empty", "recommendation": None},

@@ -30,6 +30,7 @@ does and does not yet do.
 | `GET /v1/voice-drafts/{external_id}` | **Implemented.** Recall one admitted Voice Draft. Missing, corrupt, deleted, and above-ceiling resources return the same `privacy_refused` shape; a success returns stored content and fixed AI attribution. Published at contract `0.15.0` (#1727). |
 | `DELETE /v1/voice-drafts/{external_id}` | **Implemented.** Retract an admitted Voice Draft, notably when its Adepthood source later becomes `intimate`; no intimate prose is sent to request deletion. Idempotent since contract `0.62.0` (#1854): deleting a draft that is already gone answers the same `200` body with `action: "deleted"`, so retry a lost acknowledgement until you read one. `deleted` means the note, its index row, its cached vectors and its ledger rows were read back as absent; when one cannot be cleared or checked the answer is `503 temporarily_unavailable`, and the same request finishes the work. A draft above your ceiling is still `privacy_refused` and is left alone. A caller declaring `0.61` or earlier is answered `privacy_refused` for an absent draft, as before. A note that already quotes the draft is not rewritten. Published at contract `0.15.0` (#1727). |
 | `POST /v1/letters/{external_id}` | **Implemented.** The vault writes one margin note's letter and stores it as the AI-attributed Voice Draft at the same caller-owned id, so a vault-bound writer's letter never needs an app-side provider. Body is `{content, note: {kind, anchor_text, note}, tier, title?}`; `tier` is the source entry's and cannot be `intimate`. A tier above your ceiling is `403 privacy_refused` before any model; acute distress in the entry or the note is a `200` care escalation and the model is never called. Generation routes through the vault's tier-keyed `generation` stage — the same chokepoint, model pin and cloud-consent check reflection uses — so an intimate-routed call is forced local or refused, never egressed. The response carries the letter text and its `fragment_id`; `DELETE /v1/voice-drafts/{external_id}` retracts it. First-writer-wins: a repeat for an id that already holds a letter returns it as `unchanged` with no second model call. An unavailable provider or a blank model turn stores nothing and is retryable `503`. Published at contract `0.17.0` (#1862). |
+| `POST /v1/completion-checks` | **Implemented.** Which of the habits and practices you track one entry says were done, read by a model and never by a rule. See [Completion checks](#completion-checks-contract-066). |
 | `GET /v1/connectors/drive` | **Implemented.** The read-only Google Drive connector's *state*: `connected` / `not_connected` / `expired` / `unsupported`, the granted OAuth scopes (always `.readonly` — the config refuses anything else), and `can_sync`. **No credential is published and none is accepted**: the response has no field a token could sit in, and the model forbids extras. This is the one route that discloses connection state deliberately — a client cannot render a connect button without it — which is exactly why the other two verbs' refusals disclose nothing. Published at contract `0.9.0` (#1527). |
 | `POST /v1/connectors/drive/syncs` | **Implemented.** One **incremental** Drive sync over the existing downloader, followed by an ordinary ledger-backed ingest of whatever it fetched. Takes **no request body** — there is no parameter you could usefully set, and a caller-supplied path or file id would be a way to steer the server at part of the owner's Drive they never asked it to touch. The response is **counts only**: no Drive file name, folder name or id, and no `affected_fragment_ids` — a sync's fragments are the vault owner's content, and a list of them would be a corpus enumeration primitive. Files land at the tier `creek ingest` would give them; the route passes **no** `privacy_tier`, so it cannot make any tier less restrictive. A second sync over an unchanged Drive fetches nothing and writes nothing. Refuses with `503 unavailable` when there is no usable credential, rather than falling through to an OAuth flow that would try to open a browser on the server. The ingest phase runs inside the vault content-mutation lock (never the download); when another writer — a journal write, an upload, a classify or link pass — holds it past its 10-second bound, the sync answers `503 temporarily_unavailable` with `vault content mutation busy`, writes no fragment, and removes no file an earlier sync staged: a file it newly fetched is discarded so the next sync re-downloads it, and a staged file it overwrote (edited in Drive) is kept and ingested by the next sync (#2079). A lock timeout raised *under* the ingest (a fragment-index lock) also answers `503 temporarily_unavailable`, through the request-deadline middleware. That reuses an existing code, so there is no contract bump. Published at contract `0.9.0` (#1527). |
 | `POST /v1/connectors/drive/authorizations` | **Implemented.** Begin a Google Drive authorization. Body is `{"redirect_uri": ...}` — **the caller's own** absolute `https` URI, fragment-free; the response is the Google authorization URL to send the user to, plus an opaque single-use `state` that expires. No credential is accepted and none is published: the client secret stays on this host. The scope list is re-validated against the read-only allowlist on the way out, so a remote connect button cannot widen the grant. Published at contract `0.11.0` (#1568, [ADR-0012](./architecture/ADR/0012-remote-google-drive-authorisation.md)). |
@@ -89,6 +90,7 @@ list of names:
 | `stand-in-reset` | `0.51` |
 | `access-log` | `0.53` |
 | `upload-bundle` | `0.58` |
+| `completion-checks` | `0.66` |
 <!-- /capability-set -->
 
 **The advertised list is caller-dependent, and the count above is the ceiling,
@@ -401,7 +403,7 @@ surface and MCP.
 Every capability route — `PUT` and `DELETE /v1/journal-entries/{external_id}`,
 `POST /v1/reflections`, `GET /v1/wheel`, `POST /v1/uploads`, the five
 `/v1/connectors/drive` verbs, `POST /v1/classifications`, `POST /v1/links`,
-`GET /v1/jobs/{job_id}`, `GET /v1/pipeline/status`, `GET /v1/agent-activity`, `POST /v1/reading-recommendations`, `GET /v1/export`, `POST /v1/voice-profiles`, `GET /v1/praxis` (and `/v1/praxis/{praxis_id}`), `POST /v1/stand-ins/reset` and `GET /v1/access-log`, plus the three verbs on
+`GET /v1/jobs/{job_id}`, `GET /v1/pipeline/status`, `GET /v1/agent-activity`, `POST /v1/reading-recommendations`, `POST /v1/completion-checks`, `GET /v1/export`, `POST /v1/voice-profiles`, `GET /v1/praxis` (and `/v1/praxis/{praxis_id}`), `POST /v1/stand-ins/reset` and `GET /v1/access-log`, plus the three verbs on
 `/v1/voice-drafts/{external_id}` and `POST /v1/letters/{external_id}` —
 require `X-Creek-Contract-Version: <major.minor>`, for example `0.11`. The comparison is
 strict membership against the server's `supported_contract_minors`: a missing
@@ -665,6 +667,10 @@ is the new counts-only `VoiceProfilesResponse`; `JobStatusResponse.result` may
 now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
+
+`0.66.0` (#2392) adds the `completion-checks` capability and `POST
+/v1/completion-checks`. Additive: a caller declaring `0.65` is neither told
+about nor served the route, and `0.65` stays in the window.
 
 `0.65.0` (#2430) changes no `/v1` shape: the MCP report tool now says why it wrote
 nothing. `0.64` stays in the window.
@@ -1459,6 +1465,28 @@ our Pydantic models alone.
 
 The Starlette adapter therefore lives beside it, in `creek_mcp/httpapi/`, rather
 than under it. The sweep stays whole.
+
+### Completion checks (contract 0.66)
+
+`POST /v1/completion-checks` accepts `{content, tier, candidates}`: one entry
+(at most 50,000 characters), its privacy level, and up to 60 `{index, name, kind,
+unit?}` with distinct indexes, `kind` being `habit` or `practice`.
+
+It answers `{status, hits, inference_source?}`. Each hit is `{index, quote,
+amount?, unit?, when?}`: an index you sent, a quote found word for word in the
+entry, and any amount, unit or day phrase as the writer put it, never converted
+or resolved. Things planned, wished for or avoided are not hits. Two hits may
+rest on the same sentence.
+
+A model decides. `status: "checked"` with no hits means a model read the entry
+and found nothing done. `status: "not_checked"` means the entry carried a care
+signal and no model was asked. With no model, or an answer that cannot be read,
+the route refuses with `503`; `429` and `424` mean what they do on a reflection,
+and a writer's request key is used the same way. An intimate entry stays on the
+local route or is refused.
+
+The vault reads no fragment for this, stores nothing from the request, and logs
+neither the entry nor the names. The audit row holds the number of candidates.
 
 ### Grounded reading recommendations (contract 0.25)
 
