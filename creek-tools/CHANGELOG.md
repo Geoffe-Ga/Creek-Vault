@@ -168,6 +168,12 @@ to locate the originating commit for any reference below.
   an attachment, a link or an emoji, or are very short, are left out by default,
   and the run now says how many of each. The `cleaning.discord` settings that
   govern it were read by nothing, and now work (#2496).
+- **An unzipped Substack export's subscriber lists are never imported.** Read
+  as a folder by `creek process`, or by the spreadsheet and plain-text readers,
+  the export's `email_list*.csv`, `*.delivers.csv` and `*.opens.csv` each became
+  a note of other people's email addresses. Every reader now leaves them out and
+  the run says how many, and `creek process` no longer stops at its redaction
+  gate because of them (#2493).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice

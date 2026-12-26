@@ -38,7 +38,10 @@ from typing import TYPE_CHECKING, Any
 
 from creek.ingest._detection import (
     POSTS_CSV_FILENAME,
+    SUBSCRIBER_CSV_SUFFIXES,
+    SUBSCRIBER_LIST_PREFIX,
     extract_post_id,
+    is_subscriber_csv,
     is_substack_export,
 )
 from creek.ingest.base import (
@@ -80,20 +83,6 @@ __all__ = [
 
 
 # ---- Constants ----
-
-SUBSCRIBER_CSV_SUFFIXES: frozenset[str] = frozenset(
-    {".delivers.csv", ".opens.csv"},
-)
-"""Filename suffixes for per-post subscriber-engagement CSVs.
-
-These files record which subscribers received or opened each post and
-are pure PII. They MUST NOT produce fragments. The check is suffix-based
-because Substack names them ``<post_id>.<slug>.delivers.csv`` /
-``<post_id>.<slug>.opens.csv``.
-"""
-
-SUBSCRIBER_LIST_PREFIX = "email_list"
-"""Filename prefix for the top-level subscriber list CSV (also PII)."""
 
 # Columns ``_parse_posts_csv`` will surface verbatim. Anything else in
 # the CSV is ignored — Substack's export schema has drifted over the
@@ -195,28 +184,6 @@ def _parse_posts_csv(csv_path: Path) -> dict[str, dict[str, str]]:
         return {}
     with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         return parse_posts_rows(handle)
-
-
-def is_subscriber_csv(path: Path) -> bool:
-    """Return whether *path* is a subscriber-engagement CSV (PII).
-
-    Covers both layouts: per-post ``<post_id>.<slug>.delivers.csv`` /
-    ``.opens.csv`` and the top-level ``email_list*.csv`` roster.
-
-    Decided from the file's name alone, and the one predicate both arrival
-    routes use: the directory ingestor's discovery walk here, and the loose
-    single-file upload in :mod:`creek_mcp.tools.upload` (#2133).
-
-    Args:
-        path: The file's path; only its last component is read.
-
-    Returns:
-        ``True`` when the name is one of Substack's subscriber CSVs.
-    """
-    name = path.name.lower()
-    if name.startswith(SUBSCRIBER_LIST_PREFIX) and name.endswith(".csv"):
-        return True
-    return any(name.endswith(suffix) for suffix in SUBSCRIBER_CSV_SUFFIXES)
 
 
 _DATEPUBLISHED_RE = re.compile(r'datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})')

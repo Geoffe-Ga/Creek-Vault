@@ -22,6 +22,21 @@ _LEADING_DIGITS = re.compile(r"^(\d+)")
 """Capture the leading numeric component of a Substack HTML filename."""
 
 
+SUBSCRIBER_CSV_SUFFIXES: frozenset[str] = frozenset(
+    {".delivers.csv", ".opens.csv"},
+)
+"""Filename suffixes for per-post subscriber-engagement CSVs.
+
+These files record which subscribers received or opened each post and
+are pure PII. They MUST NOT produce fragments. The check is suffix-based
+because Substack names them ``<post_id>.<slug>.delivers.csv`` /
+``<post_id>.<slug>.opens.csv``.
+"""
+
+SUBSCRIBER_LIST_PREFIX = "email_list"
+"""Filename prefix for the top-level subscriber list CSV (also PII)."""
+
+
 def extract_post_id(filename: str) -> str | None:
     """Return the leading numeric component of a Substack HTML filename.
 
@@ -51,6 +66,45 @@ def is_substack_export(path: Path) -> bool:
         return False
     return any(
         extract_post_id(p.name) is not None for p in path.rglob("*.html") if p.is_file()
+    )
+
+
+def is_subscriber_csv(path: Path) -> bool:
+    """Return whether *path* is a subscriber-engagement CSV (PII).
+
+    Covers both layouts: per-post ``<post_id>.<slug>.delivers.csv`` /
+    ``.opens.csv`` and the top-level ``email_list*.csv`` roster.
+
+    Decided from the file's name alone, and the one predicate every arrival
+    route uses: all the readers, through
+    :meth:`creek.ingest.base.Ingestor.ingest` (#2493), and the loose
+    single-file upload in :mod:`creek_mcp.tools.upload` (#2133).
+
+    Args:
+        path: The file's path; only its last component is read.
+
+    Returns:
+        ``True`` when the name is one of Substack's subscriber CSVs.
+    """
+    name = path.name.lower()
+    if name.startswith(SUBSCRIBER_LIST_PREFIX) and name.endswith(".csv"):
+        return True
+    return any(name.endswith(suffix) for suffix in SUBSCRIBER_CSV_SUFFIXES)
+
+
+def subscriber_lists_notice(count: int) -> str:
+    """Say that *count* subscriber lists were left out of an import.
+
+    Args:
+        count: How many files, at least one.
+
+    Returns:
+        A sentence naming no file, so it is safe to send to any caller.
+    """
+    lists = "list" if count == 1 else "lists"
+    return (
+        f"Left out {count} Substack subscriber {lists} (email_list*.csv, "
+        "*.delivers.csv, *.opens.csv): they hold other people's email addresses."
     )
 
 

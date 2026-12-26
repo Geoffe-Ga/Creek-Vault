@@ -62,7 +62,7 @@ from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
 from creek.ingest import INGESTOR_REGISTRY
-from creek.ingest._detection import is_discord_companion
+from creek.ingest._detection import is_discord_companion, is_subscriber_csv
 from creek.ingest.already_filed import FiledNotes
 from creek.ingest.base import (
     IngestedFragment,
@@ -345,8 +345,9 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
 
     Returns:
         Sorted absolute paths, excluding machinery per
-        :func:`_is_authored_content`, and the files that only name a Discord
-        package's channels, which its reader does read.
+        :func:`_is_authored_content`, the subscriber lists a notice counts, and
+        the files that only name a Discord package's channels, which its reader
+        does read.
     """
     # A document read out of an archive is recorded at ``<archive>/<member>``.
     read = seen | {str(parent) for path in seen for parent in Path(path).parents}
@@ -356,6 +357,7 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
         if str(path) not in read
         and _is_authored_content(path, source_path)
         and not is_discord_companion(path)
+        and not is_subscriber_csv(path)
     ]
 
 
@@ -410,6 +412,7 @@ class PipelineResult(BaseModel):
         errors: Human-readable error messages collected from each stage.
             Each entry is prefixed with its source ingestor name so the
             user can trace the failure back to the offending file.
+        notices: What the readers left out on purpose, once each (#2493).
         contested_sources: Absolute paths of source files that more than
             one ingestor produced fragments for. One ingestor's output
             was kept (see :mod:`creek.ingest.routing`); the rest was
@@ -438,8 +441,21 @@ class PipelineResult(BaseModel):
     model_failure_reason: str = ""
     praxis_pages_written: int = 0
     errors: list[str] = Field(default_factory=list)
+    notices: list[str] = Field(default_factory=list)
     contested_sources: list[str] = Field(default_factory=list)
     unclaimed_sources: list[str] = Field(default_factory=list)
+
+
+def _note_once(said: list[str], notices: list[str]) -> None:
+    """Add to *said* each notice that is not in it.
+
+    Two readers claim a ``.csv``, so both report the same files left out.
+
+    Args:
+        said: What the run will tell the owner; extended in place.
+        notices: What one reader reported.
+    """
+    said.extend(notice for notice in notices if notice not in said)
 
 
 def _classifier_for(
@@ -871,7 +887,10 @@ class Pipeline:
                 source_path,
             )
 
-        matches = summary.matches
+        # A list no reader will open is no reason to stop (#2493).
+        matches = [
+            match for match in summary.matches if not is_subscriber_csv(match.file_path)
+        ]
         if not matches:
             return file_count
 
@@ -981,6 +1000,7 @@ class Pipeline:
             for err in ingest_result.errors:
                 result.errors.append(f"[{name}] {err}")
             claims[name] = ingest_result.fragments.copy()
+            _note_once(result.notices, ingest_result.notices)
 
         arbitration = arbitrate(claims, readers.of if readers is not None else None)
         self._record_source_coverage(source_path, claims, arbitration, result)
