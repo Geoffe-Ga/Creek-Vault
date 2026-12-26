@@ -29,6 +29,7 @@ import re
 import shutil
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from urllib.parse import unquote, urlsplit
@@ -341,7 +342,7 @@ def _oldest_first(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return messages
         number = str(message.get("id", ""))
         dated.append((moment, int(number) if number.isdecimal() else 0, message))
-    return [message for *_order, message in sorted(dated, key=lambda one: one[:2])]
+    return [message for *_order, message in sorted(dated, key=itemgetter(0, 1))]
 
 
 def _build_message_index(messages: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

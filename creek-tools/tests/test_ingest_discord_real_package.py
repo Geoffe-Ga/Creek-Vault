@@ -314,7 +314,7 @@ class TestLeftOut:
 
     def test_a_run_that_keeps_everything_says_nothing(self, package: Path) -> None:
         """No count of nought."""
-        assert DiscordIngestor().ingest(package).notices == []
+        assert not DiscordIngestor().ingest(package).notices
 
     def test_one_reader_counts_each_run_alone(self, tmp_path: Path) -> None:
         """A second run starts from nothing."""
