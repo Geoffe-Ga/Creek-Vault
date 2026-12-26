@@ -88,6 +88,28 @@ def discord_messages_dir(root: Path) -> Path | None:
     return None
 
 
+def is_discord_companion(path: Path) -> bool:
+    """Report whether *path* names the channels of a Discord package (#2497).
+
+    ``channel.json`` beside a channel's messages, and ``index.json`` beside the
+    channels' folders, are read for what the channels are called. No note is
+    made from them, which is not the same as nobody having read them.
+
+    Args:
+        path: A file of a source folder.
+
+    Returns:
+        ``True`` for either file.
+    """
+    if path.name == "channel.json":
+        return (path.parent / "messages.json").is_file()
+    return (
+        path.name == "index.json"
+        and path.parent.name in DISCORD_MESSAGES_FOLDERS
+        and any(path.parent.glob("*/messages.json"))
+    )
+
+
 CLAUDE_MESSAGES_KEY = "chat_messages"
 """The key a claude.ai data export keeps one conversation's messages under."""
 

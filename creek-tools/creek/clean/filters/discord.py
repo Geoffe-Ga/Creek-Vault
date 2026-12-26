@@ -193,6 +193,8 @@ class DiscordFilter:
         if (
             self.config.skip_below_min_length
             and not self._is_reply(msg)
+            # Whether to keep one of these was settled by skip_media_only.
+            and not self._is_media_only(msg, content)
             and self._is_below_min_length(content)
         ):
             return FilterResult(keep=False, reason="below_min_length")

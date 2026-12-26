@@ -314,11 +314,12 @@ class ExporterConnector:
         from creek.ingest.discord import (
             DiscordIngestor,
             _print_containment_refusal,
+            discord_rules,
             write_fragments,
         )
 
         try:
-            documents = DiscordIngestor().ingest(staging)
+            documents = DiscordIngestor(discord_rules(self._vault)).ingest(staging)
         except EscapingSymlinkError as exc:
             _print_containment_refusal(exc)
             raise

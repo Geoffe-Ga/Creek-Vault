@@ -62,6 +62,7 @@ from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
 from creek.ingest import INGESTOR_REGISTRY
+from creek.ingest._detection import is_discord_companion
 from creek.ingest.already_filed import FiledNotes
 from creek.ingest.base import (
     IngestedFragment,
@@ -344,14 +345,17 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
 
     Returns:
         Sorted absolute paths, excluding machinery per
-        :func:`_is_authored_content`.
+        :func:`_is_authored_content`, and the files that only name a Discord
+        package's channels, which its reader does read.
     """
     # A document read out of an archive is recorded at ``<archive>/<member>``.
     read = seen | {str(parent) for path in seen for parent in Path(path).parents}
     return [
         str(path)
         for path in sorted(source_path.rglob("*"))
-        if str(path) not in read and _is_authored_content(path, source_path)
+        if str(path) not in read
+        and _is_authored_content(path, source_path)
+        and not is_discord_companion(path)
     ]
 
 
@@ -464,6 +468,8 @@ class _Incoming:
     new: list[IngestedFragment] = field(default_factory=list)
     edited: list[IngestedFragment] = field(default_factory=list)
     filed: list[IngestedFragment] = field(default_factory=list)
+    put_right: int = 0
+    """How many of *filed* an older Creek had read wrongly (#2494)."""
 
 
 def _writer_for(vault_path: Path) -> VaultWriter | None:
@@ -512,7 +518,11 @@ def _sort_incoming(
         if standing != "unknown":
             piles[standing].append(item)
             continue
-        held = notes.find(item.fragment, item.body)
+        held = notes.put_right(item)
+        if held is not None:
+            incoming.put_right += 1
+        else:
+            held = notes.find(item.fragment, item.body)
         if held is None:
             incoming.new.append(item)
             continue
@@ -698,7 +708,8 @@ class Pipeline:
             ingested = self._run_ingestion(source_path, result, memory, readers, writer)
             incoming = _sort_incoming(ingested, memory, writer, vault_path)
             result.fragments_created = len(incoming.new)
-            result.already_filed = len(incoming.filed)
+            result.updated += incoming.put_right
+            result.already_filed = len(incoming.filed) - incoming.put_right
             reread = self._rewrite_edited(incoming.edited, memory, result)
 
             # Stage 3: Classification, of what the vault does not hold yet and
@@ -965,6 +976,7 @@ class Pipeline:
                 source_path,
                 ocr=self.config.ocr,
                 encodings=self.config.pinned_encodings(),
+                discord=self.config.cleaning.discord,
             )
             for err in ingest_result.errors:
                 result.errors.append(f"[{name}] {err}")
