@@ -161,6 +161,12 @@ to locate the originating commit for any reference below.
   a note of other people's email addresses. Every reader now leaves them out and
   the run says how many, and `creek process` no longer stops at its redaction
   gate because of them (#2493).
+- **Erasing a whole import takes minutes, not weeks.** `creek purge source` and
+  `creek purge daterange` reread every page of the vault for each note they
+  erased. They now read the vault once and visit only the pages that name a note
+  being erased. What is erased, and what the audit records, is unchanged
+  (#2503). A thread or eddy also stops counting a note that was erased, which it
+  never did for a note that names the page by a link (#2504).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
