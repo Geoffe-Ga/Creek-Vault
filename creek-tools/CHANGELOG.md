@@ -192,6 +192,10 @@ to locate the originating commit for any reference below.
   words, a picture or a file is a line with its name, and neither is a piece of
   code. An unzipped export's `chat.html`, a second copy of everything, is no
   longer filed as one enormous note (#2505, #2506, #2507, #2508).
+- **Redacting a chat export no longer takes it apart.** `creek redact --apply`
+  took most message ids for random secrets and overwrote them, and a ChatGPT
+  conversation could not be followed after that. An id in the standard form
+  (a UUID) is now left alone (#2511).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
