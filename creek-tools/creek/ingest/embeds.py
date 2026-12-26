@@ -123,8 +123,9 @@ def _said_by(page: BeautifulSoup, box: Tag) -> list[Tag]:
         label = _first(said, _NAME_KEYS)
         return [page.new_tag("p", string=f"Audio: {label or 'a recording'}")]
     address = _first(said, _ADDRESS_KEYS) or _source(box)
-    for kind in _VIDEO_PAGES.keys() & classes:
-        address = f"{_VIDEO_PAGES[kind]}{said.get('videoId')}"
+    if video := _first(said, ("videoId",)):
+        for kind in _VIDEO_PAGES.keys() & classes:
+            address = f"{_VIDEO_PAGES[kind]}{video}"
     comment = said.get("comment")
     quoted = comment if isinstance(comment, dict) else said
     words = _first(quoted, ("full_text", "body"))

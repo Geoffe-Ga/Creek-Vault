@@ -367,7 +367,8 @@ class PipelineResult(BaseModel):
     Attributes:
         files_scanned: Number of source files scanned for sensitive data.
         fragments_created: Number of fragments this run brought in.
-        updated: Notes rewritten because their file was edited (#2452).
+        updated: Notes rewritten because their file was edited (#2452), or
+            because a newer Creek reads their export better (#2494).
         already_filed: Fragments of this source the vault already held, which
             were neither classified nor written again (#2417).
         classifications_made: Number of fragments the model classified;
