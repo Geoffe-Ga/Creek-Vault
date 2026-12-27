@@ -248,7 +248,8 @@ to locate the originating commit for any reference below.
   empty password (#2525).
 - **A secret in JSON is masked.** `"access_token": "<a random value>"` was left
   readable, because Creek looked for an `=`. A `next_page_token`, an address and
-  ordinary names stay (#2524).
+  ordinary names stay (#2524). `"password": "<anything>"` is masked too (#2528).
+  A git address, like `git@example.com:name/repo.git`, no longer is (#2535).
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no
