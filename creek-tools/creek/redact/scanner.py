@@ -37,6 +37,8 @@ from creek._containment import escaping_child, resolves_within
 from creek.config import RedactionConfig  # noqa: TC001 — used at runtime
 from creek.redact.lookalikes import (
     assigns_no_secret,
+    describes_a_password,
+    is_a_git_address,
     is_no_password,
     is_plain_words,
     looks_random,
@@ -1210,6 +1212,10 @@ def post_validate(pattern_name: str, matched_text: str) -> bool:
         return not assigns_no_secret(matched_text)
     if pattern_name == "password":
         return not is_no_password(matched_text)
+    if pattern_name == "named_password":
+        return not describes_a_password(matched_text)
+    if pattern_name == "email_password_combo":
+        return not is_a_git_address(matched_text)
     if pattern_name == "named_secret":
         return looks_random(matched_text)
     return True

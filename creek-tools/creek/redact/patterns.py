@@ -199,6 +199,15 @@ PATTERN_METADATA: dict[str, PatternInfo] = {
         severity="critical",
         false_positive_notes="Random ids kept under a name that says token.",
     ),
+    "named_password": PatternInfo(
+        pattern=re.compile(
+            r"(?i)(?:password|passwd|passphrase)\\?[\"']\s*:\s*\\?[\"']"
+            rf"(?P<{_SECRET_GROUP}>[^\s\"'\\]+)\\?[\"']",
+        ),
+        description='Passwords written as `"password": "value"`, as in JSON (#2528).',
+        severity="critical",
+        false_positive_notes="A form's label or a schema's type of one word.",
+    ),
     "slack_token": PatternInfo(
         pattern=re.compile(
             r"xox[bpsa]-[0-9a-zA-Z\-]{10,}",

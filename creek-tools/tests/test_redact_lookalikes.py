@@ -1,4 +1,4 @@
-"""Ordinary words are not masked, and real secrets are (#2518, #2524, #2525)."""
+"""Ordinary words are not masked, and real secrets are (#2518 and its followers)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from creek.config import RedactionConfig
-from creek.redact.patterns import PATTERN_METADATA
 from creek.redact.redactor import Redactor
 from creek.redact.scanner import RedactionScanner
 
@@ -17,7 +16,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _RANDOM = "aB3xK9mQ7zR2vN5tL8wYcD4e"  # pragma: allowlist secret
-_LOOSE = ["api_key", "env_secret", "named_secret", "password"]
+_LOOSE = [
+    "api_key",
+    "email_password_combo",
+    "env_secret",
+    "named_password",
+    "named_secret",
+    "password",
+]
 _LETTERS = "qwmzkrvhtplxnbgdjsfc"
 
 _NOT_SECRET = [
@@ -76,6 +82,18 @@ _NOT_SECRET = [
     '"token": "aaaaaaaaaaaaaaaaaaaaaaaa1"',
     '"token_count": 12345678901234567890',
     '"token": "12345678901234567890"',
+    "git clone git@example.com:name/repo.git",
+    "(git@git.example.com:team/tools/repo).",
+    "ssh://git@example.com:22/name/repo.git",
+    '"url": "git@example.com:name/repo.git",',
+    '{"password": ""}',
+    '{"password": "string"}',
+    '{"password": "Password"}',
+    '{"password": "Enter your password"}',
+    '{"password": "********"}',
+    '{"password": "${DB_PASSWORD}"}',
+    '{"password": null, "name": "wren"}',
+    '{"password_hint": "the river"}',
 ]
 
 _SECRET = [
@@ -98,6 +116,10 @@ _SECRET = [
     "SECRET=4096",
     'TOKEN="access_token"',
     "TOKEN=<abc123>",
+    "wren@example.com:hunter2",
+    "wren@example.com:rivers/herons.git",
+    "git@example.com:hunter2",
+    f"git@example.com:name/repo.git,password={_RANDOM}",
     "SECRET=pass(word",
     "SECRET=[abc",
     "SECRET=1.2.3",
@@ -164,18 +186,33 @@ def test_a_file_whose_secret_is_masked_is_still_json(
     tools: tuple[RedactionScanner, Redactor],
 ) -> None:
     """The name stays, and a second run changes nothing."""
-    masked = tools[1].redact_tokens(
-        json.dumps({"id": 1, "access_token": _RANDOM}), _LOOSE
-    )
+    record = {"id": 1, "access_token": _RANDOM, "db_password": "hunter2"}
+    masked = tools[1].redact_tokens(json.dumps(record), _LOOSE)
 
-    assert json.loads(masked) == {"id": 1, "access_token": "[REDACTED:named_secret]"}
+    assert json.loads(masked) == {
+        "id": 1,
+        "access_token": "[REDACTED:named_secret]",
+        "db_password": "[REDACTED:named_password]",
+    }
     assert tools[1].redact_tokens(masked, _LOOSE) == masked
 
 
-@pytest.mark.parametrize("text", ["a" * 5000, "a-" * 5000, '"token":"' * 5000])
-def test_a_long_run_of_letters_takes_no_time(text: str) -> None:
-    """A first form of the pattern took seconds for 200 letters (#2524)."""
-    start = time.perf_counter()
+@pytest.mark.parametrize(
+    "piece",
+    """a a- a. a_ a/ _ a( ([ [a 1. {a}: +':'+a " .encode() .encode('ascii')
+    "token":" "password":" git@a.b:""".split(),
+)
+@pytest.mark.parametrize(
+    "start",
+    ["", "token = ", "token=f(", 'token = f"', "password: ", '"token": "', "git@a.b:"],
+)
+def test_a_long_run_of_one_shape_takes_no_time(
+    tools: tuple[RedactionScanner, Redactor], start: str, piece: str
+) -> None:
+    """A first form of one pattern took seconds for 200 letters (#2524, #2529)."""
+    text = start + piece * (3000 // len(piece)) + "!"
+    begun = time.perf_counter()
 
-    assert PATTERN_METADATA["named_secret"].pattern.search(text) is None
-    assert time.perf_counter() - start < 1
+    tools[1].redact_tokens(text, _LOOSE)
+
+    assert time.perf_counter() - begun < 1

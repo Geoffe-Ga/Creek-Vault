@@ -71,6 +71,16 @@ _VERSION: Final[re.Pattern[str]] = re.compile(r"=\d+(?:\.\d+)+")
 _ONE_MARK: Final[re.Pattern[str]] = re.compile(r"[^\w\s\x21-\x7e]")
 """One symbol outside ASCII, like the copy sign a web page puts after code."""
 
+_GIT_ADDRESS: Final[re.Pattern[str]] = re.compile(
+    r"git@[\w.-]+:(?:[\w.~-]+/)+[\w.~-]+", re.IGNORECASE
+)
+"""Where a repository is, for the user that every git host calls ``git`` (#2535)."""
+
+_ABOUT_A_PASSWORD: Final[re.Pattern[str]] = re.compile(
+    r"str(?:ing)?|text|password|required|optional|hidden|invalid", re.IGNORECASE
+)
+"""What a form or a schema says of a password's field."""
+
 _STARRED: Final[re.Pattern[str]] = re.compile(r":?\*+|[(\[{]")
 _SOMEWHERE_ELSE: Final[re.Pattern[str]] = re.compile(
     r"\$?\{|\$[A-Z][A-Z_\d]*\Z|%[A-Z][A-Z_\d]*%\Z|<|.*://"
@@ -157,6 +167,32 @@ def is_no_password(assignment: str) -> bool:
     return any(shape.fullmatch(value) for shape in (_NO_VALUE, _STARRED))
 
 
+def describes_a_password(value: str) -> bool:
+    """Report whether a ``named_password`` match is no password itself (#2528).
+
+    Args:
+        value: What stands in quotes after the name.
+
+    Returns:
+        ``True`` for a reference, a placeholder, only asterisks, or a word that
+        a form or a schema has there, like ``"password": "string"``.
+    """
+    shapes = (_NO_VALUE, _STARRED, _ABOUT_A_PASSWORD)
+    return any(shape.fullmatch(value) for shape in shapes)
+
+
+def is_a_git_address(pair: str) -> bool:
+    """Report whether an ``email_password_combo`` match says where code is (#2535).
+
+    Args:
+        pair: What the pattern matched, like ``git@example.com:name/repo.git``.
+
+    Returns:
+        ``True`` for the user ``git``, a host, and a path of two names or more.
+    """
+    return _GIT_ADDRESS.fullmatch(pair.rstrip(_AFTER_A_VALUE + ">.")) is not None
+
+
 def looks_random(value: str) -> bool:
     """Report whether a ``named_secret`` match holds a random value (#2524).
 
@@ -192,4 +228,11 @@ def _is_the_same_name(name: str, value: str) -> bool:
     return words == name or words.endswith(f"_{name}")
 
 
-__all__ = ["assigns_no_secret", "is_no_password", "is_plain_words", "looks_random"]
+__all__ = [
+    "assigns_no_secret",
+    "describes_a_password",
+    "is_a_git_address",
+    "is_no_password",
+    "is_plain_words",
+    "looks_random",
+]
