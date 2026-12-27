@@ -12,6 +12,8 @@ import json
 import re
 from typing import Any, Final
 
+from creek.ingest.chatgpt_sources import sources_of
+
 _FIELD: Final = "\ue202"
 
 _TAG: Final[re.Pattern[str]] = re.compile(
@@ -31,6 +33,15 @@ word may be the text's own.
 _LEFTOVER: Final[re.Pattern[str]] = re.compile("[\ue200-\ue206]")
 """A mark standing alone. No other private-use character is ChatGPT's to use."""
 
+_CITATIONS: Final = frozenset({"cite", "filecite"})
+"""The kinds that point at a source: a page, or a file sent to ChatGPT."""
+
+_PRODUCTS: Final = frozenset({"product", "product_entity"})
+
+_AN_ID: Final[re.Pattern[str]] = re.compile(r"turn\d+[a-z_]+\d+")
+_A_NAME: Final[re.Pattern[str]] = re.compile(r"[^\W\d_a-z]|\s")
+"""A capital or a space, which a kind such as ``kitchen_tool`` has none of."""
+
 _ENDS: Final[re.Pattern[str]] = re.compile("^\\s*\ue200|\ue201\\s*$")
 """The two ends of a tag, so that its fields can be compared."""
 
@@ -45,18 +56,48 @@ def without_markup(text: str, metadata: object) -> str:
 
     Returns:
         The text with every tag replaced by a name or a link, or by nothing
-        where the export says neither. Unchanged when it holds no tag.
+        where the export says neither. A citation whose source is not in the
+        export says so. Unchanged when it holds no tag.
     """
     if _LEFTOVER.search(text) is None:
         return text
     shown = _what_is_shown(metadata)
+    sources = sources_of(metadata)
 
     def instead(match: re.Match[str]) -> str:
         fields = match["fields"]
         words = _own_words(fields.split(_FIELD)) or shown.get(fields, "")
+        ids = _cited_ids(fields)
+        if ids and not words:
+            words = _LEFTOVER.sub("", sources.cited(ids))
         return f"{match['space']}{words}" if words else ""
 
     return _LEFTOVER.sub("", _CUT_OFF.sub("", _TAG.sub(instead, text)))
+
+
+def count_sources_not_found(text: str, metadata: object) -> int:
+    """Count the sources that *text* cites and the export does not list (#2522).
+
+    Args:
+        text: The words of one part of a message.
+        metadata: That message's ``metadata``.
+
+    Returns:
+        One for each id that leads nowhere, as often as it is cited.
+    """
+    tags = [match["fields"] for match in _TAG.finditer(text)]
+    if not tags:
+        return 0
+    shown, sources = _what_is_shown(metadata), sources_of(metadata)
+    return sum(
+        sources.missing(_cited_ids(fields)) for fields in tags if not shown.get(fields)
+    )
+
+
+def _cited_ids(fields: str) -> list[str]:
+    """Return the ids in a citation's fields, and none for another kind of tag."""
+    kind, *rest = fields.split(_FIELD)
+    return [one for one in rest if _AN_ID.fullmatch(one)] if kind in _CITATIONS else []
 
 
 def _own_words(fields: list[str]) -> str:
@@ -66,12 +107,15 @@ def _own_words(fields: list[str]) -> str:
         fields: The tag's kind, and what follows it.
 
     Returns:
-        The name in ``entity["kind", "Name", "about"]``, or the title of a
-        ``url`` tag with its address. Nothing for any other kind.
+        The name in ``entity["kind", "Name", "about"]`` or in a product's
+        tag (#2523), or the title of a ``url`` tag with its address. Nothing
+        for any other kind.
     """
     kind, *rest = fields
     if kind == "entity" and rest:
         return _entity_name(rest[0])
+    if kind in _PRODUCTS:
+        return next(filter(None, map(_product_name, rest)), "")
     if kind == "url" and rest:
         title, *addresses = rest
         address = next(
@@ -79,6 +123,28 @@ def _own_words(fields: list[str]) -> str:
         )
         return f"[{title}]({address})" if address else title
     return ""
+
+
+def _product_name(listed: str) -> str:
+    """Return the name among what a product's tag lists, or nothing.
+
+    Args:
+        listed: JSON that holds the product's id, its name and perhaps more.
+
+    Returns:
+        The first text that reads as a name, or else the first that is no id.
+    """
+    try:
+        said = json.loads(listed)
+    except ValueError:
+        return ""
+    values = [*said.values()] if isinstance(said, dict) else said
+    texts = [
+        one
+        for one in (values if isinstance(values, list) else [values])
+        if isinstance(one, str) and one.strip() and not _AN_ID.fullmatch(one)
+    ]
+    return next(filter(_A_NAME.search, texts), texts[0] if texts else "")
 
 
 def _entity_name(listed: str) -> str:
@@ -115,4 +181,4 @@ def _what_is_shown(metadata: object) -> dict[str, str]:
     return shown
 
 
-__all__ = ["without_markup"]
+__all__ = ["count_sources_not_found", "without_markup"]
