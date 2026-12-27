@@ -1,10 +1,10 @@
 """What looks like a secret to a pattern and holds none (#2518).
 
-Two patterns are loose on purpose: any ``sk-`` with twenty characters after it,
-and anything assigned to a name like ``API_KEY``. Both also find ordinary words.
-What is let through here is only what cannot be a value somebody pasted. A
-digit or a capital in a key, a literal, or anything more than the reference
-itself, and it is still masked.
+Four patterns are loose on purpose: any ``sk-`` with twenty characters after it,
+and anything given to a name like ``API_KEY``, ``"token"`` or ``password``. They
+also find ordinary words. What is let through here is only what cannot be a
+value somebody pasted. A digit or a capital in a key, a literal, or anything
+more than the reference itself, and it is still masked.
 """
 
 from __future__ import annotations
@@ -38,6 +38,49 @@ _NO_VALUE: Final[re.Pattern[str]] = re.compile(
 )
 """A reference to a value kept elsewhere, a placeholder for one, or none."""
 
+_WORDS = r"(?:[A-Za-z_]+\.)*[A-Za-z_]+"
+_AS_BYTES = r"""(?:\.(?:en|de)code\((?:\\?["'](?:ascii|utf-?8)\\?["'])?\)+)*"""
+_QUOTE = r"""\\?["']"""
+
+_CODE: Final[re.Pattern[str]] = re.compile(
+    rf"""
+    [(\[]?(?:\w+\.)*[A-Za-z_]\w*\(          # a call: f(  f(x)  a.b({{  [f(
+      (?: [({{\[]*
+        | {_WORDS}(?:=[A-Za-z_]+)?{_AS_BYTES}
+        | {_QUOTE}[A-Z]?[a-z]{{1,12}}       # the first word of a sentence
+      )[)\]]*{_AS_BYTES}
+    | [(\[]{_WORDS}[)\]]?                   # [name  (name)
+    | \{{{_QUOTE}[A-Za-z_-]{{1,20}}{_QUOTE}:  # {{"Name": and its value after it
+    """,
+    re.VERBOSE,
+)
+"""A call, or a list, or a mapping, that names no value itself (#2525).
+
+It only counts with a space on each side of the ``=``. A settings file leaves
+none there, and a password may hold a bracket.
+"""
+
+_JOINED_NAMES: Final[re.Pattern[str]] = re.compile(
+    rf"""
+    f{_QUOTE}(?:\{{[a-z_.]+\}}[:/.-]?)+{_QUOTE}             # f"{{id}}:{{key}}"
+    | [a-z_.]+(?:\+{_QUOTE}[:/.-]{_QUOTE}\+[a-z_.]+)+     # id+':'+key
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+_VERSION: Final[re.Pattern[str]] = re.compile(r"=\d+(?:\.\d+)+")
+_ONE_MARK: Final[re.Pattern[str]] = re.compile(r"[^\w\s\x21-\x7e]")
+"""One symbol outside ASCII, like the copy sign a web page puts after code."""
+
+_STARRED: Final[re.Pattern[str]] = re.compile(r":?\*+|[(\[{]")
+_SOMEWHERE_ELSE: Final[re.Pattern[str]] = re.compile(
+    r"\$?\{|\$[A-Z][A-Z_\d]*\Z|%[A-Z][A-Z_\d]*%\Z|<|.*://"
+    r"|(?:[a-z]+[-_./])+(?:[a-z]+|\d{1,4})\Z"
+)
+"""A reference, an address, or lowercase words with joints, numbered or not."""
+
+_FEWEST_SIGNS: Final = 10
+"""How many different characters a random value of twenty or more has at least."""
+
 _QUOTES: Final = "\"'`\\"
 _AFTER_A_VALUE: Final = _QUOTES + ",;)"
 
@@ -66,9 +109,11 @@ def assigns_no_secret(assignment: str) -> bool:
 
     Returns:
         ``True`` when the value is a reference, a placeholder, a count of
-        tokens, or missing.
+        tokens, code that holds no value (#2525), or missing.
     """
     name, _, assigned = assignment.partition("=")
+    if _is_code(name, assigned):
+        return True
     # A second "=" makes it a comparison, judged by what stands on its right.
     assigned = assigned.lstrip("= \t\r\n")
     value = assigned.strip(_AFTER_A_VALUE)
@@ -78,6 +123,56 @@ def assigns_no_secret(assignment: str) -> bool:
     if name.endswith("tokens") and _COUNT.fullmatch(value):
         return True
     return assigned[:1] not in _QUOTES and _is_the_same_name(name, value)
+
+
+def _is_code(name: str, assigned: str) -> bool:
+    """Report whether the right side is code that names no value itself.
+
+    Args:
+        name: What stands left of the ``=``, with any space before it.
+        assigned: What stands right of it, with any space after it.
+
+    Returns:
+        ``True`` for a pinned version, a lone symbol, names joined together,
+        and, with a space on each side of the ``=``, a call or a list.
+    """
+    value = assigned.strip()
+    spaced = name[-1:].isspace() and assigned[:1].isspace()
+    shapes = [_VERSION, _ONE_MARK, _JOINED_NAMES, *([_CODE] if spaced else [])]
+    return any(shape.fullmatch(value.rstrip(",;")) for shape in shapes)
+
+
+def is_no_password(assignment: str) -> bool:
+    """Report whether a ``password`` match holds no password (#2525).
+
+    Args:
+        assignment: What the pattern matched, like ``password: ""``.
+
+    Returns:
+        ``True`` when the value is missing, a reference, a placeholder, only
+        asterisks, or one opening bracket.
+    """
+    assigned = re.split(r"[=:]", assignment, maxsplit=1)[-1]
+    value = assigned.lstrip("= \t\r\n").strip(_AFTER_A_VALUE)
+    return any(shape.fullmatch(value) for shape in (_NO_VALUE, _STARRED))
+
+
+def looks_random(value: str) -> bool:
+    """Report whether a ``named_secret`` match holds a random value (#2524).
+
+    Args:
+        value: What stands in quotes after the name.
+
+    Returns:
+        ``True`` for letters and digits mixed. ``False`` for a reference, an
+        address, a placeholder, or words with joints between them.
+    """
+    return (
+        re.search(r"\d", value) is not None
+        and re.search(r"[A-Za-z]", value) is not None
+        and len(set(value)) >= _FEWEST_SIGNS
+        and _SOMEWHERE_ELSE.match(value) is None
+    )
 
 
 def _is_the_same_name(name: str, value: str) -> bool:
@@ -97,4 +192,4 @@ def _is_the_same_name(name: str, value: str) -> bool:
     return words == name or words.endswith(f"_{name}")
 
 
-__all__ = ["assigns_no_secret", "is_plain_words"]
+__all__ = ["assigns_no_secret", "is_no_password", "is_plain_words", "looks_random"]
