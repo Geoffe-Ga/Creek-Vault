@@ -19,8 +19,14 @@ _TAG: Final[re.Pattern[str]] = re.compile(
 )
 """One whole tag, with the space before it, which goes when the tag leaves none."""
 
-_CUT_OFF: Final[re.Pattern[str]] = re.compile("[ \t]*\ue200\\w+(?:\ue202[\\w-]+)+")
-"""The start of a tag whose end is missing: its kind and the ids that follow."""
+_CUT_OFF: Final[re.Pattern[str]] = re.compile(
+    "[ \t]*\ue200\\w+(?:(?:\ue202[\\w-]+)+|\ue202?\\Z)"
+)
+"""The start of a tag whose end is missing: its kind and the ids that follow.
+
+A kind with nothing after it counts only where the text ends. Anywhere else the
+word may be the text's own.
+"""
 
 _LEFTOVER: Final[re.Pattern[str]] = re.compile("[\ue200-\ue206]")
 """A mark standing alone. No other private-use character is ChatGPT's to use."""
