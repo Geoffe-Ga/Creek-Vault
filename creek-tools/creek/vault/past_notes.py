@@ -157,6 +157,7 @@ class PastNote:
         passage: Its opening, at most :data:`PASSAGE_MAX_CHARS` characters.
         tier: Its declared privacy tier.
         relation: Why it was chosen.
+        origin: Its ``source.origin_key``, which says whose page it is.
     """
 
     fragment_id: str
@@ -165,6 +166,7 @@ class PastNote:
     passage: str
     tier: PrivacyTier
     relation: Relation
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -391,6 +393,7 @@ class _Lookup:
                 passage=passage_of(note.body),
                 tier=PrivacyTier(now.declared_tier),
                 relation=relation,
+                origin=now.source_id,
             )
         )
         return True

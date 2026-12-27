@@ -143,6 +143,8 @@ A page is moved only when all of this holds:
 
    Older vaults hold the provenance log as one JSON array, `provenance.json`, until the next write migrates it. A purge cleans that file too ([#2351](https://github.com/Geoffe-Ga/Creek-Vault/issues/2351)), and the rows it keeps still migrate. If the array will not parse and its text names the purged page, it is emptied: the migration would discard it unread.
 
+10. **Erases the letters that were shown the fragment** ([#2530](https://github.com/Geoffe-Ga/Creek-Vault/issues/2530)). A letter the vault wrote for `POST /v1/letters` may speak of a past note in words no scrub can find. It keeps the id of every past note it was shown, quoted or not, and goes when one of them does. A letter is a fragment of its own, so it is counted in the fragments affected and listed among the deleted files. A note you filed yourself with `creek save --target ai-as-user` gets only the ordinary scrub.
+
 ### Concurrent writers
 
 Every purge — each `creek purge` command and each `creek.purge.*` MCP tool — runs its engine call inside the vault content-mutation lock (`00-Creek-Meta/locks/content-mutations.lock`), the lock `creek ingest`, `creek classify`, `creek link`, `creek compile` and the remote journal and upload paths take ([#2086](https://github.com/Geoffe-Ga/Creek-Vault/issues/2086)). Without it a purge could delete a fragment between a classify pass's load and its write, and the pass would then write the fragment straight back.

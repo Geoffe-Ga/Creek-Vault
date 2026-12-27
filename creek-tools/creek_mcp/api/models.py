@@ -113,6 +113,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.66",
     "0.65",
     "0.64",
     "0.63",
@@ -770,6 +771,16 @@ carry ``past_note`` and ``ReflectionResponse`` may carry
 ``past_notes_unavailable``. A caller declaring an earlier minor that sends the
 request field is refused ``invalid_request``, and is sent neither response
 field. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
+LETTER_BESIDE_SINCE_MINOR: Final[str] = "0.67"
+"""First minor whose letters are read beside a course and past notes (#2531).
+
+``LetterRequest`` takes ``course``, ``journal_external_id`` and ``care``, and
+``LetterResponse`` may carry ``past_notes``. A caller declaring an earlier minor
+that sends one of the request fields is refused ``invalid_request``, and its
+letters are read beside no past note, since it could not be told of one. It is a
+literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
 KEYLESS_INFERENCE_SINCE_MINOR: Final[str] = "0.20"
@@ -1639,6 +1650,7 @@ Restated for the reason :data:`_MAX_RELATED_EDDIES` is, and pinned to
 """
 
 _MAX_RELATED_EDDIES: Final[int] = 2
+_MAX_LETTER_PAST_NOTES: Final[int] = 3
 """Published ceiling on :attr:`ReflectionResponse.related_eddies` (#873).
 
 Restated here rather than imported from
@@ -1685,6 +1697,13 @@ than a second entry body.
 
 LETTER_NOTE_KIND_PATTERN: Final[str] = r"^[a-z][a-z-]{0,31}$"
 """What a margin-note kind may look like on the wire: a short lowercase token."""
+
+MAX_COURSE_NOTES: Final[int] = 80
+"""The most pieces of a course one letter may bring: a map of ten frequencies
+by six phases, with room for one more about each frequency (#2531)."""
+
+MAX_COURSE_NOTE_CHARS: Final[int] = 1_200
+"""The most text one piece of a course may hold (#2531)."""
 
 MAX_BUNDLE_MEMBERS: Final[int] = 500
 """Most members one ``POST /v1/upload-bundles`` may declare (#2309).
@@ -2298,6 +2317,58 @@ class LetterNote(_WireModel):
         return value
 
 
+class CourseFrequency(StrEnum):
+    """Which frequency a piece of the caller's course is about."""
+
+    F1 = "F1"
+    F2 = "F2"
+    F3 = "F3"
+    F4 = "F4"
+    F5 = "F5"
+    F6 = "F6"
+    F7 = "F7"
+    F8 = "F8"
+    F9 = "F9"
+    F10 = "F10"
+
+
+class CoursePhase(StrEnum):
+    """Which phase of the wavelength a piece of the caller's course is about."""
+
+    RISING = "rising"
+    PEAKING = "peaking"
+    WITHDRAWAL = "withdrawal"
+    DIMINISHING = "diminishing"
+    BOTTOMING_OUT = "bottoming_out"
+    RESTORATION = "restoration"
+
+
+class LetterCourseNote(_WireModel):
+    """One piece of the caller's course, and the place on the map it is about.
+
+    Attributes:
+        frequency: The frequency it is about.
+        phase: The phase it is about; absent when it is about every phase.
+        title: What it is called.
+        text: What it teaches.
+    """
+
+    frequency: CourseFrequency = Field(description="The frequency it is about.")
+    phase: CoursePhase | None = Field(
+        default=None, description="The phase it is about; absent for every phase."
+    )
+    title: str = Field(
+        min_length=1,
+        max_length=MAX_FILENAME_CHARS,
+        description="What the piece is called.",
+    )
+    text: str = Field(
+        min_length=1,
+        max_length=MAX_COURSE_NOTE_CHARS,
+        description="What the piece teaches.",
+    )
+
+
 class LetterRequest(_WireModel):
     """Expand one margin note into its letter, stored under the path's id.
 
@@ -2312,6 +2383,17 @@ class LetterRequest(_WireModel):
             remote wire, so an intimate entry cannot ask for a letter at all.
         title: Optional operator-safe title; omission uses the Voice Draft
             store's content-free placeholder.
+        course: The caller's course, one piece for each place on its map. The
+            vault uses only the pieces about the place the entry stands and
+            stores none.
+        journal_external_id: The id the caller wrote this entry under with
+            ``PUT /v1/journal-entries/{external_id}``, as on
+            :class:`ReflectionRequest`.
+        care: Whether the caller's own screen flagged the entry. The letter is
+            then a careful one, read beside nothing: no place, no course, no
+            past note. The vault's care guard runs either way.
+
+    The last three are served from :data:`LETTER_BESIDE_SINCE_MINOR`.
     """
 
     content: str = Field(description="The full entry; must not be blank.")
@@ -2322,6 +2404,28 @@ class LetterRequest(_WireModel):
         max_length=MAX_FILENAME_CHARS,
         description="Optional title; omission uses a content-free placeholder.",
     )
+    course: list[LetterCourseNote] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_COURSE_NOTES,
+        description="The caller's course, by place on its map (0.67+).",
+    )
+    journal_external_id: str | None = Field(
+        default=None,
+        description="The caller's own id for the entry in content (0.67+).",
+    )
+    care: bool | None = Field(
+        default=None,
+        description="Whether the caller's own screen flagged the entry (0.67+).",
+    )
+
+    @field_validator("journal_external_id")
+    @classmethod
+    def _require_an_addressable_id(cls, value: str | None) -> str | None:
+        """Refuse an id no journal write could have been made under."""
+        if value is not None and not addressable_journal_id(value):
+            raise ValueError("journal_external_id must be an addressable journal id")
+        return value
 
     @field_validator("content")
     @classmethod
@@ -2445,6 +2549,21 @@ _RELATED_THREADS_DESCRIPTION: Final[str] = (
 )
 
 
+class LetterPastNote(_WireModel):
+    """One of the owner's past notes a letter was shown (#2531).
+
+    Attributes:
+        fragment_id: The note's stable vault-side identity.
+        external_id: The caller's own id for it, when the caller wrote it with
+            ``PUT /v1/journal-entries/{external_id}``; else ``null``.
+    """
+
+    fragment_id: str = Field(description="Stable vault-side fragment identity.")
+    external_id: str | None = Field(
+        description="The caller's own journal id for the note, or null."
+    )
+
+
 class LetterResponse(_WireModel):
     """The letter the vault wrote, and the Voice Draft now holding it.
 
@@ -2487,6 +2606,10 @@ class LetterResponse(_WireModel):
             Each of the three is absent when nothing qualifies, and for a
             caller declaring a minor below
             :data:`RELATED_SURFACES_SINCE_MINOR`.
+        past_notes: Every past note the letter was shown, whether or not it
+            speaks of it, so the caller can remove the letter when one of its
+            own pages goes. Absent when there are none, and for a caller
+            declaring a minor below :data:`LETTER_BESIDE_SINCE_MINOR`.
     """
 
     status: Literal["ok"] = Field(description="Always ok; failure is an error.")
@@ -2525,6 +2648,11 @@ class LetterResponse(_WireModel):
         default=None,
         max_length=_MAX_RELATED_THREADS,
         description=_RELATED_THREADS_DESCRIPTION,
+    )
+    past_notes: list[LetterPastNote] | None = Field(
+        default=None,
+        max_length=_MAX_LETTER_PAST_NOTES,
+        description="Past notes the letter was shown; absent when none. Since 0.67.",
     )
 
 
@@ -5401,7 +5529,9 @@ CONTRACT_MODELS: Final[dict[str, type[BaseModel]]] = {
     "JournalWithdrawResponse": JournalWithdrawResponse,
     "JobAcceptedResponse": JobAcceptedResponse,
     "JobStatusResponse": JobStatusResponse,
+    "LetterCourseNote": LetterCourseNote,
     "LetterNote": LetterNote,
+    "LetterPastNote": LetterPastNote,
     "LetterRequest": LetterRequest,
     "LetterResponse": LetterResponse,
     "LinkRequest": LinkRequest,

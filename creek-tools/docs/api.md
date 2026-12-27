@@ -668,6 +668,13 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.67.0` (#2531) lets a letter be read beside your course and the owner's past
+notes. `POST /v1/letters/{external_id}` takes `course`, `journal_external_id` and
+`care`, and its answer may carry `past_notes`. Additive: a caller declaring `0.66`
+that sends one of the three is refused `invalid_request`, is sent no `past_notes`,
+and `0.66` stays in the window. See [What a letter is read
+beside](#what-a-letter-is-read-beside-contract-067).
+
 `0.66.0` (#2392) adds the `completion-checks` capability and `POST
 /v1/completion-checks`. Additive: a caller declaring `0.65` is neither told
 about nor served the route, and `0.65` stays in the window.
@@ -1465,6 +1472,36 @@ our Pydantic models alone.
 
 The Starlette adapter therefore lives beside it, in `creek_mcp/httpapi/`, rather
 than under it. The sweep stays whole.
+
+### What a letter is read beside (contract 0.67)
+
+`POST /v1/letters/{external_id}` takes three more optional fields:
+
+- `course`: at most 80 pieces of your course, each `{frequency, phase?, title,
+  text}`, `text` being at most 1,200 characters. Send the whole map. The vault
+  uses only the pieces about the place the entry stands on it, so you never have
+  to know that place, and it stores none of them.
+- `journal_external_id`: the id you wrote the entry under. The vault then reads
+  it beside notes other than itself and uses the labels it saved for it.
+- `care`: `true` when your own screen flagged the entry. The letter is then a
+  careful one: no place on the map, no course, no past note. The vault's own care
+  guard runs either way.
+
+The entry is placed on the wavelength by its saved labels, or else by one short
+model call, so a letter may cost two calls. At most three of the owner's past
+notes are shown to the writer, by the rules a reflection keeps (contract 0.63,
+[ADR-0022](architecture/ADR/0022-reflections-read-beside-past-notes.md)). The two
+newest letters are shown too, so that this one doesn't repeat them.
+
+The answer's `past_notes` lists every past note the letter was shown, whether or
+not it speaks of it, as `{fragment_id, external_id}`. `external_id` is your own
+journal id, or `null` for a note you did not write. **When you delete one of
+those pages, delete the letter you keep.** The vault erases its own copy when it
+purges the page. A repeat that answers `action: "unchanged"` carries the same
+list. The field is absent when the letter was shown none.
+
+A past note that is erased while its letter is being written stops that letter:
+nothing is kept, and the answer is `503 temporarily_unavailable`.
 
 ### Completion checks (contract 0.66)
 

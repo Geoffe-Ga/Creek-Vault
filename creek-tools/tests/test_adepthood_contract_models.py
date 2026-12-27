@@ -339,11 +339,26 @@ LETTER_NOTE_PAYLOAD: dict[str, Any] = {
     "note": "You keep choosing to wait for clarity.",
 }
 
+LETTER_COURSE_NOTE_PAYLOAD: dict[str, Any] = {
+    "frequency": "F3",
+    "phase": "bottoming_out",
+    "title": "Red, bottoming out",
+    "text": "What is left after the push is where the next choice begins.",
+}
+
+LETTER_PAST_NOTE_PAYLOAD: dict[str, Any] = {
+    "fragment_id": "frag-river",
+    "external_id": "entry-41",
+}
+
 LETTER_REQUEST_PAYLOAD: dict[str, Any] = {
     "content": "Woke before the alarm and walked the ridge until the fog lifted.",
     "note": LETTER_NOTE_PAYLOAD,
     "tier": "personal",
     "title": "Ridge letter",
+    "course": [LETTER_COURSE_NOTE_PAYLOAD],
+    "journal_external_id": "entry-77",
+    "care": False,
 }
 
 LETTER_RESPONSE_PAYLOAD: dict[str, Any] = {
@@ -356,6 +371,7 @@ LETTER_RESPONSE_PAYLOAD: dict[str, Any] = {
     "title": "Ridge letter",
     "letter": "Synthetic letter about waiting for the fog to lift.",
     "attribution": VOICE_DRAFT_ATTRIBUTION_PAYLOAD,
+    "past_notes": [LETTER_PAST_NOTE_PAYLOAD],
 }
 
 AGENT_ACTIVITY_QUERY_PAYLOAD: dict[str, Any] = {
@@ -827,7 +843,9 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     JournalUpsertRequest.__name__: JOURNAL_UPSERT_REQUEST_PAYLOAD,
     JournalUpsertResponse.__name__: JOURNAL_UPSERT_RESPONSE_PAYLOAD,
     JournalWithdrawResponse.__name__: JOURNAL_WITHDRAW_RESPONSE_PAYLOAD,
+    "LetterCourseNote": LETTER_COURSE_NOTE_PAYLOAD,
     LetterNote.__name__: LETTER_NOTE_PAYLOAD,
+    "LetterPastNote": LETTER_PAST_NOTE_PAYLOAD,
     LetterRequest.__name__: LETTER_REQUEST_PAYLOAD,
     LetterResponse.__name__: LETTER_RESPONSE_PAYLOAD,
     JobAcceptedResponse.__name__: JOB_ACCEPTED_RESPONSE_PAYLOAD,

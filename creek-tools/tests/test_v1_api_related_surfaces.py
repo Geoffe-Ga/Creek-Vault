@@ -195,7 +195,10 @@ def test_a_prior_minor_is_not_served_related_threads(vault: Path) -> None:
 
 
 class _LetterSpy:
-    """A tier-keyed letter factory recording every prompt."""
+    """A tier-keyed letter factory recording every letter's prompt.
+
+    Asked where the entry stands, it answers with nothing.
+    """
 
     def __init__(self) -> None:
         """Start with no prompts."""
@@ -206,6 +209,8 @@ class _LetterSpy:
         del tier, max_tokens
 
         def _complete(prompt: str) -> str:
+            if "<note>" not in prompt:
+                return "{}"
             self.prompts.append(prompt)
             return _LETTER
 

@@ -36,13 +36,20 @@ caller's ceiling. Only for a caller declaring
 :data:`~creek_mcp.api.models.RELATED_SURFACES_SINCE_MINOR` or later (an
 earlier one is spent no corpus walk at all), never on a refusal or an
 escalation, and never at the letter's expense: a lookup that fails leaves the
-three keys absent. The letter prompt is untouched, so no page reaches the
-model.
+three keys absent. No page reaches the model.
+
+**What a letter is read beside (#2531, contract 0.67).** A caller declaring
+:data:`~creek_mcp.api.models.LETTER_BESIDE_SINCE_MINOR` or later may send its
+course, the entry's own journal id and a care flag, and is told every past note
+the letter was shown, a repeat included, so that it can remove the letter when
+one of its own pages goes. An earlier caller sends none of it, is told of none,
+and its letters are read beside none.
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
@@ -50,9 +57,10 @@ from pydantic import ValidationError
 
 from creek.care.guardrail import CARE_SIGNAL, acute_distress_guard
 from creek.classify.llm.request_key import InvalidRequestKeyError
-from creek.models import PrivacyTier
+from creek.models import Frequency, Phase, PrivacyTier
 from creek.voice_drafts import VoiceDraftAction, VoiceDraftWriteResult
 from creek_mcp.api.models import (
+    LETTER_BESIDE_SINCE_MINOR,
     LETTER_RATE_LIMITED_SINCE_MINOR,
     OK_STATUS,
     PROVENANCE_SINCE_MINOR,
@@ -62,6 +70,7 @@ from creek_mcp.api.models import (
     CareSignal,
     ErrorCode,
     JournalAction,
+    LetterPastNote,
     LetterRequest,
     LetterResponse,
     ReflectionStatus,
@@ -81,7 +90,8 @@ from creek_mcp.httpapi.generation import (
     served_error_code,
     serves_request_key_rejected,
 )
-from creek_mcp.httpapi.journal import admissible_external_id
+from creek_mcp.httpapi.journal import admissible_external_id, journal_source_keys
+from creek_mcp.httpapi.own_journal import own_journal
 from creek_mcp.httpapi.vault import configured_vault, request_key_of
 from creek_mcp.provenance import InferenceProvenance
 from creek_mcp.tools.handshake import vault_available
@@ -89,10 +99,10 @@ from creek_mcp.tools.letter import (
     LetterCall,
     LetterEscalation,
     LetterRefusal,
-    LetterSource,
     letter_voice,
     write_letter,
 )
+from creek_mcp.tools.letter_prompt import CourseNote, LetterSource
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -104,6 +114,7 @@ if TYPE_CHECKING:
     from creek.classify.llm.request_key import RequestKey
     from creek.link.embeddings import TextEmbedder
     from creek_mcp.httpapi.context import RequestContext
+    from creek_mcp.httpapi.own_journal import OwnJournal
     from creek_mcp.tier_ceiling import TierCeiling
     from creek_mcp.tools.letter import LetterLLMFactory, LetterOutcome, LetterWrite
     from creek_mcp.tools.reflect import GroundingSession
@@ -124,10 +135,13 @@ class _Answer(NamedTuple):
         outcome: What :func:`~creek_mcp.tools.letter.write_letter` answered.
         related: The admitted related surfaces; empty unless the outcome is a
             stored letter and the caller's minor can describe them.
+        past_notes: The past notes a stored letter was shown, named the caller's
+            way.
     """
 
     outcome: LetterOutcome
-    related: RelatedCompiled
+    related: RelatedCompiled = _NO_RELATED
+    past_notes: tuple[LetterPastNote, ...] = ()
 
 
 REFUSAL_CODES: Final[dict[LetterRefusal, ErrorCode]] = {
@@ -136,13 +150,15 @@ REFUSAL_CODES: Final[dict[LetterRefusal, ErrorCode]] = {
     LetterRefusal.RATE_LIMITED: ErrorCode.RATE_LIMITED,
     LetterRefusal.REQUEST_KEY_REJECTED: ErrorCode.REQUEST_KEY_REJECTED,
     LetterRefusal.EMPTY_LETTER: ErrorCode.TEMPORARILY_UNAVAILABLE,
+    LetterRefusal.PAST_NOTE_GONE: ErrorCode.TEMPORARILY_UNAVAILABLE,
     LetterRefusal.STORAGE_BUSY: ErrorCode.TEMPORARILY_UNAVAILABLE,
     LetterRefusal.STORAGE_INVALID: ErrorCode.INTERNAL_ERROR,
 }
 """The wire code for every refusal; total over :class:`LetterRefusal`.
 
-A blank model turn and an unavailable provider are both retryable: neither
-stored anything, and the next attempt may succeed. A slot that is not a valid
+A blank model turn, an unavailable provider and a past note erased while its
+letter was being written are all retryable: none stored anything, and the next
+attempt may succeed. A slot that is not a valid
 draft is an internal error, never ``privacy_refused`` — that would claim a
 privacy decision the adapter did not make.
 
@@ -268,7 +284,15 @@ async def _parsed_body(request: Request) -> LetterRequest | None:
         return None
 
 
-def _source(parsed: LetterRequest) -> LetterSource:
+def _beside_is_served(request: Request, parsed: LetterRequest) -> bool:
+    """Whether this caller's declared minor published every field it sent."""
+    added = {"course", "journal_external_id", "care"}
+    return not added & parsed.model_fields_set or declared_minor_at_least(
+        request, LETTER_BESIDE_SINCE_MINOR
+    )
+
+
+def _source(parsed: LetterRequest, entry_sources: tuple[str, ...]) -> LetterSource:
     """Project the wire request onto the tool's source."""
     return LetterSource(
         content=parsed.content,
@@ -277,6 +301,32 @@ def _source(parsed: LetterRequest) -> LetterSource:
         kind=parsed.note.kind,
         tier=PrivacyTier(parsed.tier.value),
         title=parsed.title,
+        careful=bool(parsed.care),
+        course=tuple(
+            (
+                Frequency(piece.frequency.value),
+                None if piece.phase is None else Phase(piece.phase.value),
+                CourseNote(piece.title, piece.text),
+            )
+            for piece in parsed.course or ()
+        ),
+        entry_sources=entry_sources,
+    )
+
+
+def _entry_sources(
+    request: Request, vault: Path, context: RequestContext, parsed: LetterRequest
+) -> tuple[str, ...]:
+    """Return the source keys the vault may hold the caller's own entry under."""
+    if parsed.journal_external_id is None:
+        return ()
+    return tuple(
+        journal_source_keys(
+            vault,
+            context.consumer,
+            parsed.journal_external_id,
+            allow_legacy=len(request.app.state.consumer_ids) == 1,
+        )
     )
 
 
@@ -304,6 +354,8 @@ def _write(
     vault = configured_vault(request)
     if vault is None or not vault_available(vault):
         return None
+    serve_beside = declared_minor_at_least(request, LETTER_BESIDE_SINCE_MINOR)
+    warmer = request.app.state.index_warmer
     call = LetterCall(
         vault_path=vault,
         external_id=external_id,
@@ -315,11 +367,24 @@ def _write(
         # #2126: an owner-voiced letter only for a caller that can read
         # ``voice``; below it the prompt is the generic one, byte for byte.
         apply_owner_voice=declared_minor_at_least(request, VOICE_SINCE_MINOR),
+        # #2531: past notes only for a caller that can be told which ones.
+        names_past_notes=serve_beside,
+        warmer=warmer,
+        pool_capped=request_key is None,
     )
-    source = _source(parsed)
-    outcome = write_letter(call, source)
-    if not serve_related or not isinstance(outcome, VoiceDraftWriteResult):
-        return _Answer(outcome, _NO_RELATED)
+    source = _source(parsed, _entry_sources(request, vault, context, parsed))
+    # Index upkeep this letter finds due waits until it has its answer.
+    with nullcontext() if warmer is None else warmer.answering():
+        outcome = write_letter(call, source)
+    if not isinstance(outcome, VoiceDraftWriteResult):
+        return _Answer(outcome)
+    past_notes = (
+        _named_past_notes(outcome, own_journal(request, vault, context))
+        if serve_beside
+        else ()
+    )
+    if not serve_related:
+        return _Answer(outcome, past_notes=past_notes)
     lookup: RelatedLookup = request.app.state.letter_related_lookup or partial(
         _default_related_lookup,
         session=request.app.state.letter_grounding_session,
@@ -327,7 +392,21 @@ def _write(
         production=build_factory is None,
     )
     return _Answer(
-        outcome, _related(lookup, vault, source.content, call.ceiling, source.tier)
+        outcome,
+        _related(lookup, vault, source.content, call.ceiling, source.tier),
+        past_notes,
+    )
+
+
+def _named_past_notes(
+    outcome: LetterWrite, own: OwnJournal
+) -> tuple[LetterPastNote, ...]:
+    """Name each past note a stored letter was shown, the caller's own by its id."""
+    return tuple(
+        LetterPastNote(
+            fragment_id=note.fragment_id, external_id=own.external_id(note.origin)
+        )
+        for note in outcome.record.past_notes
     )
 
 
@@ -371,7 +450,7 @@ def _letter(
     inference_source: str | None,
     *,
     serve_voice: bool,
-    related: RelatedCompiled = _NO_RELATED,
+    answer: _Answer,
 ) -> Response:
     """Project a stored letter onto the closed response model.
 
@@ -386,8 +465,9 @@ def _letter(
     voice the stored letter was written in, so an ``unchanged`` letter reports
     it without a model call.
 
-    *related* (#2127) is already empty unless the caller's minor can describe
-    it; each of its three lists is dropped when empty, never sent empty.
+    *answer*'s related surfaces (#2127) and past notes (#2531) are already empty
+    unless the caller's minor can describe them; each list is dropped when
+    empty, never sent empty.
 
     Returns:
         The ``200``, or ``internal_error`` when the stored record cannot be
@@ -395,6 +475,7 @@ def _letter(
         which must not reach it even as a label.
     """
     record = outcome.record
+    related = answer.related
     try:
         payload = LetterResponse(
             status=OK_STATUS,
@@ -416,6 +497,7 @@ def _letter(
                 RelatedThread.model_validate(row) for row in related.threads
             ]
             or None,
+            past_notes=list(answer.past_notes) or None,
         )
     except (ValidationError, ValueError, KeyError):
         return error_response(ErrorCode.INTERNAL_ERROR, context)
@@ -426,6 +508,7 @@ def _letter(
         "related_praxis",
         "related_eddies",
         "related_threads",
+        "past_notes",
     ):
         if body[key] is None:
             body.pop(key)
@@ -464,7 +547,7 @@ def _render(
         context,
         inference_source,
         serve_voice=serve_voice,
-        related=answer.related,
+        answer=answer,
     )
 
 
@@ -482,7 +565,7 @@ async def handle_letter(request: Request) -> Response:
     if not admissible_external_id(external_id):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     parsed = await _parsed_body(request)
-    if parsed is None:
+    if parsed is None or not _beside_is_served(request, parsed):
         return error_response(ErrorCode.INVALID_REQUEST, context)
     try:
         request_key = request_key_of(request)

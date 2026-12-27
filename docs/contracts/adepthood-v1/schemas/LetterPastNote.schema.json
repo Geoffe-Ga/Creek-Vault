@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "description": "One of the owner's past notes a letter was shown (#2531).\n\nAttributes:\n    fragment_id: The note's stable vault-side identity.\n    external_id: The caller's own id for it, when the caller wrote it with\n        ``PUT /v1/journal-entries/{external_id}``; else ``null``.",
+  "properties": {
+    "external_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The caller's own journal id for the note, or null.",
+      "title": "External Id"
+    },
+    "fragment_id": {
+      "description": "Stable vault-side fragment identity.",
+      "title": "Fragment Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "fragment_id",
+    "external_id"
+  ],
+  "title": "LetterPastNote",
+  "type": "object"
+}

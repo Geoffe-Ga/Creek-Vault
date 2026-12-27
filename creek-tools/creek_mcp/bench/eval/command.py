@@ -267,7 +267,7 @@ def _models(text: str) -> tuple[str, ...]:
     return models
 
 
-def _refuse_unused(
+def refuse_unused(
     args: argparse.Namespace, flags: tuple[tuple[str, str], ...], reason: str
 ) -> None:
     """Refuse any of *flags* given where *reason* says it would be ignored."""
@@ -277,7 +277,7 @@ def _refuse_unused(
             raise EvalPlanError(msg)
 
 
-def _require_credentials(
+def require_credentials(
     provider: str | None,
     key_env: str | None,
     flags: tuple[str, str],
@@ -313,11 +313,11 @@ def _live_credentials(
             its credentials.
     """
     if args.mode != EvalMode.LIVE:
-        _refuse_unused(args, _PROMPT_MODEL_FLAGS, "--mode live")
+        refuse_unused(args, _PROMPT_MODEL_FLAGS, "--mode live")
         return None
     if args.provider != "openai":
-        _refuse_unused(args, _OPENAI_ONLY_FLAGS, "--provider openai")
-    return _require_credentials(
+        refuse_unused(args, _OPENAI_ONLY_FLAGS, "--provider openai")
+    return require_credentials(
         args.provider, args.api_key_env, ("--provider", "--api-key-env"), environ
     )
 
@@ -357,9 +357,9 @@ def _judge(
 ) -> tuple[Judge, JudgeKind]:
     """Build the judge: hermetic by default, routed only when asked and keyed."""
     if args.judge != JudgeKind.ROUTED:
-        _refuse_unused(args, _JUDGE_FLAGS, "--judge routed")
+        refuse_unused(args, _JUDGE_FLAGS, "--judge routed")
         return HermeticJudge(), JudgeKind.HERMETIC
-    provider, key_env = _require_credentials(
+    provider, key_env = require_credentials(
         args.judge_provider,
         args.judge_api_key_env,
         ("--judge-provider", "--judge-api-key-env"),
@@ -404,7 +404,7 @@ def _corpus_vault(args: argparse.Namespace, environ: Mapping[str, str]) -> Path 
     if vault is None:
         if args.i_own_this_vault:
             raise EvalPlanError(_VAULT_ONLY.format("--i-own-this-vault"))
-        _refuse_unused(args, _VAULT_FLAGS, "--corpus-vault")
+        refuse_unused(args, _VAULT_FLAGS, "--corpus-vault")
         return None
     if environ.get("CI", "").strip():
         raise EvalPlanError(_UNDER_CI)

@@ -862,7 +862,7 @@ def test_a_managed_letter_is_written_with_the_writers_key(
     monkeypatch: pytest.MonkeyPatch,
     every_log: pytest.LogCaptureFixture,
 ) -> None:
-    """The vault's letter generation runs on the writer's key, which is not stored."""
+    """Placing the entry and writing to it both run on the writer's unstored key."""
     vendor = _Vendor(monkeypatch)
     body = {
         "content": ENTRY,
@@ -878,7 +878,7 @@ def test_a_managed_letter_is_written_with_the_writers_key(
         )
 
     assert response.status_code == HTTP_OK, response.text
-    assert vendor.keys_sent() == [CANARY_KEY]
+    assert vendor.keys_sent() == [CANARY_KEY, CANARY_KEY]
     _assert_canary_absent(tmp_path, every_log, response)
 
 

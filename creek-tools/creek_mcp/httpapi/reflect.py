@@ -45,7 +45,6 @@ from pydantic import ValidationError
 
 from creek.care.guardrail import acute_distress_guard
 from creek.classify.llm.request_key import InvalidRequestKeyError
-from creek.vault.index import open_ready_index
 from creek_mcp.api.models import (
     PAST_NOTES_SINCE_MINOR,
     RELATED_FIELDS_SINCE_MINOR,
@@ -74,7 +73,7 @@ from creek_mcp.httpapi.generation import (
 from creek_mcp.httpapi.journal import journal_source_keys
 from creek_mcp.httpapi.own_journal import own_journal
 from creek_mcp.httpapi.vault import configured_vault, request_key_of
-from creek_mcp.past_grounding import INDEX_FAILURES, is_admitted
+from creek_mcp.past_grounding import origins_now
 from creek_mcp.provenance import InferenceProvenance
 from creek_mcp.tools.reflect import (
     PROMPT_TOO_LONG_REASON,
@@ -430,7 +429,7 @@ def _confirm_past_notes(
     remembering = [note for note in result.get("notes", []) if "past_note" in note]
     if not remembering:
         return
-    origins = _origins_now(
+    origins = origins_now(
         own.vault, {note["past_note"]["id"] for note in remembering}, ceiling
     )
     for note in remembering:
@@ -440,37 +439,6 @@ def _confirm_past_notes(
             note["past_note"] = note["past_note"] | {"external_id": external_id}
         else:
             del note["past_note"]
-
-
-def _origins_now(
-    vault: Path, fragment_ids: set[str], ceiling: TierCeiling
-) -> dict[str, str | None]:
-    """Return each fragment still held within *ceiling*, and where it came from.
-
-    Args:
-        vault: The vault root.
-        fragment_ids: The fragments to check, each against its file.
-        ceiling: The caller's declared ceiling.
-
-    Returns:
-        ``source.origin_key`` by fragment id; empty when the index cannot say.
-    """
-    try:
-        index = open_ready_index(vault)
-        if index is None:
-            return {}
-        with index:
-            rows = [index.get(fragment_id) for fragment_id in fragment_ids]
-    except INDEX_FAILURES as exc:
-        _REFUSAL_LOGGER.warning(
-            "Past notes withheld: the index failed (%s)", type(exc).__name__
-        )
-        return {}
-    return {
-        row.id: row.source_id
-        for row in rows
-        if row is not None and is_admitted(row, ceiling)
-    }
 
 
 def _own_sources(

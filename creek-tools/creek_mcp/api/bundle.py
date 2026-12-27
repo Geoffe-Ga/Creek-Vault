@@ -398,8 +398,16 @@ _LETTER_SUCCESS: Final[dict[str, Any]] = {
     "related_praxis": [_EXAMPLE_PRAXIS],
     "related_eddies": [_EXAMPLE_EDDY],
     "related_threads": [_EXAMPLE_THREAD],
+    "past_notes": [
+        {"fragment_id": "frag-3f9a01c2d4e5", "external_id": "entry-41"},
+        {"fragment_id": "frag-6b2e47a0c913", "external_id": None},
+    ],
 }
 """A first letter, stored as the Voice Draft at the caller's id.
+
+``past_notes`` (contract 0.67, #2531) names every past note the letter was shown:
+the first is the caller's own page, so deleting that page deletes the letter it
+keeps; the second is one the caller did not write.
 
 The three ``related_*`` fields (contract 0.36, #2127) name the practices,
 eddies and threads the letter's source entry touches. Shown present so a

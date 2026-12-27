@@ -73,3 +73,22 @@ reflection. That is new: before, titles did. The owner approved it on
   ignoring part of the vault, chosen by file order.
 - **Bodies in the index.** It would save opening three files, and put every
   note's text in a second place that a purge must reach.
+
+## Addendum, 2026-12-27: letters read beside past notes too
+
+A letter remembers with its writer and names where they stand (#2530). So it uses
+the same lookup, at the same bound and under the same tier rule. Four things
+differ.
+
+- **An entry is placed even when the vault holds no past writing.** A letter
+  teaches the place itself, so the short call is worth it on its own.
+- **A letter is kept, and a reflection is not.** So a letter records every past
+  note it was shown, and erasing one of them erases the letter. It counts what
+  was shown and not what was quoted, because telling the two apart would mean
+  matching words. The caller is sent the same list (contract 0.67), so that it
+  can delete the copy it keeps. A caller that cannot be told is shown no past
+  note.
+- **The two newest letters are shown as well**, cut to their openings, so that a
+  new one does not repeat them. They do not count as sources.
+- **An entry flagged for care is read beside nothing.** On such a page care comes
+  before teaching.

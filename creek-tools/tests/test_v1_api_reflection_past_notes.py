@@ -17,8 +17,8 @@ from starlette.testclient import TestClient
 
 from creek.vault.index import open_index
 from creek.vault.past_notes import Relation
+from creek_mcp import past_grounding
 from creek_mcp.api.models import PAST_NOTES_SINCE_MINOR, PastNoteRelation
-from creek_mcp.httpapi import reflect
 from creek_mcp.index_warmer import IndexWarmer
 from tests.test_past_notes import _write
 from tests.v1_api_support import REFLECTIONS_PATH, build_app, headers, seed_vault
@@ -225,7 +225,7 @@ def test_a_past_note_that_cannot_be_checked_again_is_left_out(
 ) -> None:
     """Not knowing whether the page still stands is answered like knowing it is gone."""
     _save_entry(api, vault)
-    monkeypatch.setattr(reflect, "open_ready_index", index)
+    monkeypatch.setattr(past_grounding, "open_ready_index", index)
 
     response = _reflect(api, vault, journal_external_id=ENTRY_ID)
 

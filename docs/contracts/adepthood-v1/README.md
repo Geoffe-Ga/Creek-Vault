@@ -119,6 +119,16 @@ When 100 uploads or 100 MiB are already waiting, you get the `503
 temporarily_unavailable` with `Retry-After` you got before. A caller below
 `0.59` is answered exactly as before.
 
+## What a letter is read beside (`letters`, contract `0.67`)
+
+`POST /v1/letters/{external_id}` takes your `course`, the entry's
+`journal_external_id` and a `care` flag, all optional. Send the whole course: the
+vault uses only what is about the place the entry stands, and stores none of it.
+`past_notes` in the answer names every past note the letter was shown, quoted or
+not (`examples/letters/success.json`). When one of them is your own page
+(`external_id` is not `null`) and you delete it, delete the letter you keep too.
+With `care: true` the letter is a careful one, read beside nothing.
+
 ## Which tracked habits an entry says were done (`completion-checks`, contract `0.66`)
 
 `POST /v1/completion-checks` takes one entry, its tier and up to 60 habits and

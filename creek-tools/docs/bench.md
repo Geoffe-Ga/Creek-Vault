@@ -871,6 +871,30 @@ There are deliberately **two** artifacts:
 Splitting them is the point. Putting prompts in the report would have meant
 weakening its content-free invariant to satisfy a reporting requirement.
 
+## Letters, before and now
+
+[#2532](https://github.com/Geoffe-Ga/Creek-Vault/issues/2532). A test can show
+what a letter was asked for. Whether it is a good letter is for a person to say.
+
+```bash
+./scripts/bench.sh letters --out letters.md             # the prompts; no model
+./scripts/bench.sh letters --mode live --provider anthropic --model MODEL \
+    --api-key-env MY_KEY --out letters.md               # the letters themselves
+```
+
+The file holds seven invented pages (`creek_mcp/bench/letter_cases.py`): the
+overdose and the medicine at several Frequencies, a plain day on which a practice
+would feel forced, a page nobody could place, a place whose overdose has a
+clinical name, and a page flagged for care. Under each are the version used until
+#2530 and the one used now. It opens with the questions to ask of each pair, and
+gives no score.
+
+By default it shows the two prompts exactly as a vault would send them, and no
+model, key or network is involved. A live run makes fourteen calls, two for each
+page, each capped at a letter's own output limit. It needs `--provider`,
+`--model` and `--api-key-env`, and the provider's own consent gate applies, as
+for `bench eval`.
+
 ## Pipeline capacity
 
 Issue [#2205](https://github.com/Geoffe-Ga/Creek-Vault/issues/2205), the

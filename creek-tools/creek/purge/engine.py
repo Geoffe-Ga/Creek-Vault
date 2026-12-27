@@ -64,6 +64,7 @@ from creek.ingest.staged_uploads import (
 )
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
 from creek.purge.dryrun import DryRunLedger
+from creek.purge.letters import LETTER_RELDIR, letter_was_shown
 from creek.purge.meta import (
     JOB_LOCK_RELPATH,
     META_RELDIR,
@@ -1397,6 +1398,8 @@ class PurgeEngine:
             result.deleted_files.append(str(frag_file))
             result.affected_fragment_ids.append(fragment_id)
             result.fragments_affected = 1
+            # Before the scrub, which takes this fragment's id out of a letter.
+            self._purge_letters(fragment_id, result)
             # Strictly before the scrub: the lexicon's only link back to
             # this fragment is a ``[[<id>]]`` wikilink, and the scrub
             # rewrites it to ``[[[purged]]]``. Swept afterwards, the
@@ -1410,14 +1413,14 @@ class PurgeEngine:
                 fragment_id=fragment_id,
                 exclude=frag_file,
             )
-            result.wikilinks_removed = wiki_count
-            result.markdown_links_removed = md_count
+            result.wikilinks_removed += wiki_count
+            result.markdown_links_removed += md_count
             result.provenance_scrubbed += prov_count
-            result.threads_updated = self._decrement_counts(
+            result.threads_updated += self._decrement_counts(
                 "02-Threads",
                 thread_ids,
             )
-            result.eddies_updated = self._decrement_counts(
+            result.eddies_updated += self._decrement_counts(
                 "03-Eddies",
                 eddy_ids,
             )
@@ -2077,6 +2080,45 @@ class PurgeEngine:
         return [page for page in known if page.is_relative_to(root) and page.exists()]
 
     def _purge_single(
+        self,
+        frag_file: Path,
+        post: frontmatter.Post,
+        result: PurgeResult,
+    ) -> None:
+        """Purge one fragment, and the letters that were shown it.
+
+        Args:
+            frag_file: Fragment file to remove.
+            post: Parsed frontmatter of ``frag_file``.
+            result: Result object being accumulated.
+        """
+        frag_id = post.get("id")
+        if isinstance(frag_id, str):
+            self._purge_letters(frag_id, result)
+        self._purge_page(frag_file, post, result)
+
+    def _purge_letters(self, fragment_id: str, result: PurgeResult) -> None:
+        """Erase the vault-written letters that were shown *fragment_id* (#2530).
+
+        A letter may speak of any past note it was shown, in words no scrub can
+        find, so the whole letter goes. It is a fragment of its own, so it is
+        purged and counted as one.
+
+        Args:
+            fragment_id: Id of the fragment being purged. Empty skips.
+            result: Result object being accumulated.
+        """
+        root = self.vault_path / LETTER_RELDIR
+        if not fragment_id or not root.is_dir():
+            return
+        for page in self._pages_mentioning(root, fragment_id):
+            if self._skip_as_removed(page):
+                continue
+            post = self._load_frontmatter_for_match(page)
+            if post is not None and letter_was_shown(post, fragment_id):
+                self._purge_page(page, post, result)
+
+    def _purge_page(
         self,
         frag_file: Path,
         post: frontmatter.Post,

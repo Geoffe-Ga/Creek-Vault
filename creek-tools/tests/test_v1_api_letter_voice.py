@@ -35,6 +35,7 @@ from creek_mcp.api.models import (
     LetterResponse,
 )
 from creek_mcp.tools.letter import LetterSource, build_letter_prompt
+from creek_mcp.tools.letter_prompt import LetterBeside
 from tests.test_reply_voice import OWNER_STYLE
 from tests.v1_api_support import build_app, envelope, headers, seed_vault
 
@@ -63,7 +64,10 @@ _OWNER_INSTRUCTIONS: Final[tuple[str, ...]] = (
 
 
 class _Spy:
-    """A tier-keyed letter factory recording every prompt."""
+    """A tier-keyed letter factory recording every letter's prompt.
+
+    Asked where the entry stands, it answers with nothing.
+    """
 
     def __init__(self) -> None:
         """Start with no prompts."""
@@ -74,6 +78,8 @@ class _Spy:
         del tier, max_tokens
 
         def _complete(prompt: str) -> str:
+            if "<note>" not in prompt:
+                return "{}"
             self.prompts.append(prompt)
             return _LETTER
 
@@ -130,22 +136,21 @@ def _post(
 def test_the_higher_self_prompt_is_unchanged_without_owner_style() -> None:
     """No owner evidence: exactly today's prompt."""
     assert build_letter_prompt(_source()) == build_letter_prompt(
-        _source(), HIGHER_SELF_STYLE
+        _source(), LetterBeside(style=HIGHER_SELF_STYLE)
     )
     assert "owner's own style" not in build_letter_prompt(_source())
 
 
-def test_the_owner_prompt_keeps_care_first_and_the_higher_self_framing() -> None:
-    """Care policy, then the framing, then the owner's style, then the material."""
+def test_the_owner_prompt_keeps_care_first_and_the_whole_adept_framing() -> None:
+    """Care policy, then who is writing, then the owner's style, then the material."""
     style = ReplyStyle(ReplyVoice.OWNER, ("zz-style-zz " + OWNER_STYLE,))
 
-    prompt = build_letter_prompt(_source(), style)
+    prompt = build_letter_prompt(_source(), LetterBeside(style=style))
 
     assert prompt.startswith(CARE_POLICY)
-    assert "their own Higher Self's voice" in prompt
-    assert "in the owner's own style, as described below" in prompt
+    assert "as their Whole Adept: the same person, further along" in prompt
     assert (
-        prompt.index("Higher Self's voice")
+        prompt.index("Whole Adept")
         < prompt.index("zz-style-zz")
         < prompt.index("<note>")
     )
