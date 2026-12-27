@@ -32,7 +32,8 @@ from creek.ingest.base import (
     RawDocument,
     normalize_encoding,
 )
-from creek.ingest.chatgpt_markup import without_markup
+from creek.ingest.chatgpt_markup import count_sources_not_found, without_markup
+from creek.ingest.chatgpt_sources import NOT_FOUND
 from creek.ingest.export_source import ExportIngestor, export_directories
 from creek.ingest.turns import group_turn_runs, merge_turn_texts
 from creek.models import Authorship
@@ -79,14 +80,16 @@ class ChatGPTIngestor(ExportIngestor):
         self._on_other_branches = 0
         self._without_words = 0
         self._group_chats = 0
+        self._sources_not_found = 0
 
     def left_out(self) -> list[str]:
         """Say what the export holds that was not filed, as counts.
 
         Returns:
             One sentence each for messages in another version of a conversation
-            (#2505), notes with nothing to read (#2516) and group chats (#2515).
-            Nothing for a kind the export has none of.
+            (#2505), notes with nothing to read (#2516), group chats (#2515) and
+            sources cited but not in the export (#2522). Nothing for a kind the
+            export has none of.
         """
         said = [
             (
@@ -105,8 +108,14 @@ class ChatGPTIngestor(ExportIngestor):
                 "ChatGPT group chat(s). They hold what other people wrote, so "
                 "Creek does not import them.",
             ),
+            (
+                self._sources_not_found,
+                "link(s) to sources that ChatGPT cites, since the export does not "
+                f'say where they lead. Each note says "{NOT_FOUND}" there.',
+            ),
         ]
         self._on_other_branches = self._without_words = self._group_chats = 0
+        self._sources_not_found = 0
         return [f"Left out {count} {what}" for count, what in said if count]
 
     def discover_tree(self, root: Path) -> list[RawDocument]:
@@ -285,6 +294,7 @@ class ChatGPTIngestor(ExportIngestor):
         )
         filed = [fragment for fragment in fragments if fragment.content.strip()]
         self._without_words += len(fragments) - len(filed)
+        self._sources_not_found += sum(map(_count_sources_not_found, ordered_messages))
         return filed
 
 
@@ -639,6 +649,16 @@ def _extract_message_text(msg: dict[str, Any]) -> str:
         if said
     )
     return "\n".join([*words, *_sent_with(msg, parts)])
+
+
+def _count_sources_not_found(msg: dict[str, Any]) -> int:
+    """Count the sources that a person's or the model's message cites in vain."""
+    if _get_message_role(msg) not in {"user", "assistant"}:
+        return 0
+    return sum(
+        count_sources_not_found(said, msg.get("metadata"))
+        for said in filter(None, map(_words_of_part, _parts_of(msg)))
+    )
 
 
 def _parts_of(msg: dict[str, Any]) -> list[Any]:

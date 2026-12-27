@@ -18,6 +18,7 @@ from creek.cli import app
 from creek.config import CreekConfig
 from creek.ingest.chatgpt import ChatGPTIngestor
 from creek.ingest.chatgpt_markup import without_markup
+from creek.ingest.chatgpt_sources import NOT_FOUND
 from creek.pipeline import Pipeline
 from creek.scaffold import scaffold_vault
 
@@ -254,9 +255,10 @@ class TestHiddenMarkup:
     @pytest.mark.parametrize(
         ("text", "shown"),
         [
-            (f"A weir is a low dam {_CITE}.", "A weir is a low dam."),
-            (f"One {_CITE} two", "One two"),
-            (f"\ue203Herons wade\ue204{_CITE} here", "Herons wade here"),
+            (f"A weir is a low dam {_CITE}.", f"A weir is a low dam ({NOT_FOUND})."),
+            (f"\ue203Herons wade\ue204 {_CITE}", f"Herons wade ({NOT_FOUND})"),
+            (f"One {_tag('cite')} two", "One two"),
+            (f"One {_tag('navlist', 'turn0news1')} two", "One two"),
             (
                 f"By {_entity(_WYE)} at noon",
                 "By The Wye at noon",
@@ -310,8 +312,10 @@ class TestHiddenMarkup:
 
     @pytest.mark.parametrize("listed", [None, "x", {"a": 1}])
     def test_metadata_of_another_shape_says_nothing(self, listed: object) -> None:
-        """The tag goes all the same."""
-        assert without_markup(f"A{_CITE}", {"content_references": listed}) == "A"
+        """The note says that the source is missing."""
+        shown = without_markup(f"A {_CITE}", {"content_references": listed})
+
+        assert shown == f"A ({NOT_FOUND})"
 
     def test_a_note_filed_with_marks_is_put_right(
         self, tmp_path: Path, vault: Path
