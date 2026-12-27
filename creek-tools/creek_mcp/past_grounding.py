@@ -22,6 +22,16 @@ import sqlite3
 from itertools import chain
 from typing import TYPE_CHECKING, Final, NamedTuple, TypeVar
 
+from creek.classify.llm.providers import (
+    PROVIDER_CALL_FAILURES,
+    ProviderRateLimitError,
+    RequestKeyRejectedError,
+)
+from creek.classify.position import (
+    POSITION_MAX_OUTPUT_TOKENS,
+    build_position_prompt,
+    parse_position,
+)
 from creek.models import PrivacyTier
 from creek.vault.index import open_index, open_ready_index
 from creek.vault.past_notes import PastNoteQuery, Position, find_past_notes
@@ -35,6 +45,9 @@ if TYPE_CHECKING:
     from creek.vault.past_notes import PastNote
     from creek_mcp.index_warmer import IndexWarmer
     from creek_mcp.tier_ceiling import TierCeiling
+
+    ModelForBudget = Callable[[int], Callable[[str], str]]
+    """Builds the request's own model for an output budget."""
 
 logger = logging.getLogger(__name__)
 
@@ -215,3 +228,50 @@ def _read(
         logger.warning("Past notes withheld: the index failed (%s)", type(exc).__name__)
         return None
     return answer
+
+
+def placed_by_model(entry: str, llm: ModelForBudget) -> Position:
+    """Ask the request's own model where *entry* stands, or say nowhere.
+
+    A reply without a position is still a reply, so a failed or
+    unreadable answer costs the past notes and nothing else. A rate limit and
+    a refused key are raised instead: the call that writes the reply is about
+    to meet the same answer.
+    """
+    try:
+        answer = llm(POSITION_MAX_OUTPUT_TOKENS)(build_position_prompt(entry))
+        return parse_position(answer)
+    except (ProviderRateLimitError, RequestKeyRejectedError):
+        raise
+    except PROVIDER_CALL_FAILURES as exc:
+        logger.warning("The entry could not be placed: %s", type(exc).__name__)
+        return Position()
+
+
+def origins_now(
+    vault: Path, fragment_ids: set[str], ceiling: TierCeiling
+) -> dict[str, str | None]:
+    """Return each fragment still held within *ceiling*, and where it came from.
+
+    Args:
+        vault: The vault root.
+        fragment_ids: The fragments to check, each against its file.
+        ceiling: The caller's declared ceiling.
+
+    Returns:
+        ``source.origin_key`` by fragment id; empty when the index cannot say.
+    """
+    try:
+        index = open_ready_index(vault)
+        if index is None:
+            return {}
+        with index:
+            rows = [index.get(fragment_id) for fragment_id in fragment_ids]
+    except INDEX_FAILURES as exc:
+        logger.warning("Past notes withheld: the index failed (%s)", type(exc).__name__)
+        return {}
+    return {
+        row.id: row.source_id
+        for row in rows
+        if row is not None and is_admitted(row, ceiling)
+    }

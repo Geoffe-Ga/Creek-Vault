@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A letter teaches.** `POST /v1/letters` used to read one entry and one margin
+  note, and could only agree with you. A letter is now written by your Whole
+  Adept: you, further along, reaching back. It names the Frequency, Mode, Phase
+  and dosage you are writing from, remembers up to three of your own past notes,
+  uses what your course teaches about that place, and leaves you one step. An
+  entry flagged for care gets a short, careful letter instead (#2530).
+- **A letter goes with the notes it was shown.** Erasing a note erases every
+  letter that read it, and the app that asked for the letter is told which notes
+  those were (contract 0.67, #2531).
+- **Read letters side by side.** `./scripts/bench.sh letters --out letters.md`
+  shows the old and the new letter prompt for seven invented pages, with questions
+  for a reader. `--mode live` writes the letters themselves (#2532).
 - **Importing a second folder no longer sets the first one aside.** `creek
   ingest --type markdown` moved every note from any other folder to
   `10-Liminal/Orphaned`, because it took each file it didn't see for deleted.

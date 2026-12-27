@@ -195,10 +195,10 @@ def _assert_content_free(logs: list[str], *, logged: bool = True) -> None:
 
     Args:
         logs: Every captured record.
-        logged: Whether the path under test records its failure at all. Two do
-            not — a letter's model failure and an MCP tool's exception are
-            answered as refusals without a record — and for those the canary
-            asserts only that nothing else on the path quoted the owner.
+        logged: Whether the path under test records its failure at all. An
+            MCP tool's exception is answered as a refusal without a record, and
+            for that the canary asserts only that nothing else on the path
+            quoted the owner.
     """
     assert logs, "no record was captured at all"
     leaked = [text for text in logs if SENTINEL in text]
@@ -317,6 +317,7 @@ def test_a_failing_reflection_logs_no_content(api: TestClient, logs: list[str]) 
 
 
 def test_a_failing_letter_logs_no_content(api: TestClient, logs: list[str]) -> None:
+    """The call that places the entry fails first, and only its type is named."""
     response = api.post(
         "/v1/letters/adepthood-voicedraft-canary",
         json={
@@ -329,7 +330,7 @@ def test_a_failing_letter_logs_no_content(api: TestClient, logs: list[str]) -> N
     )
 
     assert response.status_code != _HTTP_OK
-    _assert_content_free(logs, logged=False)
+    _assert_content_free(logs)
 
 
 def test_a_failing_export_logs_no_content(

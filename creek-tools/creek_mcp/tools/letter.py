@@ -19,10 +19,11 @@ the wire.
    stored, with no model call: a note's first letter is the letter, and a retry
    after a lost acknowledgement costs nothing. A slot above the ceiling is
    refused, exactly as the Voice Draft read is.
-4. *Routing.* The prompt carries only the caller's own entry and note, so its
-   content tier is the declared one. :func:`creek_mcp.tier_ceiling.routing_tier`
-   takes the more sensitive of that and the ceiling-derived tier, and the
-   tier-keyed factory resolves the ``generation`` stage through the vault's
+4. *Routing.* The prompt carries the caller's own entry and note and vault
+   content no more sensitive than them, so its content tier is the declared
+   one. :func:`creek_mcp.tier_ceiling.routing_tier` takes the more sensitive of
+   that and the ceiling-derived tier, and the tier-keyed factory resolves the
+   ``generation`` stage through the vault's
    :class:`~creek.classify.llm.router.ModelRouter`, so an ``INTIMATE`` call is
    forced local or refused (``IntimateRoutingError``), and a cloud provider is
    built only with cloud consent. This module never picks a provider.
@@ -34,12 +35,19 @@ the wire.
 :func:`creek.author.reply_voice.reply_style` reads the owner's own style —
 owner-authored skills, register samples admitted at the caller's ceiling, and
 the voice fingerprint when that ceiling admits ``personal`` — and the prompt
-carries it after the care policy and the Higher Self framing. With none the
-prompt is unchanged, and so it is when the style would push the prompt past the
-shared pool's cap (:func:`_style_within_cap`, #2143). The voice applied is
-stored in the Voice Draft, so a repeat reports it without a model call. Earlier
-letters are AI-authored, zero-weight Voice Drafts under ``11-Other-Authors`` and
-never become style.
+carries it after the care policy and the ask. The voice applied is stored in the
+Voice Draft, so a repeat reports it without a model call. Earlier letters are
+AI-authored, zero-weight Voice Drafts under ``11-Other-Authors`` and never become
+style; the newest ride along only so that a new letter does not repeat them.
+
+**What a letter is read beside (#2530, contract 0.67).** After the same gates the
+entry is placed on the wavelength (its saved labels, else one short call to the letter's
+own model) and up to three of the owner's past notes are found there, each at or
+below both the ceiling and the entry's own tier (ADR-0022). A caller that could
+not be told which notes were used gets neither. The notes are recorded in the
+stored letter, so purging one erases the letter too. What the shared pool's cap
+has no room for is given up in the order :func:`creek_mcp.tools.letter_prompt.fitted`
+says.
 
 **Disclosure.** The audit row and the log records carry lengths, the declared
 tier and a closed-vocabulary outcome only — never the entry, the note, the
@@ -51,11 +59,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cache
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias
 
 from creek._fslock import VaultLockTimeoutError
-from creek.care.guardrail import CARE_POLICY
-from creek.classify.llm.pool_boundary import pool_prompt_within_cap
 from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     ProviderRateLimitError,
@@ -64,6 +71,7 @@ from creek.classify.llm.providers import (
 from creek.config import CONFIG_LOAD_FAILURES
 from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
 from creek.voice_drafts import (
+    DrawnOn,
     VoiceDraftAccessDeniedError,
     VoiceDraftAction,
     VoiceDraftDocument,
@@ -71,10 +79,20 @@ from creek.voice_drafts import (
     VoiceDraftStorageError,
     VoiceDraftWriteResult,
     create_voice_draft_if_absent,
+    delete_voice_draft,
+    newest_voice_drafts,
     read_voice_draft,
 )
 from creek_mcp.api.models import MAX_LETTER_CHARS
 from creek_mcp.audit import MCPAuditLog
+from creek_mcp.past_grounding import (
+    Entry,
+    PastGrounding,
+    admitted_tiers,
+    ground_in_past_notes,
+    origins_now,
+    placed_by_model,
+)
 from creek_mcp.tier_ceiling import (
     TierCeiling,
     routing_tier,
@@ -82,14 +100,23 @@ from creek_mcp.tier_ceiling import (
     to_privacy_override,
     write_tier_allowed,
 )
+from creek_mcp.tools.letter_prompt import (
+    LetterBeside,
+    LetterSource,
+    build_letter_prompt,
+    fitted,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
     from creek.models import PrivacyTier
+    from creek.vault.past_notes import PastNote, Position
+    from creek_mcp.index_warmer import IndexWarmer
 
 __all__ = [
+    "EARLIER_LETTERS",
     "LETTER_MAX_OUTPUT_TOKENS",
     "MAX_LETTER_CHARS",
     "LetterCall",
@@ -105,6 +132,9 @@ __all__ = [
 
 TOOL_NAME: Final[str] = "creek.letter.write"
 """The audit-log tool name of one letter attempt."""
+
+EARLIER_LETTERS: Final[int] = 2
+"""How many letters already written ride along, so that a new one is new."""
 
 LETTER_MAX_OUTPUT_TOKENS: Final[int] = 1_500
 """Hard output budget for one letter turn.
@@ -156,6 +186,8 @@ class LetterRefusal(StrEnum):
             0.28. Raised only for a call that carried a request key; the
             operator's own refused key stays ``PROVIDER_UNAVAILABLE``.
         EMPTY_LETTER: The model's turn was blank; nothing is stored.
+        PAST_NOTE_GONE: A past note the letter was shown is no longer in the
+            vault, so the letter is not kept; asking again writes another.
         STORAGE_BUSY: The Voice Draft mutation lock could not be taken in time.
         STORAGE_INVALID: The addressed slot exists but is not a valid draft.
     """
@@ -165,29 +197,9 @@ class LetterRefusal(StrEnum):
     RATE_LIMITED = "rate_limited"
     REQUEST_KEY_REJECTED = "request_key_rejected"
     EMPTY_LETTER = "empty_letter"
+    PAST_NOTE_GONE = "past_note_gone"
     STORAGE_BUSY = "storage_busy"
     STORAGE_INVALID = "storage_invalid"
-
-
-@dataclass(frozen=True, slots=True)
-class LetterSource:
-    """The caller's own material a letter is written from.
-
-    Attributes:
-        content: The full journal entry.
-        note: The margin note being expanded.
-        anchor_text: The passage the note anchors to.
-        kind: The note's kind token.
-        tier: The source entry's tier, never ``INTIMATE`` from the wire.
-        title: Optional stored title.
-    """
-
-    content: str
-    note: str
-    anchor_text: str
-    kind: str
-    tier: PrivacyTier
-    title: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +259,13 @@ class LetterCall:
             ``voice``: its prompt stays the generic Higher Self one, byte for
             byte, the owner's style is not read, and the letter is stored as
             ``higher_self``.
+        names_past_notes: Whether the caller is told which past notes a letter
+            was shown (contract 0.67). Without that it could not remove the
+            letter with one of them, so its letters are placed nowhere and read
+            beside none, and cost one dial as before.
+        warmer: The server's background index upkeep, or ``None``.
+        pool_capped: Whether the shared pool's prompt cap applies. It does not
+            when the writer's own key pays, a call that never reaches the pool.
     """
 
     vault_path: Path
@@ -256,53 +275,9 @@ class LetterCall:
     build_factory: Callable[[], LetterLLMFactory]
     care_guard: Callable[[str], str | None]
     apply_owner_voice: bool = True
-
-
-def build_letter_prompt(
-    source: LetterSource, style: ReplyStyle = HIGHER_SELF_STYLE
-) -> str:
-    """Compose the letter prompt from the caller's own entry and note.
-
-    Instructions first, then each caller field inside its own named delimiter,
-    so the model can tell the material it is grounded in from the task. The
-    care policy always leads. With the owner's style (#2126) the Higher Self
-    framing is kept and the owner's source-free style block follows the
-    instructions; without it the prompt is exactly the generic one.
-
-    Args:
-        source: The entry and note to write from.
-        style: The owner's style, or :data:`HIGHER_SELF_STYLE` for none.
-
-    Returns:
-        The prompt.
-    """
-    owner = style.voice is ReplyVoice.OWNER
-    voice = (
-        "in their own Higher Self's voice and in the owner's own style, as "
-        "described below,"
-        if owner
-        else "in their own Higher Self's voice,"
-    )
-    instructions = (
-        "You are writing a short, warm letter to the person whose journal this "
-        f"is, {voice} expanding on a margin note left on "
-        "their entry: their words and wisdom handed back, never advice or a plan. "
-        "Stay grounded in the passage the note anchors to and in the entry around "
-        "it; speak in second person, plainly, like a smart friend. If a stage or "
-        "phase of the wavelength fits, name it as a capacity or a season, never as "
-        "who they are and never as above or below another. Be honest about what is "
-        "hard; promise no arrival and no permanence. Leave them free to take or "
-        "leave what you notice. Never refer to yourself as an AI. Return only the "
-        "letter's text: no title, preamble, or Markdown fence."
-    )
-    material = (
-        f"Margin note kind: {source.kind}\n"
-        f"<note>\n{source.note}\n</note>\n\n"
-        f"The passage it anchors to:\n<passage>\n{source.anchor_text}\n</passage>\n\n"
-        f"The full entry for context:\n<entry>\n{source.content}\n</entry>"
-    )
-    head = f"{instructions}\n\n{style.block}" if owner else instructions
-    return f"{CARE_POLICY}\n\n{head}\n\n{material}"
+    names_past_notes: bool = False
+    warmer: IndexWarmer | None = None
+    pool_capped: bool = True
 
 
 LETTER_RATING_TOOL: Final = "creek.letter"
@@ -365,10 +340,16 @@ def _existing_letter(
     return existing
 
 
-def _generate(
-    call: LetterCall, source: LetterSource, style: ReplyStyle
-) -> str | LetterRefusal:
-    """Dial the tier-routed model once and return the bounded letter.
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """One letter just written, and what it was read beside."""
+
+    text: str
+    beside: LetterBeside
+
+
+def _generate(call: LetterCall, source: LetterSource) -> _Written | LetterRefusal:
+    """Gather what the letter is read beside, dial the model, return its letter.
 
     The cap clause is ordered **first** and that ordering is the whole of
     #1903 step 6 on this side of the seam:
@@ -381,11 +362,22 @@ def _generate(
     request key is ordered ahead of the broad clause for the same reason
     (contract 0.28): it too subclasses ``RuntimeError``, and it clears only
     when the writer replaces the key.
+
+    Placing an unplaced entry is a dial of its own, so it happens in here,
+    under the same clauses.
     """
     tier = routing_tier(call.ceiling, source.tier)
     try:
-        llm = call.build_factory()(tier, max_tokens=LETTER_MAX_OUTPUT_TOKENS)
-        completion = llm(build_letter_prompt(source, style))
+        factory = call.build_factory()
+
+        def model(max_tokens: int) -> _LetterLLM:
+            return factory(tier, max_tokens=max_tokens)
+
+        beside = fitted(
+            source, _read_beside(call, source, model), capped=call.pool_capped
+        )
+        prompt = build_letter_prompt(source, beside)
+        letter = _bounded_letter(model(LETTER_MAX_OUTPUT_TOKENS)(prompt))
     except ProviderRateLimitError:
         return LetterRefusal.RATE_LIMITED
     except RequestKeyRejectedError:
@@ -399,23 +391,114 @@ def _generate(
         # (#2083). No new log record here: ``_log_outcome`` already writes the
         # closed-vocabulary record the module's Disclosure paragraph allows.
         return LetterRefusal.PROVIDER_UNAVAILABLE
-    letter = _bounded_letter(completion)
-    return letter or LetterRefusal.EMPTY_LETTER
+    return _Written(letter, beside) if letter else LetterRefusal.EMPTY_LETTER
+
+
+def _read_beside(
+    call: LetterCall, source: LetterSource, model: Callable[[int], _LetterLLM]
+) -> LetterBeside:
+    """Gather what this letter is read beside (#2530).
+
+    A careful letter is read beside nothing and costs no lookup.
+    """
+    if source.careful:
+        return LetterBeside()
+    past = _past_beside(call, source, model)
+    position = past.position
+    admitted = admitted_tiers(call.ceiling, source.tier)
+    earlier = newest_voice_drafts(
+        call.vault_path, admits=admitted.__contains__, limit=EARLIER_LETTERS
+    )
+    return LetterBeside(
+        position=position,
+        past=past.notes,
+        earlier=tuple(draft.content for draft in earlier),
+        course=source.course_at(position),
+        style=_letter_style(call, position),
+    )
+
+
+def _past_beside(
+    call: LetterCall, source: LetterSource, model: Callable[[int], _LetterLLM]
+) -> PastGrounding:
+    """Return where the entry stands, and the past notes to read it beside.
+
+    Where it stands comes from its saved labels, else one short call to the
+    letter's own model, made even when the vault holds no past writing: a place
+    is worth teaching on its own. Only for a caller that is told which notes
+    were used, because only it can let the letter go with one of them.
+    """
+    if not call.names_past_notes:
+        return PastGrounding()
+
+    @cache
+    def place(text: str) -> Position:
+        return placed_by_model(text, model)
+
+    past = ground_in_past_notes(
+        Entry(source.content, tier=source.tier, sources=source.entry_sources),
+        call.vault_path,
+        call.ceiling,
+        place=place,
+        warmer=call.warmer,
+    )
+    if past.position.is_placed:
+        return past
+    return past._replace(position=place(source.content).linked_as(past.position))
+
+
+def _every_note_still_held(call: LetterCall, past: tuple[PastNote, ...]) -> bool:
+    """Return whether the vault still holds every past note the letter was shown.
+
+    A letter takes seconds, and the owner may erase a note meanwhile.
+    """
+    ids = {note.fragment_id for note in past}
+    return not ids or ids <= origins_now(call.vault_path, ids, call.ceiling).keys()
+
+
+def _store_while_held(
+    call: LetterCall, source: LetterSource, written: _Written
+) -> LetterWrite | LetterRefusal:
+    """Store the letter, and take it back if a note it was shown has gone.
+
+    Checked after the write and not before it: a purge that comes later finds
+    the letter by itself, and one that came earlier is seen here.
+    """
+    stored = _store(call, source, written)
+    if isinstance(stored, LetterRefusal) or stored.action is VoiceDraftAction.UNCHANGED:
+        return stored
+    if _every_note_still_held(call, written.beside.past):
+        return stored
+    try:
+        delete_voice_draft(
+            vault_path=call.vault_path,
+            external_id=call.external_id,
+            existing_is_admitted=lambda tier: tier_allowed(tier, call.ceiling),
+        )
+    except (OSError, RuntimeError):
+        # A lock held elsewhere, or a derived store that would not clear. The
+        # caller is refused either way, and its own delete finishes the work.
+        return LetterRefusal.STORAGE_BUSY
+    return LetterRefusal.PAST_NOTE_GONE
 
 
 def _store(
-    call: LetterCall, source: LetterSource, letter: str, voice: ReplyVoice
+    call: LetterCall, source: LetterSource, written: _Written
 ) -> LetterWrite | LetterRefusal:
-    """Store *letter* first-writer-wins under the caller's id, with its voice."""
+    """Store the letter first-writer-wins, with its voice and the notes it was shown."""
     try:
         return create_voice_draft_if_absent(
             vault_path=call.vault_path,
             external_id=call.external_id,
             document=VoiceDraftDocument(
-                content=letter,
+                content=written.text,
                 title=source.title,
                 tier=source.tier,
-                voice=voice.value,
+                voice=written.beside.style.voice.value,
+                past_notes=tuple(
+                    DrawnOn(note.fragment_id, note.origin)
+                    for note in written.beside.past
+                ),
             ),
             existing_is_admitted=lambda tier: tier_allowed(tier, call.ceiling),
         )
@@ -432,8 +515,11 @@ def _care_reason(call: LetterCall, source: LetterSource) -> str | None:
     return call.care_guard(source.content) or call.care_guard(source.note)
 
 
-def _letter_style(call: LetterCall) -> ReplyStyle:
+def _letter_style(call: LetterCall, position: Position) -> ReplyStyle:
     """Return the style this letter is written in (#2126).
+
+    *position* picks the owner's skills and the shipped tone for that place, as
+    it does for a reflection (ADR-0022).
 
     Read after the ceiling, care and stored-letter gates, so an above-ceiling,
     escalated or repeated call reads none of the owner's style. It *is* read
@@ -450,22 +536,11 @@ def _letter_style(call: LetterCall) -> ReplyStyle:
         return HIGHER_SELF_STYLE
     from creek.author.reply_voice import reply_style
 
-    return reply_style(call.vault_path, override=to_privacy_override(call.ceiling))
-
-
-def _style_within_cap(source: LetterSource, style: ReplyStyle) -> ReplyStyle:
-    """Return *style*, or the generic one when its prompt exceeds the pool's cap.
-
-    The pool refuses a prompt over its cap, and a letter in the Higher Self
-    voice is worth more than none (#2143). The rule is the one a reflection
-    follows (:func:`creek_mcp.tools.reflect._capped_prompt`): the style is given
-    up on every route, a local one included, so the voice does not depend on
-    which provider is configured, and the entry is never trimmed. An entry too
-    long on its own is still sent, and the provider decides.
-    """
-    if pool_prompt_within_cap(build_letter_prompt(source, style)):
-        return style
-    return HIGHER_SELF_STYLE
+    return reply_style(
+        call.vault_path,
+        override=to_privacy_override(call.ceiling),
+        position=position,
+    )
 
 
 def _admitted_outcome(call: LetterCall, source: LetterSource) -> LetterOutcome:
@@ -478,13 +553,13 @@ def _admitted_outcome(call: LetterCall, source: LetterSource) -> LetterOutcome:
         return existing
     if existing is not None:
         return VoiceDraftWriteResult(VoiceDraftAction.UNCHANGED, existing)
-    style = _style_within_cap(source, _letter_style(call))
-    letter = _generate(call, source, style)
-    if isinstance(letter, LetterRefusal):
-        return letter
-    stored = _store(call, source, letter, style.voice)
-    if style.voice is ReplyVoice.OWNER and not isinstance(stored, LetterRefusal):
-        _log_voice_rating(call.vault_path, letter)
+    written = _generate(call, source)
+    if isinstance(written, LetterRefusal):
+        return written
+    stored = _store_while_held(call, source, written)
+    owner = written.beside.style.voice is ReplyVoice.OWNER
+    if owner and not isinstance(stored, LetterRefusal):
+        _log_voice_rating(call.vault_path, written.text)
     return stored
 
 

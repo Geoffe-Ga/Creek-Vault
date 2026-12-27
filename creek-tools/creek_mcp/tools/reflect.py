@@ -107,11 +107,6 @@ from creek.classify.llm.providers import (
     ProviderRateLimitError,
     RequestKeyRejectedError,
 )
-from creek.classify.position import (
-    POSITION_MAX_OUTPUT_TOKENS,
-    build_position_prompt,
-    parse_position,
-)
 from creek.classify.structured import (
     JSONSchema,
     ShapedPrompt,
@@ -124,7 +119,7 @@ from creek.vault.past_notes import Position, Relation
 from creek.vault.reader import CORPUS_SUBDIRS, try_validate_fragment
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.compiled_pages import RelatedCompiled, related_compiled
-from creek_mcp.past_grounding import Entry, ground_in_past_notes
+from creek_mcp.past_grounding import Entry, ground_in_past_notes, placed_by_model
 from creek_mcp.tier_ceiling import (
     TierCeiling,
     frontmatter_tier,
@@ -1328,7 +1323,7 @@ def _ground(
         entry,
         vault_path,
         ceiling,
-        place=lambda text: _placed_by_model(text, llm),
+        place=lambda text: placed_by_model(text, llm),
         warmer=warmer,
     )
     grounding = _Grounding(
@@ -1339,24 +1334,6 @@ def _ground(
         ready=past.ready,
     )
     return grounding, past.position
-
-
-def _placed_by_model(entry: str, llm: Callable[[int], _LLM]) -> Position:
-    """Ask the request's own model where *entry* stands, or say nowhere.
-
-    A reflection without a position is still a reflection, so a failed or
-    unreadable answer costs the past notes and nothing else. A rate limit and
-    a refused key are raised instead: the call that writes the notes is about
-    to meet the same answer.
-    """
-    try:
-        answer = llm(POSITION_MAX_OUTPUT_TOKENS)(build_position_prompt(entry))
-        return parse_position(answer)
-    except (ProviderRateLimitError, RequestKeyRejectedError):
-        raise
-    except PROVIDER_CALL_FAILURES as exc:
-        logger.warning("The entry could not be placed: %s", type(exc).__name__)
-        return Position()
 
 
 def _dropped_grounding(grounding: _Grounding, prompt: _Prompt) -> int:

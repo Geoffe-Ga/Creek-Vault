@@ -47,6 +47,7 @@ from creek_mcp.api.models import (
 )
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.httpapi.errors import RETRY_AFTER_HEADER, RETRY_AFTER_SECONDS
+from creek_mcp.past_grounding import POSITION_MAX_OUTPUT_TOKENS
 from creek_mcp.tier_ceiling import TierCeiling
 from creek_mcp.tools.letter import (
     LETTER_MAX_OUTPUT_TOKENS,
@@ -114,7 +115,9 @@ class _FactorySpy:
     Attributes:
         tiers: One entry per ``factory(tier)`` call, in order.
         max_tokens: The output budget each call was handed.
-        prompts: One entry per completion, in order.
+        placing: One entry per question of where the entry stands, in order.
+            It is answered with nothing, so no letter here is placed.
+        prompts: One entry per letter asked for, in order.
     """
 
     def __init__(
@@ -141,6 +144,7 @@ class _FactorySpy:
         self._completion_error = completion_error
         self.tiers: list[PrivacyTier] = []
         self.max_tokens: list[int] = []
+        self.placing: list[str] = []
         self.prompts: list[str] = []
 
     def __call__(self, tier: PrivacyTier, *, max_tokens: int) -> Callable[[str], str]:
@@ -162,10 +166,11 @@ class _FactorySpy:
             raise self._error
 
         def _complete(prompt: str) -> str:
-            self.prompts.append(prompt)
+            asks_for_letter = "<note>" in prompt
+            (self.prompts if asks_for_letter else self.placing).append(prompt)
             if self._completion_error is not None:
                 raise self._completion_error
-            return self._response
+            return self._response if asks_for_letter else "{}"
 
         return _complete
 
@@ -281,7 +286,7 @@ def test_a_letter_is_written_grounded_in_the_note_and_entry(tmp_path: Path) -> N
     assert parsed.tier.value == "personal"
     assert parsed.tier_ceiling.value == "personal"
     assert parsed.attribution == VoiceDraftAttribution()
-    assert spy.max_tokens == [LETTER_MAX_OUTPUT_TOKENS]
+    assert spy.max_tokens == [POSITION_MAX_OUTPUT_TOKENS, LETTER_MAX_OUTPUT_TOKENS]
     assert len(spy.prompts) == 1
     prompt = spy.prompts[0]
     for grounding in (_ENTRY, _ANCHOR, _NOTE, "pattern"):
@@ -422,7 +427,10 @@ def test_the_routing_tier_is_never_below_the_entry_tier(tmp_path: Path) -> None:
             == _OK
         )
 
-    assert spy.tiers == [PrivacyTier.PERSONAL, PrivacyTier.OPEN]
+    placed_then_written = [
+        tier for tier in (PrivacyTier.PERSONAL, PrivacyTier.OPEN) for _dial in range(2)
+    ]
+    assert spy.tiers == placed_then_written
 
 
 def test_an_existing_personal_letter_is_hidden_from_an_open_caller(
@@ -843,7 +851,7 @@ def test_a_rate_limited_letter_is_a_cap_rather_than_an_outage(
     assert response.headers[RETRY_AFTER_HEADER] == RETRY_AFTER_SECONDS
     # The dial happened and was refused, which is what distinguishes a cap
     # from the refusals that never reach a provider at all.
-    assert len(spy.prompts) == 1
+    assert len(spy.placing) == 1
 
 
 def test_a_rate_limited_letter_persists_nothing_and_a_retry_still_creates(
@@ -930,16 +938,17 @@ def test_a_minor_below_the_bump_still_receives_temporarily_unavailable(
     assert RETRY_AFTER_HEADER not in response.headers
 
 
-def test_one_letter_request_makes_exactly_one_dial_today(tmp_path: Path) -> None:
-    """The unit the cap is spent in is a **dial**, and one request makes one.
+def test_a_capped_letter_request_stops_at_its_first_dial(tmp_path: Path) -> None:
+    """The unit the cap is spent in is a **dial**, and a refused one is the last.
 
     Named for what it proves, which is narrower than it sounds and is the
     point. The vault keeps **no counter of its own** — there is no hourly or
     in-flight limiter anywhere in ``creek/`` or ``creek_mcp/`` — so a cap is
     whatever the shared ``generation`` chokepoint refuses: the pool's HTTP
     ``429``, or any provider's :class:`ProviderRateLimitError`. That makes the
-    spend-unit a dial. Today ``_generate`` dials once, so one request costs one
-    unit, which is all this test can honestly claim.
+    spend-unit a dial. A letter costs one, and one more to place an entry the
+    vault holds no labels for (#2530); a request refused at the first makes no
+    second.
 
     **The consequence #1939 must decide rather than inherit**, and the reason
     this is pinned at all: under best-of-N, three candidates generated as three
@@ -953,7 +962,8 @@ def test_one_letter_request_makes_exactly_one_dial_today(tmp_path: Path) -> None
         response = _post(test_client)
 
     assert _code(response) == (_RATE_LIMITED, ErrorCode.RATE_LIMITED.value)
-    assert len(spy.prompts) == 1
+    assert len(spy.placing) == 1
+    assert spy.prompts == []
 
 
 def test_every_dial_faces_admission_so_n_candidates_would_cost_n(
@@ -968,10 +978,10 @@ def test_every_dial_faces_admission_so_n_candidates_would_cost_n(
     letter is N admission decisions, and the first refusal ends the request
     whichever candidate it lands on.
 
-    Driven through the tool rather than the route because one ``POST`` makes one
-    dial today, which is exactly what the test above pins — the second dial has
-    no route-level caller until #1939 builds one, and inventing one here would
-    be testing a loop this contract does not have.
+    Driven through the tool rather than the route because one ``POST`` asks for
+    one letter: a second letter for the same request has no route-level caller
+    until #1939 builds one, and inventing one here would be testing a loop this
+    contract does not have.
     """
     vault = seed_vault(tmp_path / "vault")
     spy = _FactorySpy(completion_error=ProviderRateLimitError("Anthropic: capped"))

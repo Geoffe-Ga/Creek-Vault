@@ -118,9 +118,12 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.66.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.67.0.json"
 )
-"""The published document at contract 0.66.0.
+"""The published document at contract 0.67.0.
+
+0.67.0 (#2531) adds ``course``, ``journal_external_id`` and ``care`` to
+``LetterRequest`` and ``past_notes`` to ``LetterResponse``, with the models they use.
 
 0.66.0 (#2392) adds ``POST /v1/completion-checks`` and its four wire models.
 

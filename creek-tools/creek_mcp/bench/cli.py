@@ -1,6 +1,6 @@
 """Command line for the capacity harness: ``python -m creek_mcp.bench``.
 
-Four subcommands:
+Five subcommands:
 
 - ``reflect`` runs the capacity sweeps and writes a :class:`BenchReport`.
   ``--mode fake`` (the default) is hermetic; ``--mode live`` drives an
@@ -15,6 +15,9 @@ Four subcommands:
   ``--mode fake --judge hermetic`` (the defaults) is hermetic; reaching a
   provider takes ``--mode live`` or ``--judge routed`` plus named credentials.
   Its flags and refusals live in :mod:`creek_mcp.bench.eval.command`.
+- ``letters`` writes the letter prompt used before #2530 and the one used now,
+  side by side, for a set of invented pages (#2532). ``--mode live`` writes the
+  letters themselves, on ``eval``'s terms. See :mod:`creek_mcp.bench.letters`.
 - ``pipeline`` measures the classify pass and the link stages over a synthetic
   vault of ``--fragments`` fragments, each stage in a fresh process, and
   writes a :class:`~creek_mcp.bench.pipeline.report.PipelineReport` (#2205).
@@ -55,6 +58,7 @@ from creek_mcp.bench.cost import (
 )
 from creek_mcp.bench.eval.command import add_eval_arguments, run_eval_command
 from creek_mcp.bench.fake import FakePool, fake_factory
+from creek_mcp.bench.letters import add_letters_arguments, run_letters_command
 from creek_mcp.bench.local_only import (
     LocalOnlyFactory,
     refuse_cloud_tag,
@@ -325,6 +329,9 @@ def _parser() -> argparse.ArgumentParser:
     _add_reflect(subparsers)
     _add_cost(subparsers)
     _add_eval(subparsers)
+    add_letters_arguments(
+        subparsers.add_parser("letters", help="read letters before and now, in pairs")
+    )
     _add_pipeline(subparsers)
     return parser
 
@@ -726,6 +733,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reflect": _run_reflect,
         "cost": _run_cost,
         "eval": run_eval_command,
+        "letters": run_letters_command,
         "pipeline": _run_pipeline,
     }[args.command]
     try:
