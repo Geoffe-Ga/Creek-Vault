@@ -35,6 +35,7 @@ from tqdm import tqdm
 
 from creek._containment import escaping_child, resolves_within
 from creek.config import RedactionConfig  # noqa: TC001 — used at runtime
+from creek.redact.lookalikes import assigns_no_secret, is_plain_words
 from creek.redact.patterns import (
     HIGH_ENTROPY_MIN_RUN,
     PATTERN_METADATA,
@@ -1196,6 +1197,10 @@ def post_validate(pattern_name: str, matched_text: str) -> bool:
     if pattern_name == "credit_card":
         digits = _DIGIT_STRIP.sub("", matched_text)
         return _luhn_valid(digits)
+    if pattern_name == "api_key":
+        return not is_plain_words(matched_text)
+    if pattern_name == "env_secret":
+        return not assigns_no_secret(matched_text)
     return True
 
 

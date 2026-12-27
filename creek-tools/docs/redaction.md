@@ -62,7 +62,7 @@ The pattern set lives in `creek.redact.patterns.PATTERN_METADATA` and currently 
 - IPv4 addresses (with octet-range validation).
 - IPv6 addresses (full, shortened, and IPv4-mapped forms).
 - Private-key headers (`-----BEGIN ... PRIVATE KEY-----`).
-- Bearer tokens, env-secret assignments, AWS secret keys.
+- Bearer tokens, env-secret assignments, AWS secret keys. A reference (`API_KEY=$API_KEY`, `api_key=os.environ["API_KEY"]`), a placeholder (`your-api-key`), a count (`max_tokens=4096`) and lowercase words that only look like an `sk-` key (`risk_management_strategy_overview`) are not secrets and are left alone ([#2518](https://github.com/Geoffe-Ga/Creek-Vault/issues/2518)).
 
 Configuration in `RedactionConfig`:
 
