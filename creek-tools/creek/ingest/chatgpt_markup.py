@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any, Final
 
-from creek.ingest.chatgpt_sources import sources_of
+from creek.ingest.chatgpt_sources import NOT_FOUND, is_worth_showing, sources_of
 
 _FIELD: Final = "\ue202"
 
@@ -22,7 +22,7 @@ _TAG: Final[re.Pattern[str]] = re.compile(
 """One whole tag, with the space before it, which goes when the tag leaves none."""
 
 _CUT_OFF: Final[re.Pattern[str]] = re.compile(
-    "[ \t]*\ue200\\w+(?:(?:\ue202[\\w-]+)+|\ue202?\\Z)"
+    "(?P<space>[ \t]*)\ue200(?P<fields>\\w+(?:(?:\ue202[\\w\ue205-]+)+|\ue202?\\Z))"
 )
 """The start of a tag whose end is missing: its kind and the ids that follow.
 
@@ -37,6 +37,9 @@ _CITATIONS: Final = frozenset({"cite", "filecite"})
 """The kinds that point at a source: a page, or a file sent to ChatGPT."""
 
 _PRODUCTS: Final = frozenset({"product", "product_entity"})
+
+_LINES: Final[re.Pattern[str]] = re.compile(r"L\d+(?:-L?\d+)?")
+"""The lines of a page that were read, like ``L5-L9``."""
 
 _AN_ID: Final[re.Pattern[str]] = re.compile(r"turn\d+[a-z_]+\d+")
 _A_NAME: Final[re.Pattern[str]] = re.compile(r"[^\W\d_a-z]|\s")
@@ -59,10 +62,29 @@ def without_markup(text: str, metadata: object) -> str:
         where the export says neither. A citation whose source is not in the
         export says so. Unchanged when it holds no tag.
     """
+    return _read(text, metadata)[0]
+
+
+def count_sources_not_found(text: str, metadata: object) -> int:
+    """Count how often :func:`without_markup` says a source is not there (#2522).
+
+    Args:
+        text: The words of one part of a message.
+        metadata: That message's ``metadata``.
+
+    Returns:
+        How many times the text it returns says so for a citation (#2534).
+    """
+    return _read(text, metadata)[1]
+
+
+def _read(text: str, metadata: object) -> tuple[str, int]:
+    """Return *text* without its tags, and how many sources were not found."""
     if _LEFTOVER.search(text) is None:
-        return text
+        return text, 0
     shown = _what_is_shown(metadata)
     sources = sources_of(metadata)
+    not_found: list[int] = []
 
     def instead(match: re.Match[str]) -> str:
         fields = match["fields"]
@@ -70,34 +92,29 @@ def without_markup(text: str, metadata: object) -> str:
         ids = _cited_ids(fields)
         if ids and not words:
             words = _LEFTOVER.sub("", sources.cited(ids))
+            not_found.append(words.count(NOT_FOUND))
         return f"{match['space']}{words}" if words else ""
 
-    return _LEFTOVER.sub("", _CUT_OFF.sub("", _TAG.sub(instead, text)))
-
-
-def count_sources_not_found(text: str, metadata: object) -> int:
-    """Count the sources that *text* cites and the export does not list (#2522).
-
-    Args:
-        text: The words of one part of a message.
-        metadata: That message's ``metadata``.
-
-    Returns:
-        One for each id that leads nowhere, as often as it is cited.
-    """
-    tags = [match["fields"] for match in _TAG.finditer(text)]
-    if not tags:
-        return 0
-    shown, sources = _what_is_shown(metadata), sources_of(metadata)
-    return sum(
-        sources.missing(_cited_ids(fields)) for fields in tags if not shown.get(fields)
-    )
+    whole = _CUT_OFF.sub(instead, _TAG.sub(instead, text))
+    return _LEFTOVER.sub("", whole), sum(not_found)
 
 
 def _cited_ids(fields: str) -> list[str]:
-    """Return the ids in a citation's fields, and none for another kind of tag."""
+    """Return the ids in a citation's fields, and none for another kind of tag.
+
+    Args:
+        fields: The tag's fields.
+
+    Returns:
+        What stands before a mark in each field, since the lines that were read
+        follow one (#2534). An id cut short is kept, so that it can be said to
+        lead nowhere. Lines in a field of their own are no id.
+    """
     kind, *rest = fields.split(_FIELD)
-    return [one for one in rest if _AN_ID.fullmatch(one)] if kind in _CITATIONS else []
+    ids = [_LEFTOVER.split(one)[0].strip() for one in rest]
+    if kind not in _CITATIONS:
+        return []
+    return [one for one in ids if one and not _LINES.fullmatch(one)]
 
 
 def _own_words(fields: list[str]) -> str:
@@ -176,7 +193,7 @@ def _what_is_shown(metadata: object) -> dict[str, str]:
         if not isinstance(one, dict):
             continue
         tag, words = one.get("matched_text"), one.get("alt")
-        if isinstance(tag, str) and isinstance(words, str):
+        if isinstance(tag, str) and is_worth_showing(words):
             shown[_ENDS.sub("", tag)] = _LEFTOVER.sub("", words).strip()
     return shown
 

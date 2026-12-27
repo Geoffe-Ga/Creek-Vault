@@ -1,4 +1,4 @@
-"""A citation keeps its link and a product its name (#2522, #2523).
+"""A citation keeps its link and a product its name (#2522, #2523, #2534).
 
 Every chat here is made up, in the shape of an export whose references do not
 repeat the citation they stand for.
@@ -67,6 +67,19 @@ _METADATA: dict[str, Any] = {
             "fallback_items": [_page("Trout", "https://trout.example/")],
         },
         {"type": "grouped_webpages", "items": [_page("No page", None, _ref(8))]},
+        {
+            "type": "grouped_webpages",
+            "alt": "()",
+            "items": [
+                _page("Ten", "https://ten.example/", _ref(10)),
+                _page("Eleven", "https://eleven.example/", _ref(11)),
+            ],
+        },
+        {
+            "type": "grouped_webpages",
+            "alt": "([Lost weirs]())",
+            "items": [_page("Lost weirs", "", _ref(12))],
+        },
         {"type": "hidden", "refs": [{"turn_index": 0}, "odd"]},
         "odd",
     ],
@@ -83,6 +96,7 @@ _METADATA: dict[str, Any] = {
     ],
 }
 _LOW = f"[Low weirs]({_WEIR})"
+_TWO = "[Ten](https://ten.example/), [Eleven](https://eleven.example/)"
 _EELS = "[eels.example](https://eels.example/)"
 
 
@@ -104,9 +118,17 @@ _EELS = "[eels.example](https://eels.example/)"
         (["turn0search6", "turn0search5"], f"({_EELS})", 0),
         (["turn0search5"], f"({_EELS})", 0),
         (["turn0search7"], "([Trout](https://trout.example/))", 0),
-        (["turn0search8"], f"({NOT_FOUND})", 1),
+        (["turn0search8"], f"(No page: {NOT_FOUND})", 1),
         (["turn9search9", "turn0search1"], f"({_LOW}, {NOT_FOUND})", 1),
-        (["turn9search8", "turn9search9"], f"({NOT_FOUND})", 2),
+        (["turn9search8", "turn9search9"], f"({NOT_FOUND})", 1),
+        (["turn0search1\ue205L5-L9"], f"([weirs.example]({_WEIR}))", 0),
+        (["turn0search1", "L5-L9"], f"([weirs.example]({_WEIR}))", 0),
+        (["turn9view0\ue205L5-L9"], f"({NOT_FOUND})", 1),
+        (["turn9"], f"({NOT_FOUND})", 1),
+        (["turn0search1", "turn"], f"({_LOW}, {NOT_FOUND})", 1),
+        (["turn0search10", "turn0search11"], f"({_TWO})", 0),
+        (["turn0search12"], f"(Lost weirs: {NOT_FOUND})", 1),
+        (["turn0search12", "turn9"], f"(Lost weirs: {NOT_FOUND}, {NOT_FOUND})", 2),
     ],
 )
 def test_a_citation_is_the_links_its_ids_lead_to(
@@ -142,6 +164,32 @@ def test_metadata_of_another_shape_holds_no_source(metadata: object) -> None:
     shown = without_markup(f"A {_cite('turn0search1')}", metadata)
 
     assert shown == f"A ({NOT_FOUND})"
+
+
+@pytest.mark.parametrize("alt", ["()", "([Name]())"])
+def test_words_for_the_whole_tag_that_say_nothing_are_passed_over(alt: str) -> None:
+    """The links that the ids lead to are used instead."""
+    tag = _cite("turn0search1")
+    references = [{"matched_text": tag, "alt": alt}, *_METADATA["content_references"]]
+
+    shown = without_markup(f"A dam {tag}", {"content_references": references})
+
+    assert shown == f"A dam ([weirs.example]({_WEIR}))"
+
+
+@pytest.mark.parametrize(
+    ("cited", "shown"),
+    [
+        ("turn0search1", f"([weirs.example]({_WEIR}))"),
+        ("turn0search1\ue205L5-L9", f"([weirs.example]({_WEIR}))"),
+        ("turn0sear", f"({NOT_FOUND})"),
+    ],
+)
+def test_a_citation_whose_end_is_missing_is_read_too(cited: str, shown: str) -> None:
+    """An answer that was stopped can end in one."""
+    text = f"A dam \ue200cite\ue202{cited}"
+
+    assert without_markup(text, _METADATA) == f"A dam {shown}"
 
 
 @pytest.mark.parametrize("kind", ["product", "product_entity"])
@@ -192,6 +240,6 @@ def test_the_run_counts_the_sources_it_could_not_find(tmp_path: Path) -> None:
 
     [notice] = ingestor.ingest(tmp_path).notices
 
-    assert notice.startswith("Left out 1 link(s) to sources that ChatGPT cites")
+    assert notice.startswith("Left out 1 link(s) at citations")
     assert NOT_FOUND in notice
     assert not ingestor.left_out()

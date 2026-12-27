@@ -110,8 +110,8 @@ class ChatGPTIngestor(ExportIngestor):
             ),
             (
                 self._sources_not_found,
-                "link(s) to sources that ChatGPT cites, since the export does not "
-                f'say where they lead. Each note says "{NOT_FOUND}" there.',
+                "link(s) at citations, since the export does not say where they "
+                f'lead. The note says "{NOT_FOUND}" at each.',
             ),
         ]
         self._on_other_branches = self._without_words = self._group_chats = 0
