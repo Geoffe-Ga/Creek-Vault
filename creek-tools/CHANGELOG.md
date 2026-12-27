@@ -222,12 +222,12 @@ to locate the originating commit for any reference below.
 - **A ChatGPT note holds what ChatGPT shows.** Hidden marks around citations and
   names are gone from the text: a name is its name, a product's too, and a
   citation is its link. Where the export doesn't say what a citation points at,
-  the note says so and the run counts it (#2522, #2523). A picture that a tool
-  made is a line in the answer it belongs to. A voice message without its words,
-  or an answer that was only code or reasoning, no longer becomes a note with
-  nothing under its heading. The run says how many it left out, and how many
-  group chats, which stay out because they hold what other people wrote (#2515,
-  #2516, #2517).
+  the note says so and the run counts it (#2522, #2523, #2534). A picture that a
+  tool made is a line in the answer it belongs to. A voice message without its
+  words, or an answer that was only code or reasoning, no longer becomes a note
+  with nothing under its heading. The run says how many it left out, and how
+  many group chats, which stay out because they hold what other people wrote
+  (#2515, #2516, #2517).
 - **A small local model says no.** Creek showed the model a filled-in example, and
   `llama3.2:3b` copied it: 45 of 48 notes came back as forming. It also said yes
   to nearly every question, so ordinary notes became decisions and paradoxes.
