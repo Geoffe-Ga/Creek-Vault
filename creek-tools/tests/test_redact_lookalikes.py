@@ -199,8 +199,26 @@ def test_a_file_whose_secret_is_masked_is_still_json(
 
 @pytest.mark.parametrize(
     "piece",
-    """a a- a. a_ a/ _ a( ([ [a 1. {a}: +':'+a " .encode() .encode('ascii')
-    "token":" "password":" git@a.b:""".split(),
+    [
+        "a",
+        "a-",
+        "a.",
+        "a_",
+        "a/",
+        "_",
+        "a(",
+        "([",
+        "[a",
+        "1.",
+        "{a}:",
+        "+':'+a",
+        '"',
+        ".encode()",
+        ".encode('ascii')",
+        '"token":"',
+        '"password":"',
+        "git@a.b:",
+    ],
 )
 @pytest.mark.parametrize(
     "start",
