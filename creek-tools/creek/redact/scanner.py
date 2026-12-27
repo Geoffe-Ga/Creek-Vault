@@ -35,11 +35,17 @@ from tqdm import tqdm
 
 from creek._containment import escaping_child, resolves_within
 from creek.config import RedactionConfig  # noqa: TC001 — used at runtime
-from creek.redact.lookalikes import assigns_no_secret, is_plain_words
+from creek.redact.lookalikes import (
+    assigns_no_secret,
+    is_no_password,
+    is_plain_words,
+    looks_random,
+)
 from creek.redact.patterns import (
     HIGH_ENTROPY_MIN_RUN,
     PATTERN_METADATA,
     REDACTION_PATTERNS,
+    secret_span,
 )
 
 if TYPE_CHECKING:
@@ -341,7 +347,8 @@ class RedactionScanner:
         for line_num, line in enumerate(text.splitlines(), start=1):
             for name, pattern in self._patterns.items():
                 for m in pattern.finditer(line):
-                    matched_text = m.group()
+                    start, end = secret_span(m)
+                    matched_text = line[start:end]
                     if self._is_allowlisted(matched_text):
                         continue
                     if not post_validate(name, matched_text):
@@ -1201,6 +1208,10 @@ def post_validate(pattern_name: str, matched_text: str) -> bool:
         return not is_plain_words(matched_text)
     if pattern_name == "env_secret":
         return not assigns_no_secret(matched_text)
+    if pattern_name == "password":
+        return not is_no_password(matched_text)
+    if pattern_name == "named_secret":
+        return looks_random(matched_text)
     return True
 
 

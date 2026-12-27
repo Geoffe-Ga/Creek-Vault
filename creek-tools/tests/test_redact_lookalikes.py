@@ -1,12 +1,15 @@
-"""Ordinary words are not masked, and real secrets still are (#2518)."""
+"""Ordinary words are not masked, and real secrets are (#2518, #2524, #2525)."""
 
 from __future__ import annotations
 
+import json
+import time
 from typing import TYPE_CHECKING
 
 import pytest
 
 from creek.config import RedactionConfig
+from creek.redact.patterns import PATTERN_METADATA
 from creek.redact.redactor import Redactor
 from creek.redact.scanner import RedactionScanner
 
@@ -14,6 +17,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _RANDOM = "aB3xK9mQ7zR2vN5tL8wYcD4e"  # pragma: allowlist secret
+_LOOSE = ["api_key", "env_secret", "named_secret", "password"]
 _LETTERS = "qwmzkrvhtplxnbgdjsfc"
 
 _NOT_SECRET = [
@@ -42,6 +46,36 @@ _NOT_SECRET = [
     "token = None",
     'secret = ""',
     "if token == null",
+    "token = get_token()",
+    "token = (token",
+    "user_token = tokens.fetch({",
+    "token = login(user",
+    'token = input("Enter',
+    "token = _read_token(messages)",
+    "secret = load.my_first(as_dict=True)",
+    "tokens = [word",
+    "tokens = [nlp.make_.run()",
+    "token = b64encode(pair.encode('ascii')).decode('ascii')",
+    "token_headers = {'Authorization':",
+    'token = f"{user}:{key}"',
+    "token = user+':'+key",
+    "secret==1.2.3",
+    "API_KEY=\u29c9",
+    'password: ""',
+    "password = ''",
+    "password: ':****'",
+    "password: '('",
+    "password=$PASSWORD",
+    "password: your-password",
+    f'"next_page_token": "{_RANDOM}"',
+    f'"asset_pointer": "file-service://file-{_RANDOM}"',
+    f'"token": "https://weirs.example/{_RANDOM}"',
+    '"token": "the-name-of-the-access-token-2"',
+    '"secret": "${{secrets.DEPLOY_TOKEN_V2}}"',
+    '"api_key": "sixteen-ordinary-words"',
+    '"token": "aaaaaaaaaaaaaaaaaaaaaaaa1"',
+    '"token_count": 12345678901234567890',
+    '"token": "12345678901234567890"',
 ]
 
 _SECRET = [
@@ -64,6 +98,30 @@ _SECRET = [
     "SECRET=4096",
     'TOKEN="access_token"',
     "TOKEN=<abc123>",
+    "SECRET=pass(word",
+    "SECRET=[abc",
+    "SECRET=1.2.3",
+    "SECRET=$!",
+    "SECRET = hunter2",
+    "token = abc+def+ghi",
+    "token = login('hunter')",
+    f"token = '{_RANDOM}'",
+    f'token = decrypt("{_RANDOM}")',
+    f"token = decrypt({_RANDOM}",
+    f'token = f"{{user}}:{_RANDOM}"',
+    f"token = {{'Authorization':'{_RANDOM}'",
+    "password: hunter2",
+    "password: 'test'",
+    "password: !!!!",
+    f'"access_token": "{_RANDOM * 2}"',
+    f"'api_key': '{_RANDOM}'",
+    f'\\"client_secret\\":\\"{_RANDOM}\\"',
+    f'"refreshToken" : "{_RANDOM}"',
+    f'apiKey: "{_RANDOM}"',
+    f'"oauth2_token": "{_RANDOM}"',
+    f'"secret": "${_RANDOM}"',
+    '"secret": "abcd-1234-qwer-5678-zxcv"',
+    f'"token": "abc://{_RANDOM[:4]}"\n"token": "{_RANDOM}"',
 ]
 
 
@@ -83,10 +141,11 @@ def test_ordinary_words_are_left_alone(
     scanner, redactor = tools
     path = tmp_path / "one.txt"
     path.write_text(text, encoding="utf-8")
-    loose = {"api_key", "env_secret"}
 
-    assert loose.isdisjoint(match.match_type for match in scanner.scan_file(path))
-    assert redactor.redact_tokens(text, sorted(loose)) == text
+    found = {match.match_type for match in scanner.scan_file(path)}
+
+    assert found.isdisjoint(_LOOSE)
+    assert redactor.redact_tokens(text, _LOOSE) == text
 
 
 @pytest.mark.parametrize("text", _SECRET)
@@ -94,8 +153,29 @@ def test_what_could_be_a_value_is_still_masked(
     tools: tuple[RedactionScanner, Redactor], text: str
 ) -> None:
     """A literal, or anything written flush against a reference."""
-    masked = tools[1].redact_tokens(text, ["api_key", "env_secret"])
+    masked = tools[1].redact_tokens(text, _LOOSE)
 
     assert "[REDACTED:" in masked
     assert _RANDOM[:12] not in masked
     assert _LETTERS[:16] not in masked
+
+
+def test_a_file_whose_secret_is_masked_is_still_json(
+    tools: tuple[RedactionScanner, Redactor],
+) -> None:
+    """The name stays, and a second run changes nothing."""
+    masked = tools[1].redact_tokens(
+        json.dumps({"id": 1, "access_token": _RANDOM}), _LOOSE
+    )
+
+    assert json.loads(masked) == {"id": 1, "access_token": "[REDACTED:named_secret]"}
+    assert tools[1].redact_tokens(masked, _LOOSE) == masked
+
+
+@pytest.mark.parametrize("text", ["a" * 5000, "a-" * 5000, '"token":"' * 5000])
+def test_a_long_run_of_letters_takes_no_time(text: str) -> None:
+    """A first form of the pattern took seconds for 200 letters (#2524)."""
+    start = time.perf_counter()
+
+    assert PATTERN_METADATA["named_secret"].pattern.search(text) is None
+    assert time.perf_counter() - start < 1

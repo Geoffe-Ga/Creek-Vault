@@ -11,6 +11,7 @@ in :data:`PATTERN_METADATA` for reporting and documentation.
 
 import re
 from dataclasses import dataclass
+from typing import Final
 
 _VALID_SEVERITIES: frozenset[str] = frozenset({"critical", "high", "medium", "low"})
 
@@ -62,6 +63,25 @@ being concatenated to a low-entropy neighbour. A window narrower than the
 candidate floor would flag fragments too short to be candidates; a wider
 one would leave the shortest candidates unmeasurable.
 """
+
+
+_SECRET_GROUP: Final = "only_this_is_secret"
+
+
+def secret_span(match: re.Match[str]) -> tuple[int, int]:
+    """Return where the secret stands in what a pattern found.
+
+    Args:
+        match: A match of any pattern.
+
+    Returns:
+        The start and end of the part that the pattern sets apart, so that the
+        name of a JSON field stays and the file still parses. The whole match
+        for a pattern that sets none apart.
+    """
+    if _SECRET_GROUP in match.re.groupindex:
+        return match.span(_SECRET_GROUP)
+    return match.span()
 
 
 PATTERN_METADATA: dict[str, PatternInfo] = {
@@ -165,6 +185,19 @@ PATTERN_METADATA: dict[str, PatternInfo] = {
         false_positive_notes=(
             "Shell scripts setting non-secret env vars with similar names."
         ),
+    ),
+    "named_secret": PatternInfo(
+        pattern=re.compile(
+            r"(?i)(?:\\?[\"']|(?<![\w-]))"
+            r"(?!(?:next|prev|page|sync|continuation|cancel)[\w-]*token)"
+            r"[\w-]{0,40}?"
+            r"(?:token|secret|api[_-]?key|private[_-]?key|access[_-]?key)"
+            r"(?:\\?[\"'])?\s*:\s*\\?[\"']"
+            rf"(?P<{_SECRET_GROUP}>[^\s\"'\\]{{20,}})\\?[\"']",
+        ),
+        description='Secrets written as `"token": "value"`, as in JSON (#2524).',
+        severity="critical",
+        false_positive_notes="Random ids kept under a name that says token.",
     ),
     "slack_token": PatternInfo(
         pattern=re.compile(
