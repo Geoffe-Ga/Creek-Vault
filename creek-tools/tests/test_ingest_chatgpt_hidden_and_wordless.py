@@ -183,7 +183,7 @@ class TestNothingToRead:
             "The river (turn 2, AI)",
         ]
         [notice] = result.notices
-        assert notice.startswith("Left out 2 ChatGPT turn(s) with nothing to read")
+        assert notice.startswith("Left out 2 ChatGPT note(s) with nothing to read")
 
     def test_what_a_tool_wrote_is_not_an_answer(self, tmp_path: Path) -> None:
         """It is for the model."""

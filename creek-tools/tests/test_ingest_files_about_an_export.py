@@ -64,7 +64,9 @@ def test_only_what_the_owner_wrote_is_filed(
     assert not result.unclaimed_sources
 
 
-@pytest.mark.parametrize("name", ["posts.csv", "README.txt", "chat.html"])
+@pytest.mark.parametrize(
+    "name", ["posts.csv", "README.txt", "chat.html", "group_chats.json"]
+)
 def test_the_same_name_with_no_export_beside_it_is_the_owners(
     tmp_path: Path, name: str
 ) -> None:

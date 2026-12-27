@@ -85,7 +85,7 @@ class ChatGPTIngestor(ExportIngestor):
 
         Returns:
             One sentence each for messages in another version of a conversation
-            (#2505), turns with nothing to read (#2516) and group chats (#2515).
+            (#2505), notes with nothing to read (#2516) and group chats (#2515).
             Nothing for a kind the export has none of.
         """
         said = [
@@ -97,7 +97,7 @@ class ChatGPTIngestor(ExportIngestor):
             ),
             (
                 self._without_words,
-                "ChatGPT turn(s) with nothing to read: a voice message the export "
+                "ChatGPT note(s) with nothing to read: a voice message the export "
                 "gives no words for, or an answer that was only code or reasoning.",
             ),
             (
