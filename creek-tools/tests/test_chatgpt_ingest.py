@@ -611,8 +611,8 @@ class TestChatGPTEdgeCases:
         raw = _make_raw_doc([conv])
         ingestor = ChatGPTIngestor()
         fragments = ingestor.parse(raw)
-        # Empty content pair should still produce a human + AI fragment.
-        assert len(fragments) == 2
+        # Neither half holds a word, so neither is a note (#2516).
+        assert not fragments
 
     def test_missing_content_key(self) -> None:
         """parse() should handle messages missing the content key."""
@@ -656,8 +656,8 @@ class TestChatGPTEdgeCases:
         raw = _make_raw_doc([conv])
         ingestor = ChatGPTIngestor()
         fragments = ingestor.parse(raw)
-        # One pair → human + AI fragment.
-        assert len(fragments) == 2
+        # The answer holds nothing, so only the question is a note (#2516).
+        assert [one.content for one in fragments] == ["Question"]
 
     def test_empty_conversations_list(self) -> None:
         """parse() should return empty list for empty conversations array."""

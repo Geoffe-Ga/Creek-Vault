@@ -164,11 +164,16 @@ def is_discord_companion(path: Path) -> bool:
     )
 
 
+CHATGPT_GROUP_CHATS_FILENAME = "group_chats.json"
+"""Where a ChatGPT export keeps chats with other people, which stay out (#2515)."""
+
+
 def belongs_to_the_export(path: Path) -> bool:
     """Report whether *path* only describes or repeats the export beside it.
 
     Read as a document, each of these is a note the owner never wrote: ChatGPT's
-    ``chat.html`` holds every conversation a second time (#2508), Substack's
+    ``chat.html`` holds every conversation a second time (#2508) and its
+    ``group_chats.json`` what other people wrote (#2515), Substack's
     ``posts.csv`` is a table of the posts, and Discord's ``README.txt`` is
     Discord's own (#2513).
 
@@ -179,7 +184,7 @@ def belongs_to_the_export(path: Path) -> bool:
         ``True`` for such a file, when its export stands beside it.
     """
     folder = path.parent
-    if path.name == "chat.html":
+    if path.name in {"chat.html", CHATGPT_GROUP_CHATS_FILENAME}:
         return any(folder.glob("conversations*.json"))
     if path.name == "README.txt":
         return any(
