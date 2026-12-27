@@ -225,6 +225,11 @@ to locate the originating commit for any reference below.
   answer it was offered was one. Creek now asks first what the note is: an
   event, a feeling, an idea, a habit, a commitment or an insight. The smallest
   models still find one in about half of such notes (#2464).
+- **Ordinary words are not masked as secrets.** A name like
+  `risk_management_strategy_overview` was taken for an API key, and
+  `api_key=os.environ["API_KEY"]`, `your-api-key` or `max_tokens=4096` for a
+  secret. They are left as they are now. Anything that could be a real value is
+  still masked. A note already in your vault keeps the mask it has (#2518).
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no
