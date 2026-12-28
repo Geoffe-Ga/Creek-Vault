@@ -188,6 +188,34 @@ def test_the_model_is_asked_one_question_in_the_shape_sorting_uses(
 
 
 @pytest.mark.parametrize(
+    ("pages", "note"),
+    [
+        (16 * 2**18, "It has 16 GB of memory"),
+        (32 * 2**18, ""),
+        (ValueError("unrecognized configuration name"), ""),
+    ],
+)
+def test_a_small_computer_is_shown_where_to_read_before_a_long_sort(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, pages: int | ValueError, note: str
+) -> None:
+    """Ollama's saved prompts filled a Mac with 16 GB, and nothing failed (#2571)."""
+
+    def sysconf(name: str) -> int:
+        if isinstance(pages, ValueError):
+            raise pages
+        return 4096 if name == "SC_PAGE_SIZE" else pages
+
+    _assistant_answers(monkeypatch, available=True)
+    _ollama_holds(monkeypatch, "mistral:latest")
+    monkeypatch.setattr(doctor.os, "sysconf", sysconf)
+    check = _by_name(vault)["AI model"]
+
+    assert check.ok
+    assert note in check.detail
+    assert ("What the model needs" in check.detail) is bool(note)
+
+
+@pytest.mark.parametrize(
     ("answer", "detail", "fix"),
     [
         (

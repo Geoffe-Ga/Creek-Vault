@@ -30,6 +30,10 @@ to locate the originating commit for any reference below.
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links
   (#2538).
+- **How to keep a small Mac from filling up.** Ollama keeps up to 8 GB of old prompts
+  beside the model, which filled the memory of a 16 GB Mac during a sort. The guide
+  says how to turn that off, and `creek doctor` points there on a computer with less
+  than 24 GB (#2571).
 - **An erased note's title goes even with an apostrophe in it.** YAML writes the
   apostrophe twice and folds a long name onto a second line, and Creek read links
   as they stood in the file. `creek purge fragment` left such a link, title and
