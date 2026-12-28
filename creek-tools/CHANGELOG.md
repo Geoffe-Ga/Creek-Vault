@@ -40,7 +40,7 @@ to locate the originating commit for any reference below.
   to do when the model refuses it or doesn't answer (#2541).
 - **A page by another author is sorted once.** `creek process` and `creek sync`
   counted each note under `11-Other-Authors` as new and sent it to the model again
-  on every run (#2555).
+  on every run, and an edit to its file never reached the note (#2555).
 - **Sorting works with every version of Ollama.** Some versions refused the
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The

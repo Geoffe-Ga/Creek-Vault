@@ -191,7 +191,10 @@ def test_a_second_process_asks_the_model_nothing(
 
 
 def test_another_authors_page_is_new_once(vault: Path, tmp_path: Path) -> None:
-    """Its note is outside ``01-Fragments``, so every run called it new (#2555)."""
+    """Its note is outside ``01-Fragments``, so every run called it new (#2555).
+
+    An edit to the file was lost: the note was looked for in the wrong place.
+    """
     source = tmp_path / "copied"
     source.mkdir()
     page = source / "of-experience.md"
@@ -212,3 +215,10 @@ def test_another_authors_page_is_new_once(vault: Path, tmp_path: Path) -> None:
     assert "Fragments created: 0" in again
     assert "Already in your vault: 1" in again
     assert note.read_text() == held
+
+    page.write_text(page.read_text().replace("herons", "swallows"))
+    edited = CliRunner().invoke(app, list(process)).output
+
+    assert "Fragments created: 0" in edited
+    assert "The swallows came back." in note.read_text()
+    assert list((vault / "11-Other-Authors/montaigne").glob("2*.md")) == [note]
