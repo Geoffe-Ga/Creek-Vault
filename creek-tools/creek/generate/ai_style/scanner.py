@@ -275,9 +275,10 @@ def scan_file_text(
         with the rest, because nothing says where it ends.
     """
     try:
-        body = frontmatter.loads(text).content
+        post = frontmatter.loads(text)
     except FRONTMATTER_LOAD_ERRORS:
-        body = text
+        post = frontmatter.Post(text)
+    body = post.content
     above = text[: max(text.rfind(body), 0)].count("\n")
     report = scan(body, fingerprint=fingerprint, config=config)
     return replace(
