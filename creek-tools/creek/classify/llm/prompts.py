@@ -203,40 +203,33 @@ nearly everything.
 
 
 WAVELENGTH_BLOCK: str = """\
-2. **Wavelength Phase**: where the writer's own energy is in the
-   cycle as they write this. It is not how finished, confident or good the
-   writing is:
+2. **Wavelength Phase**: where the writer's energy is in the cycle as they
+   write this, not how finished, confident or good the writing is:
    - rising: energy building: a start, a plan, ideas gathering, enthusiasm
    - peaking: full flow now: absorbed, prolific, glorying in it, belonging
-   - withdrawal: the first cracks: doubt, distraction, tension, stepping back
-     or turning inward
-   - diminishing: on the way down: losing focus or interest, feeling apart,
-     letting go
+   - withdrawal: first cracks: doubt, distraction, tension, turning inward
+   - diminishing: going down: losing focus or interest, feeling apart, letting go
    - bottoming_out: the lowest point: despair, collapse, crisis, emptiness
-   - restoration: on the way back: recuperating, waking up, small new energy,
-     making up with someone
-   Name what in the text shows that energy. A text that teaches, reports or
-   argues and shows none of it is ``unclassified``.
+   - restoration: coming back: recuperating, waking up, small new energy
+   A text that teaches, reports or argues and shows no such energy is
+   ``unclassified``.
 
 3. **Engagement Mode**: the stance the writer takes toward experience:
-   - inhabit: being in the body, at home, in kinship; grounding
+   - inhabit: being in the body, at home, in kinship
    - express: putting energy outward: leading, asserting, devotion, ambition
-   - collaborate: working with others or with reality: trying out, analysing,
-     empathy, belonging
-   - integrate: weaving parts into a whole: systems, patterns, synthesis
+   - collaborate: working with others or reality: testing, analysing, empathy
+   - integrate: weaving parts into a whole: systems, patterns
    - absorb: dissolving into one unified awareness
 
-4. **Orientation**: ``do`` when that stance works through action or
-   thought, ``feel`` when it works through emotion or connection, ``do_feel``
-   when the two are one
+4. **Orientation**: ``do`` when that stance works through action or thought,
+   ``feel`` when it works through emotion or connection, ``do_feel`` when both
 
 5. **Dosage**: whether that stance is the right size for the writer:
    - medicine: right-sized: it steadies, connects, or gets something done
-   - toxic: too much of it, or its shadow: overcommitment, burnout, grandiosity,
+   - toxic: too much, or its shadow: overcommitment, burnout, grandiosity,
      control, shame, anxiety, self-loathing, isolation
-   - ambiguous: it can be read both ways, or both are there at once
-   A calm or useful tone alone does not make it medicine: look at what the
-   stance does to the writer or to others
+   - ambiguous: it reads both ways, or both are there at once
+   A calm or useful tone is not enough for medicine: look at what the stance does
 """
 """What each wavelength word means, from §7.1 to §7.3 of the ontology (#2581).
 
@@ -246,7 +239,7 @@ guessed ``peaking`` for 41 of 60 published posts and ``medicine`` for 57.
 
 
 LISTED_WAVELENGTH_BLOCK: str = WAVELENGTH_BLOCK.replace(
-    "is ``unclassified``", "has no phase to list"
+    "is\n   ``unclassified``", "has\n   no phase to list"
 )
 """The same, for the prompts that ask for a list of what is there."""
 

@@ -24,6 +24,11 @@ from creek.classify.llm import (
 )
 from creek.classify.llm import LLMClassifier as LLMClassifierDirect
 from creek.classify.llm.parsing import _apply_praxis, _merge_textures
+from creek.classify.llm.pool_boundary import (
+    POOL_PROMPT_CHARS_PER_TOKEN,
+    POOL_PROMPT_TOKEN_CAP,
+)
+from creek.classify.llm.prompts import build_classification_prompt
 from creek.classify.prompt import PROMPT_ONTOLOGY_TEMPLATE
 from creek.classify.review import ReviewQueueGenerator as ReviewQueueGeneratorDirect
 from creek.classify.weighted import WEIGHTED_CLASSIFICATION_TEMPLATE
@@ -497,6 +502,21 @@ class TestClassificationPrompt:
         ]
 
         assert unexplained == []
+
+    def test_the_prompt_leaves_the_shared_pool_room_for_a_note(self) -> None:
+        """Longer, it would have had the pool refuse every note (#2581)."""
+        cap = POOL_PROMPT_TOKEN_CAP * POOL_PROMPT_CHARS_PER_TOKEN
+        lengths = [
+            len(
+                build_classification_prompt(
+                    LLMConfig(),
+                    _make_fragment().model_copy(update={"id": f"frag-{number:04d}"}),
+                )
+            )
+            for number in range(40)
+        ]
+
+        assert cap - max(lengths) >= 750
 
     def test_prompt_yaml_example_includes_color_and_descriptor(self) -> None:
         """Issue #319: the YAML schema example must show color + descriptor.
