@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from typing import TYPE_CHECKING, Final
 
-from creek.link.naming import STOPWORDS
+from creek.stopwords import STOPWORDS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -30,7 +30,7 @@ _ENDINGS: Final[frozenset[str]] = frozenset({"d", "ll", "m", "re", "s", "t", "ve
 """What follows the apostrophe in a contraction such as *it's* or *they've*."""
 
 _SHORT_FORMS: Final[frozenset[str]] = frozenset(
-    {"didn", "doesn", "isn", "ll", "wasn", "won", "wouldn", "couldn", "aren", "ain"}
+    {"didn", "doesn", "isn", "wasn", "won", "wouldn", "couldn", "aren", "ain"}
 )
 """What comes before the *'t* in the contractions the stop words leave out."""
 
