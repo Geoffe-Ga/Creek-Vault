@@ -11,17 +11,21 @@ The `generate` family of commands turns a classified, linked vault into the arte
 
 `creek report --type <kind>` renders one of several report types. Each is implemented under `creek/generate/`:
 
-| `--type`         | Output location                            | Source module |
-|------------------|--------------------------------------------|---------------|
-| `wavelength`     | `05-Wavelength/<period>-<date>.md`         | `creek.generate.wavelength` |
-| `synchronicity`  | `10-Liminal/Synchronicities/`              | `creek.generate.synchronicity` |
-| `decision`       | `08-Decisions/<fragment>.md`               | `creek.generate.decisions` — see [`decisions.md`](decisions.md) |
-| `paradox`        | `10-Liminal/Paradoxes/`                    | `creek.generate.paradox` |
-| `compost`        | `10-Liminal/Compost/`                      | `creek.generate.compost` |
-| `unnamed`        | `10-Liminal/Unnamed-Digest-<period>.md`    | `creek.generate.unnamed` |
-| `tags`           | `00-Creek-Meta/Tags/`                      | `creek.generate.tags` |
-| `lexicon`        | `09-Reference/Lexicon.md`                  | `creek.generate.lexicon` |
-| `voice`          | `07-Voice/<register>-profile.md` (profiles) + `07-Voice/Register-Samples/<register>/` (samples) | `creek.generate.voice` — see below |
+| `--type`              | Output location                            | Source module |
+|-----------------------|--------------------------------------------|---------------|
+| `tags`                | `00-Creek-Meta/Tag-Garden.md`              | `creek.generate.tags` |
+| `unnamed`             | `10-Liminal/Unnamed/Digests/`              | `creek.generate.unnamed` |
+| `voice`               | `07-Voice/<register>-profile.md` (profiles) + `07-Voice/Register-Samples/<register>/` (samples) | `creek.generate.voice` — see below |
+| `fingerprint`         | `00-Creek-Meta/voice-fingerprint.json`     | `creek.generate.ai_style.fingerprint` |
+| `decisions`           | `08-Decisions/Active/`                     | `creek.generate.decisions` — see [`decisions.md`](decisions.md) |
+| `lexicon`             | `07-Voice/Lexicon/`                        | `creek.generate.lexicon` |
+| `rhetorical-patterns` | `07-Voice/Rhetorical-Patterns/`            | `creek.generate.voice` |
+| `mode-profiles`       | `05-Wavelength/Mode-Profiles/<mode>.md`    | `creek.generate.wavelength` |
+| `paradox`             | `10-Liminal/Paradoxes/`                    | `creek.generate.paradox` |
+| `synchronicity`       | `10-Liminal/Synchronicities/`              | `creek.generate.synchronicity` |
+| `wavelength`          | `05-Wavelength/Phase-Maps/`                | `creek.generate.wavelength` |
+
+Compost notes are not a report: `creek compost scan` writes them to `10-Liminal/Compost/`.
 
 Periods are `--period weekly` or `--period monthly`. Wavelength reports contain phase-distribution histograms, dosage trends per frequency, and detected phase transitions.
 
@@ -36,7 +40,7 @@ creek report --type unnamed --period monthly --vault ~/Obsidian/Creek-Vault
 creek report --type synchronicity --vault ~/Obsidian/Creek-Vault
 ```
 
-The `synchronicity`, `paradox`, `compost`, `unnamed`, and `tags` report types collectively make up the **emergence infrastructure** described in Ontology §10. The exact criteria that decide whether content is surfaced (similarity thresholds, time-gap floors, project-name filters) live in [`emergence.md`](emergence.md).
+The `synchronicity`, `paradox`, `unnamed`, and `tags` report types and `creek compost scan` collectively make up the **emergence infrastructure** described in Ontology §10. The exact criteria that decide whether content is surfaced (similarity thresholds, time-gap floors, project-name filters) live in [`emergence.md`](emergence.md).
 
 ### Voice register samples (#879)
 
