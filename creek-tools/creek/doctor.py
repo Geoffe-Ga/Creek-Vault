@@ -5,11 +5,11 @@ request. Each check answers one plain question about this computer, and a
 failed one carries the next thing to do.
 
 It reads settings and asks local programs whether they answer. It sends no
-note anywhere: a local model is asked only which models it holds, and a cloud
-provider is judged by its settings without a call. The assistant check starts
-the real ``creek-tools-mcp`` the way Claude Desktop does, from a directory that
-is not the vault, and that server records the one handshake in the vault's
-audit log like any other call.
+note anywhere: a local model is asked one made-up question in the shape sorting
+uses, and a cloud provider is judged by its settings without a call. The
+assistant check starts the real ``creek-tools-mcp`` the way Claude Desktop does,
+from a directory that is not the vault, and that server records the one
+handshake in the vault's audit log like any other call.
 """
 
 from __future__ import annotations
@@ -142,6 +142,47 @@ def _check_ollama(config: LLMConfig) -> Check:
             detail=f"Ollama is running without the model {model}",
             fix=f"ollama pull {model}",
         )
+    return _ask_ollama(config, model)
+
+
+def _ask_ollama(config: LLMConfig, model: str) -> Check:
+    """Check that the local model answers a question in the shape sorting uses.
+
+    A model that is there can still refuse every note: Ollama 0.30.11 took one
+    limit in that shape for too high (#2539). One word of an answer is enough
+    to know, so the wait is mostly the model being loaded.
+    """
+    from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
+    from creek.classify.llm.providers import OllamaProvider
+
+    try:
+        OllamaProvider(config=config).complete_json(
+            "Is it raining?", schema=CLASSIFICATION_SCHEMA, max_tokens=1
+        )
+    except httpx.TimeoutException as exc:
+        return Check(
+            "AI model",
+            ok=False,
+            detail=f"{model} did not answer",
+            fix=f"{exc}.",
+        )
+    except httpx.HTTPStatusError as exc:
+        return Check(
+            "AI model",
+            ok=False,
+            detail=(
+                f"Ollama refused {model} a question like the ones that sort your "
+                f"notes (HTTP {exc.response.status_code})"
+            ),
+            fix="Update Ollama and Creek, or set another model in the settings.",
+        )
+    except (httpx.HTTPError, ValueError):
+        return Check(
+            "AI model",
+            ok=False,
+            detail=f"Ollama stopped while {model} was answering",
+            fix="Open Ollama again. If it stops again, use a smaller model.",
+        )
     return Check("AI model", ok=True, detail=f"{model}, on this computer")
 
 
@@ -170,9 +211,12 @@ def _check_models(vault: Path) -> list[Check]:
                 fix=f"Correct {vault / _CONFIG_RELPATH}, or restore a copy.",
             )
         ]
+    stages = {
+        stage.model_dump_json(): stage for _, stage in config.llm.iter_stage_configs()
+    }
     checks = [
         _check_ollama(stage) if stage.provider == "ollama" else _check_provider(stage)
-        for _, stage in config.llm.iter_stage_configs()
+        for stage in stages.values()
     ]
     return list(dict.fromkeys(checks))
 

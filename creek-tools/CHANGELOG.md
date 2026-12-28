@@ -9,6 +9,10 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`creek doctor` asks the model a question.** It used to look only whether
+  Ollama held the model, so every check could pass and every note still fail to
+  sort. It now asks one made-up question in the shape sorting uses, and says what
+  to do when the model refuses it or doesn't answer (#2541).
 - **A letter teaches.** `POST /v1/letters` used to read one entry and one margin
   note, and could only agree with you. A letter is now written by your Whole
   Adept: you, further along, reaching back. It names the Frequency, Mode, Phase
