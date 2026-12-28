@@ -135,8 +135,9 @@ class CompileRequestError(ValueError):
 
     Raised only where the engine composes the message itself: an unknown
     *target_kind*, requested ids that do not resolve, a *target_id* that
-    escapes its compiled-layer directory, and a compile LLM payload that is
-    not the ``{claims, paradoxes}`` shape. The text is fixed prose plus, at
+    escapes its compiled-layer directory, a compile LLM answer that was cut
+    short, and one that is not the ``{claims, paradoxes}`` shape. The text
+    is fixed prose plus, at
     most, ids and the target the caller sent — never fragment content, a
     vault path or a provider's own message — so ``creek_mcp.tools.compile``
     may hand it to the client verbatim.
