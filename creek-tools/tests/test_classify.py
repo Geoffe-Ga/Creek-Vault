@@ -24,7 +24,9 @@ from creek.classify.llm import (
 )
 from creek.classify.llm import LLMClassifier as LLMClassifierDirect
 from creek.classify.llm.parsing import _apply_praxis, _merge_textures
+from creek.classify.prompt import PROMPT_ONTOLOGY_TEMPLATE
 from creek.classify.review import ReviewQueueGenerator as ReviewQueueGeneratorDirect
+from creek.classify.weighted import WEIGHTED_CLASSIFICATION_TEMPLATE
 from creek.config import ClassificationConfig, LLMConfig
 from creek.models import (
     Color,
@@ -472,6 +474,29 @@ class TestClassificationPrompt:
         assert "dosage" in prompt_lower
         assert "color" in prompt_lower
         assert "descriptor" in prompt_lower
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            CLASSIFICATION_PROMPT,
+            WEIGHTED_CLASSIFICATION_TEMPLATE,
+            PROMPT_ONTOLOGY_TEMPLATE,
+        ],
+    )
+    def test_every_prompt_says_what_each_wavelength_word_means(
+        self, prompt: str
+    ) -> None:
+        """Bare names got ``peaking`` for 41 of 60 posts (#2581)."""
+        words = [*Phase, *Mode, *Orientation, *Dosage]
+        unexplained = [
+            word
+            for word in map(str, words)
+            if word != "unclassified"
+            and f"- {word}: " not in prompt
+            and f"``{word}`` when" not in " ".join(prompt.split())
+        ]
+
+        assert unexplained == []
 
     def test_prompt_yaml_example_includes_color_and_descriptor(self) -> None:
         """Issue #319: the YAML schema example must show color + descriptor.

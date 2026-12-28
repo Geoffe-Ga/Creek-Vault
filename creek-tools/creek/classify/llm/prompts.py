@@ -202,6 +202,55 @@ nearly everything.
 """
 
 
+WAVELENGTH_BLOCK: str = """\
+2. **Wavelength Phase**: where the writer's own energy is in the
+   cycle as they write this. It is not how finished, confident or good the
+   writing is:
+   - rising: energy building: a start, a plan, ideas gathering, enthusiasm
+   - peaking: full flow now: absorbed, prolific, glorying in it, belonging
+   - withdrawal: the first cracks: doubt, distraction, tension, stepping back
+     or turning inward
+   - diminishing: on the way down: losing focus or interest, feeling apart,
+     letting go
+   - bottoming_out: the lowest point: despair, collapse, crisis, emptiness
+   - restoration: on the way back: recuperating, waking up, small new energy,
+     making up with someone
+   Name what in the text shows that energy. A text that teaches, reports or
+   argues and shows none of it is ``unclassified``.
+
+3. **Engagement Mode**: the stance the writer takes toward experience:
+   - inhabit: being in the body, at home, in kinship; grounding
+   - express: putting energy outward: leading, asserting, devotion, ambition
+   - collaborate: working with others or with reality: trying out, analysing,
+     empathy, belonging
+   - integrate: weaving parts into a whole: systems, patterns, synthesis
+   - absorb: dissolving into one unified awareness
+
+4. **Orientation**: ``do`` when that stance works through action or
+   thought, ``feel`` when it works through emotion or connection, ``do_feel``
+   when the two are one
+
+5. **Dosage**: whether that stance is the right size for the writer:
+   - medicine: right-sized: it steadies, connects, or gets something done
+   - toxic: too much of it, or its shadow: overcommitment, burnout, grandiosity,
+     control, shame, anxiety, self-loathing, isolation
+   - ambiguous: it can be read both ways, or both are there at once
+   A calm or useful tone alone does not make it medicine: look at what the
+   stance does to the writer or to others
+"""
+"""What each wavelength word means, from §7.1 to §7.3 of the ontology (#2581).
+
+Every classification prompt shows it. Bare words left the model to guess, and it
+guessed ``peaking`` for 41 of 60 published posts and ``medicine`` for 57.
+"""
+
+
+LISTED_WAVELENGTH_BLOCK: str = WAVELENGTH_BLOCK.replace(
+    "is ``unclassified``", "has no phase to list"
+)
+"""The same, for the prompts that ask for a list of what is there."""
+
+
 CLASSIFICATION_PROMPT: str = (
     """\
 You are a classification assistant for the Creek knowledge organization system.
@@ -211,15 +260,7 @@ Given a fragment of content, classify it along the following dimensions:
 1. **Frequency** (APTITUDE F1-F10): Which frequency best describes the content?
 __FREQUENCY_BLOCK__
 
-2. **Wavelength Phase**: rising, peaking, withdrawal, diminishing, \
-bottoming_out, restoration
-
-3. **Engagement Mode**: inhabit, express, collaborate, integrate, absorb
-
-4. **Orientation**: do, feel, do_feel
-
-5. **Dosage**: medicine, toxic, ambiguous
-
+__WAVELENGTH_BLOCK__
 6. **Wavelength Color** (Spiral Dynamics color of the primary frequency): \
 __COLOR_BLOCK__. The canonical mapping is:
 __FREQUENCY_COLOR_BLOCK__
@@ -323,6 +364,7 @@ Fragment title: {title}
 Fragment content:
 {content}
 """.replace("__FREQUENCY_BLOCK__", _FREQUENCY_BLOCK)
+    .replace("__WAVELENGTH_BLOCK__", WAVELENGTH_BLOCK)
     .replace(
         "__COLOR_BLOCK__",
         _COLOR_BLOCK,

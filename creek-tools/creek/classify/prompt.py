@@ -68,6 +68,7 @@ from creek.classify.llm import (
 # into the
 # re-export form ruff/pylint recognises so they do not trip on
 # unused-import.
+from creek.classify.llm.prompts import LISTED_WAVELENGTH_BLOCK
 from creek.classify.weighted import (
     WeightedDimension,
     parse_weighted_yaml,
@@ -163,15 +164,7 @@ DIMENSIONS:
 1. **Frequencies** (APTITUDE F1-F10):
 __FREQUENCY_BLOCK__
 
-2. **Wavelength Phase**: rising, peaking, withdrawal, diminishing, \
-bottoming_out, restoration
-
-3. **Engagement Mode**: inhabit, express, collaborate, integrate, absorb
-
-4. **Orientation**: do, feel, do_feel
-
-5. **Dosage**: medicine, toxic, ambiguous
-
+__WAVELENGTH_BLOCK__
 6. **Voice Register**: confessional, analytical, playful, prophetic, \
 instructional, raw, conversational
 
@@ -227,6 +220,7 @@ threshold will be ignored by downstream composition by default.
 PROMPT:
 {prompt}
 """.replace("__FREQUENCY_BLOCK__", _FREQUENCY_BLOCK)
+    .replace("__WAVELENGTH_BLOCK__", LISTED_WAVELENGTH_BLOCK)
     .replace("__COLOR_BLOCK__", _COLOR_BLOCK)
     .replace("__FREQUENCY_COLOR_BLOCK__", _FREQUENCY_COLOR_BLOCK)
 )
