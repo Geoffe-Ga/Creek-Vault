@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import operator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Final, TypeVar
 
 import frontmatter
 from pydantic import ValidationError
@@ -63,6 +65,10 @@ from creek.generate.mining_similarity import (
 )
 from creek.generate.state_tiers import wikilink_targets
 from creek.generate.synchronicity import recorded_pair
+from creek.generate.wavelength import (
+    DEFAULT_CURRENT_PHASE_WINDOW_DAYS,
+    WavelengthTracker,
+)
 from creek.models import (
     Dosage,
     Eddy,
@@ -98,6 +104,9 @@ DEFAULT_SIMILARITY_RESONANCE: float = 0.6
 
 DEFAULT_MIN_THREAD_FRAGMENTS: int = 10
 """Threads with strictly more fragments than this become terminus candidates."""
+
+_GOLDEN_SECTION: Final[float] = 0.618
+"""The step :func:`_spread_out` takes, as a share of the whole."""
 
 DEFAULT_MIN_CHAIN_LENGTH: int = 3
 """Minimum number of fragments in a resonance chain for it to surface."""
@@ -856,12 +865,16 @@ class IdeaMiner:
         current_phase: Phase,
         snapshot: MiningSnapshot | None = None,
     ) -> list[IdeaSeed]:
-        """Run every strategy and return a deduped, score-ranked list.
+        """Run every strategy and return a deduped list, best first.
+
+        Ideas with the owner's notes behind them come before unwritten corners.
 
         Args:
             vault_path: Root of the Obsidian vault.
             current_phase: The current Archetypal Wavelength phase.
-                :attr:`Phase.UNCLASSIFIED` skips the wavelength strategy.
+                :attr:`Phase.UNCLASSIFIED` stands for the one most of the last
+                weeks' notes were sorted under; with none, the wavelength
+                strategy is skipped.
             snapshot: Optional pre-loaded snapshot to avoid re-scanning
                 the vault between strategies.
         """
@@ -892,11 +905,15 @@ class IdeaMiner:
         Args:
             vault_path: Root of the Obsidian vault.
             current_phase: The current Archetypal Wavelength phase.
-                :attr:`Phase.UNCLASSIFIED` skips the wavelength strategy.
+                :attr:`Phase.UNCLASSIFIED` stands for the one most of the last
+                weeks' notes were sorted under; with none, the wavelength
+                strategy is skipped.
             snapshot: Optional pre-loaded snapshot to avoid re-scanning
                 the vault between strategies.
         """
         snap = self._resolve_snapshot(vault_path, snapshot)
+        if str(current_phase) == Phase.UNCLASSIFIED.value:
+            current_phase = _phase_lately(snap)
         thread_seeds, thread_diag = self._mine_thread_terminus_with_diagnostic(
             vault_path,
             snapshot=snap,
@@ -1499,7 +1516,13 @@ def _emit_diagnostic(diagnostic: StrategyDiagnostic) -> None:
 
 
 def _dedupe_sorted_seeds(seeds: list[IdeaSeed]) -> list[IdeaSeed]:
-    """Deduplicate *seeds* by identity, then sort by score desc / strategy / title."""
+    """Deduplicate *seeds* by identity, and put those with notes behind them first.
+
+    Each strategy scores on a scale of its own, and a corner nobody has written
+    from always scores the most there is. Sorted by score alone, ten of those
+    filled the list, and ``creek draft`` began from nothing the owner had said
+    (#2552). Within each half: score desc / strategy / title.
+    """
     deduped: list[IdeaSeed] = []
     seen: set[IdeaSeed] = set()
     for seed in seeds:
@@ -1507,7 +1530,14 @@ def _dedupe_sorted_seeds(seeds: list[IdeaSeed]) -> list[IdeaSeed]:
             continue
         seen.add(seed)
         deduped.append(seed)
-    deduped.sort(key=lambda s: (-s.score, s.strategy.value, s.title))
+    deduped.sort(
+        key=lambda s: (
+            s.strategy is MiningStrategy.UNEXPLORED_ONTOLOGY,
+            -s.score,
+            s.strategy.value,
+            s.title,
+        )
+    )
     return deduped
 
 
@@ -1629,15 +1659,49 @@ def _rank_tuples_by_inverse_coverage(
 ) -> list[tuple[OntologyTuple, int]]:
     """Return the *limit* rarest tuples as ``(position, count)`` pairs.
 
-    Empty cells (count zero) rank highest. Ties resolve deterministically
-    by the order returned from :func:`_enumerate_ontology_tuples`.
+    Empty cells (count zero) rank highest. Ties resolve deterministically, by
+    :func:`_spread_out`: neighbours in enumeration order differ in one respect
+    only, so ten in a row were ten versions of the same corner.
     """
     ranked: list[tuple[OntologyTuple, int]] = [
         (position, coverage.get(position, 0))
-        for position in _enumerate_ontology_tuples()
+        for position in _spread_out(_enumerate_ontology_tuples())
     ]
     ranked.sort(key=operator.itemgetter(1))
     return ranked[:limit]
+
+
+def _spread_out(positions: list[OntologyTuple]) -> list[OntologyTuple]:
+    """Return *positions* reordered so that neighbours have little in common.
+
+    Args:
+        positions: Every position, in enumeration order.
+
+    Returns:
+        The same positions, visited in steps of the golden section.
+    """
+    total = len(positions)
+    step = next(
+        candidate
+        for candidate in range(max(1, round(total * _GOLDEN_SECTION)), total + 2)
+        if math.gcd(candidate, total) == 1
+    )
+    return [positions[index * step % total] for index in range(total)]
+
+
+def _phase_lately(snapshot: MiningSnapshot) -> Phase:
+    """Return the phase most of the last weeks' notes were sorted under.
+
+    Args:
+        snapshot: The notes the caller may read.
+
+    Returns:
+        The phase, or :attr:`Phase.UNCLASSIFIED` when nothing lately has one.
+    """
+    today = datetime.now(tz=UTC).date()
+    since = today - timedelta(days=DEFAULT_CURRENT_PHASE_WINDOW_DAYS - 1)
+    notes = [fragment for fragment, _body in snapshot.fragments]
+    return Phase(WavelengthTracker().analyze_period(notes, since, today).dominant_phase)
 
 
 def _seed_from_ontology_tuple(position: OntologyTuple, count: int) -> IdeaSeed:

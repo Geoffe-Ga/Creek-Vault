@@ -9,11 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
-- **What Creek finds about you comes from your words.** Decisions, paradoxes,
-  plans you gave up and practices were looked for in every note, so an answer from
-  ChatGPT or Claude could become a decision or a habit of yours. They now read only
-  what you wrote yourself, which also saves a model call for every answer in an
-  imported chat. Pages made before stay until you delete them (#2554).
+- **Ideas start from your notes.** `creek mine` could fill its list with ten
+  near-copies of one corner you had never written from ("Unexplored: rising x
+  Beige x …"), above the ideas your own notes held, and `creek draft` takes the
+  first idea, so its draft came from nothing you had said. Ideas with notes behind
+  them come first now, the unwritten corners differ from each other, and without
+  `--phase` Creek uses the phase of your last four weeks of notes (#2552).
 - **Pages about a note quote and link it.** A practice page said only "Praxis
   `…` is a insight (proposed)", a paradox quoted each note's title in place of its
   words, a decision named its note by an id, and a mode profile listed plain
@@ -41,6 +42,11 @@ to locate the originating commit for any reference below.
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The
   Writing Desk's rewrite of a long paragraph met the same refusal (#2539).
+- **What Creek finds about you comes from your words.** Decisions, paradoxes,
+  plans you gave up and practices were looked for in every note, so an answer from
+  ChatGPT or Claude could become a decision or a habit of yours. They now read only
+  what you wrote yourself, which also saves a model call for every answer in an
+  imported chat. Pages made before stay until you delete them (#2554).
 - **A letter teaches.** `POST /v1/letters` used to read one entry and one margin
   note, and could only agree with you. A letter is now written by your Whole
   Adept: you, further along, reaching back. It names the Frequency, Mode, Phase
