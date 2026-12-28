@@ -40,9 +40,11 @@ from datetime import datetime  # noqa: TC003  # used at runtime as a parameter t
 from pathlib import Path  # noqa: TC003  # plain stdlib import; no lazy benefit
 from typing import TYPE_CHECKING
 
+from creek.classify.praxis_writer import PRAXIS_DERIVED_BY_MODEL
 from creek.generate.indexes import GENERATED_INDEX_TYPES
 from creek.lint._result import CheckResult
 from creek.vault.links import build_link_index, iter_link_sources, read_header_meta
+from creek.vault.writer import PRAXIS_DERIVED_BY_KEY
 
 if TYPE_CHECKING:
     from creek.vault.links import LinkIndex
@@ -85,6 +87,26 @@ def _is_generated_index(path: Path) -> bool:
     return read_header_meta(path).get("type") in GENERATED_INDEX_TYPES
 
 
+def _names_its_own_source(path: Path) -> bool:
+    """Return whether *path* is a praxis page a classify pass wrote.
+
+    Creek writes one for each practice it finds, linked to the note it came
+    from. Nothing links back, so each one read as an orphan.
+
+    Args:
+        path: Compiled-layer markdown file.
+
+    Returns:
+        True for a praxis page with the model's stamp and a source.
+    """
+    meta = read_header_meta(path)
+    return (
+        meta.get("type") == "praxis"
+        and meta.get(PRAXIS_DERIVED_BY_KEY) == PRAXIS_DERIVED_BY_MODEL
+        and bool(meta.get("derived_from"))
+    )
+
+
 def _candidate_pages(vault_path: Path) -> list[Path]:
     """Return the compiled-layer pages an orphan verdict may be passed on.
 
@@ -92,12 +114,13 @@ def _candidate_pages(vault_path: Path) -> list[Path]:
         vault_path: Root of the Obsidian vault.
 
     Returns:
-        Sorted compiled-layer paths, minus Creek's own generated index notes.
+        Sorted compiled-layer paths, minus Creek's own generated index notes
+        and the praxis pages that name the note they came from.
     """
     return [
         page
         for page in sorted(_stems_in(vault_path, _COMPILED_DIRS))
-        if not _is_generated_index(page)
+        if not (_is_generated_index(page) or _names_its_own_source(page))
     ]
 
 

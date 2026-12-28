@@ -5942,7 +5942,7 @@ def mine(
 
     Runs every strategy - liminal cross-eddy, thread terminus, resonance
     chain, and wavelength-phase window - then prints a deduped,
-    score-ranked table of :class:`IdeaSeed` records.
+    ranked table of :class:`IdeaSeed` records, the ones your notes hold first.
 
     By default the miner routes through the compiled layer first
     (Threads, Eddies, Frequency indexes) and falls back to fragments
@@ -6474,7 +6474,10 @@ def draft(
     ),
     phase: str = typer.Option(
         "unclassified",
-        help="Current Archetypal Wavelength phase.",
+        help=(
+            "Current Archetypal Wavelength phase. Unclassified looks for ideas in "
+            "the phase of your last four weeks of notes."
+        ),
     ),
     index: int = typer.Option(
         0,

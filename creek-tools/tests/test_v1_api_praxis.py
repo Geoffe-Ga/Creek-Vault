@@ -178,7 +178,7 @@ def test_lists_and_reads_one_page_per_cadence(api: TestClient, vault: Path) -> N
     body = read.json()
     assert set(body) == {"status", "tier_ceiling", "page", "markdown"}
     assert body["page"] == listed["pages"][1]
-    assert body["markdown"].startswith("Praxis `A practice I keep.`")
+    assert body["markdown"].startswith("A practice I keep.")
 
 
 def test_an_intimate_sourced_page_is_absent_and_refused_like_a_made_up_id(

@@ -424,10 +424,9 @@ def _render_eddy_body(eddy: Eddy) -> str:
 
 def _render_praxis_body(praxis: Praxis) -> str:
     """Render a one-paragraph summary body for a Praxis."""
-    return (
-        f"Praxis `{praxis.title}` is a {praxis.praxis_type} "
-        f"({praxis.status}); review {praxis.review_interval}.\n"
-    )
+    kind = str(praxis.praxis_type)
+    article = "an" if kind[0] in "aeiou" else "a"
+    return f"Praxis `{praxis.title}` is {article} {kind} ({praxis.status}).\n"
 
 
 def _render_decision_body(decision: Decision) -> str:
@@ -2184,12 +2183,13 @@ class VaultWriter:
         *,
         privacy_tier: PrivacyTier | None = None,
         derived_by: str | None = None,
+        body: str | None = None,
     ) -> Path:
         """Write a Praxis to 04-Praxis/{type}/.
 
         Maps praxis_type to subfolder: habit/practice -> Daily,
         framework/commitment -> Seasonal, insight -> Situational.
-        A short summary body is rendered automatically.
+        Without a *body*, a one-line summary is rendered.
 
         Args:
             praxis: The Praxis model to write.
@@ -2200,6 +2200,7 @@ class VaultWriter:
             derived_by: What derived the page, stamped as
                 :data:`PRAXIS_DERIVED_BY_KEY` (#2183); ``None`` stamps nothing,
                 which a reader takes as keyword-derived.
+            body: What the page says.
 
         Returns:
             Path to the written (or existing duplicate) markdown file.
@@ -2215,7 +2216,7 @@ class VaultWriter:
         return self._write_model(
             praxis,
             target_dir,
-            body=_render_praxis_body(praxis),
+            body=_render_praxis_body(praxis) if body is None else body,
             extra_frontmatter=extra,
         )
 

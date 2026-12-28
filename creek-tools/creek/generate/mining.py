@@ -865,7 +865,9 @@ class IdeaMiner:
         current_phase: Phase,
         snapshot: MiningSnapshot | None = None,
     ) -> list[IdeaSeed]:
-        """Run every strategy and return a deduped, score-ranked list.
+        """Run every strategy and return a deduped list, best first.
+
+        Ideas with the owner's notes behind them come before unwritten corners.
 
         Args:
             vault_path: Root of the Obsidian vault.
