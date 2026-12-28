@@ -27,8 +27,16 @@ for p in sorted((V/'01-Fragments').rglob('*.md')):
     t = p.read_text(); t2 = re.sub(r'(?m)^privacy_tier:.*', 'privacy_tier: open', t, count=1); p.write_text(t2); m = re.search(r'(?m)^id: (\S+)', t)
     if m: ids.append(m[1])
 print('notes', len(ids))
-for n in (1, 6, 20):
-    run('compile', *ids[:n], '--target-kind', 'frequency_index', '--target-id', f'frequency-f{n % 9 + 1}', '--target-title', f'Page of {n}')
+MANY = """import sys,time; from pathlib import Path
+from creek.compile.engine import compile_to_vault, default_llm
+from creek.config import load_vault_config
+v=Path(sys.argv[1]); c=load_vault_config(v); t=time.time()
+try: print(compile_to_vault(fragment_ids=sys.argv[4:],vault_path=v,target_kind='frequency_index',target_id=sys.argv[2],target_title=sys.argv[3],llm_factory=lambda tier: default_llm(c.model_router.resolve('generation',tier))))
+except Exception as e: print(type(e).__name__, e)
+print(f'{time.time()-t:.0f}s')"""
+run('compile', ids[0], '--target-kind', 'frequency_index', '--target-id', 'frequency-f1', '--target-title', 'Page of 1')
+for n in (6, 20):
+    r = subprocess.run([PY, '-c', MANY, str(V), f'frequency-f{n % 9}', f'Page of {n}', *ids[:n]], capture_output=True, text=True, env=ENV); print(f'\n### {n} notes'); print((r.stdout+r.stderr)[-800:], flush=True)
 for p in V.rglob('frequency-f*.md'): print(f'\n--- {p.relative_to(V)}\n{p.read_text()[:3500]}')
 if os.environ['MODEL'] == 'mistral':
     run('compost', 'scan', show=40)

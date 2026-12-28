@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-8-${{ github.ref }}
-  cancel-in-progress: true
+  group: e2e-check-9
+  cancel-in-progress: false
 jobs:
   compile:
     runs-on: ubuntu-latest
