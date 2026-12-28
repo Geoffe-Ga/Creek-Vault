@@ -1278,6 +1278,33 @@ def test_str_list_drops_non_list_inputs_from_llm() -> None:
     assert result.page.provenance[0].fragment_ids == []
 
 
+def test_a_claim_is_said_once_and_has_its_own_id() -> None:
+    """``qwen3:8b`` said five claims three times, each under the note's id (#2568)."""
+    claims = [
+        {"id": "frag-a", "text": "The gate hangs true.", "fragment_ids": ["frag-a"]},
+        {"id": "frag-a", "text": "The latch clicks.", "fragment_ids": ["frag-a"]},
+        {"id": "frag-a", "text": "the gate  hangs true.", "fragment_ids": ["frag-a"]},
+        {"id": " ", "text": "No id.", "fragment_ids": []},
+    ]
+    result = compile_fragments(
+        fragments_with_bodies=[
+            (_make_fragment(frag_id="frag-a"), "The gate hangs true.")
+        ],
+        llm=lambda _prompt: json.dumps({"claims": claims, "paradoxes": []}),
+        target_kind="thread",
+        target_id="t",
+        target_title="T",
+    )
+
+    assert result.page.body == (
+        "# T\n\nThe gate hangs true. [^frag-a]\n\nThe latch clicks. [^frag-a-2]\n"
+    )
+    assert [entry.claim_id for entry in result.page.provenance] == [
+        "frag-a",
+        "frag-a-2",
+    ]
+
+
 def test_default_llm_returns_callable(monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI entry point's LLM factory routes through ``build_provider`` (#646).
 

@@ -24,6 +24,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -135,11 +136,11 @@ class CompileRequestError(ValueError):
 
     Raised only where the engine composes the message itself: an unknown
     *target_kind*, requested ids that do not resolve, a *target_id* that
-    escapes its compiled-layer directory, and a compile LLM payload that is
-    not the ``{claims, paradoxes}`` shape. The text is fixed prose plus, at
-    most, ids and the target the caller sent — never fragment content, a
-    vault path or a provider's own message — so ``creek_mcp.tools.compile``
-    may hand it to the client verbatim.
+    escapes its compiled-layer directory, a compile LLM answer that was cut
+    short, and one that is not the ``{claims, paradoxes}`` shape. The text
+    is fixed prose plus, at most, ids and the target the caller sent — never
+    fragment content, a vault path or a provider's own message — so
+    ``creek_mcp.tools.compile`` may hand it to the client verbatim.
 
     Every other ``ValueError`` the engine can let through (a pydantic
     ``ValidationError`` raised while reading a page's existing provenance
@@ -301,12 +302,28 @@ def _apply_level_policy(
 def _filter_valid_claims(
     claims: list[dict[str, object]],
 ) -> list[dict[str, object]]:
-    """Drop malformed claims (missing/empty id) before they reach the page body.
+    """Return the claims the page can carry, each said once and under its own id.
 
-    Otherwise ``_render_body`` would emit a broken Markdown footnote
-    ``[^]`` that downstream readers can't resolve.
+    A claim with no id would leave a broken footnote ``[^]``. A small model
+    says a claim again and again and gives every one the note's own id, so a
+    repeated text is dropped and a repeated id is numbered (#2568).
     """
-    return [c for c in claims if str(c.get("id", "")).strip()]
+    kept: list[dict[str, object]] = []
+    said: set[str] = set()
+    ids: set[str] = set()
+    for claim in claims:
+        claim_id = str(claim.get("id", "")).strip()
+        words = " ".join(str(claim.get("text", "")).casefold().split())
+        if not claim_id or (words and words in said):
+            continue
+        said.add(words)
+        own_id = claim_id
+        numbers = count(2)
+        while own_id in ids:
+            own_id = f"{claim_id}-{next(numbers)}"
+        ids.add(own_id)
+        kept.append({**claim, "id": own_id})
+    return kept
 
 
 def _claims_to_provenance(
@@ -751,8 +768,8 @@ def ask_for_claims(provider: LLMProvider, prompt: str) -> str:
     )
     if answer.stop_reason == "max_tokens":
         msg = (
-            "The model's answer was longer than Creek allows. Compile fewer "
-            "notes at once, or use a larger model."
+            "The model's answer was longer than Creek allows. Try a shorter "
+            "note, or fewer at once, or a larger model."
         )
         raise CompileRequestError(msg)
     return answer.text

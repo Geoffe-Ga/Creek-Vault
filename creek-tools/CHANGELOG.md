@@ -25,7 +25,7 @@ to locate the originating commit for any reference below.
   (#2548).
 - **`creek compile` ends.** With a model on your own computer it could go on making
   claims for ten minutes, until Creek gave up and wrote nothing. A page now makes at
-  most twelve claims and lists at most three paradoxes, and an answer that is still
+  most twelve claims, says each once and lists at most three paradoxes. An answer still
   too long is refused in one line that says what helps (#2568).
 - **A decision page names the options.** It could say only "the writer needs to
   make a choice" of a note that weighs two. The model is now asked for every
