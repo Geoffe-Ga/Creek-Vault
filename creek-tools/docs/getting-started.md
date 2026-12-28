@@ -66,6 +66,14 @@ The full schema with every field is documented in [configuration.md](configurati
 
 **What the model needs.** `ollama pull mistral` downloads about 4.4 GB, and an 8B model such as `qwen3:8b` keeps about 6 GB of memory while it works. On a Mac with 16 GB, quit your browser and other large apps before you sort a big folder, and keep 10 GB of disk free: when memory runs out, macOS writes it to the disk. Expect about a minute a note on a laptop. A sort you stop keeps what it has done, so you can run it in several sittings.
 
+**Turn off Ollama's saved prompts on a small computer.** Ollama's model runner keeps up to 8 GB of old prompts in memory beside the model, in case one comes again. Creek's notes never do, and on a Mac with 16 GB those prompts filled the memory halfway through a sort of 60 notes. If Ollama runs as the Mac app, turn them off with this, then quit Ollama and open it again:
+
+```bash
+launchctl setenv LLAMA_ARG_CACHE_RAM 0
+```
+
+A restart of the Mac forgets the setting, so run it again before the next long sort. If you start Ollama yourself, use `LLAMA_ARG_CACHE_RAM=0 ollama serve`, which is what we tried, with Ollama 0.30.11. On Linux, put `Environment="LLAMA_ARG_CACHE_RAM=0"` in the Ollama service with `systemctl edit ollama.service` and restart it.
+
 ## 3. Run a smoke test
 
 Drop a couple of markdown files into a temporary source directory:
