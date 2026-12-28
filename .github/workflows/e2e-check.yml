@@ -7,16 +7,18 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-10
+  group: e2e-check-11
   cancel-in-progress: false
 jobs:
   compile:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         model: ["qwen3:8b"]
+        arm: [old, new]
+        shard: [0, 1, 2, 3]
     env:
       MODEL: ${{ matrix.model }}
       LLAMA_ARG_CACHE_RAM: "0"
@@ -33,8 +35,10 @@ jobs:
           sudo systemctl stop ollama || true
           nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
           for i in $(seq 90); do curl -sf localhost:11434/api/tags >/dev/null && break; sleep 1; done; ollama --version; ollama pull "$MODEL" 2>&1 | tail -1
-      - name: Compile and compost
-        run: python3 e2e-check/compile_check.py "$HOME/.local/bin/creek" "$HOME/.local/share/uv/tools/creek-tools/bin/python" "$RUNNER_TEMP/w"
+      - name: Score the prompt
+        run: |
+          PY="$HOME/.local/share/uv/tools/creek-tools/bin/python"
+          "$PY" e2e-check/phase_check.py ${{ matrix.arm }} ${{ matrix.shard }} 4
       - name: What the model server said
         if: always()
         run: |
