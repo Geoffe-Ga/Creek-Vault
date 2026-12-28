@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
+from creek.generate.dataview import DATAVIEW_NOTE
 from creek.models import Frequency, Phase
 from creek.scaffold import VAULT_TEMPLATE_DIR
 
@@ -494,14 +495,16 @@ def _build_note(frontmatter: dict[str, str], body: str) -> str:
 
     Args:
         frontmatter: Key-value pairs for the YAML frontmatter block.
-        body: The markdown body content after the frontmatter.
+        body: The markdown body content after the frontmatter, its title first.
 
     Returns:
-        Complete markdown string with ``---`` delimited frontmatter.
+        Complete markdown string with ``---`` delimited frontmatter, and what
+        the page's lists need under its title.
     """
     lines = ["---"]
     lines.extend(f"{key}: {value}" for key, value in frontmatter.items())
-    lines.extend(("---", "", body))
+    title, _, rest = body.partition("\n")
+    lines.extend(("---", "", title, "", DATAVIEW_NOTE, rest))
     return "\n".join(lines)
 
 

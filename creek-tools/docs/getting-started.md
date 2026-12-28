@@ -47,6 +47,8 @@ The scaffold materialises the canonical folder topology, copies the ontology spe
 └── AGENTS.md
 ```
 
+Open that folder in Obsidian (**Open folder as vault**), then turn on the free **Dataview** plugin: **Settings**, **Community plugins**, **Browse**, search for Dataview, **Install** and **Enable**. The frequency pages, the thread, eddy, time and source indexes, the wavelength maps and the compost report hold lists that Dataview draws. Without it they show a few lines of code instead. Everything else in the vault is plain notes.
+
 After upgrading `creek-tools`, re-deploy upstream schema-skill and medium-contract changes with `creek skills sync --vault <path>`. `creek init --vault <path> --refresh` does the same for the whole scaffold — folder topology, ontology spec, schema-skill tree, and medium contracts — and always overwrites `AGENTS.md` with the canonical copy (it's the machine-facing agent contract, not operator-authored content, so it isn't protected). If a deployed skill or medium file has been hand-edited since the last deploy, both commands refuse rather than clobber it — for `--refresh` that refusal is atomic, so nothing at all is deployed, not just the skill tree. Pass `--force` to overwrite anyway; the operator's version is preserved alongside as `<name>.bak` (e.g. `mediums/essay.MEDIUM.md.bak`) before being replaced.
 
 A minimal starter `creek_config.yaml` (already written by `creek init`):
@@ -61,6 +63,8 @@ embeddings:
 ```
 
 The full schema with every field is documented in [configuration.md](configuration.md).
+
+**What the model needs.** `ollama pull mistral` downloads about 4.4 GB, and an 8B model such as `qwen3:8b` keeps about 6 GB of memory while it works. On a Mac with 16 GB, quit your browser and other large apps before you sort a big folder, and keep 10 GB of disk free: when memory runs out, macOS writes it to the disk. Expect about a minute a note on a laptop. A sort you stop keeps what it has done, so you can run it in several sittings.
 
 ## 3. Run a smoke test
 

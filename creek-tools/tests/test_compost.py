@@ -32,6 +32,7 @@ from creek.generate.compost_verifier import (
     CompostVerdict,
     CompostVerifierResult,
 )
+from creek.generate.dataview import DATAVIEW_NOTE
 from creek.models import (
     Confidence,
     Fragment,
@@ -809,7 +810,7 @@ class TestGenerateCompostReport:
         """Report should use a Dataview query to list compost notes."""
         path = tracker.generate_compost_report(vault_path)
         text = path.read_text(encoding="utf-8")
-        assert "```dataview" in text
+        assert f"{DATAVIEW_NOTE}\n\n```dataview" in text
         assert 'type = "compost"' in text
 
     def test_report_cross_references_active_threads(

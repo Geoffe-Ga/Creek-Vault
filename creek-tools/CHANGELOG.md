@@ -31,6 +31,11 @@ to locate the originating commit for any reference below.
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not
   filed. Import the export again to put the notes you have right (#2521).
+- **Creek says which pages need the Dataview plugin.** The frequency pages, the
+  indexes, the wavelength maps and the compost report hold lists that Obsidian's
+  free Dataview plugin draws, and nothing said so: without it they show code. Each
+  page and the getting-started guide now do. The guide also says how much memory,
+  disk and time a local model takes (#2557).
 - **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
   time, so with a model that takes a minute a note, a killed run could lose 25
   minutes of answers. It now saves at least once a minute (#2543).
