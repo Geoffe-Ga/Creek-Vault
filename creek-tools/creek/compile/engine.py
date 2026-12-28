@@ -322,7 +322,7 @@ def _filter_valid_claims(
         while own_id in ids:
             own_id = f"{claim_id}-{next(numbers)}"
         ids.add(own_id)
-        kept.append({**claim, "id": own_id})
+        kept.append(claim | {"id": own_id})
     return kept
 
 
