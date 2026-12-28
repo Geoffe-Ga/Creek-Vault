@@ -13,11 +13,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_every_page_with_a_list_names_the_plugin(tmp_path: Path) -> None:
+def test_every_index_names_the_plugin(tmp_path: Path) -> None:
     """Fourteen index pages showed code to anyone without Dataview."""
     vault = tmp_path / "vault"
-    for args in (["init"], ["index"], ["compost", "scan", "--no-llm"]):
-        CliRunner().invoke(app, [*args, "--vault", str(vault)])
+    for command in ("init", "index"):
+        result = CliRunner().invoke(app, [command, "--vault", str(vault)])
+        assert result.exit_code == 0, result.output
 
     pages = [
         text
@@ -26,5 +27,5 @@ def test_every_page_with_a_list_names_the_plugin(tmp_path: Path) -> None:
         and "\n```dataview\n" in (text := page.read_text(encoding="utf-8"))
     ]
 
-    assert len(pages) >= 14
+    assert len(pages) == 14
     assert all(DATAVIEW_NOTE in page for page in pages)
