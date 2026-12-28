@@ -188,3 +188,37 @@ def test_a_second_process_asks_the_model_nothing(
     assert "Already in your vault: 2" in second
     assert "Fragments created: 1" in third
     assert len(_notes(vault)) == 3
+
+
+def test_another_authors_page_is_new_once(vault: Path, tmp_path: Path) -> None:
+    """Its note is outside ``01-Fragments``, so every run called it new (#2555).
+
+    An edit to the file was lost: the note was looked for in the wrong place.
+    """
+    source = tmp_path / "copied"
+    source.mkdir()
+    page = source / "of-experience.md"
+    page.write_text(
+        "---\nsource:\n  platform: markdown\n  author: other\n"
+        "  author_slug: montaigne\n---\n"
+        "# Of experience\n\nThe herons came back.\n"
+    )
+    process = ("process", "--source", str(source), "--yes", "--vault", str(vault))
+
+    # Without a model the notes are filed unsorted, and the command exits 1.
+    first = CliRunner().invoke(app, list(process)).output
+    (note,) = (vault / "11-Other-Authors/montaigne").glob("2*.md")
+    held = note.read_text()
+    again = CliRunner().invoke(app, list(process)).output
+
+    assert "Fragments created: 1" in first
+    assert "Fragments created: 0" in again
+    assert "Already in your vault: 1" in again
+    assert note.read_text() == held
+
+    page.write_text(page.read_text().replace("herons", "swallows"))
+    edited = CliRunner().invoke(app, list(process)).output
+
+    assert "Fragments created: 0" in edited
+    assert "The swallows came back." in note.read_text()
+    assert list((vault / "11-Other-Authors/montaigne").glob("2*.md")) == [note]

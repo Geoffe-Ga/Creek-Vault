@@ -97,7 +97,7 @@ class SourceMemory:
         item.fragment.id = record.fragment_id
         if record.tombed:
             return "edited"
-        if self._writer.find_fragment(record.fragment_id) is None:
+        if self._writer.find_note_of(item.fragment) is None:
             return "gone"
         same = record.content_hash == ledger_body_hash(item.body)
         return "filed" if same else "edited"
@@ -129,7 +129,7 @@ class SourceMemory:
             item.extra_frontmatter,
         )
         self.remember(item)
-        path = self._writer.find_fragment(item.fragment.id)
+        path = self._writer.find_note_of(item.fragment)
         loaded = None if path is None else try_load_fragment(path)
         if loaded is None or CLASSIFICATION_METHOD_KEY in loaded[2]:
             return None

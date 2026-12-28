@@ -1695,6 +1695,24 @@ class VaultWriter:
         """
         return self._find_in_fragments(fragment_id)
 
+    def find_note_of(self, fragment: Fragment) -> Path | None:
+        """Return the live file of *fragment*, wherever its author's notes go.
+
+        :meth:`find_fragment` never looks under ``11-Other-Authors`` (#1424).
+        For a fragment another author wrote, this looks in the one folder it
+        would be written to, so it costs no search.
+
+        Args:
+            fragment: The fragment, under the id its note would have.
+
+        Returns:
+            The file, or ``None`` when the vault doesn't hold it.
+        """
+        if not fragment.source.author_slug:
+            return self.find_fragment(fragment.id)
+        folder = self._fragment_target_dir(fragment)
+        return self._find_existing_unlocked(fragment.id, folder)
+
     def find_tombed_fragment(self, fragment_id: str) -> Path | None:
         """Return the *tombed* file for *fragment_id*, or ``None`` (#1332).
 
