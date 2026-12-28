@@ -33,7 +33,12 @@ _OPENED: Final[re.Pattern[str]] = re.compile(
 
 
 def open_note_links(
-    text: str, vault_path: Path, *, in_table: bool = False, keep_ids: bool = False
+    text: str,
+    vault_path: Path,
+    *,
+    in_table: bool = False,
+    keep_ids: bool = False,
+    admitted: bool = False,
 ) -> str:
     """Return *text* with each link to a note's id made a link to its file.
 
@@ -49,6 +54,9 @@ def open_note_links(
         keep_ids: Whether to leave the id beside the link, as a comment that
             Obsidian doesn't show. A purge finds the lexicon by it, and
             :func:`bare_note_ids` undoes it.
+        admitted: Whether the page was asked for at a level that holds every
+            note it names, so an intimate one is linked too. An erasure finds a
+            link and takes it out; a title in plain words would stay.
 
     Returns:
         The body to save.
@@ -67,7 +75,9 @@ def open_note_links(
     def _link(match: re.Match[str]) -> str:
         fragment_id, shown = match["id"], match["shown"]
         if fragment_id not in opened:
-            opened[fragment_id] = _file_and_title(writer, fragment_id)
+            opened[fragment_id] = _file_and_title(
+                writer, fragment_id, admitted=admitted
+            )
         note = opened[fragment_id]
         if note is None:
             return shown or fragment_id
@@ -94,14 +104,14 @@ def bare_note_ids(text: str) -> str:
 
 
 def _file_and_title(
-    writer: VaultWriter | None, fragment_id: str
+    writer: VaultWriter | None, fragment_id: str, *, admitted: bool
 ) -> tuple[str, str] | None:
     """Return the name of a note's file and its title, if it may be named."""
     path = None if writer is None else writer.find_fragment(fragment_id)
     if path is None:
         return None
     meta = read_header_meta(path)
-    if raw_privacy_tier(meta) is PrivacyTier.INTIMATE:
+    if not admitted and raw_privacy_tier(meta) is PrivacyTier.INTIMATE:
         return None
     return path.stem, link_safe_name(str(meta.get("title") or "")) or path.stem
 

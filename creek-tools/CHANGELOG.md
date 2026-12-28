@@ -9,6 +9,14 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Pages about a note quote and link it.** A practice page said only "Praxis
+  `…` is a insight (proposed)", a paradox quoted each note's title in place of its
+  words, a decision named its note by an id, and a mode profile listed plain
+  titles, which stayed there after `creek purge fragment` erased the note. Each
+  now links its note, practices and paradoxes open with its first words, and
+  `creek lint` no longer calls a practice Creek found an orphan. Pages you already
+  have stay as they are, apart from mode profiles, which the next report rewrites
+  (#2548).
 - **A file sent to Claude leaves its name.** A message that held only a file
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not
