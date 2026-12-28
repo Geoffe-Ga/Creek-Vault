@@ -81,6 +81,7 @@ from creek.vault.index import (
 )
 from creek.vault.links import (
     ARCHIVE_RELPARTS,
+    as_yaml_reads_it,
     declared_names,
     page_names,
     read_header_meta,
@@ -809,7 +810,8 @@ def _linked_names(data: bytes) -> Iterator[str]:
         The exact-case names, of both link syntaxes.
     """
     for target in _WIKILINK_RE.findall(data):
-        yield _wikilink_page_name(target)
+        name = _wikilink_page_name(target)
+        yield from {name, as_yaml_reads_it(name)}
     for target in _MDLINK_RE.findall(data):
         yield from _markdown_page_names(target)
 
@@ -888,7 +890,8 @@ class _WikilinkScrub:
         Returns:
             ``True`` when this link should be removed.
         """
-        return self._claims(_wikilink_page_name(target))
+        name = _wikilink_page_name(target)
+        return self._claims(name) or self._claims(as_yaml_reads_it(name))
 
     def _targets_the_purged_page(self, target: bytes) -> bool:
         """Report whether a markdown link's *URL* resolves to the purged page.

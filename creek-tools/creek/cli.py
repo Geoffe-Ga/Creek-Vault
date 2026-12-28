@@ -15,10 +15,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NoReturn, cast, get_args
 
+import httpx
 import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from typer.core import TyperGroup
 
 from creek import __version__
 from creek._containment import EscapingSymlinkError, assert_source_contained
@@ -189,8 +191,27 @@ def _audit_privacy_override_if_needed(
     )
 
 
+class _OneLineOnNoAnswer(TyperGroup):
+    """The ``creek`` command, which names a failed model call in one line.
+
+    ``creek draft`` ended in a screen of code when a slow model ran out of time,
+    with the setting that helps on the last line of it. A command that has more
+    to say about a failed call catches it first.
+    """
+
+    def invoke(self, ctx: object) -> object:
+        """Run a command, and exit 1 with the reason when a call got no answer."""
+        try:
+            return super().invoke(cast("typer.Context", ctx))
+        except httpx.HTTPError as exc:
+            reason = str(exc) or f"The call to the model failed ({type(exc).__name__})."
+            typer.secho(reason, fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+
+
 app = typer.Typer(
     name="creek",
+    cls=_OneLineOnNoAnswer,
     help="Gather, sort, and connect your own writing into an Obsidian vault.",
 )
 clean_app = typer.Typer(name="clean", help="Vault hygiene commands")

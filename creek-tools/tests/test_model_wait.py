@@ -153,3 +153,19 @@ def test_classify_fails_the_same_way(
     said = " ".join(result.output.split())
     assert "gave no verdict on 1 of 1 note(s)" in said
     assert "llm.request_timeout_seconds" in said
+
+
+def test_a_command_says_in_one_line_that_no_answer_came(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``creek draft`` printed a screen of code around it (#2565)."""
+
+    def no_answer(*_: object) -> None:
+        raise httpx.ReadTimeout("mistral gave no answer in 600 seconds.")
+
+    monkeypatch.setattr("creek.cli._resolve_vault", no_answer)
+
+    result = CliRunner().invoke(app, ["draft"])
+
+    assert result.exit_code == 1
+    assert result.output == "mistral gave no answer in 600 seconds.\n"

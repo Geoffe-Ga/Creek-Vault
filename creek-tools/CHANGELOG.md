@@ -30,6 +30,13 @@ to locate the originating commit for any reference below.
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links
   (#2538).
+- **An erased note's title goes even with an apostrophe in it.** YAML writes the
+  apostrophe twice and folds a long name onto a second line, and Creek read links
+  as they stood in the file. `creek purge fragment` left such a link, title and
+  all, and `creek lint` called every link to a thread named "Neighbors' garden"
+  broken (#2564).
+- **A model that gives no answer is one line.** `creek draft` showed a screen of
+  code when a slow model ran out of time. It now says which setting helps (#2565).
 - **A file sent to Claude leaves its name.** A message that held only a file
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not
