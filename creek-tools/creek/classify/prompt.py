@@ -52,6 +52,7 @@ from creek.classify.llm import (
     _COLOR_BLOCK,
     _FREQUENCY_BLOCK,
     _FREQUENCY_COLOR_BLOCK,
+    LISTED_WAVELENGTH_BLOCK,
     _sanitise_for_prompt,
 )
 
@@ -68,7 +69,6 @@ from creek.classify.llm import (
 # into the
 # re-export form ruff/pylint recognises so they do not trip on
 # unused-import.
-from creek.classify.llm.prompts import LISTED_WAVELENGTH_BLOCK
 from creek.classify.weighted import (
     WeightedDimension,
     parse_weighted_yaml,
