@@ -3,11 +3,11 @@
 name: End-to-end check
 on:
   push:
-    branches: [claude/e2e-check-4]
+    branches: [claude/e2e-check-5]
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-11
+  group: e2e-check-12
   cancel-in-progress: false
 jobs:
   compile:
@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         model: ["qwen3:8b"]
-        arm: [old, new]
+        arm: [final]
         shard: [0, 1, 2, 3]
     env:
       MODEL: ${{ matrix.model }}
