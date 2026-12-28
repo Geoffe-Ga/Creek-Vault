@@ -40,6 +40,7 @@ from creek.models import (
 )
 from creek.own_words import is_owners_own
 from creek.time import effective_authored_at, ensure_aware, now_la
+from creek.vault.dataview import DATAVIEW_NOTE
 from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
@@ -1186,6 +1187,8 @@ class CompostTracker:
             "cross-references them against the threads currently alive.",
             "",
             "## All Compost Notes",
+            "",
+            DATAVIEW_NOTE,
             "",
             "```dataview",
             "TABLE composted_date, reason",

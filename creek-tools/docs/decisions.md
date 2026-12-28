@@ -66,7 +66,7 @@ Each candidate captures `wavelength_phase_at_detection` and the active `frequenc
 - `status: sensing`
 - `opened: <today, LA-tz>`
 - `wavelength_phase_at_opening` carried over from detection
-- a body skeleton with `## Source Fragments`, `## What Is Being Decided` (the model's reason), `## Options`, `## Criteria`
+- a body skeleton with `## Source Fragments`, `## What Is Being Decided` (the model's reason, with the options the note mentions), `## Options`, `## Criteria`
 - two `_Option 1_` / `_Option 2_` placeholders the user fills in
 
 `[-N]` is a collision ordinal, and it appears only on the second and later notes

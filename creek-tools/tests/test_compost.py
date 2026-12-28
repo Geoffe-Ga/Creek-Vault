@@ -46,6 +46,7 @@ from creek.models import (
     VoiceClassification,
 )
 from creek.time import today_la
+from creek.vault.dataview import DATAVIEW_NOTE
 
 
 class _StubVerifier:
@@ -809,7 +810,7 @@ class TestGenerateCompostReport:
         """Report should use a Dataview query to list compost notes."""
         path = tracker.generate_compost_report(vault_path)
         text = path.read_text(encoding="utf-8")
-        assert "```dataview" in text
+        assert f"{DATAVIEW_NOTE}\n\n```dataview" in text
         assert 'type = "compost"' in text
 
     def test_report_cross_references_active_threads(

@@ -35,6 +35,7 @@ from creek.models import (
     SourcePlatform,
     WavelengthClassification,
 )
+from creek.vault.dataview import DATAVIEW_NOTE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1000,10 +1001,10 @@ class TestGenerateReport:
         vault_path: Path,
         sample_fragments: list[Fragment],
     ) -> None:
-        """Report includes at least one Dataview query block."""
+        """Report includes a Dataview query block, and names the plugin (#2557)."""
         path = tracker.generate_report(vault_path, "weekly", sample_fragments)
         content = path.read_text(encoding="utf-8")
-        assert "```dataview" in content
+        assert f"{DATAVIEW_NOTE}\n\n```dataview" in content
 
     def test_empty_fragments_still_generates_report(
         self,

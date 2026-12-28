@@ -23,6 +23,9 @@ to locate the originating commit for any reference below.
   `creek lint` no longer calls a practice Creek found an orphan. Pages you already
   have stay as they are, apart from mode profiles, which the next report rewrites
   (#2548).
+- **A decision page names the options.** It could say only "the writer needs to
+  make a choice" of a note that weighs two. The model is now asked for every
+  option the note mentions (#2561).
 - **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links
@@ -31,6 +34,14 @@ to locate the originating commit for any reference below.
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not
   filed. Import the export again to put the notes you have right (#2521).
+- **Creek says which pages need the Dataview plugin.** The frequency pages, the
+  indexes, the wavelength maps and the compost report hold lists that Obsidian's
+  free Dataview plugin draws, and nothing said so: without it they show code. Each
+  page and the getting-started guide now do. The guide also says how much memory,
+  disk and time a local model takes (#2557).
+- **Thread and eddy pages list their notes.** Each said how many notes it held
+  and named none. A list on the page now shows them, through Dataview, and stays
+  right as notes come and go. A page you already have stays as it is (#2551).
 - **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
   time, so with a model that takes a minute a note, a killed run could lose 25
   minutes of answers. It now saves at least once a minute (#2543).
@@ -38,6 +49,9 @@ to locate the originating commit for any reference below.
   Ollama held the model, so every check could pass and every note still fail to
   sort. It now asks one made-up question in the shape sorting uses, and says what
   to do when the model refuses it or doesn't answer (#2541).
+- **A page by another author is sorted once.** `creek process` and `creek sync`
+  counted each note under `11-Other-Authors` as new and sent it to the model again
+  on every run, and an edit to its file never reached the note (#2555).
 - **Sorting works with every version of Ollama.** Some versions refused the
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The
