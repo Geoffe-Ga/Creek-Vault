@@ -9,6 +9,9 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
+  time, so with a model that takes a minute a note, a killed run could lose 25
+  minutes of answers. It now saves at least once a minute (#2543).
 - **Sorting works with every version of Ollama.** Some versions refused the
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The
