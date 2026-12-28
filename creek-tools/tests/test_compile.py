@@ -52,11 +52,14 @@ from creek.models import (
     PrivacyTier,
     SourcePlatform,
 )
+from creek.purge.engine import PurgeEngine
+from creek.scaffold import scaffold_vault
 from creek.vault.mutations import (
     CONTENT_MUTATION_LOCK_RELPATH,
     content_mutation_lock_path,
 )
 from creek.vault.reader import iter_vault_fragments
+from creek.vault.writer import VaultWriter
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -1284,6 +1287,8 @@ def test_a_claim_is_said_once_and_has_its_own_id() -> None:
         {"id": "frag-a", "text": "The gate hangs true.", "fragment_ids": ["frag-a"]},
         {"id": "frag-a", "text": "The latch clicks.", "fragment_ids": ["frag-a"]},
         {"id": "frag-a", "text": "the gate  hangs true.", "fragment_ids": ["frag-a"]},
+        {"id": "frag-a", "text": "Latch clicks", "fragment_ids": ["frag-a"]},
+        {"id": "frag-a", "text": "true. The latch", "fragment_ids": ["frag-a"]},
         {"id": " ", "text": "No id.", "fragment_ids": []},
     ]
     result = compile_fragments(
@@ -1297,12 +1302,58 @@ def test_a_claim_is_said_once_and_has_its_own_id() -> None:
     )
 
     assert result.page.body == (
-        "# T\n\nThe gate hangs true. [^frag-a]\n\nThe latch clicks. [^frag-a-2]\n"
+        "# T\n\nThe gate hangs true. [^frag-a]\n\nThe latch clicks. [^frag-a-2]\n\n"
+        "true. The latch [^frag-a-3]\n\n"
+        "[^frag-a]: [[frag-a]]\n[^frag-a-2]: [[frag-a]]\n[^frag-a-3]: [[frag-a]]\n"
     )
     assert [entry.claim_id for entry in result.page.provenance] == [
         "frag-a",
         "frag-a-2",
+        "frag-a-3",
     ]
+
+
+def test_each_claim_leads_to_its_notes(tmp_path: Path) -> None:
+    """A mark with no footnote is text, and an id opens nothing (#2580)."""
+    vault = tmp_path / "vault"
+    scaffold_vault(vault)
+    for frag_id, title, tier in (
+        ("frag-aaa", "The orchard gate", PrivacyTier.OPEN),
+        ("frag-bbb", "A quiet page", PrivacyTier.INTIMATE),
+    ):
+        fragment = _make_fragment(frag_id=frag_id, title=title, privacy=tier)
+        VaultWriter(vault_path=vault).write_fragment(fragment, body="Some words.")
+    answer = _llm_response(
+        claims=[
+            {
+                "id": "claim 1",
+                "text": "The gate hangs true.",
+                "fragment_ids": ["frag-aaa", "frag-bbb", "frag-aaa", "frag-made-up"],
+            },
+            {"id": "c2", "text": "From nowhere.", "fragment_ids": ["frag-made-up"]},
+        ]
+    )
+    target = compile_to_vault(
+        fragment_ids=["frag-aaa", "frag-bbb"],
+        vault_path=vault,
+        target_kind="thread",
+        target_id="thread-x",
+        target_title="X",
+        llm_factory=lambda _tier: lambda _prompt: answer,
+    )
+    body = frontmatter.load(str(target)).content
+
+    [gate] = vault.glob("01-Fragments/**/*orchard-gate*.md")
+    assert body == (
+        "# X\n\nThe gate hangs true. [^claim-1]\n\nFrom nowhere.\n\n"
+        f"[^claim-1]: [[{gate.stem}|The orchard gate]], frag-bbb"
+    )
+
+    PurgeEngine(vault).purge_fragment("frag-aaa")
+
+    left = target.read_text(encoding="utf-8")
+    assert "orchard gate" not in left
+    assert "frag-aaa" not in left
 
 
 def test_default_llm_returns_callable(monkeypatch: pytest.MonkeyPatch) -> None:
