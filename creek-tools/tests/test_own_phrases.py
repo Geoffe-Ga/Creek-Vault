@@ -41,7 +41,9 @@ def test_words_are_what_a_reader_sees(text: str, words: str) -> None:
 
 def test_a_phrase_of_small_words_is_nobodys_own() -> None:
     """Every writer says "in the" and "it's not"."""
-    counts = count_phrases(["in the gate, it's not, they've been, isn't it"], 2, 2)
+    counts = count_phrases(
+        ["in the gate, it's not, they've been, isn't it, shouldn't we, can't"], 2, 2
+    )
 
     assert set(counts) == {"the gate", "gate it's"}
 

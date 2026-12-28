@@ -29,18 +29,13 @@ _WORD: Final = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
 _ENDINGS: Final[frozenset[str]] = frozenset({"d", "ll", "m", "re", "s", "t", "ve"})
 """What follows the apostrophe in a contraction such as *it's* or *they've*."""
 
-_SHORT_FORMS: Final[frozenset[str]] = frozenset(
-    {"didn", "doesn", "isn", "wasn", "won", "wouldn", "couldn", "aren", "ain"}
-)
-"""What comes before the *'t* in the contractions the stop words leave out."""
-
 
 def _is_filler(word: str) -> bool:
     """Return whether *word* says nothing alone, such as *the* or *it's*."""
     start, _, ending = word.partition("'")
-    return (start in STOPWORDS or (start in _SHORT_FORMS and bool(ending))) and (
-        not ending or ending in _ENDINGS
-    )
+    if word.endswith("n't"):
+        return True
+    return start in STOPWORDS and (not ending or ending in _ENDINGS)
 
 
 def written_words(text: str) -> list[str]:
