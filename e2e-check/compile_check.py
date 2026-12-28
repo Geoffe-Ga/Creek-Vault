@@ -20,7 +20,7 @@ for i, (slug, (title, body)) in enumerate(posts.items()):
 (W/'sub/posts.csv').write_text('\n'.join(rows)+'\n')
 run('init'); c = V/'00-Creek-Meta/creek_config.yaml'; c.write_text(re.sub(r'(?m)^    model: null', f"    model: {os.environ['MODEL']}", c.read_text(), count=1))
 run('doctor'); run('ingest', '--type', 'markdown', '--input', str(W/'in'), '--yes')
-if os.environ['MODEL'] == 'mistral':
+if False:
     run('ingest', '--type', 'substack', '--input', str(W/'sub'), '--yes')
 ids = []
 for p in sorted((V/'01-Fragments').rglob('*.md')):
@@ -35,9 +35,8 @@ try: print(compile_to_vault(fragment_ids=sys.argv[4:],vault_path=v,target_kind='
 except Exception as e: print(type(e).__name__, e)
 print(f'{time.time()-t:.0f}s')"""
 run('compile', ids[0], '--target-kind', 'frequency_index', '--target-id', 'frequency-f1', '--target-title', 'Page of 1')
-for n in (6, 20):
+for n in (20,):
     r = subprocess.run([PY, '-c', MANY, str(V), f'frequency-f{n % 9}', f'Page of {n}', *ids[:n]], capture_output=True, text=True, env=ENV); print(f'\n### {n} notes'); print((r.stdout+r.stderr)[-800:], flush=True)
-for p in V.rglob('frequency-f*.md'): print(f'\n--- {p.relative_to(V)}\n{p.read_text()[:3500]}')
-if os.environ['MODEL'] == 'mistral':
-    run('compost', 'scan', show=40)
-    for p in sorted((V/'10-Liminal/Compost').rglob('*.md')): print(f'\n--- {p.relative_to(V)}\n{p.read_text()[:700]}')
+for p in V.rglob('frequency-f*.md'): print(f'\n--- {p.relative_to(V)}\n{p.read_text()[:9000]}')
+run('compile', ids[7], '--target-kind', 'thread', '--target-id', 'thread-one', '--target-title', 'One note')
+print((V/'02-Threads/Active/thread-one.md').read_text() if (V/'02-Threads/Active/thread-one.md').exists() else 'none')
