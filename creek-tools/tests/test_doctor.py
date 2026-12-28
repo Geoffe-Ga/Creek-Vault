@@ -206,10 +206,12 @@ def test_a_small_computer_is_shown_where_to_read_before_a_long_sort(
     _assistant_answers(monkeypatch, available=True)
     _ollama_holds(monkeypatch, "mistral:latest")
     monkeypatch.setattr(doctor.os, "sysconf", sysconf)
-    check = _by_name(vault)["AI model"]
+    checks = _by_name(vault)
+    check = checks["AI model"]
 
     assert check.ok
     assert note in check.detail
+    assert ("GB of memory" in checks["Creek"].detail) is isinstance(pages, int)
     assert (doctor.SAVED_PROMPTS_HEADING in check.detail) is bool(note)
 
 

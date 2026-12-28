@@ -79,11 +79,13 @@ class Check:
 
 
 def _check_install() -> Check:
-    """Report the running version, which is what a support request needs first."""
+    """Report what a support request needs first: the version and the memory."""
+    size = _memory_gib()
+    memory = "" if size is None else f", {size} GB of memory"
     return Check(
         "Creek",
         ok=True,
-        detail=f"{__version__} on Python {platform.python_version()}",
+        detail=f"{__version__} on Python {platform.python_version()}{memory}",
     )
 
 
