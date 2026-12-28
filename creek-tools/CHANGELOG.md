@@ -23,6 +23,9 @@ to locate the originating commit for any reference below.
   `creek lint` no longer calls a practice Creek found an orphan. Pages you already
   have stay as they are, apart from mode profiles, which the next report rewrites
   (#2548).
+- **A decision page names the options.** It could say only "the writer needs to
+  make a choice" of a note that weighs two. The model is now asked for every
+  option the note mentions (#2561).
 - **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links

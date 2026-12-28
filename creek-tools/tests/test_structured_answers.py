@@ -228,6 +228,11 @@ def test_no_prompt_shows_an_answer_to_copy() -> None:
     assert not re.search(r'": (true|false)', asked)
 
 
+def test_the_decision_question_asks_for_the_options() -> None:
+    """Asked only what was decided, ``mistral`` left the options out (#2561)."""
+    assert "every option the note mentions" in DECISION_PROMPT
+
+
 def test_the_voice_judge_reads_what_it_asked_for(
     ollama: MagicMock, route: NamingRoute
 ) -> None:
