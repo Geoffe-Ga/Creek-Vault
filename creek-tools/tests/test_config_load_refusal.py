@@ -54,6 +54,7 @@ from creek_mcp.tools import draft as draft_mod
 from creek_mcp.tools import link as link_mod
 from creek_mcp.tools import redact as redact_mod
 from creek_mcp.tools import report as report_mod
+from tests.test_completion_checks import body as completion_body
 from tests.test_mcp_provider_refusal_redaction import (
     _CONFIG_LEAKS,
     _UNLOADABLE_CONFIGS,
@@ -815,6 +816,7 @@ _LETTER_BODY: Final[dict[str, Any]] = {
 _V1_ROWS: Final[list[tuple[str, dict[str, Any]]]] = [
     (_LETTER_PATH, _LETTER_BODY),
     ("/v1/reading-recommendations", reading_request().model_dump(mode="json")),
+    ("/v1/completion-checks", completion_body()),
     (LINKS_PATH, {"method": "eddies"}),
     (LINKS_PATH, {"method": "threads"}),
 ]
@@ -846,6 +848,7 @@ def _row_headers(path: str) -> dict[str, str]:
     ids=[
         "letters",
         "reading-recommendations",
+        "completion-checks",
         "link-eddies",
         "link-threads",
     ],

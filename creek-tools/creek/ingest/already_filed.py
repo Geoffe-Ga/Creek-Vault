@@ -8,6 +8,11 @@ came from, and claude.ai and ChatGPT put the date in the name of every export.
 So a chat turn, a Discord exchange or a post is also recognised by what it says:
 the same platform, conversation, moment and words are the same note, whichever
 download they arrived in.
+
+What this Creek reads better than the last one says something else, though it is
+the same exchange. An ingestor hands over the older wording with the new
+(:class:`~creek.ingest.base.EarlierForm`), and :meth:`FiledNotes.put_right`
+corrects the filed note in place instead of filing it twice (#2494).
 """
 
 from __future__ import annotations
@@ -17,10 +22,12 @@ from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from creek.ingest.intake import findings_of
 from creek.models import SourcePlatform
 from creek.vault.reader import iter_vault_fragments
 
 if TYPE_CHECKING:
+    from creek.ingest.base import IngestedFragment
     from creek.models import Fragment
     from creek.vault.writer import VaultWriter
 
@@ -74,10 +81,57 @@ class FiledNotes:
         words = _words_of(fragment, body)
         if words is None:
             return None
+        held = self._words().setdefault(words, fragment.id)
+        return None if held == fragment.id else held
+
+    def put_right(self, item: IngestedFragment) -> str | None:
+        """Correct the note an older Creek filed for *item*, if there is one.
+
+        Asked before :meth:`find`, because a note may have the id *item* has
+        and still say what the older Creek said. The note keeps its id, its
+        file name and everything learnt about it since. One the owner has
+        edited says something else by now, and is left as it is.
+
+        Args:
+            item: The incoming note, as it would be written.
+
+        Returns:
+            The corrected note's id, or ``None`` when nothing was corrected.
+        """
+        if item.earlier is None:
+            return None
+        before = item.fragment.model_copy(
+            update={
+                "authored_at": item.earlier.authored_at,
+                "source": item.fragment.source.model_copy(
+                    update={"channel": item.earlier.channel}
+                ),
+            }
+        )
+        words = _words_of(before, item.earlier.body)
+        held = None if words is None else self._words().pop(words, None)
+        if words is None or held is None:
+            return None
+        fragment = item.fragment.model_copy(update={"id": held})
+        if (
+            self._writer.update_fragment(
+                fragment,
+                item.body,
+                findings=item.extra_frontmatter | findings_of(item.extra_frontmatter),
+                instead_of=item.earlier.title,
+            )
+            is None
+        ):
+            return None
+        if (now := _words_of(fragment, item.body)) is not None:
+            self._words()[now] = held
+        return held
+
+    def _words(self) -> dict[_Words, str]:
+        """Return what the vault's notes say, reading them the first time."""
         if self._by_words is None:
             self._by_words = self._read_vault()
-        held = self._by_words.setdefault(words, fragment.id)
-        return None if held == fragment.id else held
+        return self._by_words
 
     def _read_vault(self) -> dict[_Words, str]:
         """Return the id of every filed note that came from an export.

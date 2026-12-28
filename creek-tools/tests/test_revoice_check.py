@@ -181,6 +181,23 @@ def test_apparatus_is_extracted_and_removed_from_prose() -> None:
     assert sentences(text) == ["A claim with a link and a note.", "See."]
 
 
+def test_a_lost_footnote_mark_is_missed_though_the_footnote_is_there() -> None:
+    """The label of a footnote's own text doesn't stand in for its mark (#2489)."""
+    note = "\n\n[^1]: The packet, https://example.org/packet."
+    source = f"Water them daily.[^1]{note}"
+    lost = check_revoice(source, f"I water daily.^1{note}", rating=None)
+    assert lost.reason is RevoiceReason.FIDELITY_VIOLATION
+    assert check_revoice(source, f"Daily.[^1]{note}", rating=None).reason is None
+    assert citation_markers(note) == {"https://example.org/packet"}
+
+
+def test_a_sentence_may_end_after_an_address_or_go_on() -> None:
+    """The full stop after an address is the sentence's, not the address's."""
+    source = "Details: https://example.org/a.b?c=1."
+    moved = "See https://example.org/a.b?c=1, if you like."
+    assert check_revoice(source, moved, rating=None).diagnostics == ()
+
+
 def test_style_vector_measures_cadence_and_habits() -> None:
     """Every axis is measured, and an empty passage is all zeros."""
     vector = style_vector("I can't stop. Why not? Because it's mine — always (mostly).")

@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-5
+  group: e2e-check-6
   cancel-in-progress: true
 jobs:
   fill:
@@ -16,10 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: ["llama3.2:3b"]
+        model: [mistral]
     env:
       MODEL: ${{ matrix.model }}
       DESTROY: "1"
+      SMALL: "1"
       OLLAMA_KEEP_ALIVE: "-1"
       OLLAMA_NUM_PARALLEL: "1"
     steps:
@@ -41,7 +42,7 @@ jobs:
         run: |
           PY="$HOME/.local/share/uv/tools/creek-tools/bin/python"
           export TEMPLATE="$PWD/creek-tools/creek/templates/vault"
-          "$PY" e2e-check/run.py "$HOME/.local/bin/creek" "$PY" "$RUNNER_TEMP/src" "$RUNNER_TEMP/vault" "$RUNNER_TEMP/out" "cli1"
+          "$PY" e2e-check/run.py "$HOME/.local/bin/creek" "$PY" "$RUNNER_TEMP/src" "$RUNNER_TEMP/vault" "$RUNNER_TEMP/out" "whole"
       - name: What the model server said
         if: always()
         run: |
@@ -55,7 +56,7 @@ jobs:
           include-hidden-files: true
           path: |
             ${{ runner.temp }}/src
-            ${{ runner.temp }}/vault
+            ${{ runner.temp }}/out
   assistant:
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -95,3 +96,9 @@ jobs:
           grep -c 'POST.*"/api/generate"' "$RUNNER_TEMP/ollama.log" || true
           grep -iE 'truncat|n_ctx|num_ctx|KvSize' "$RUNNER_TEMP/ollama.log" | cut -c1-260 | sort | uniq -c | sort -rn | head -20
           grep 'api/generate' "$RUNNER_TEMP/ollama.log" | tail -40
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: assistant
+          include-hidden-files: true
+          path: ${{ runner.temp }}/out

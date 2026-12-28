@@ -428,8 +428,8 @@ at least one of:
 - an **owner-authored style skill** (a custom voice-core, phase or register
   file, as above); or
 - the owner's **register samples** in `07-Voice/Register-Samples/`, written by
-  `creek voice`. Each sample is re-screened on its own frontmatter: it must be
-  self-authored, have `voice_weight > 0` (AI drafts are stamped `0.0`), have
+  `creek report --type voice`. Each sample is re-screened on its own
+  frontmatter: it must be self-authored, have `voice_weight > 0` (AI drafts are stamped `0.0`), have
   qualifying confidence and a canonical register, and have a tier admitted at
   the declared ceiling. Symlinks and `_Summary.md` are skipped. With at least
   three samples (150 words), Creek measures a numeric style profile:
@@ -438,7 +438,10 @@ at least one of:
   sent as numbers, never owner words.
 
 With neither, the call returns `status: "refused"`, `reason:
-"no_owner_voice"` before any model is built.
+"no_owner_voice"` before any model is built. The remedy is the owner's: classify
+the notes, then run `creek report --type voice` in a terminal. An assistant's own
+`voice` report saves no samples, on purpose (#1204), and the tool's description
+tells the assistant so (#2485).
 
 **Every rewrite is judged on its end state (contract 0.38).** How many words
 changed is not measured: a light touch on a passage that already reads as the
@@ -448,7 +451,7 @@ Two deterministic checks run on the finished text:
 | Check | On failure | Diagnostic |
 |---|---|---|
 | The rewrite's **voice rating** against the vault's fingerprint (`creek report --type fingerprint`): `voice_distance` at or under `ai_style.voice_distance_upper` | **returned** with the rating; never retried or refused (#2162) | `off_voice` |
-| Every heading and every citation, footnote reference and link target survives | retried once, then refused as `fidelity_violation` | `headings_changed`, `citations_dropped` |
+| Every heading and every citation, footnote reference and link target (a wikilink's included) survives | retried once, then refused as `fidelity_violation` | `headings_changed`, `citations_dropped` |
 
 A first attempt that lost headings or citations gets **exactly one** retry.
 The retry adds up to three owner excerpts (admitted samples only) and fixed
@@ -457,6 +460,16 @@ two model calls; the first attempt that kept its apparatus is returned. Since
 #2162 the AI-style tells are report-only measurements: an off-voice rating
 neither earns the retry nor picks between attempts, and the fingerprint's
 voice divergences are no longer sent to the model.
+
+**A local model rewrites the prose and nothing else (#2487).** Ollama can be held
+to the shape of its answer, so Creek cuts the passage into paragraphs and list
+items, asks for one text for each, and names the links and citations each must
+keep. Headings, quotations, footnote texts, tables, code and images stay with
+Creek, which puts the passage together again. A link whose words came back
+without its address gets it back. An answer that lacks a part is an error, not a
+rewrite. The prompt is shorter too: of a canonical signature only the
+description goes in, and the retry sends no owner excerpts, because a small model
+copies both into the text. A cloud model gets the passage whole.
 
 **Off-voice is reported and logged, never refused or retried.** Refusing would discard a
 rewrite the owner asked for, often when the point was resonance with the

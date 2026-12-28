@@ -30,6 +30,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from creek._containment import assert_source_contained
 from creek.classify.tags_pass import apply_tags
+from creek.ingest._detection import (
+    belongs_to_the_export,
+    is_subscriber_csv,
+    subscriber_lists_notice,
+)
 from creek.ingest.encoding import UndecodableBytesError, decode_bytes
 from creek.ingest.source_unit import compose_source_unit
 from creek.models import Fragment, FragmentLevel
@@ -185,7 +190,18 @@ class ProvenanceEntry(BaseModel):
 
 
 PASSTHROUGH_FRONTMATTER_KEYS: Final[frozenset[str]] = frozenset(
-    {"sheet", "rows", "columns", "review", "page", "scanned"}
+    {
+        "sheet",
+        "rows",
+        "columns",
+        "review",
+        "page",
+        "scanned",
+        "published",
+        "substack_audience",
+        "substack_post_id",
+        "podcast_url",
+    }
 )
 """Unmodelled frontmatter keys an ingestor may put on the vault file (#1392).
 
@@ -251,6 +267,10 @@ that only describes one ingestor's backend would make this allowlist a place
 to publish diagnostics, which is the drift toward ``extra="allow"`` it exists
 to prevent. They stay ingestor-internal and reachable through the logs.
 
+``published``, ``substack_audience``, ``substack_post_id`` and ``podcast_url``
+joined in #2498. They say what a post is, not how it was read: whether it ever
+went out, who may read it, and where it and its recording are.
+
 Note this is *not* a model field on ``Fragment`` or ``FragmentSource``.
 ``_write_model`` dumps with ``model_dump(mode="json")`` and no
 ``exclude_none``, so a nullable ``sheet`` field would print ``sheet: null`` on
@@ -258,6 +278,31 @@ every fragment from every ingestor — the way ``author_name``, ``channel`` and
 ``origin_key`` already do. Riding the writer's ``extra_frontmatter`` seam on
 *presence* keeps that structurally unreachable.
 """
+
+
+class EarlierForm(BaseModel):
+    """What an older Creek filed for something this Creek now reads better.
+
+    An export is imported again whole. A note is known in it by its words, so
+    a fix to how those words are read would file every one of them a second
+    time beside the first. The ingestor that knows what it used to write says
+    so here, and the note already filed is put right in its place (#2494).
+
+    Attributes:
+        body: The body it wrote.
+        title: The title it gave.
+        channel: The channel it named, for a source that has one.
+        authored_at: The moment it dated the note.
+    """
+
+    body: str
+    title: str
+    channel: str | None = None
+    authored_at: datetime | None = None
+
+
+EARLIER_FORM_KEY: Final = "earlier_form"
+"""Where an ingestor leaves an :class:`EarlierForm` in a fragment's metadata."""
 
 
 class IngestedFragment(BaseModel):
@@ -279,11 +324,14 @@ class IngestedFragment(BaseModel):
             actually emitted (#1392). Empty for every ingestor that
             emitted none, so a fragment never gains a key its source
             had nothing to say about.
+        earlier: What an older Creek filed for the same thing, when that
+            differs from this (#2494).
     """
 
     fragment: Fragment
     body: str
     extra_frontmatter: dict[str, Any] = Field(default_factory=dict)
+    earlier: EarlierForm | None = None
 
 
 DISCOVERY_ERROR_PREFIX = "discover error: "
@@ -311,8 +359,15 @@ class IngestResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
     """Error messages collected during ingest."""
 
+    notices: list[str] = Field(default_factory=list)
+    """What the run left out on purpose, as sentences for the owner (#2493).
+
+    Not errors: nothing went wrong. Each one is free of names and of the
+    source's words, because it also reaches callers under a tier ceiling."""
+
     discovered: int = 0
-    """Count of inputs ``discover()`` found.
+    """Count of inputs ``discover()`` found, without those a notice says were
+    left out (#2493).
 
     Lets callers distinguish "no inputs found" (``discovered == 0``) from
     "inputs found but nothing parsed" (``discovered > 0`` yet ``fragments``
@@ -735,7 +790,12 @@ def assemble_ingested_fragment(parsed: ParsedFragment) -> IngestedFragment:
         for key in PASSTHROUGH_FRONTMATTER_KEYS
         if key in frontmatter_dict
     }
-    return IngestedFragment(fragment=fragment, body=body, extra_frontmatter=extras)
+    return IngestedFragment(
+        fragment=fragment,
+        body=body,
+        extra_frontmatter=extras,
+        earlier=parsed.metadata.get(EARLIER_FORM_KEY),
+    )
 
 
 def file_modified_time(path: Path) -> datetime:
@@ -808,6 +868,36 @@ def create_provenance_entry(
         fragment_id=fragment_id,
         status=status,
     )
+
+
+def _worth_reading(
+    documents: list[RawDocument], source_path: Path, result: IngestResult
+) -> list[RawDocument]:
+    """Leave out what no reader should file.
+
+    Here, for every reader, because the ones that claim any ``.csv`` or
+    ``.html`` cannot know they are looking at part of an export.
+
+    Args:
+        documents: What a reader found.
+        source_path: What the owner named.
+        result: The run's result, told how many subscriber lists were left
+            out (#2493).
+
+    Returns:
+        The documents that are neither a list of other people's addresses nor
+        a file about the export beside it (#2508, #2513). Such a file is read
+        when it is what the owner named.
+    """
+    lists = sum(is_subscriber_csv(document.path) for document in documents)
+    if lists:
+        result.notices.append(subscriber_lists_notice(lists))
+    return [
+        document
+        for document in documents
+        if not is_subscriber_csv(document.path)
+        and (document.path == source_path or not belongs_to_the_export(document.path))
+    ]
 
 
 # ---- Abstract Base Class ----
@@ -935,14 +1025,26 @@ class Ingestor(abc.ABC):
         now = datetime.now(tz=LA_TZ)
 
         # Stage 1: Discover
-        raw_docs = self._discover_safe(source_path, result)
+        raw_docs = _worth_reading(
+            self._discover_safe(source_path, result), source_path, result
+        )
         result.discovered = len(raw_docs)
 
         # Stages 2-4: Parse, Convert, Frontmatter
         for raw_doc in raw_docs:
             self._process_document(raw_doc, result, ingestor_name, now)
+        result.notices.extend(self.left_out())
 
         return result
+
+    def left_out(self) -> list[str]:
+        """Say what this run read and chose not to file (#2496).
+
+        Returns:
+            One sentence for each kind of thing left out, holding counts and
+            no names. Nothing, for an ingestor that files all it reads.
+        """
+        return []
 
     def _discover_safe(
         self, source_path: Path, result: IngestResult

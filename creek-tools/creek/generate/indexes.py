@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from creek.models import Frequency
+from creek.models import Frequency, Phase
 from creek.scaffold import VAULT_TEMPLATE_DIR
 
 if TYPE_CHECKING:
@@ -244,6 +244,11 @@ _WAVELENGTH_PHASES: list[str] = [
 ]
 """Six wavelength phases used in dosage tables."""
 
+_PHASE_ORDER: tuple[Phase, ...] = tuple(
+    phase for phase in Phase if phase is not Phase.UNCLASSIFIED
+)
+"""The phases in the order the dosage tables list their terms."""
+
 _DOSAGE_MEDICINE: dict[Frequency, list[str]] = {
     Frequency.F1: [
         "Commitment",
@@ -403,6 +408,50 @@ _DOSAGE_TOXIC: dict[Frequency, list[str]] = {
 Note: F10 (Clear Light / Emptiness) has no dosage mapping in the ontology.
 The dosage framework covers F1-F9 colors (Beige through Ultraviolet).
 """
+
+_FREQUENCY_MODES: dict[Frequency, str] = {
+    Frequency.F1: "Inhabit (Do)",
+    Frequency.F2: "Inhabit (Feel)",
+    Frequency.F3: "Express (Do)",
+    Frequency.F4: "Express (Feel)",
+    Frequency.F5: "Collaborate (Do)",
+    Frequency.F6: "Collaborate (Feel)",
+    Frequency.F7: "Integrate (Do)",
+    Frequency.F8: "Integrate (Feel)",
+    Frequency.F9: "Absorb (Do/Feel)",
+    Frequency.F10: "Be (Both/Neither)",
+}
+"""Each frequency's own Mode of the Wavelength, from §7 of the ontology spec."""
+
+
+def frequency_heading(freq: Frequency) -> str:
+    """Return how a letter names a frequency: its colour, its name and its Mode.
+
+    Args:
+        freq: A frequency, never ``UNCLASSIFIED``.
+
+    Returns:
+        For example ``Beige (Agency). Mode: Inhabit (Do)``.
+    """
+    name = f"{frequency_colour_name(freq)} ({CANONICAL_FREQUENCY_NAMES[freq]})"
+    return f"{name}. Mode: {_FREQUENCY_MODES[freq]}"
+
+
+def dosage_terms(freq: Frequency, phase: Phase) -> tuple[str, str] | None:
+    """Return the medicine and the overdose of one place on the wavelength.
+
+    Args:
+        freq: The frequency.
+        phase: The phase, never ``UNCLASSIFIED``.
+
+    Returns:
+        The two terms, or ``None`` for a frequency that has none (``F10``).
+    """
+    if freq not in _DOSAGE_MEDICINE:
+        return None
+    place = _PHASE_ORDER.index(phase)
+    return _DOSAGE_MEDICINE[freq][place], _DOSAGE_TOXIC[freq][place]
+
 
 _CROSS_FREQUENCY_LINKS: dict[Frequency, list[str]] = {
     Frequency.F1: ["F3 (Power grounded in agency)", "F5 (Strategy from will)"],

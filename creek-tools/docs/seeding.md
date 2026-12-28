@@ -379,6 +379,7 @@ filesystem with. It publishes exactly twenty-nine routes:
 | `GET` | `/v1/pipeline/status` |
 | `GET` | `/v1/agent-activity` |
 | `POST` | `/v1/reading-recommendations` |
+| `POST` | `/v1/completion-checks` |
 | `GET` | `/v1/export` |
 | `POST` | `/v1/voice-profiles` |
 | `GET` | `/v1/praxis` |

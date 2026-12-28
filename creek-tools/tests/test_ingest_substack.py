@@ -230,7 +230,7 @@ class TestSubstackIngestion:
         self,
         tmp_path: Path,
     ) -> None:
-        """``subtitle``, ``audience``, and ``podcast_url`` round-trip into frontmatter.
+        """The subtitle opens the text; the rest goes into frontmatter (#2498).
 
         These are the optional ``posts.csv`` columns the ingestor
         promises in its docstring; if any silently disappeared,
@@ -250,8 +250,9 @@ class TestSubstackIngestion:
         result = SubstackIngestor().ingest(tmp_path)
         assert len(result.fragments) == 1
         frontmatter = result.fragments[0].metadata["frontmatter"]
-        assert frontmatter["subtitle"] == "A subtitle"
-        assert frontmatter["audience"] == "only_paid"
+        assert result.fragments[0].metadata["markdown"].startswith("A subtitle\n\n")
+        assert "audience" not in frontmatter
+        assert frontmatter["substack_audience"] == "only_paid"
         assert frontmatter["podcast_url"] == "https://example.com/p/111.mp3"
         assert frontmatter["substack_post_id"] == "111"
 
@@ -261,7 +262,7 @@ class TestSubstackIngestion:
         for parsed in result.fragments:
             assembled = assemble_ingested_fragment(parsed)
             # Markdownify renders the H1 as an ATX heading.
-            assert assembled.body.lstrip().startswith("#")
+            assert "\n\n# " in f"\n\n{assembled.body.lstrip()}"
 
     def test_html_without_csv_row_falls_back_to_mtime(
         self,

@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "CourseFrequency": {
+      "description": "Which frequency a piece of the caller's course is about.",
+      "enum": [
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "F7",
+        "F8",
+        "F9",
+        "F10"
+      ],
+      "title": "CourseFrequency",
+      "type": "string"
+    },
+    "CoursePhase": {
+      "description": "Which phase of the wavelength a piece of the caller's course is about.",
+      "enum": [
+        "rising",
+        "peaking",
+        "withdrawal",
+        "diminishing",
+        "bottoming_out",
+        "restoration"
+      ],
+      "title": "CoursePhase",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One piece of the caller's course, and the place on the map it is about.\n\nAttributes:\n    frequency: The frequency it is about.\n    phase: The phase it is about; absent when it is about every phase.\n    title: What it is called.\n    text: What it teaches.",
+  "properties": {
+    "frequency": {
+      "$ref": "#/$defs/CourseFrequency",
+      "description": "The frequency it is about."
+    },
+    "phase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CoursePhase"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The phase it is about; absent for every phase."
+    },
+    "text": {
+      "description": "What the piece teaches.",
+      "maxLength": 1200,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "title": {
+      "description": "What the piece is called.",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "frequency",
+    "title",
+    "text"
+  ],
+  "title": "LetterCourseNote",
+  "type": "object"
+}

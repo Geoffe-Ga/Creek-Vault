@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "CompletionHit": {
+      "additionalProperties": false,
+      "description": "One candidate the writer says they did, resting on their own words.",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A number the writer stated, never converted or estimated.",
+          "title": "Amount"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "quote": {
+          "description": "Verbatim span copied from the entry.",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The writer's own word for what the amount counts.",
+          "title": "Unit"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The writer's own phrase for the day, unresolved.",
+          "title": "When"
+        }
+      },
+      "required": [
+        "index",
+        "quote"
+      ],
+      "title": "CompletionHit",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a model read in the entry, or that no model read it.\n\n``not_checked`` is the answer for an entry whose care signal keeps it from a\nmodel: it is never spelled as ``checked`` with no hits, which would say the\nwriter did none of these things.",
+  "properties": {
+    "hits": {
+      "items": {
+        "$ref": "#/$defs/CompletionHit"
+      },
+      "title": "Hits",
+      "type": "array"
+    },
+    "inference_source": {
+      "anyOf": [
+        {
+          "pattern": "^(?:local|pool:creek|pool:attested:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|request_key:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Inference Source"
+    },
+    "status": {
+      "enum": [
+        "checked",
+        "not_checked"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "hits"
+  ],
+  "title": "CompletionCheckResponse",
+  "type": "object"
+}

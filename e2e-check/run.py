@@ -20,6 +20,8 @@ def cli(*a, name=None, stdin=None, expect=0, vault=True):
     b=snap(); t=time.time(); args=[*a]+(['--vault',str(VAULT)] if vault else [])
     r=subprocess.run(creek_cmd()+args,capture_output=True,text=True,cwd='/',env=ENV,input=stdin)
     record(name or 'creek '+' '.join(a), b, r.returncode==expect, time.time()-t, [f'exit {r.returncode}',*(r.stdout+'\n'+r.stderr).strip().splitlines()]); return r
+def keep(name):
+    import shutil; shutil.copytree(VAULT,OUT/name,dirs_exist_ok=True,ignore=shutil.ignore_patterns('locks','*.npy','*.npz'))
 def frags():
     import yaml; out=[]
     for p in (VAULT/'01-Fragments').rglob('*.md'):
@@ -126,9 +128,10 @@ async def mcp_calls():
                 if jid: j={'after_job':True,**j}; j['status']='ok' if j.get('state') in ('succeeded','completed','done','ok') else 'job '+str(j.get('state'))
                 st=j.get('status') if isinstance(j,dict) else None; ok=(not x.isError) and (st in (want if isinstance(want,tuple) else (want,)))
             except Exception as e: j={'exception':repr(e)}; ok=False
-            record(f'{name} {label}'.strip(),b,ok,time.time()-t,json.dumps(j)[:3000].replace('\\n',' / ').split('\x00')); return j
+            record(f'{name} {label}'.strip(),b,ok,time.time()-t,json.dumps(j,indent=1).splitlines()); return j
         P=dict(privacy_tier_ceiling='personal')
         await call('creek.handshake',**P); await call('creek.wheel',**P)
+        keep('vault-new')
         J=await call('creek.journal',content='Today the rain came and I felt lighter than I have all week.',external_id='j1',tier='personal',**P)
         await call('creek.reflect',content='I keep putting off the call to my brother and I do not know why.',**P)
         await call('creek.reflect','(a saved entry)',entry_ref=J.get('fragment_id'),**P)
@@ -141,9 +144,9 @@ async def mcp_calls():
         await call('creek.classify',**P); e=await call('creek.classify.entry',entry_ref=J.get('fragment_id'),**P)
         for m in ('embeddings','eddies','threads'): await call('creek.link',m,method=m,**P)
         for k in ('tags','unnamed','voice','fingerprint','decisions','lexicon','rhetorical-patterns','mode-profiles','paradox','synchronicity','wavelength'): await call('creek.report',k,report_type=k,**({'period':'monthly'} if k=='wavelength' else {}),**P)
-        await call('creek.skills.refresh',**P); await call('creek.state.render',**P); await call('creek.state.read',**P); await call('creek.lint',**P)
+        await call('creek.reflect','(beside past notes)',content='I watered the tomato bed this morning and felt strong and steady. I decide what happens here. I want to keep this feeling when the job in Portland comes up again.',**P); await call('creek.skills.refresh',**P); await call('creek.state.render',**P); await call('creek.state.read',**P); await call('creek.lint',**P)
         await call('creek.mine',**P); await call('creek.draft',**P); await call('creek.author','dry run',query='what does the garden teach me?',dry_run=True,**P); await call('creek.author',query='what does the garden teach me?',**P)
-        await call('creek.revoice',want=('ok','refused'),text='The garden is a system that requires consistent inputs.',**P); await call('creek.mission',**P)
+        await call('creek.revoice','(plain question)',want=('ok','refused'),text='I think that we should leverage our synergies in order to optimise the garden, because consistent inputs yield consistent outputs over the long term.',**P); await call('creek.revoice',want=('ok','refused'),text='The garden is a system that requires consistent inputs.',**P); await call('creek.mission',**P)
         for tg in ('thread','eddy','praxis','paradox','unnamed','draft','ai-as-user','observation'): await call('creek.save',tg,target=tg,body=f'Kept from a chat as {tg}.',title=f'Chat {tg}',tier='open',**P)
         d=await call('creek.drafts.read',**P); await call('creek.praxis.read',**P); await call('creek.jobs.read','unknown id',want=('refused','error','not_found'),job_id='nope',**P)
         ids=[m['id'] for _,m in frags()][:2]; await call('creek.compile',fragment_ids=ids,target_kind='frequency_index',target_id='frequency-f7',target_title='F7 index',**P)
@@ -151,11 +154,47 @@ async def mcp_calls():
         await call('creek.purge.fragment','dry run',fragment_id=x,auth_token=tok,dry_run=True); await call('creek.purge.fragment',fragment_id=x,auth_token=tok,dry_run=False)
         await call('creek.purge.source','dry run',source_type='image_ocr',auth_token=tok,dry_run=True); await call('creek.purge.daterange','dry run',start='2020-01-01',end='2020-12-31',auth_token=tok,dry_run=True)
         await call('creek.purge.classifications','dry run',auth_token=tok,dry_run=True); await call('creek.purge.vault','dry run',confirm_vault_path=str(VAULT),auth_token=tok,dry_run=True)
+        keep('vault-assistant')
         if os.environ.get('DESTROY')=='1':
             show_frags(); links(); matrix(); show(700); originals('before'); await call('creek.purge.source',source_type='image_ocr',auth_token=tok,dry_run=False); originals('after'); await call('creek.purge.daterange',start='2020-01-01',end='2025-12-31',auth_token=tok,dry_run=False); await call('creek.purge.classifications',auth_token=tok,dry_run=False); await call('creek.purge.vault',confirm_vault_path=str(VAULT),auth_token=tok,dry_run=False)
         print('\nTOOLS NEVER CALLED:',sorted(set(listed)-seen)); 
+
+def run_api():
+    # the letters and the other calls an app makes, over HTTP on this computer
+    import urllib.request, urllib.error, secrets
+    tok=secrets.token_urlsafe(32); cfg=VAULT/'00-Creek-Meta/creek_config.yaml'
+    code="import creek.classify.llm.providers as p; p.OllamaProvider.REQUEST_TIMEOUT=1500.0\nimport creek_mcp.httpapi.cli as c, sys, pathlib\nreal=c.create_app\nc.create_app=lambda **k: real(timeout_seconds=1500.0,vault_path=pathlib.Path(sys.argv.pop()),**k)\nc.main(sys.argv[1:-1])"
+    env={**ENV,'CREEK_MCP_CONSUMER_TOKENS':'desk='+tok}
+    log=open(OUT/'api.log','w'); srv=subprocess.Popen([PY,'-c',code,'--config',str(cfg),'--port','8823',str(VAULT)],env=env,stdout=log,stderr=log,cwd='/')
+    time.sleep(12); minor=[None]
+    def req(name,method,path,body=None,want=(200,201,202)):
+        b=snap(); t=time.time(); h={'Authorization':'Bearer '+tok,'X-Creek-Tier-Ceiling':'personal','Content-Type':'application/json'}
+        if minor[0]: h['X-Creek-Contract-Version']=minor[0]
+        q=urllib.request.Request('http://127.0.0.1:8823'+path,method=method,headers=h,data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(q,timeout=1700) as r: st,txt=r.status,r.read().decode()
+        except urllib.error.HTTPError as e: st,txt=e.code,e.read().decode()
+        except Exception as e: st,txt=0,repr(e)
+        try: j=json.loads(txt)
+        except Exception: j={'raw':txt[:2000]}
+        record('api '+name,b,st in want,time.time()-t,[f'HTTP {st}',*json.dumps(j,indent=1).splitlines()]); return j
+    c=req('capabilities','GET','/v1/capabilities'); minor[0]=c.get('contract_minor')
+    entry='I said no to a second meeting today and then felt guilty all evening. I watered the tomato bed and it helped. I want to be someone who can rest without earning it.'
+    req('journal entry','PUT','/v1/journal-entries/day-1',dict(content=entry,tier='personal'))
+    req('reflection','POST','/v1/reflections',dict(content=entry))
+    note=dict(kind='question',anchor_text='rest without earning it',note='What would rest look like if nobody had to approve it?')
+    req('letter','POST','/v1/letters/letter-1',dict(content=entry,note=note,tier='personal',title='On rest'))
+    course=[dict(frequency=f,title=t,text=x) for f,t,x in [('F1','Survival','The body asks for food, sleep and safety first.'),('F2','Belonging','We learn who we are among people who keep us.'),('F3','Power','Saying no is a way of finding where you end and others begin.'),('F4','Order','Rules carry us when feeling cannot.'),('F5','Achievement','The one who measures can also rest from measuring.'),('F6','Care','Guilt is sometimes care with nowhere to go.'),('F7','Systems','A tired person is one part of a tired system.'),('F8','Inner voice','Some answers come before the question ends.')]]
+    req('letter beside the course','POST','/v1/letters/letter-2',dict(content=entry,note=note,tier='personal',title='On rest, again',course=course,journal_external_id='day-1'))
+    req('letter for a hard day','POST','/v1/letters/letter-3',dict(content='It was a heavy day. I cried in the car and then made soup.',note=dict(kind='witness',anchor_text='made soup',note='You fed yourself anyway.'),tier='personal',title='Soup',care=True))
+    req('read a letter back','GET','/v1/voice-drafts/letter-1'); req('practices','GET','/v1/praxis'); req('what Creek has done','GET','/v1/pipeline/status'); req('wheel','GET','/v1/wheel')
+    keep('vault-letters'); srv.terminate(); print((OUT/'api.log').read_text()[-3000:])
 if 'cli1' in STAGES: run_cli(); show_frags(); links(); matrix(); originals('after import'); cli('lint'); cli('purge','source','image_ocr','--yes'); originals('after the pictures were erased')
 if 'cli2' in STAGES: run_cli2(); run_cli3(); show_frags(); links(); matrix(); show(); run_purge()
+if 'whole' in STAGES:
+    run_cli(); keep('vault-filled'); run_cli2(); keep('vault-cli'); links(); matrix(); run_api(); run_cli3(); keep('vault-cli-later'); show_frags(); links()
+    first={m['id']:(m.get('frequency') or {}).get('primary') for _,m in frags()}; run_purge()
+if 'api' in STAGES: run_api()
 if 'first' in STAGES:
     cli('init'); cli('doctor'); cli('process','--source',str(SRC/'removed'),'--yes'); show_frags()
 if 'mcp' in STAGES:

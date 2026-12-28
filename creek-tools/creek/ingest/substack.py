@@ -38,10 +38,15 @@ from typing import TYPE_CHECKING, Any
 
 from creek.ingest._detection import (
     POSTS_CSV_FILENAME,
+    SUBSCRIBER_CSV_SUFFIXES,
+    SUBSCRIBER_LIST_PREFIX,
     extract_post_id,
+    is_subscriber_csv,
     is_substack_export,
 )
 from creek.ingest.base import (
+    EARLIER_FORM_KEY,
+    EarlierForm,
     ParsedFragment,
     RawDocument,
     file_modified_time,
@@ -81,20 +86,6 @@ __all__ = [
 
 # ---- Constants ----
 
-SUBSCRIBER_CSV_SUFFIXES: frozenset[str] = frozenset(
-    {".delivers.csv", ".opens.csv"},
-)
-"""Filename suffixes for per-post subscriber-engagement CSVs.
-
-These files record which subscribers received or opened each post and
-are pure PII. They MUST NOT produce fragments. The check is suffix-based
-because Substack names them ``<post_id>.<slug>.delivers.csv`` /
-``<post_id>.<slug>.opens.csv``.
-"""
-
-SUBSCRIBER_LIST_PREFIX = "email_list"
-"""Filename prefix for the top-level subscriber list CSV (also PII)."""
-
 # Columns ``_parse_posts_csv`` will surface verbatim. Anything else in
 # the CSV is ignored — Substack's export schema has drifted over the
 # years and a future column we don't recognise should not break ingest.
@@ -121,36 +112,37 @@ _KNOWN_POSTS_COLUMNS: frozenset[str] = frozenset(
 _extract_post_id = extract_post_id
 
 
-# Optional ``posts.csv`` columns whose values are surfaced verbatim
-# into the fragment frontmatter when present. Driving the assignment
-# from a table keeps :meth:`SubstackIngestor.generate_frontmatter`
-# below the project's cyclomatic-complexity ceiling and makes adding
-# a new column a one-line change.
-_OPTIONAL_FRONTMATTER_FIELDS: tuple[str, ...] = (
-    "subtitle",
-    "audience",
-    "podcast_url",
-)
+_AUDIENCE = re.compile(r"[a-z_]+")
+"""Substack's words for who may read a post, like ``everyone`` or ``only_paid``."""
+
+_IS_PUBLISHED: dict[str, bool] = {"true": True, "false": False}
+"""How ``posts.csv`` says whether a post went out."""
 
 
-def _merge_optional_fields(
-    frontmatter_dict: dict[str, Any],
-    row: dict[str, str],
-    post_id: object,
-) -> None:
-    """Copy non-empty optional Substack columns into *frontmatter_dict*.
+def _about_the_post(row: dict[str, str], post_id: object) -> dict[str, Any]:
+    """Return what ``posts.csv`` says about a post, beside its words (#2498).
 
-    Empty / whitespace-only values are skipped so the frontmatter does
-    not carry blank keys that downstream consumers would have to
-    null-check. ``post_id`` is treated separately because its source
-    is the parsed-fragment metadata, not the CSV row.
+    Substack's ``audience`` is who may read the post. Creek's own ``audience``
+    is who a piece was written for, so Substack's goes under a name of its own.
+
+    Args:
+        row: The post's row, or an empty one.
+        post_id: The post's number.
+
+    Returns:
+        Front matter keys, only those the export has a value for. All are in
+        :data:`~creek.ingest.base.PASSTHROUGH_FRONTMATTER_KEYS`.
     """
-    for key in _OPTIONAL_FRONTMATTER_FIELDS:
-        value = (row.get(key) or "").strip()
-        if value:
-            frontmatter_dict[key] = value
-    if post_id:
-        frontmatter_dict["substack_post_id"] = post_id
+    audience = (row.get("audience") or "").strip()
+    podcast = (row.get("podcast_url") or "").strip()
+    published = _IS_PUBLISHED.get((row.get("is_published") or "").strip().lower())
+    said = {
+        "published": published,
+        "substack_audience": audience if _AUDIENCE.fullmatch(audience) else None,
+        "podcast_url": podcast if podcast.startswith(("http://", "https://")) else None,
+        "substack_post_id": post_id or None,
+    }
+    return {key: value for key, value in said.items() if value is not None}
 
 
 def parse_posts_rows(lines: Iterable[str]) -> dict[str, dict[str, str]]:
@@ -195,28 +187,6 @@ def _parse_posts_csv(csv_path: Path) -> dict[str, dict[str, str]]:
         return {}
     with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         return parse_posts_rows(handle)
-
-
-def is_subscriber_csv(path: Path) -> bool:
-    """Return whether *path* is a subscriber-engagement CSV (PII).
-
-    Covers both layouts: per-post ``<post_id>.<slug>.delivers.csv`` /
-    ``.opens.csv`` and the top-level ``email_list*.csv`` roster.
-
-    Decided from the file's name alone, and the one predicate both arrival
-    routes use: the directory ingestor's discovery walk here, and the loose
-    single-file upload in :mod:`creek_mcp.tools.upload` (#2133).
-
-    Args:
-        path: The file's path; only its last component is read.
-
-    Returns:
-        ``True`` when the name is one of Substack's subscriber CSVs.
-    """
-    name = path.name.lower()
-    if name.startswith(SUBSCRIBER_LIST_PREFIX) and name.endswith(".csv"):
-        return True
-    return any(name.endswith(suffix) for suffix in SUBSCRIBER_CSV_SUFFIXES)
 
 
 _DATEPUBLISHED_RE = re.compile(r'datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})')
@@ -470,12 +440,20 @@ class SubstackIngestor(ExportIngestor):
         authored_at, timestamp = _resolve_authored_at(row, raw)
 
         text, encoding = normalize_encoding(raw.content)
-        markdown_body = parse_html_to_markdown(text)
+        words = parse_html_to_markdown(text)
+        as_filed_before = parse_html_to_markdown(text, embeds=False)
+        # The subtitle is the owner's sentence too, and stands under the title.
+        subtitle = " ".join(((row or {}).get("subtitle") or "").split())
+        markdown_body = f"{subtitle}\n\n{words.lstrip()}" if subtitle else words
+        earlier = EarlierForm(body=as_filed_before, title="", authored_at=authored_at)
 
         return [
             ParsedFragment(
                 content=markdown_body,
                 metadata={
+                    EARLIER_FORM_KEY: earlier
+                    if as_filed_before != markdown_body
+                    else None,
                     "post_id": post_id,
                     "post_row": dict(row) if row else {},
                     "authored_at": authored_at,
@@ -494,10 +472,9 @@ class SubstackIngestor(ExportIngestor):
         """Build Creek frontmatter with Substack-aware fields.
 
         Sets ``source.platform = SUBSTACK`` / ``source.kind = WRITING``
-        and ``authored_at`` from ``posts.csv``. Pulls the title and any
-        optional metadata (subtitle, audience, podcast URL) from the
-        cached row when available; falls back to the HTML filename
-        stem when the row is missing.
+        and ``authored_at`` from ``posts.csv``. Pulls the title and what else
+        the row says about the post from the cached row when available; falls
+        back to the HTML filename stem when the row is missing.
         """
         row = fragment.metadata.get("post_row") or {}
         title = (row.get("title") or "").strip() or Path(fragment.source_path).stem
@@ -518,8 +495,7 @@ class SubstackIngestor(ExportIngestor):
         if authored_at is not None:
             frontmatter_dict["authored_at"] = authored_at.isoformat()
 
-        _merge_optional_fields(frontmatter_dict, row, fragment.metadata.get("post_id"))
-        return frontmatter_dict
+        return frontmatter_dict | _about_the_post(row, fragment.metadata.get("post_id"))
 
 
 def single_post_ingestor(post: SubstackPost) -> type[SubstackIngestor]:

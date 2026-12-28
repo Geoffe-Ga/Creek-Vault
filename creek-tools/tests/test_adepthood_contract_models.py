@@ -339,11 +339,26 @@ LETTER_NOTE_PAYLOAD: dict[str, Any] = {
     "note": "You keep choosing to wait for clarity.",
 }
 
+LETTER_COURSE_NOTE_PAYLOAD: dict[str, Any] = {
+    "frequency": "F3",
+    "phase": "bottoming_out",
+    "title": "Red, bottoming out",
+    "text": "What is left after the push is where the next choice begins.",
+}
+
+LETTER_PAST_NOTE_PAYLOAD: dict[str, Any] = {
+    "fragment_id": "frag-river",
+    "external_id": "entry-41",
+}
+
 LETTER_REQUEST_PAYLOAD: dict[str, Any] = {
     "content": "Woke before the alarm and walked the ridge until the fog lifted.",
     "note": LETTER_NOTE_PAYLOAD,
     "tier": "personal",
     "title": "Ridge letter",
+    "course": [LETTER_COURSE_NOTE_PAYLOAD],
+    "journal_external_id": "entry-77",
+    "care": False,
 }
 
 LETTER_RESPONSE_PAYLOAD: dict[str, Any] = {
@@ -356,6 +371,7 @@ LETTER_RESPONSE_PAYLOAD: dict[str, Any] = {
     "title": "Ridge letter",
     "letter": "Synthetic letter about waiting for the fog to lift.",
     "attribution": VOICE_DRAFT_ATTRIBUTION_PAYLOAD,
+    "past_notes": [LETTER_PAST_NOTE_PAYLOAD],
 }
 
 AGENT_ACTIVITY_QUERY_PAYLOAD: dict[str, Any] = {
@@ -705,7 +721,29 @@ _PRAXIS_LIST_PAYLOAD: Final[dict[str, Any]] = {
     "keyword_derived": 0,
 }
 
+_COMPLETION_CANDIDATE: Final[dict[str, Any]] = {
+    "index": 4,
+    "name": "Drink water",
+    "kind": "habit",
+    "unit": "oz",
+}
+_COMPLETION_HIT: Final[dict[str, Any]] = {
+    "index": 4,
+    "quote": "drank 64 oz of water",
+    "amount": 64.0,
+    "unit": "oz",
+    "when": "yesterday",
+}
+
 HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
+    "CompletionCandidate": _COMPLETION_CANDIDATE,
+    "CompletionHit": _COMPLETION_HIT,
+    "CompletionCheckRequest": {
+        "content": "I drank 64 oz of water yesterday.",
+        "tier": "personal",
+        "candidates": [_COMPLETION_CANDIDATE],
+    },
+    "CompletionCheckResponse": {"status": "checked", "hits": [_COMPLETION_HIT]},
     "ReadingCandidate": _READING,
     "ReadingSource": _READING_SOURCE,
     "ReadingRecommendation": _RECOMMENDATION,
@@ -805,7 +843,9 @@ HAPPY_PAYLOADS: dict[str, dict[str, Any]] = {
     JournalUpsertRequest.__name__: JOURNAL_UPSERT_REQUEST_PAYLOAD,
     JournalUpsertResponse.__name__: JOURNAL_UPSERT_RESPONSE_PAYLOAD,
     JournalWithdrawResponse.__name__: JOURNAL_WITHDRAW_RESPONSE_PAYLOAD,
+    "LetterCourseNote": LETTER_COURSE_NOTE_PAYLOAD,
     LetterNote.__name__: LETTER_NOTE_PAYLOAD,
+    "LetterPastNote": LETTER_PAST_NOTE_PAYLOAD,
     LetterRequest.__name__: LETTER_REQUEST_PAYLOAD,
     LetterResponse.__name__: LETTER_RESPONSE_PAYLOAD,
     JobAcceptedResponse.__name__: JOB_ACCEPTED_RESPONSE_PAYLOAD,
@@ -953,6 +993,7 @@ EXPECTED_UNREACHABLE_CELLS: frozenset[tuple[str, str]] = frozenset(
         ("stand-in-reset", "care-escalation"),
         ("access-log", "care-escalation"),
         ("upload-bundle", "care-escalation"),
+        ("completion-checks", "care-escalation"),
     }
 )
 
@@ -1447,7 +1488,7 @@ def test_bundle_root_name_matches_the_declared_dir_name() -> None:
 
 
 def test_capability_and_state_axes_are_pinned() -> None:
-    """The fixture matrix is 18 capabilities x 7 states = 126 cells."""
+    """The fixture matrix is 19 capabilities x 7 states = 133 cells."""
     assert CAPABILITIES == (
         "capabilities",
         "journal-upsert",
@@ -1467,6 +1508,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "stand-in-reset",
         "access-log",
         "upload-bundle",
+        "completion-checks",
     )
     assert EXAMPLE_STATES == (
         "success",
@@ -1477,7 +1519,7 @@ def test_capability_and_state_axes_are_pinned() -> None:
         "incompatible-version",
         "unavailable-service",
     )
-    assert len(_matrix()) == 126
+    assert len(_matrix()) == 133
 
 
 @pytest.mark.parametrize(("capability", "state"), _matrix())

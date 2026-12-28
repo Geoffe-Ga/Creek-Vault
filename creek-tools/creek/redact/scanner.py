@@ -35,10 +35,19 @@ from tqdm import tqdm
 
 from creek._containment import escaping_child, resolves_within
 from creek.config import RedactionConfig  # noqa: TC001 — used at runtime
+from creek.redact.lookalikes import (
+    assigns_no_secret,
+    describes_a_password,
+    is_a_git_address,
+    is_no_password,
+    is_plain_words,
+    looks_random,
+)
 from creek.redact.patterns import (
     HIGH_ENTROPY_MIN_RUN,
     PATTERN_METADATA,
     REDACTION_PATTERNS,
+    secret_span,
 )
 
 if TYPE_CHECKING:
@@ -340,7 +349,8 @@ class RedactionScanner:
         for line_num, line in enumerate(text.splitlines(), start=1):
             for name, pattern in self._patterns.items():
                 for m in pattern.finditer(line):
-                    matched_text = m.group()
+                    start, end = secret_span(m)
+                    matched_text = line[start:end]
                     if self._is_allowlisted(matched_text):
                         continue
                     if not post_validate(name, matched_text):
@@ -867,6 +877,18 @@ def shannon_entropy(text: str) -> float:
     return _entropy_from_counts(Counter(text), len(text))
 
 
+_UUID: re.Pattern[str] = re.compile(
+    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
+)
+"""The id of a record, which is random and no secret (#2511).
+
+A chat export ties each message to the one before it by such ids. About three in
+four measure as random, so ``--apply`` overwrote them with one marker and the
+conversations fell apart. Only a whole run counts: anything written flush against
+an id is measured as before.
+"""
+
+
 def has_high_entropy_region(text: str, threshold: float) -> bool:
     """Report whether *text* carries a dense enough region to be a secret.
 
@@ -886,6 +908,8 @@ def has_high_entropy_region(text: str, threshold: float) -> bool:
     detector would flag standing alone stays flagged when concatenated to
     a neighbour".
 
+    A run that is a UUID and nothing more never qualifies (#2511).
+
     Args:
         text: The candidate run to measure.
         threshold: Entropy bar in bits/char, from
@@ -896,7 +920,7 @@ def has_high_entropy_region(text: str, threshold: float) -> bool:
         ``True`` when the whole run or any window of it reaches
         *threshold*; ``False`` for the empty string.
     """
-    if not text:
+    if not text or _UUID.fullmatch(text):
         return False
 
     counts = Counter(text)
@@ -1182,6 +1206,18 @@ def post_validate(pattern_name: str, matched_text: str) -> bool:
     if pattern_name == "credit_card":
         digits = _DIGIT_STRIP.sub("", matched_text)
         return _luhn_valid(digits)
+    if pattern_name == "api_key":
+        return not is_plain_words(matched_text)
+    if pattern_name == "env_secret":
+        return not assigns_no_secret(matched_text)
+    if pattern_name == "password":
+        return not is_no_password(matched_text)
+    if pattern_name == "named_password":
+        return not describes_a_password(matched_text)
+    if pattern_name == "email_password_combo":
+        return not is_a_git_address(matched_text)
+    if pattern_name == "named_secret":
+        return looks_random(matched_text)
     return True
 
 

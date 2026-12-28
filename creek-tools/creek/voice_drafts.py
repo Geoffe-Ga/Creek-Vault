@@ -18,7 +18,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final
+from itertools import islice
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import frontmatter
 
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
 
 _VOICE_DRAFT_KEY: Final[str] = "voice_draft"
 _VOICE_KEY: Final[str] = "voice"
+_PAST_NOTES_KEY: Final[str] = "past_notes"
 _LOCK_RELPATH: Final[tuple[str, ...]] = (
     "00-Creek-Meta",
     "locks",
@@ -90,6 +92,18 @@ class _VoiceDraftFailure(StrEnum):
     DISAPPEARED = "voice draft disappeared after its write"
 
 
+class DrawnOn(NamedTuple):
+    """One of the owner's past notes a vault-written letter was shown.
+
+    Attributes:
+        fragment_id: The note's id.
+        origin: Its ``source.origin_key``, or ``None``.
+    """
+
+    fragment_id: str
+    origin: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class VoiceDraftRecord:
     """One validated Voice Draft loaded from its deterministic vault path."""
@@ -101,6 +115,7 @@ class VoiceDraftRecord:
     tier: PrivacyTier
     path: Path
     voice: str | None = None
+    past_notes: tuple[DrawnOn, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,12 +129,16 @@ class VoiceDraftDocument:
         voice: Which voice a vault-written letter was written in (#2126), kept
             in the private ``voice_draft`` block so a repeat can report it
             without a model call. ``None`` for every other draft.
+        past_notes: The owner's past notes a letter was shown. Recorded so that
+            purging one of them erases the letter too, and so a repeat can
+            name them; empty for every other draft.
     """
 
     content: str
     title: str | None
     tier: PrivacyTier
     voice: str | None = None
+    past_notes: tuple[DrawnOn, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,26 +189,23 @@ def _normalise_content(content: str) -> str:
     return content.rstrip()
 
 
-def _voice_draft_metadata(external_id: str, voice: str | None) -> dict[str, str]:
+def _voice_draft_metadata(
+    external_id: str, document: VoiceDraftDocument
+) -> dict[str, object]:
     """Return the private identity block stored inside the tiered note."""
-    block = {"external_id": external_id}
-    if voice is not None:
-        block[_VOICE_KEY] = voice
+    block: dict[str, object] = {"external_id": external_id}
+    if document.voice is not None:
+        block[_VOICE_KEY] = document.voice
+    if document.past_notes:
+        block[_PAST_NOTES_KEY] = [note._asdict() for note in document.past_notes]
     return block
 
 
-def _render_record(
-    *,
-    external_id: str,
-    content: str,
-    title: str,
-    tier: PrivacyTier,
-    voice: str | None = None,
-) -> str:
+def _render_record(external_id: str, document: VoiceDraftDocument) -> str:
     """Render one AI-attributed fragment without deriving public text from body."""
     fragment = Fragment(
         id=_fragment_id(external_id),
-        title=title,
+        title=_effective_title(document),
         source=FragmentSource(
             platform=SourcePlatform.OTHER,
             author=Authorship.AI,
@@ -197,19 +213,22 @@ def _render_record(
         ),
         voice_weight=0.0,
         representativeness="endorsed",
-        privacy_tier=tier,
+        privacy_tier=document.tier,
     )
     metadata = fragment.model_dump(mode="json") | {
-        _VOICE_DRAFT_KEY: _voice_draft_metadata(external_id, voice),
+        _VOICE_DRAFT_KEY: _voice_draft_metadata(external_id, document),
         "saved_from": {
             "source_kind": _SOURCE_KIND,
             "source_id": external_id,
-            "contributing_fragments": [],
+            "contributing_fragments": [
+                note.fragment_id for note in document.past_notes
+            ],
             "saved_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
             "saved_by": _SAVED_BY,
         },
     }
-    post = frontmatter.Post(content=f"{_normalise_content(content)}\n", **metadata)
+    body = f"{_normalise_content(document.content)}\n"
+    post = frontmatter.Post(content=body, **metadata)
     return frontmatter.dumps(post)
 
 
@@ -222,6 +241,14 @@ def _stored_external_id(raw: Mapping[str, object]) -> str | None:
     return str(value) if isinstance(value, str) else None
 
 
+def _held_id(raw: Mapping[str, object], external_id: str | None) -> str:
+    """Return the id a slot holds, which must be *external_id* when that is given."""
+    held = _stored_external_id(raw)
+    if held is None or held != (external_id or held):
+        raise VoiceDraftStorageError(_VoiceDraftFailure.IDENTITY_MISMATCH)
+    return held
+
+
 def _stored_voice(raw: Mapping[str, object]) -> str | None:
     """Return the recorded voice of a vault-written letter, if any."""
     identity = raw.get(_VOICE_DRAFT_KEY)
@@ -229,8 +256,30 @@ def _stored_voice(raw: Mapping[str, object]) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _load_path(path: Path, external_id: str) -> VoiceDraftRecord | None:
-    """Load and validate the deterministic slot without applying policy."""
+def _stored_past_notes(raw: Mapping[str, object]) -> tuple[DrawnOn, ...]:
+    """Return the past notes a stored letter was shown, malformed rows left out."""
+    identity = raw.get(_VOICE_DRAFT_KEY)
+    rows = identity.get(_PAST_NOTES_KEY) if isinstance(identity, Mapping) else None
+    if not isinstance(rows, list):
+        return ()
+    return tuple(
+        DrawnOn(str(row["fragment_id"]), _text_or_none(row.get("origin")))
+        for row in rows
+        if isinstance(row, Mapping) and isinstance(row.get("fragment_id"), str)
+    )
+
+
+def _text_or_none(value: object) -> str | None:
+    """Return *value* when it is text."""
+    return value if isinstance(value, str) else None
+
+
+def _load_path(path: Path, external_id: str | None) -> VoiceDraftRecord | None:
+    """Load and validate one slot without applying policy.
+
+    The draft must be the one *external_id* names, or, when that is ``None``,
+    must name itself.
+    """
     if path.is_symlink():
         raise VoiceDraftStorageError(_VoiceDraftFailure.SYMLINK)
     if not path.exists():
@@ -242,8 +291,7 @@ def _load_path(path: Path, external_id: str) -> VoiceDraftRecord | None:
     if loaded is None:
         raise VoiceDraftStorageError(_VoiceDraftFailure.INVALID_FRAGMENT)
     fragment, content, raw = loaded
-    if _stored_external_id(raw) != external_id:
-        raise VoiceDraftStorageError(_VoiceDraftFailure.IDENTITY_MISMATCH)
+    held = _held_id(raw, external_id)
     if str(fragment.source.author) != Authorship.AI.value:
         raise VoiceDraftStorageError(_VoiceDraftFailure.WRONG_AUTHOR)
     if fragment.source.author_slug != SaveTarget.AI_AS_USER.value:
@@ -251,19 +299,58 @@ def _load_path(path: Path, external_id: str) -> VoiceDraftRecord | None:
     if fragment.voice_weight != 0.0:
         raise VoiceDraftStorageError(_VoiceDraftFailure.NONZERO_VOICE)
     return VoiceDraftRecord(
-        external_id=external_id,
+        external_id=held,
         fragment_id=fragment.id,
         title=fragment.title,
         content=content,
         tier=PrivacyTier(str(fragment.privacy_tier)),
         path=path,
         voice=_stored_voice(raw),
+        past_notes=_stored_past_notes(raw),
     )
 
 
 def read_voice_draft(*, vault_path: Path, external_id: str) -> VoiceDraftRecord | None:
     """Return one validated draft, or ``None`` when its slot is absent."""
     return _load_path(_draft_path(vault_path, external_id), external_id)
+
+
+def newest_voice_drafts(
+    vault_path: Path, *, admits: ReadAdmission, limit: int
+) -> tuple[VoiceDraftRecord, ...]:
+    """Return the *limit* newest admitted drafts, newest first.
+
+    Files are opened newest first and no further than needed. One that is not a
+    valid draft, or that *admits* refuses, is passed over.
+
+    Args:
+        vault_path: The vault root.
+        admits: Whether a draft of a given tier may be read.
+        limit: How many to return at most.
+
+    Returns:
+        The drafts.
+    """
+    try:
+        slots = sorted(
+            _draft_namespace(vault_path).glob("*.md"),
+            key=lambda slot: slot.lstat().st_mtime,
+            reverse=True,
+        )
+    except (OSError, VoiceDraftStorageError):
+        return ()
+    drafts = (_draft_in(slot) for slot in slots)
+    return tuple(
+        islice((one for one in drafts if one is not None and admits(one.tier)), limit)
+    )
+
+
+def _draft_in(slot: Path) -> VoiceDraftRecord | None:
+    """Return the draft a slot holds, or ``None`` when it is not a valid one."""
+    try:
+        return _load_path(slot, None)
+    except VoiceDraftStorageError:
+        return None
 
 
 def upsert_voice_draft(
@@ -366,14 +453,7 @@ def _write_record(
     Raises:
         VoiceDraftStorageError: When the written slot cannot be read back.
     """
-    rendered = _render_record(
-        external_id=external_id,
-        content=_normalise_content(document.content),
-        title=_effective_title(document),
-        tier=document.tier,
-        voice=document.voice,
-    )
-    atomic_write_text(path, rendered)
+    atomic_write_text(path, _render_record(external_id, document))
     stored = _load_path(path, external_id)
     if stored is None:
         raise VoiceDraftStorageError(_VoiceDraftFailure.DISAPPEARED)

@@ -54,15 +54,15 @@ The pattern set lives in `creek.redact.patterns.PATTERN_METADATA` and currently 
 - Discord bot tokens (three dot-separated base64url segments).
 - Stripe keys (`sk_live_…`, `sk_test_…`, `pk_…`, `rk_…`).
 - Anthropic keys (`sk-ant-…`) and OpenAI project keys (`sk-proj-…`).
-- Generic high-entropy strings (≥20 chars). A run is flagged when its *whole-run* Shannon entropy clears the `min_confidence`-derived threshold, or when any contiguous 20-character window of it does — so a secret can't be hidden by gluing predictable filler alongside it.
-- Email addresses and `email:password` combos.
+- Generic high-entropy strings (≥20 chars). A run is flagged when its *whole-run* Shannon entropy clears the `min_confidence`-derived threshold, or when any contiguous 20-character window of it does — so a secret can't be hidden by gluing predictable filler alongside it. A run that is a UUID and nothing else is a record's id and is never flagged ([#2511](https://github.com/Geoffe-Ga/Creek-Vault/issues/2511)).
+- Email addresses and `email:password` combos. A git address (`git@example.com:name/repo.git`) is not one ([#2535](https://github.com/Geoffe-Ga/Creek-Vault/issues/2535)).
 - US phone numbers.
 - Social Security numbers.
 - Credit card numbers (Luhn-validated post-filter).
 - IPv4 addresses (with octet-range validation).
 - IPv6 addresses (full, shortened, and IPv4-mapped forms).
 - Private-key headers (`-----BEGIN ... PRIVATE KEY-----`).
-- Bearer tokens, env-secret assignments, AWS secret keys.
+- Bearer tokens, env-secret assignments, AWS secret keys, and a long random value under a name that says token, secret or key, as JSON writes it (`"access_token": "…"`). A password in JSON is masked whatever its length ([#2528](https://github.com/Geoffe-Ga/Creek-Vault/issues/2528)). A reference (`API_KEY=$API_KEY`, `api_key=os.environ["API_KEY"]`), a placeholder (`your-api-key`), a count (`max_tokens=4096`) and lowercase words that only look like an `sk-` key (`risk_management_strategy_overview`), and code that holds no value (`token = get_token()`, `password: ""`), are not secrets and are left alone ([#2518](https://github.com/Geoffe-Ga/Creek-Vault/issues/2518), [#2524](https://github.com/Geoffe-Ga/Creek-Vault/issues/2524), [#2525](https://github.com/Geoffe-Ga/Creek-Vault/issues/2525)).
 
 Configuration in `RedactionConfig`:
 

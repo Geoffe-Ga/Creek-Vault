@@ -1,5 +1,34 @@
 {
   "$defs": {
+    "LetterPastNote": {
+      "additionalProperties": false,
+      "description": "One of the owner's past notes a letter was shown (#2531).\n\nAttributes:\n    fragment_id: The note's stable vault-side identity.\n    external_id: The caller's own id for it, when the caller wrote it with\n        ``PUT /v1/journal-entries/{external_id}``; else ``null``.",
+      "properties": {
+        "external_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's own journal id for the note, or null.",
+          "title": "External Id"
+        },
+        "fragment_id": {
+          "description": "Stable vault-side fragment identity.",
+          "title": "Fragment Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fragment_id",
+        "external_id"
+      ],
+      "title": "LetterPastNote",
+      "type": "object"
+    },
     "PraxisKind": {
       "description": "The five praxis types, mirroring the vault's own vocabulary.\n\nKept in lock-step with :class:`creek.models.PraxisType`, which is what a\n``04-Praxis/`` page's ``praxis_type`` is actually constrained to;\n:mod:`creek_mcp.compiled_pages` withholds any page naming something outside\nit, so a wire enum that drifted would refuse a legitimate page on the way\nout \u2014 or, worse, admit a hand-edited value the vault never sanctioned.\n``tests/test_adepthood_contract_models.py`` pins the two lists equal.\n\nAttributes:\n    COMMITMENT: A promise the writer has made.\n    FRAMEWORK: A way of seeing they reuse.\n    HABIT: Something done repeatedly, near-automatically.\n    INSIGHT: A distilled realisation.\n    PRACTICE: Something done deliberately and returned to.",
       "enum": [
@@ -176,7 +205,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The letter the vault wrote, and the Voice Draft now holding it.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`, and an\n        acute-distress entry is a :class:`CareEscalationResponse`.\n    tier_ceiling: The caller's declared ceiling, echoed.\n    external_id: The caller-owned id; ``DELETE\n        /v1/voice-drafts/{external_id}`` retracts the letter.\n    fragment_id: The stable vault-side fragment identity.\n    action: ``created`` for a new letter, ``unchanged`` when the id already\n        held one, which is returned as stored without a model call.\n    tier: The stored letter's tier.\n    title: The stored title.\n    letter: The letter text. Free model prose, never a verbatim quote. A\n        new letter is capped at :data:`MAX_LETTER_CHARS`; an ``unchanged``\n        one is returned exactly as stored, so a draft put by\n        ``PUT /v1/voice-drafts`` is never truncated on the way out.\n    attribution: Fixed AI attribution and zero voice weight.\n    inference_source: The route that answered, one of ``pool:creek``,\n        ``pool:attested:<vendor>``, ``request_key:<vendor>`` or ``local``\n        (ADR-0016 Decision 1 item 11). Since contract 0.19, and omitted\n        for a caller declaring an earlier minor. Also omitted \u2014 rather\n        than guessed \u2014 on an answer this vocabulary does not label, which\n        today is an operator's own cloud key on a self-hosted vault or an\n        attested enclave (unreadable, and still off-device). The\n        consumer's use for the field is to notice a route it did not\n        expect, so a label the server cannot stand behind would be worse\n        than none.\n    voice: Which voice the letter was written in (#2126): ``owner`` when\n        the owner's own style shaped it, ``higher_self`` otherwise. An\n        ``unchanged`` letter reports the voice it was stored with, and a\n        letter stored before contract 0.35 is ``higher_self``. Since\n        contract 0.35, and omitted for a caller declaring an earlier minor.\n    related_praxis: At most three :class:`RelatedPraxis` the letter's\n        source entry touches (#2127), selected and admitted exactly as on\n        :class:`ReflectionResponse`.\n    related_eddies: At most two :class:`RelatedEddy`, the same way.\n    related_threads: At most two :class:`RelatedThread`, the same way.\n        Each of the three is absent when nothing qualifies, and for a\n        caller declaring a minor below\n        :data:`RELATED_SURFACES_SINCE_MINOR`.",
+  "description": "The letter the vault wrote, and the Voice Draft now holding it.\n\nAttributes:\n    status: Always ``\"ok\"``. Failure is an :class:`ErrorEnvelope`, and an\n        acute-distress entry is a :class:`CareEscalationResponse`.\n    tier_ceiling: The caller's declared ceiling, echoed.\n    external_id: The caller-owned id; ``DELETE\n        /v1/voice-drafts/{external_id}`` retracts the letter.\n    fragment_id: The stable vault-side fragment identity.\n    action: ``created`` for a new letter, ``unchanged`` when the id already\n        held one, which is returned as stored without a model call.\n    tier: The stored letter's tier.\n    title: The stored title.\n    letter: The letter text. Free model prose, never a verbatim quote. A\n        new letter is capped at :data:`MAX_LETTER_CHARS`; an ``unchanged``\n        one is returned exactly as stored, so a draft put by\n        ``PUT /v1/voice-drafts`` is never truncated on the way out.\n    attribution: Fixed AI attribution and zero voice weight.\n    inference_source: The route that answered, one of ``pool:creek``,\n        ``pool:attested:<vendor>``, ``request_key:<vendor>`` or ``local``\n        (ADR-0016 Decision 1 item 11). Since contract 0.19, and omitted\n        for a caller declaring an earlier minor. Also omitted \u2014 rather\n        than guessed \u2014 on an answer this vocabulary does not label, which\n        today is an operator's own cloud key on a self-hosted vault or an\n        attested enclave (unreadable, and still off-device). The\n        consumer's use for the field is to notice a route it did not\n        expect, so a label the server cannot stand behind would be worse\n        than none.\n    voice: Which voice the letter was written in (#2126): ``owner`` when\n        the owner's own style shaped it, ``higher_self`` otherwise. An\n        ``unchanged`` letter reports the voice it was stored with, and a\n        letter stored before contract 0.35 is ``higher_self``. Since\n        contract 0.35, and omitted for a caller declaring an earlier minor.\n    related_praxis: At most three :class:`RelatedPraxis` the letter's\n        source entry touches (#2127), selected and admitted exactly as on\n        :class:`ReflectionResponse`.\n    related_eddies: At most two :class:`RelatedEddy`, the same way.\n    related_threads: At most two :class:`RelatedThread`, the same way.\n        Each of the three is absent when nothing qualifies, and for a\n        caller declaring a minor below\n        :data:`RELATED_SURFACES_SINCE_MINOR`.\n    past_notes: Every past note the letter was shown, whether or not it\n        speaks of it, so the caller can remove the letter when one of its\n        own pages goes. Absent when there are none, and for a caller\n        declaring a minor below :data:`LETTER_BESIDE_SINCE_MINOR`.",
   "properties": {
     "action": {
       "description": "Created, or unchanged when the id already held a letter.",
@@ -219,6 +248,23 @@
       "description": "The letter text; free model prose.",
       "title": "Letter",
       "type": "string"
+    },
+    "past_notes": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/LetterPastNote"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Past notes the letter was shown; absent when none. Since 0.67.",
+      "title": "Past Notes"
     },
     "related_eddies": {
       "anyOf": [

@@ -73,7 +73,7 @@ from operator import attrgetter, itemgetter
 from typing import NamedTuple
 
 from creek.config import RedactionConfig
-from creek.redact.patterns import PATTERN_METADATA, REDACTION_PATTERNS
+from creek.redact.patterns import PATTERN_METADATA, REDACTION_PATTERNS, secret_span
 from creek.redact.scanner import (
     HIGH_ENTROPY_PATTERN_NAME,
     emitted_marker_runs,
@@ -600,12 +600,12 @@ class Redactor:
         """
         for name, pattern in patterns.items():
             for match in pattern.finditer(text):
-                start = offset + match.start()
-                end = offset + match.end()
+                start, end = secret_span(match)
+                matched = text[start:end]
+                start, end = offset + start, offset + end
                 key = (start, end, name)
                 if key in seen:
                     continue
-                matched = match.group()
                 if self._is_allowlisted(matched):
                     continue
                 if not post_validate(name, matched):

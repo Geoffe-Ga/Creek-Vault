@@ -1012,7 +1012,11 @@ _EXPECTED_DESCRIPTIONS: Final[dict[str, str]] = {
         'numbers behind it. ``status: "refused"`` with ``reason``\n'
         "``no_owner_voice`` or ``fidelity_violation`` returns no text. Inputs\n"
         "over 16,000 characters must be split at headings, and each part is\n"
-        "rated on its own."
+        "rated on its own.\n\n"
+        "``no_owner_voice`` means the vault holds too few saved samples of the\n"
+        "owner's writing: it takes three, with 150 words between them. The owner\n"
+        "saves them by running ``creek report --type voice`` in a terminal, once\n"
+        "their notes are classified; the ``voice`` report here doesn't."
     ),
     "creek.mission": (
         "Draft the owner's mission and values as a Reconcile personal document."

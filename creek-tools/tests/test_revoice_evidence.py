@@ -167,5 +167,5 @@ def test_unsafe_entries_are_skipped(tmp_path: Path) -> None:
 
 
 def test_missing_samples_folder_yields_nothing(tmp_path: Path) -> None:
-    """A vault that never ran ``creek voice`` simply has no evidence."""
+    """A vault that never ran the voice report simply has no evidence."""
     assert load_owner_voice_samples(tmp_path, override=PrivacyTierOverride.ALL) == []

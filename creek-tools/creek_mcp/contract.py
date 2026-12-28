@@ -20,8 +20,26 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.65.0"
+CONTRACT_VERSION: Final[str] = "0.67.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.67.0 (#2531, #2530), additive: a letter is read beside the owner's past notes
+and the caller's course. ``LetterRequest`` takes ``course`` (at most 80 pieces,
+each about one frequency and perhaps one phase), ``journal_external_id`` and
+``care``. ``LetterResponse`` may carry ``past_notes``: every past note the letter
+was shown, so a caller can remove the letter with one of its own pages. Purging a
+fragment also erases the letters that were shown it. A caller below ``0.67`` that
+sends a new request field is refused ``invalid_request`` and is sent no
+``past_notes``; its letters are read beside none. ``0.66`` stays served.
+
+0.66.0 (#2392), additive: ``POST /v1/completion-checks`` (capability
+``completion-checks``) reads one entry and up to 60 habits and practices the
+caller tracks, and answers which of them the writer says they did. Each hit
+names the caller's ``index`` and a verbatim ``quote``, with ``amount``, ``unit``
+and ``when`` as the writer stated them. A model decides or the check is refused.
+The vault reads no fragment and stores nothing from the request. A writer's
+request key is used as on a reflection. A caller below ``0.66`` is not told of
+the capability, and ``0.65`` stays served.
 
 0.65.0 (#2430), additive: a ``creek.report`` that wrote no file says why.
 ``nothing_written`` is the fixed sentence ``creek report`` prints for that report

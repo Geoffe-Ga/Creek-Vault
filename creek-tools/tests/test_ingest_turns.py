@@ -193,15 +193,15 @@ class TestGroupTurnRuns:
 
         assert pairs == [([h1], [a1])]
 
-    def test_trailing_human_run_is_discarded(self) -> None:
-        """A human run with no assistant response yields no pair."""
+    def test_trailing_human_run_has_no_answer(self) -> None:
+        """A human run with no assistant response comes last, alone (#2506)."""
         h1 = _msg("human", "q")
         a1 = _msg("assistant", "a")
         h2 = _msg("human", "unanswered follow-up")
 
         pairs = _group([h1, a1, h2])
 
-        assert pairs == [([h1], [a1])]
+        assert pairs == [([h1], [a1]), ([h2], [])]
 
     def test_two_runs_pair_in_order(self) -> None:
         """Two exchanges of merged runs produce two pairs, in source order."""

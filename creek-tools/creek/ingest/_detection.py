@@ -22,6 +22,21 @@ _LEADING_DIGITS = re.compile(r"^(\d+)")
 """Capture the leading numeric component of a Substack HTML filename."""
 
 
+SUBSCRIBER_CSV_SUFFIXES: frozenset[str] = frozenset(
+    {".delivers.csv", ".opens.csv"},
+)
+"""Filename suffixes for per-post subscriber-engagement CSVs.
+
+These files record which subscribers received or opened each post and
+are pure PII. They MUST NOT produce fragments. The check is suffix-based
+because Substack names them ``<post_id>.<slug>.delivers.csv`` /
+``<post_id>.<slug>.opens.csv``.
+"""
+
+SUBSCRIBER_LIST_PREFIX = "email_list"
+"""Filename prefix for the top-level subscriber list CSV (also PII)."""
+
+
 def extract_post_id(filename: str) -> str | None:
     """Return the leading numeric component of a Substack HTML filename.
 
@@ -51,6 +66,45 @@ def is_substack_export(path: Path) -> bool:
         return False
     return any(
         extract_post_id(p.name) is not None for p in path.rglob("*.html") if p.is_file()
+    )
+
+
+def is_subscriber_csv(path: Path) -> bool:
+    """Return whether *path* is a subscriber-engagement CSV (PII).
+
+    Covers both layouts: per-post ``<post_id>.<slug>.delivers.csv`` /
+    ``.opens.csv`` and the top-level ``email_list*.csv`` roster.
+
+    Decided from the file's name alone, and the one predicate every arrival
+    route uses: all the readers, through
+    :meth:`creek.ingest.base.Ingestor.ingest` (#2493), and the loose
+    single-file upload in :mod:`creek_mcp.tools.upload` (#2133).
+
+    Args:
+        path: The file's path; only its last component is read.
+
+    Returns:
+        ``True`` when the name is one of Substack's subscriber CSVs.
+    """
+    name = path.name.lower()
+    if name.startswith(SUBSCRIBER_LIST_PREFIX) and name.endswith(".csv"):
+        return True
+    return any(name.endswith(suffix) for suffix in SUBSCRIBER_CSV_SUFFIXES)
+
+
+def subscriber_lists_notice(count: int) -> str:
+    """Say that *count* subscriber lists were left out of an import.
+
+    Args:
+        count: How many files, at least one.
+
+    Returns:
+        A sentence naming no file, so it is safe to send to any caller.
+    """
+    lists = "list" if count == 1 else "lists"
+    return (
+        f"Left out {count} Substack subscriber {lists} (email_list*.csv, "
+        "*.delivers.csv, *.opens.csv): they hold other people's email addresses."
     )
 
 
@@ -86,6 +140,70 @@ def discord_messages_dir(root: Path) -> Path | None:
         if folder is not None and folder.is_dir():
             return folder
     return None
+
+
+def is_discord_companion(path: Path) -> bool:
+    """Report whether *path* names the channels of a Discord package (#2497).
+
+    ``channel.json`` beside a channel's messages, and ``index.json`` beside the
+    channels' folders, are read for what the channels are called. No note is
+    made from them, which is not the same as nobody having read them.
+
+    Args:
+        path: A file of a source folder.
+
+    Returns:
+        ``True`` for either file.
+    """
+    if path.name == "channel.json":
+        return (path.parent / "messages.json").is_file()
+    return (
+        path.name == "index.json"
+        and path.parent.name in DISCORD_MESSAGES_FOLDERS
+        and any(path.parent.glob("*/messages.json"))
+    )
+
+
+CHATGPT_GROUP_CHATS_FILENAME = "group_chats.json"
+"""Where a ChatGPT export keeps chats with other people, which stay out (#2515)."""
+
+
+def belongs_to_the_export(path: Path) -> bool:
+    """Report whether *path* only describes or repeats the export beside it.
+
+    Read as a document, each of these is a note the owner never wrote: ChatGPT's
+    ``chat.html`` holds every conversation a second time (#2508) and its
+    ``group_chats.json`` what other people wrote (#2515), Substack's
+    ``posts.csv`` is a table of the posts, and Discord's ``README.txt`` is
+    Discord's own (#2513).
+
+    Args:
+        path: A file of a source folder.
+
+    Returns:
+        ``True`` for such a file, when its export stands beside it.
+    """
+    folder = path.parent
+    if path.name in {"chat.html", CHATGPT_GROUP_CHATS_FILENAME}:
+        return any(folder.glob("conversations*.json"))
+    if path.name == "README.txt":
+        return any(
+            is_discord_companion(folder / messages / "index.json")
+            for messages in DISCORD_MESSAGES_FOLDERS
+        )
+    return path.name == POSTS_CSV_FILENAME and is_substack_export(folder)
+
+
+def is_left_unread(path: Path) -> bool:
+    """Report whether no reader takes a file of a source folder.
+
+    Args:
+        path: The file.
+
+    Returns:
+        ``True`` for a list of subscribers and for a file about an export.
+    """
+    return is_subscriber_csv(path) or belongs_to_the_export(path)
 
 
 CLAUDE_MESSAGES_KEY = "chat_messages"

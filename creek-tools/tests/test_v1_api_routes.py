@@ -37,6 +37,10 @@ from typing import Final
 import pytest
 from pydantic import BaseModel
 
+from creek_mcp.api.completion_checks import (
+    CompletionCheckRequest,
+    CompletionCheckResponse,
+)
 from creek_mcp.api.models import (
     CONTRACT_MODELS,
     AccessLogQuery,
@@ -308,6 +312,15 @@ _EXPECTED: Final[
         True,
     ),
     (
+        "/v1/completion-checks",
+        "POST",
+        "checkCompletions",
+        Capability.COMPLETION_CHECKS,
+        CompletionCheckRequest,
+        CompletionCheckResponse,
+        True,
+    ),
+    (
         "/v1/export",
         "GET",
         "exportVault",
@@ -395,6 +408,7 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "pipeline-status",
     "agent-activity",
     "reading-recommendations",
+    "completion-checks",
     "export",
     "voice-profiles",
     "praxis-list",
@@ -404,7 +418,7 @@ _EXPECTED_IDS: Final[tuple[str, ...]] = (
     "health",
 )
 
-_EXPECTED_ROUTE_COUNT: Final[int] = 29
+_EXPECTED_ROUTE_COUNT: Final[int] = 30
 
 
 def _by_operation(operation_id: str) -> RouteSpec:
@@ -777,6 +791,7 @@ def test_implemented_capabilities_is_exactly_the_published_eleven() -> None:
                 Capability.LETTERS,
                 Capability.AGENT_ACTIVITY,
                 Capability.READING_RECOMMENDATIONS,
+                Capability.COMPLETION_CHECKS,
                 Capability.EXPORT,
                 Capability.VOICE_PROFILES,
                 Capability.PRAXIS,

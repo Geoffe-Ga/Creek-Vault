@@ -1098,6 +1098,24 @@ class _Located(NamedTuple):
     owes_write: bool
 
 
+def _restate_header(post: frontmatter.Post, fragment: Fragment, former: str) -> None:
+    """Give a note the title, dates and channel its export really has (#2494).
+
+    Args:
+        post: The note on disk; changed in place.
+        fragment: What this Creek reads for it.
+        former: The title an older Creek gave it. Any other title is the
+            owner's, and stays.
+    """
+    now = fragment.model_dump(mode="json")
+    post.metadata |= {key: now[key] for key in ("created", "authored_at")}
+    if post.metadata.get("title") == former:
+        post.metadata["title"] = now["title"]
+    source = post.metadata.get("source")
+    if isinstance(source, dict):
+        source["channel"] = now["source"]["channel"]
+
+
 def _is_material_change(old_body: str, new_body: str, threshold: float) -> bool:
     """Return ``True`` when an edit changed the body materially (#675).
 
@@ -1438,6 +1456,7 @@ class VaultWriter:
         *,
         reclassify_threshold: float = 0.0,
         findings: dict[str, object] | None = None,
+        instead_of: str | None = None,
     ) -> Path | None:
         """Rewrite an existing fragment's body in place, or return ``None``.
 
@@ -1479,6 +1498,12 @@ class VaultWriter:
             reclassify_threshold: Body-similarity floor below which the edit is
                 material — classifications are cleared for re-classification and
                 the privacy tier is re-derived from the new body.
+            findings: What the scan said about the new body, and for a note
+                being put right, the header lines its reader gives it.
+            instead_of: The title an older Creek gave this note, when it is
+                being put right rather than edited (#2494). The note then also
+                takes *fragment*'s dates and channel, and its title unless the
+                owner has given it one of their own.
 
         Returns:
             Path to the rewritten file, or ``None`` when no existing file
@@ -1518,6 +1543,8 @@ class VaultWriter:
                 post.metadata.pop(key, None)
                 if value is not None:
                     post.metadata[key] = value
+            if instead_of is not None:
+                _restate_header(post, fragment, instead_of)
             post.content = body
             atomic_write_text(existing, frontmatter.dumps(post))
             # The sidecar index (#2199) follows the file inside the same lock.

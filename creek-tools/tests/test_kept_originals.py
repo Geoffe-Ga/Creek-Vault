@@ -188,6 +188,8 @@ def test_a_note_is_filed_even_when_something_is_in_the_way(
             "[picture] photo.png: its note can't show it yet"
         )
         assert str(tmp_path) not in done.errors[0]
+        [note] = _notes(vault)
+        assert _shown(note) == "photo.png"
         (vault / KEPT_RELDIR).unlink()
     else:
         _import(vault, picture.parent)
@@ -195,7 +197,10 @@ def test_a_note_is_filed_even_when_something_is_in_the_way(
         text = note.read_text("utf-8")
         note.write_text(text.replace("type: fragment", "type: [", 1), "utf-8")
     _import(vault, picture.parent)
-    assert list(_copies(vault).values()) == [b"lamp"]
+    [(name, data)] = _copies(vault).items()
+    assert data == b"lamp"
+    if broken == "copy":
+        assert _shown(note) == name
 
 
 def test_a_picture_the_vault_holds_is_not_copied(vault: Path) -> None:
@@ -236,6 +241,30 @@ def test_erasing_a_scan_erases_its_copy_once(vault: Path, tmp_path: Path) -> Non
         )
         assert (done.fragments_affected, done.journal_staged_removed) == (2, 1)
     assert not _copies(vault)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_erasing_one_page_leaves_the_other_without_a_dead_link(
+    vault: Path, tmp_path: Path, dry_run: bool
+) -> None:
+    """The scan goes, since it holds the page; the other page keeps its text."""
+    (tmp_path / "in").mkdir()
+    scanned_pdf(tmp_path / "in" / "lease.pdf", 2)
+    _import(vault, tmp_path / "in", "document")
+    first, second = _notes(vault)
+    fragment_id = str(frontmatter.load(str(first))["id"])
+
+    done = PurgeEngine(vault, dry_run=dry_run).purge_fragment(fragment_id)
+
+    assert (done.journal_staged_removed, done.wikilinks_removed) == (1, 1)
+    left = frontmatter.load(str(second)).content
+    if dry_run:
+        assert left.startswith("![[")
+        assert _copies(vault)
+    else:
+        assert left == "Page 2 of lease."
+        assert not _copies(vault)
+    assert not BrokenLinkScanner().scan(vault).broken_links
 
 
 @pytest.mark.parametrize(

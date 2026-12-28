@@ -9,6 +9,18 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A letter teaches.** `POST /v1/letters` used to read one entry and one margin
+  note, and could only agree with you. A letter is now written by your Whole
+  Adept: you, further along, reaching back. It names the Frequency, Mode, Phase
+  and dosage you are writing from, remembers up to three of your own past notes,
+  uses what your course teaches about that place, and leaves you one step. An
+  entry flagged for care gets a short, careful letter instead (#2530).
+- **A letter goes with the notes it was shown.** Erasing a note erases every
+  letter that read it, and the app that asked for the letter is told which notes
+  those were (contract 0.67, #2531).
+- **Read letters side by side.** `./scripts/bench.sh letters --out letters.md`
+  shows the old and the new letter prompt for seven invented pages, with questions
+  for a reader. `--mode live` writes the letters themselves (#2532).
 - **Importing a second folder no longer sets the first one aside.** `creek
   ingest --type markdown` moved every note from any other folder to
   `10-Liminal/Orphaned`, because it took each file it didn't see for deleted.
@@ -144,10 +156,78 @@ to locate the originating commit for any reference below.
   space, and `creek purge` erases one with its note. Import your pictures again and
   the notes you have get theirs. `creek lint` no longer calls a link to a picture
   or PDF in the vault broken (#2436).
+- **An assistant can say why it can't write in your voice.** `creek.revoice` needs
+  samples of your writing, which only `creek report --type voice` saves. Its
+  description now says so, and the docs no longer name a command Creek doesn't
+  have (#2485).
+- **A local model can rewrite a text in your voice.** `creek.revoice` got its text
+  back wrapped in the model's own remarks, and one with headings or footnotes was
+  refused. A model on your computer now rewrites the paragraphs only, and Creek
+  keeps headings, quotations, footnotes, tables, code and pictures as they were. A rewrite
+  that drops a `[[link]]` to a note is no longer accepted (#2487),
+  and neither is one that breaks the mark of a footnote. Moving an address away
+  from the end of its sentence no longer counts as losing it (#2489).
+- **Discord conversations read forwards.** Discord's own package runs newest
+  message first, and Creek wrote each conversation in that order and dated it by
+  its last message. They are now written oldest first and dated by their first.
+  Each attachment's address is kept under its message, and a direct message, a
+  group or a channel you have left is titled with the name Discord gives it
+  rather than a long number. Import the same package again and the notes already
+  in your vault are put right in place, keeping their files, their links and
+  their classification; a note you have edited is left as it is (#2494, #2495,
+  #2497).
+- **An import says which Discord messages it left out.** Messages that are only
+  an attachment, a link or an emoji, or are very short, are left out by default,
+  and the run now says how many of each. The `cleaning.discord` settings that
+  govern it were read by nothing, and now work (#2496).
+- **An unzipped Substack export's subscriber lists are never imported.** Read
+  as a folder by `creek process`, or by the spreadsheet and plain-text readers,
+  the export's `email_list*.csv`, `*.delivers.csv` and `*.opens.csv` each became
+  a note of other people's email addresses. Every reader now leaves them out and
+  the run says how many, and `creek process` no longer stops at its redaction
+  gate because of them (#2493).
+- **Erasing a whole import takes minutes, not weeks.** `creek purge source` and
+  `creek purge daterange` reread every page of the vault for each note they
+  erased. They now read the vault once and visit only the pages that name a note
+  being erased. What is erased, and what the audit records, is unchanged
+  (#2503). A thread or eddy also stops counting a note that was erased, which it
+  never did for a note that names the page by a link (#2504).
+- **A Substack post keeps its subtitle and what it embeds.** The subtitle now
+  stands under the title. A video, a song, a gallery or a card for another post
+  leaves a link where it stood, and a person mentioned by name keeps the name:
+  all of these used to vanish from the text. The note also says whether the post
+  was ever published and who may read it, and importing no longer prints a
+  warning for every post. Import the same export again and the notes already in
+  your vault gain what they lacked, in place. Saved web pages keep their embeds
+  too (#2498, #2499).
+- **Import notices are said once, and mean something.** An ordinary link to a
+  document or a song is no longer counted as a random-looking secret, and each
+  notice prints once instead of twice (#2500).
 - **Reports finish with a local model.** Small models often leave off a closing
   bracket, and Creek then threw the whole answer away. It now tells Ollama the
   exact shape of the answer for the decisions, paradox, synchronicity and voice
   reports, the draft checks and `creek compile`.
+- **A ChatGPT conversation is the one ChatGPT shows.** After an edit or a second
+  try, Creek filed whichever version had the most messages. It now follows the
+  one on screen and says how many messages stand in the others. A last question
+  that was never answered is kept, from Claude too. A spoken message is its
+  words, a picture or a file is a line with its name, and neither is a piece of
+  code. An unzipped export's `chat.html`, a second copy of everything, is no
+  longer filed as one enormous note (#2505, #2506, #2507, #2508). Nor are a
+  Substack export's table of posts and Discord's own readme filed (#2513).
+- **Redacting a chat export no longer takes it apart.** `creek redact --apply`
+  took most message ids for random secrets and overwrote them, and a ChatGPT
+  conversation could not be followed after that. An id in the standard form
+  (a UUID) is now left alone (#2511).
+- **A ChatGPT note holds what ChatGPT shows.** Hidden marks around citations and
+  names are gone from the text: a name is its name, a product's too, and a
+  citation is its link. Where the export doesn't say what a citation points at,
+  the note says so and the run counts it (#2522, #2523, #2534). A picture that a
+  tool made is a line in the answer it belongs to. A voice message without its
+  words, or an answer that was only code or reasoning, no longer becomes a note
+  with nothing under its heading. The run says how many it left out, and how
+  many group chats, which stay out because they hold what other people wrote
+  (#2515, #2516, #2517).
 - **A small local model says no.** Creek showed the model a filled-in example, and
   `llama3.2:3b` copied it: 45 of 48 notes came back as forming. It also said yes
   to nearly every question, so ordinary notes became decisions and paradoxes.
@@ -159,6 +239,17 @@ to locate the originating commit for any reference below.
   answer it was offered was one. Creek now asks first what the note is: an
   event, a feeling, an idea, a habit, a commitment or an insight. The smallest
   models still find one in about half of such notes (#2464).
+- **Ordinary words are not masked as secrets.** A name like
+  `risk_management_strategy_overview` was taken for an API key, and
+  `api_key=os.environ["API_KEY"]`, `your-api-key` or `max_tokens=4096` for a
+  secret. They are left as they are now. Anything that could be a real value is
+  still masked. A note already in your vault keeps the mask it has (#2518). The
+  same goes for code that holds no value, like `token = get_token()`, and for an
+  empty password (#2525).
+- **A secret in JSON is masked.** `"access_token": "<a random value>"` was left
+  readable, because Creek looked for an `=`. A `next_page_token`, an address and
+  ordinary names stay (#2524). `"password": "<anything>"` is masked too (#2528).
+  A git address, like `git@example.com:name/repo.git`, no longer is (#2535).
 - **An assistant finds your vault wherever it starts Creek from.** `creek init`
   writes the vault's path as "this folder", and an assistant such as Claude
   Desktop starts the server from another one, so it answered as if there were no
@@ -221,6 +312,10 @@ to locate the originating commit for any reference below.
   `personal` only. **If you relied on this,** start the server with
   `--allow-intimate`; CrawDad needs it only if you declared a channel
   `intimate` or `all`. Your own `creek` commands are not affected.
+- **A vault can say which tracked habits an entry says were done (#2392).**
+  `POST /v1/completion-checks` (contract 0.66) reads one entry and the habits
+  and practices the caller tracks, and answers each one the writer says they did
+  with their own words. A model decides or the check is refused.
 - **A small vault has the CPU to answer a reflection (#2388, RCA in
   `docs/rca/reflection-deadline-on-a-throttled-vault.md`).** On a managed vault
   whose CPU allowance was spent, a reflection ran past its 30 seconds. Three

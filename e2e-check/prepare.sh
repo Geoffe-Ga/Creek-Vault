@@ -4,7 +4,7 @@ set -euo pipefail
 PY=$1; HERE=$2; SRC=$3; rm -rf "$SRC"; mkdir -p "$SRC"/{inbox,exports/{chatgpt,claude,discord,substack},removed,uploads,mcp-ingest}
 "$PY" "$HERE/corpus.py" "$SRC/inbox"; "$PY" "$HERE/make_files.py" "$SRC/kinds"
 K="$SRC/kinds"
-for k in docx pdf-text pdf-scan pdf-scan-2p xlsx csv pptx png rtf html txt code-py code-go tif generic-log; do cp "$K/$k"/* "$SRC/inbox/"; done
+for k in ${SMALL:+docx pdf-scan xlsx pptx png code-py} ${SMALL:-docx pdf-text pdf-scan pdf-scan-2p xlsx csv pptx png rtf html txt code-py code-go tif generic-log}; do [ "$k" = 1 ] && continue; cp "$K/$k"/* "$SRC/inbox/"; done
 cp "$K/chatgpt-json/"* "$SRC/exports/chatgpt/"; cp "$K/claude-zip/"* "$SRC/exports/claude/data-2026-10.zip"; cp "$K/claude-zip/"* "$SRC/exports/claude/data-2026-12.zip"; cp -R "$K/discord-package-dir/"* "$SRC/exports/discord/"; cp "$K/discord-exporter-json/"* "$K/discord-exporter-html/"* "$SRC/exports/discord/"; cp -R "$K/substack-dir/"* "$SRC/exports/substack/"
 printf -- '---\ndate: 2026-12-01\n---\n# Kept page\n\nDear diary, this page stays.\n' > "$SRC/removed/kept.md"; printf -- '---\ndate: 2026-12-02\n---\n# Gone page\n\nDear diary, this page will be deleted tomorrow.\n' > "$SRC/removed/gone.md"
 cp "$SRC/inbox/journal/"garden-* "$SRC/inbox/notes/"{morning-sit,finish-the-book,slow-reading,portland,nobody-becomes-alone,freq-f1,freq-f8}.md "$SRC/inbox/essays/on-being-alone.md" "$SRC/mcp-ingest/"

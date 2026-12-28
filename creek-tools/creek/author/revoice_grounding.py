@@ -6,9 +6,10 @@ person, and that is the root cause of a revoice that returned ``ok`` without
 sounding like the owner. Grounding therefore comes from one of two sources:
 
 * **Owner-authored style skills**, the trusted customization surface; or
-* **The owner's register samples**, the exemplars ``creek voice`` saves
-  under ``07-Voice/Register-Samples/``. Each is re-screened (self-authored,
-  ``voice_weight > 0``, tier admitted at the caller's ceiling) by
+* **The owner's register samples**, the exemplars ``creek report --type
+  voice`` saves under ``07-Voice/Register-Samples/``. Each is re-screened
+  (self-authored, ``voice_weight > 0``, tier admitted at the caller's ceiling)
+  by
   :func:`creek.generate.voice.load_owner_voice_samples`.
 
 From the samples comes a numeric :class:`~creek.author.revoice_style.StyleVector`

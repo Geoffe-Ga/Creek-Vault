@@ -148,6 +148,10 @@ _JOB_POLL: Final[float] = 0.01
 _ONE_GENERATION_DIAL: Final[int] = 2
 """The identity probe plus the one generation: a repeat adds neither."""
 
+_ONE_LETTER_DIALS: Final[int] = 2 * _ONE_GENERATION_DIAL
+"""The same for a letter's two generations (#2530): where its entry stands, then
+the letter. A repeat adds none."""
+
 HTTP_ACCEPTED: Final[int] = 202
 
 
@@ -929,7 +933,7 @@ class TestLetterProvenance:
         assert first.status_code == HTTP_OK, first.text
         assert again.json()["action"] == "unchanged"
         assert "inference_source" not in again.json()
-        assert answering_pool.accepted == _ONE_GENERATION_DIAL
+        assert answering_pool.accepted == _ONE_LETTER_DIALS
 
 
 class TestOneCapOneSurface:

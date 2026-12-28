@@ -149,6 +149,10 @@ _CAPABILITY_ERROR_CODES: Final[dict[Capability, tuple[ErrorCode, ...]]] = {
     Capability.REFLECTIONS: (ErrorCode.RATE_LIMITED, ErrorCode.REQUEST_KEY_REJECTED),
     Capability.LETTERS: (ErrorCode.RATE_LIMITED, ErrorCode.REQUEST_KEY_REJECTED),
     Capability.READING_RECOMMENDATIONS: (ErrorCode.RATE_LIMITED,),
+    Capability.COMPLETION_CHECKS: (
+        ErrorCode.RATE_LIMITED,
+        ErrorCode.REQUEST_KEY_REJECTED,
+    ),
 }
 """Refusals only one capability can produce, keyed by that capability.
 
@@ -177,8 +181,8 @@ the remaining capabilities because they reach no model, and off
 and so cannot refuse admission in the response that admits it.
 
 :attr:`~creek_mcp.api.models.ErrorCode.REQUEST_KEY_REJECTED` (contract 0.28)
-joins the same two rows and no others: they are the only synchronous routes
-that dial a vendor on the writer's request key. ``reading-recommendations``
+joins the same two rows, and ``completion-checks`` (0.66): the synchronous
+routes that dial a vendor on the writer's request key. ``reading-recommendations``
 never accepts a request key, and ``POST /v1/classifications`` reports a refused
 key on its job (``failure_code``, 0.26) rather than in the ``202`` that
 accepted it.

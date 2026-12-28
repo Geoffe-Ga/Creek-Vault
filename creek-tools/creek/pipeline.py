@@ -62,6 +62,7 @@ from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
 from creek.ingest import INGESTOR_REGISTRY
+from creek.ingest._detection import is_discord_companion, is_left_unread
 from creek.ingest.already_filed import FiledNotes
 from creek.ingest.base import (
     IngestedFragment,
@@ -344,14 +345,19 @@ def _unclaimed_files(source_path: Path, seen: set[str]) -> list[str]:
 
     Returns:
         Sorted absolute paths, excluding machinery per
-        :func:`_is_authored_content`.
+        :func:`_is_authored_content`, the subscriber lists a notice counts, and
+        the files that only name a Discord package's channels or repeat a
+        ChatGPT export's conversations, which their readers do read.
     """
     # A document read out of an archive is recorded at ``<archive>/<member>``.
     read = seen | {str(parent) for path in seen for parent in Path(path).parents}
     return [
         str(path)
         for path in sorted(source_path.rglob("*"))
-        if str(path) not in read and _is_authored_content(path, source_path)
+        if str(path) not in read
+        and _is_authored_content(path, source_path)
+        and not is_discord_companion(path)
+        and not is_left_unread(path)
     ]
 
 
@@ -361,7 +367,8 @@ class PipelineResult(BaseModel):
     Attributes:
         files_scanned: Number of source files scanned for sensitive data.
         fragments_created: Number of fragments this run brought in.
-        updated: Notes rewritten because their file was edited (#2452).
+        updated: Notes rewritten because their file was edited (#2452), or
+            because a newer Creek reads their export better (#2494).
         already_filed: Fragments of this source the vault already held, which
             were neither classified nor written again (#2417).
         classifications_made: Number of fragments the model classified;
@@ -406,6 +413,7 @@ class PipelineResult(BaseModel):
         errors: Human-readable error messages collected from each stage.
             Each entry is prefixed with its source ingestor name so the
             user can trace the failure back to the offending file.
+        notices: What the readers left out on purpose, once each (#2493).
         contested_sources: Absolute paths of source files that more than
             one ingestor produced fragments for. One ingestor's output
             was kept (see :mod:`creek.ingest.routing`); the rest was
@@ -434,8 +442,21 @@ class PipelineResult(BaseModel):
     model_failure_reason: str = ""
     praxis_pages_written: int = 0
     errors: list[str] = Field(default_factory=list)
+    notices: list[str] = Field(default_factory=list)
     contested_sources: list[str] = Field(default_factory=list)
     unclaimed_sources: list[str] = Field(default_factory=list)
+
+
+def _note_once(said: list[str], notices: list[str]) -> None:
+    """Add to *said* each notice that is not in it.
+
+    Two readers claim a ``.csv``, so both report the same files left out.
+
+    Args:
+        said: What the run will tell the owner; extended in place.
+        notices: What one reader reported.
+    """
+    said.extend(notice for notice in notices if notice not in said)
 
 
 def _classifier_for(
@@ -464,6 +485,8 @@ class _Incoming:
     new: list[IngestedFragment] = field(default_factory=list)
     edited: list[IngestedFragment] = field(default_factory=list)
     filed: list[IngestedFragment] = field(default_factory=list)
+    put_right: int = 0
+    """How many of *filed* an older Creek had read wrongly (#2494)."""
 
 
 def _writer_for(vault_path: Path) -> VaultWriter | None:
@@ -512,7 +535,11 @@ def _sort_incoming(
         if standing != "unknown":
             piles[standing].append(item)
             continue
-        held = notes.find(item.fragment, item.body)
+        held = notes.put_right(item)
+        if held is not None:
+            incoming.put_right += 1
+        else:
+            held = notes.find(item.fragment, item.body)
         if held is None:
             incoming.new.append(item)
             continue
@@ -698,7 +725,8 @@ class Pipeline:
             ingested = self._run_ingestion(source_path, result, memory, readers, writer)
             incoming = _sort_incoming(ingested, memory, writer, vault_path)
             result.fragments_created = len(incoming.new)
-            result.already_filed = len(incoming.filed)
+            result.updated += incoming.put_right
+            result.already_filed = len(incoming.filed) - incoming.put_right
             reread = self._rewrite_edited(incoming.edited, memory, result)
 
             # Stage 3: Classification, of what the vault does not hold yet and
@@ -860,7 +888,10 @@ class Pipeline:
                 source_path,
             )
 
-        matches = summary.matches
+        # A list no reader will open is no reason to stop (#2493).
+        matches = [
+            match for match in summary.matches if not is_left_unread(match.file_path)
+        ]
         if not matches:
             return file_count
 
@@ -965,10 +996,12 @@ class Pipeline:
                 source_path,
                 ocr=self.config.ocr,
                 encodings=self.config.pinned_encodings(),
+                discord=self.config.cleaning.discord,
             )
             for err in ingest_result.errors:
                 result.errors.append(f"[{name}] {err}")
             claims[name] = ingest_result.fragments.copy()
+            _note_once(result.notices, ingest_result.notices)
 
         arbitration = arbitrate(claims, readers.of if readers is not None else None)
         self._record_source_coverage(source_path, claims, arbitration, result)

@@ -30,6 +30,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from creek_mcp.api.completion_checks import (
+    CompletionCheckRequest,
+    CompletionCheckResponse,
+)
 from creek_mcp.api.models import (
     MAX_BUNDLE_MEMBERS,
     MAX_BUNDLE_PATH_CHARS,
@@ -179,6 +183,9 @@ OP_VOICE_DRAFT_DELETE: Final[str] = "deleteVoiceDraft"
 
 OP_LETTERS: Final[str] = "writeLetter"
 """``operation_id`` of ``POST /v1/letters/{external_id}``."""
+
+OP_COMPLETION_CHECKS: Final[str] = "checkCompletions"
+"""``operation_id`` of ``POST /v1/completion-checks``."""
 
 OP_READING_RECOMMENDATIONS: Final[str] = "recommendReading"
 """``operation_id`` of ``POST /v1/reading-recommendations``."""
@@ -792,6 +799,18 @@ ROUTES: Final[tuple[RouteSpec, ...]] = (
         summary="Suggest a reading with a verified journal quotation and benefit.",
         returns_content=True,
         max_body_bytes=64 * 1024,
+    ),
+    RouteSpec(
+        path="/v1/completion-checks",
+        method="POST",
+        operation_id=OP_COMPLETION_CHECKS,
+        capability=Capability.COMPLETION_CHECKS,
+        request_model=CompletionCheckRequest,
+        response_model=CompletionCheckResponse,
+        requires_contract_version=True,
+        summary="Say which of the caller's habits an entry says were done.",
+        returns_content=True,
+        accepts_request_key=True,
     ),
     RouteSpec(
         path="/v1/export",
