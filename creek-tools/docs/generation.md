@@ -195,14 +195,15 @@ A tree generated before August 11, 2026 may still quote personal fragments and n
 
 ## Mining
 
-`creek mine` runs four idea-discovery strategies and prints a deduped, score-ranked table of seeds:
+`creek mine` runs five idea-discovery strategies and prints a deduped table of seeds, best first:
 
 | Strategy            | What it finds |
 |---------------------|---------------|
 | `liminal-cross-eddy` | Fragments that bridge two otherwise-disjoint eddies — boundary objects. |
 | `thread-terminus`   | Threads that have gone quiet. The synthesis essay you haven't written. |
 | `resonance-chain`   | Long chains of resonances that span a topic across time. |
-| `wavelength-phase`  | Fragments whose frequency clusters strongly in the phase you specify. |
+| `wavelength-phase`  | Practices you wrote down in the phase you are in: the one you name with `--phase`, or the one most of your last four weeks of notes were sorted under. |
+| `unexplored-ontology` | Corners of your voice you have never written from. They have no note behind them, so they come after every idea that has. |
 
 ```bash
 # Print the top 10 ideas across all strategies.
