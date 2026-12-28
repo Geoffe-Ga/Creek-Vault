@@ -663,6 +663,10 @@ class CompostTracker:
     ) -> list[CompostCandidate]:
         """Detect compost candidates whose source is a thread.
 
+        A thread counts as silent by its own dates, whoever wrote its notes:
+        its page is already in the vault, and nothing new is claimed about the
+        owner.
+
         Mirrors :meth:`_detect_disappeared_projects`: the per-source
         decision lives in :meth:`_thread_candidate`, and this method only
         collects what that returns.
@@ -826,10 +830,13 @@ class CompostTracker:
         — which is the leak channel that filtering a candidate's
         ``fragment_ids`` cannot close, since the identity *is* the tag.
         Both the ``project_min_fragments`` count and the silence date are
-        therefore computed from admitted fragments alone.
+        therefore computed from admitted fragments alone. A project is made of
+        what the owner wrote about it: an export can put its topic on every
+        answer too (#2554).
         """
         cutoff = self._now - timedelta(days=self.project_gap_days)
-        tag_fragments = self._group_fragments_by_tag(admitted.fragments)
+        own = [fragment for fragment in admitted.fragments if is_owners_own(fragment)]
+        tag_fragments = self._group_fragments_by_tag(own)
         candidates: list[CompostCandidate] = []
         for tag, frags in tag_fragments.items():
             candidate = self._project_candidate(tag, frags, cutoff)

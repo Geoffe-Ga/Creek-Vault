@@ -897,9 +897,9 @@ def _admitted_decision_fragments(
         # tests/test_mcp_report_tier_ceiling.py monkeypatches
         # ``creek.generate.decisions.within_ceiling`` and asserts it was
         # actually called.
-        if not within_ceiling(raw, override):
-            continue
         if not is_owners_own(fragment):
+            continue
+        if not within_ceiling(raw, override):
             continue
         if raw_privacy_tier(raw) is PrivacyTier.INTIMATE:
             withheld += 1

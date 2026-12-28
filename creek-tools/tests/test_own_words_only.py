@@ -116,3 +116,19 @@ def test_a_plan_given_up_is_the_owners() -> None:
 
     assert len(offered) == 1
     assert len(found) == 1
+
+
+def test_a_silent_project_is_the_owners() -> None:
+    """A topic that only somebody else's notes carry is no project of theirs."""
+    tracker = CompostTracker(now=datetime(2027, 12, 1, tzinfo=UTC))
+    theirs = [
+        note.model_copy(update={"tags": ["beekeeping"], "id": f"frag-1000000{n}"})
+        for n, note in enumerate(_NOT_MINE * 3)
+    ]
+    mine = [
+        _MINE.model_copy(update={"tags": ["beekeeping"], "id": f"frag-2000000{n}"})
+        for n in range(len(theirs))
+    ]
+
+    assert tracker.detect_compost_candidates(threads=[], fragments=theirs) == []
+    assert len(tracker.detect_compost_candidates(threads=[], fragments=mine)) == 1
