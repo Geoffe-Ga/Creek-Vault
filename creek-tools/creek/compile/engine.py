@@ -300,6 +300,9 @@ def _apply_level_policy(
     return selected_fragments, selected_pairs
 
 
+_WORDS: Final[re.Pattern[str]] = re.compile(r"\w+")
+
+
 def _filter_valid_claims(
     claims: list[dict[str, object]],
 ) -> list[dict[str, object]]:
@@ -307,17 +310,19 @@ def _filter_valid_claims(
 
     A claim with no id would leave a broken footnote ``[^]``. A small model
     says a claim again and again and gives every one the note's own id, so a
-    repeated text is dropped and a repeated id is numbered (#2568).
+    repeated id is numbered, and a claim is dropped when an earlier one holds
+    all of it: once it had no more to say of a running log, ``qwen3:8b`` went on
+    with "Running log" and "Diary" (#2568).
     """
     kept: list[dict[str, object]] = []
-    said: set[str] = set()
+    said = " "
     ids: set[str] = set()
     for claim in claims:
         claim_id = "-".join(str(claim.get("id", "")).split())
-        words = " ".join(str(claim.get("text", "")).casefold().split())
-        if not claim_id or (words and words in said):
+        words = " ".join(_WORDS.findall(str(claim.get("text", "")).casefold()))
+        if not claim_id or (words and f" {words} " in said):
             continue
-        said.add(words)
+        said += f"{words} . "
         own_id = claim_id
         numbers = count(2)
         while own_id in ids:

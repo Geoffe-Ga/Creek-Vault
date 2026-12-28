@@ -1287,6 +1287,8 @@ def test_a_claim_is_said_once_and_has_its_own_id() -> None:
         {"id": "frag-a", "text": "The gate hangs true.", "fragment_ids": ["frag-a"]},
         {"id": "frag-a", "text": "The latch clicks.", "fragment_ids": ["frag-a"]},
         {"id": "frag-a", "text": "the gate  hangs true.", "fragment_ids": ["frag-a"]},
+        {"id": "frag-a", "text": "Latch clicks", "fragment_ids": ["frag-a"]},
+        {"id": "frag-a", "text": "true. The latch", "fragment_ids": ["frag-a"]},
         {"id": " ", "text": "No id.", "fragment_ids": []},
     ]
     result = compile_fragments(
@@ -1301,11 +1303,13 @@ def test_a_claim_is_said_once_and_has_its_own_id() -> None:
 
     assert result.page.body == (
         "# T\n\nThe gate hangs true. [^frag-a]\n\nThe latch clicks. [^frag-a-2]\n\n"
-        "[^frag-a]: [[frag-a]]\n[^frag-a-2]: [[frag-a]]\n"
+        "true. The latch [^frag-a-3]\n\n"
+        "[^frag-a]: [[frag-a]]\n[^frag-a-2]: [[frag-a]]\n[^frag-a-3]: [[frag-a]]\n"
     )
     assert [entry.claim_id for entry in result.page.provenance] == [
         "frag-a",
         "frag-a-2",
+        "frag-a-3",
     ]
 
 
