@@ -207,13 +207,19 @@ def _apply_wavelength(
             pick for Mode / Orientation / Dosage; below this the
             dimension is not adopted.
         content: The text that was read, to find the words the model says
-            show the writer. Without them, phase and dosage are not adopted.
+            show the writer. Without them, phase and dosage are
+            ``unclassified``, whatever an earlier pass had recorded.
     """
     wave_data = data.get("wavelength")
     if not isinstance(wave_data, dict):
         return
     if not _shows_the_writer(wave_data, content):
         wave_data = {**wave_data, "phase": None, "dosage": None}
+        # That there is nothing to see is what this pass decided. A phase an
+        # earlier pass guessed must not outlive it when a vault is sorted again.
+        current = current.model_copy(
+            update={"phase": Phase.UNCLASSIFIED, "dosage": Dosage.UNCLASSIFIED}
+        )
     scores = data.get("confidence_scores")
     determined = WavelengthClassification(
         phase=_parse_enum(wave_data.get("phase"), Phase, Phase.UNCLASSIFIED),

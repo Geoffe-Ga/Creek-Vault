@@ -748,6 +748,23 @@ class TestApplyClassification:
         assert (str(phase), str(dosage)) == expected
         assert result.wavelength.mode == Mode.ABSORB
 
+    def test_sorting_again_takes_back_a_phase_that_nothing_shows(self) -> None:
+        """Else the wrong ``peaking`` of an older Creek would stay (#2581)."""
+        classifier = LLMClassifier(config=LLMConfig())
+        wave = {"phase": "peaking", "dosage": "medicine", "mode": "absorb"}
+        before = classifier._apply_classification(
+            _make_fragment(), {"wavelength": wave}
+        )
+        assert before.wavelength.phase == Phase.PEAKING
+
+        after = classifier._apply_classification(
+            before, {"wavelength": {**wave, "shown": "none"}}, "Soak the stone."
+        )
+
+        assert after.wavelength.phase == Phase.UNCLASSIFIED
+        assert after.wavelength.dosage == Dosage.UNCLASSIFIED
+        assert after.wavelength.mode == Mode.ABSORB
+
     def test_the_model_shows_the_words_before_it_names_a_phase(self) -> None:
         """After the answer, the words would only defend it (#2581)."""
         schema = json.dumps(CLASSIFICATION_SCHEMA)
