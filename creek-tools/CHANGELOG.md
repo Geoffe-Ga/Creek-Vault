@@ -9,6 +9,10 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **`creek doctor` asks the model a question.** It used to look only whether
+  Ollama held the model, so every check could pass and every note still fail to
+  sort. It now asks one made-up question in the shape sorting uses, and says what
+  to do when the model refuses it or doesn't answer (#2541).
 - **Sorting works with every version of Ollama.** Some versions refused the
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The
