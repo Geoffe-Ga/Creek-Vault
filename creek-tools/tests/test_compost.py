@@ -281,6 +281,23 @@ class TestDetectCompostCandidates:
         candidates = tracker.detect_compost_candidates([resolved_thread], [])
         assert any(c.source_id == resolved_thread.id for c in candidates)
 
+    @pytest.mark.parametrize(
+        ("days_quiet", "reason"),
+        [(400, "Dormant for 400 days"), (30, "Thread marked resolved")],
+    )
+    def test_an_old_thread_is_quiet_and_not_resolved_by_anybody(
+        self, resolved_thread: Thread, days_quiet: int, reason: str
+    ) -> None:
+        """``creek link`` resolves by age, so every old thread said it (#2573)."""
+        now = datetime(2026, 6, 1, 12, tzinfo=ZoneInfo("UTC"))
+        thread = resolved_thread.model_copy(
+            update={"last_seen": now.date() - timedelta(days=days_quiet)}
+        )
+
+        found = CompostTracker(now=now).detect_compost_candidates([thread], [])
+
+        assert [candidate.reason for candidate in found] == [reason]
+
     def test_active_thread_excluded(
         self,
         tracker: CompostTracker,

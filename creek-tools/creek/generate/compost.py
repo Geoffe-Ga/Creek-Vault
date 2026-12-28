@@ -731,12 +731,16 @@ class CompostTracker:
         ]
 
     def _thread_reason(self, thread: Thread, today: date) -> str | None:
-        """Return a compost reason for *thread*, or ``None`` if not a candidate."""
-        if str(thread.status) == ThreadStatus.RESOLVED.value:
-            return "Thread marked resolved"
+        """Return a compost reason for *thread*, or ``None`` if not a candidate.
+
+        The quiet comes first: ``creek link`` calls every old thread resolved,
+        so only a thread that isn't old was resolved by somebody (#2573).
+        """
         days_since = (today - thread.last_seen).days
         if days_since > self.dormancy_days:
             return f"Dormant for {days_since} days"
+        if str(thread.status) == ThreadStatus.RESOLVED.value:
+            return "Thread marked resolved"
         return None
 
     def _detect_abandonment_fragments(

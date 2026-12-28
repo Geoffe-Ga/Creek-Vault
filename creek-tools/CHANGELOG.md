@@ -37,6 +37,9 @@ to locate the originating commit for any reference below.
   broken (#2564).
 - **A model that gives no answer is one line.** `creek draft` showed a screen of
   code when a slow model ran out of time. It now says which setting helps (#2565).
+- **A quiet thread says it is quiet.** `creek link` calls every old thread resolved,
+  and compost then said "Thread marked resolved" of one nobody had touched. It now
+  says how many days it has been quiet (#2573).
 - **A file sent to Claude leaves its name.** A message that held only a file
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not
