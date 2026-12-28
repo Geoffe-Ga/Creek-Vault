@@ -277,6 +277,7 @@ SAVE_EVERY_SECONDS: Final[float] = 60.0
 
 A model on the owner's own computer takes about a minute a note. Holding a whole
 batch until it was judged meant that a killed run lost 25 minutes of answers.
+Calls already running when the time is up are waited for, and saved too.
 """
 
 
