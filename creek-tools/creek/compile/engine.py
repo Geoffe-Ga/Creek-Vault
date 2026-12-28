@@ -24,6 +24,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -301,12 +302,28 @@ def _apply_level_policy(
 def _filter_valid_claims(
     claims: list[dict[str, object]],
 ) -> list[dict[str, object]]:
-    """Drop malformed claims (missing/empty id) before they reach the page body.
+    """Return the claims the page can carry, each said once and under its own id.
 
-    Otherwise ``_render_body`` would emit a broken Markdown footnote
-    ``[^]`` that downstream readers can't resolve.
+    A claim with no id would leave a broken footnote ``[^]``. A small model
+    says a claim again and again and gives every one the note's own id, so a
+    repeated text is dropped and a repeated id is numbered (#2568).
     """
-    return [c for c in claims if str(c.get("id", "")).strip()]
+    kept: list[dict[str, object]] = []
+    said: set[str] = set()
+    ids: set[str] = set()
+    for claim in claims:
+        claim_id = str(claim.get("id", "")).strip()
+        words = " ".join(str(claim.get("text", "")).casefold().split())
+        if not claim_id or (words and words in said):
+            continue
+        said.add(words)
+        own_id = claim_id
+        numbers = count(2)
+        while own_id in ids:
+            own_id = f"{claim_id}-{next(numbers)}"
+        ids.add(own_id)
+        kept.append({**claim, "id": own_id})
+    return kept
 
 
 def _claims_to_provenance(
