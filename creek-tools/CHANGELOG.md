@@ -9,6 +9,11 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Creek says which pages need the Dataview plugin.** The frequency pages, the
+  indexes, the wavelength maps and the compost report hold lists that Obsidian's
+  free Dataview plugin draws, and nothing said so: without it they show code. Each
+  page and the getting-started guide now do. The guide also says how much memory,
+  disk and time a local model takes (#2557).
 - **Pages about a note quote and link it.** A practice page said only "Praxis
   `…` is a insight (proposed)", a paradox quoted each note's title in place of its
   words, a decision named its note by an id, and a mode profile listed plain

@@ -28,6 +28,7 @@ import frontmatter
 from creek._containment import survey_markdown, vault_markdown
 from creek.classify.privacy_filter import max_source_tier, raw_privacy_tier, tier_of
 from creek.generate.compost_verifier import CompostVerdict
+from creek.generate.dataview import DATAVIEW_NOTE
 from creek.generate.note_links import open_note_links
 from creek.generate.state_tiers import derived_link_tiers, wikilink_targets
 from creek.models import (
@@ -1175,6 +1176,8 @@ class CompostTracker:
             "cross-references them against the threads currently alive.",
             "",
             "## All Compost Notes",
+            "",
+            DATAVIEW_NOTE,
             "",
             "```dataview",
             "TABLE composted_date, reason",

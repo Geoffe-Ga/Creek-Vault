@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from creek._containment import contained_markdown
 from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
+from creek.generate.dataview import DATAVIEW_NOTE
 from creek.generate.note_links import open_note_links
 from creek.hierarchy import LevelPolicy, select_by_policy
 from creek.models import Dosage, Fragment, Frequency, Mode, Phase
@@ -1060,6 +1061,8 @@ def _render_dataview_section() -> list[str]:
     """Render a Dataview query block for fragments grouped by phase."""
     return [
         "## Fragments by Phase",
+        "",
+        DATAVIEW_NOTE,
         "",
         "```dataview",
         "TABLE wavelength.phase AS Phase, created AS Created",
