@@ -106,14 +106,19 @@ DECISION_PROMPT: Final[str] = (
     '- "decided": the choice is made, or it is someone else\'s.\n'
     '- "other": anything else. Most notes are.\n'
     "For each note that is deciding, give one neutral sentence naming what is "
-    "being decided. Describe; never advise, rank the options or urge a choice.\n"
+    "being decided and every option the note mentions. Describe; never advise, "
+    "rank the options or urge a choice.\n"
     "Answer with JSON only, one verdict for every note, with your own words "
     'and choice in place of each <...>: {{"verdicts": [{{"note": 1, "about": '
     '"<a few words>", "kind": "<deciding, decided or other>", "reason": '
     '"<one sentence, or empty>"}}]}}\n\n'
     "{notes}"
 )
-"""The decision prompt."""
+"""The decision prompt.
+
+Asked only for what is being decided, ``mistral`` wrote "considering options about
+getting a dog" of a note that names three. Asked for the options, it names them (#2561).
+"""
 
 CONTRADICTION_PROMPT: Final[str] = (
     "You read pairs of passages written by the same person. For each pair, "
