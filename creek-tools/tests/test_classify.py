@@ -766,6 +766,28 @@ class TestApplyClassification:
         assert after.wavelength.dosage == Dosage.UNCLASSIFIED
         assert after.wavelength.mode == Mode.ABSORB
 
+    @pytest.mark.parametrize(
+        ("platform", "answer", "kept"),
+        [
+            (SourcePlatform.CHATGPT, "audience-facing", "private"),
+            (SourcePlatform.CLAUDE, "audience-facing", "private"),
+            (SourcePlatform.CHATGPT, "mixed", "mixed"),
+            (SourcePlatform.SUBSTACK, "audience-facing", "audience-facing"),
+        ],
+    )
+    def test_a_chat_with_an_assistant_was_not_written_for_readers(
+        self, platform: SourcePlatform, answer: str, kept: str
+    ) -> None:
+        """183 of 204 chat notes were, and led the voice fingerprint (#2584)."""
+        frag = _make_fragment()
+        source = frag.source.model_copy(update={"platform": platform})
+
+        result = LLMClassifier(config=LLMConfig())._apply_classification(
+            frag.model_copy(update={"source": source}), {"voice": {"audience": answer}}
+        )
+
+        assert result.audience == kept
+
     def test_the_model_shows_the_words_before_it_names_a_phase(self) -> None:
         """After the answer, the words would only defend it (#2581)."""
         schema = json.dumps(CLASSIFICATION_SCHEMA)
