@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 import typer
 
+from creek.classify.llm.completion import Completion
 from creek.classify.llm.providers import OllamaProvider, build_provider
 from creek.classify.llm.router import ModelRouter
 from creek.compile.engine import default_llm
@@ -138,7 +139,7 @@ class TestGenerationFollowsConfig:
 
         class _FakeProvider:
             def complete(self, prompt: str, **_kw: object) -> object:
-                return type("C", (), {"text": f"echo:{prompt}"})()
+                return Completion(text=f"echo:{prompt}")
 
         # Patch the factory at its source so the lazy import inside default_llm
         # resolves to the fake (no network, no Anthropic hard-wire).

@@ -23,6 +23,13 @@ to locate the originating commit for any reference below.
   `creek lint` no longer calls a practice Creek found an orphan. Pages you already
   have stay as they are, apart from mode profiles, which the next report rewrites
   (#2548).
+- **`creek compile` ends.** With a model on your own computer it could go on making
+  claims for ten minutes, until Creek gave up and wrote nothing. A page now makes at
+  most twelve claims, says each once and lists at most three paradoxes. An answer still
+  too long is refused in one line that says what helps (#2568).
+- **Each claim on a compiled page leads to its notes.** It ended in a mark such as
+  `[^frag-…]` with no footnote behind it. The footnote is there now and links the notes
+  the claim came from (#2580).
 - **A decision page names the options.** It could say only "the writer needs to
   make a choice" of a note that weighs two. The model is now asked for every
   option the note mentions (#2561).
