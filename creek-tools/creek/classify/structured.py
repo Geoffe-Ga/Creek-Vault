@@ -9,7 +9,7 @@ before, and its answer is parsed as strictly.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, Self, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Final, Protocol, Self, TypeAlias, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -19,6 +19,14 @@ if TYPE_CHECKING:
 
 JSONSchema: TypeAlias = "Mapping[str, object]"
 """A JSON schema, as plain data."""
+
+LONGEST_LIMIT: Final[int] = 1_999
+"""The highest limit on a text that every version of Ollama takes (#2539).
+
+The library under it repeats a rule at most 2,000 times. Past that, one version
+refuses the whole answer, so no note is sorted, and another drops the limit
+without a word. 0.30.11 was measured: 1,999 passes and 2,000 doesn't.
+"""
 
 
 @runtime_checkable
@@ -112,7 +120,12 @@ def text_schema(longest: int) -> JSONSchema:
     A list says how many entries it may have; this is the same for words. A
     small model rambles now and then, and nothing else stops it before it has
     used up the answer's room, or its time (#2476, #2478).
+
+    A text that needs more than :data:`LONGEST_LIMIT` is given no limit here:
+    a lower one would cut it short, and a higher one can lose every answer.
     """
+    if longest > LONGEST_LIMIT:
+        return {"type": "string"}
     return {"type": "string", "maxLength": longest}
 
 
@@ -138,6 +151,7 @@ def object_schema(properties: Mapping[str, object]) -> JSONSchema:
 
 
 __all__ = [
+    "LONGEST_LIMIT",
     "JSONProvider",
     "JSONSchema",
     "ShapedPrompt",

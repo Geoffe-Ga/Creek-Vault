@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -218,3 +218,14 @@ def test_every_mark_is_shown_once_as_it_is_written() -> None:
     assert " ".join(citation_spans(text)) == text.rsplit(" ", 1)[0]
     assert {"N", "p.png"} <= citation_markers(text)
     assert not citation_spans("Plain words [sic] (really).")
+
+
+def test_a_long_paragraph_is_rewritten_without_a_length_limit() -> None:
+    """Three times its length is more than Ollama takes as a limit (#2539)."""
+    short, long = "The bed is dry.", "The river rose again. " * 60
+
+    schema = split_passage(f"{short}\n\n{long}\n").schema
+
+    properties = cast("dict[str, dict[str, object]]", schema["properties"])
+    assert properties["1"] == {"type": "string", "maxLength": 400}
+    assert properties["2"] == {"type": "string"}

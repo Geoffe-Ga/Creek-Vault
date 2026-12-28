@@ -21,11 +21,13 @@ from creek.classify.llm.prompts import CLASSIFICATION_PROMPT
 from creek.classify.llm.providers import OllamaProvider
 from creek.classify.position import build_position_prompt, parse_position
 from creek.classify.structured import (
+    LONGEST_LIMIT,
     JSONProvider,
     ShapedPrompt,
     complete_json,
     complete_prompt,
     object_schema,
+    text_schema,
 )
 from creek.compile.engine import COMPILE_SCHEMA, _parse_llm_payload, default_llm
 from creek.config import LLMConfig
@@ -184,7 +186,7 @@ def _texts(schema: Any) -> list[Any]:
 @pytest.mark.parametrize(
     ("schema", "texts", "longest"),
     [
-        (CLASSIFICATION_SCHEMA, 3, 3_000),
+        (CLASSIFICATION_SCHEMA, 3, LONGEST_LIMIT),
         (EXTRACT_SCHEMA, 12, MAX_QUOTE_CHARS),
         (COMPILE_SCHEMA, 5, 1_000),
         (_DECISION.schema(1), 2, MAX_REASON_CHARS),
@@ -199,6 +201,13 @@ def test_no_text_in_an_answer_can_go_on_for_ever(
 
     assert len(limits) == texts
     assert max(limits) == longest
+    assert longest < 2_000
+
+
+def test_a_text_that_needs_more_room_is_never_cut_short() -> None:
+    """A limit of 2,000 made one Ollama refuse every answer (#2539)."""
+    assert text_schema(1_999) == {"type": "string", "maxLength": 1_999}
+    assert text_schema(2_000) == {"type": "string"}
 
 
 def test_no_prompt_shows_an_answer_to_copy() -> None:
