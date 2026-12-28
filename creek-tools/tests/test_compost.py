@@ -32,7 +32,6 @@ from creek.generate.compost_verifier import (
     CompostVerdict,
     CompostVerifierResult,
 )
-from creek.generate.dataview import DATAVIEW_NOTE
 from creek.models import (
     Confidence,
     Fragment,
@@ -47,6 +46,7 @@ from creek.models import (
     VoiceClassification,
 )
 from creek.time import today_la
+from creek.vault.dataview import DATAVIEW_NOTE
 
 
 class _StubVerifier:

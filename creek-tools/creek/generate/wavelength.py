@@ -26,11 +26,11 @@ from pydantic import ValidationError
 from creek._containment import contained_markdown
 from creek._fsio import atomic_rewrite_text
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
-from creek.generate.dataview import DATAVIEW_NOTE
 from creek.generate.note_links import open_note_links
 from creek.hierarchy import LevelPolicy, select_by_policy
 from creek.models import Dosage, Fragment, Frequency, Mode, Phase
 from creek.time import effective_authored_date
+from creek.vault.dataview import DATAVIEW_NOTE
 from creek.vault.links import link_safe_name
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 

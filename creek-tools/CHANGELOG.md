@@ -36,6 +36,9 @@ to locate the originating commit for any reference below.
   free Dataview plugin draws, and nothing said so: without it they show code. Each
   page and the getting-started guide now do. The guide also says how much memory,
   disk and time a local model takes (#2557).
+- **Thread and eddy pages list their notes.** Each said how many notes it held
+  and named none. A list on the page now shows them, through Dataview, and stays
+  right as notes come and go. A page you already have stays as it is (#2551).
 - **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
   time, so with a model that takes a minute a note, a killed run could lose 25
   minutes of answers. It now saves at least once a minute (#2543).

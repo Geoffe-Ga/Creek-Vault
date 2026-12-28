@@ -28,7 +28,6 @@ import frontmatter
 from creek._containment import survey_markdown, vault_markdown
 from creek.classify.privacy_filter import max_source_tier, raw_privacy_tier, tier_of
 from creek.generate.compost_verifier import CompostVerdict
-from creek.generate.dataview import DATAVIEW_NOTE
 from creek.generate.note_links import open_note_links
 from creek.generate.state_tiers import derived_link_tiers, wikilink_targets
 from creek.models import (
@@ -41,6 +40,7 @@ from creek.models import (
 )
 from creek.own_words import is_owners_own
 from creek.time import effective_authored_at, ensure_aware, now_la
+from creek.vault.dataview import DATAVIEW_NOTE
 from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
