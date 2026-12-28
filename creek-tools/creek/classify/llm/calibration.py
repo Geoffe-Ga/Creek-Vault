@@ -149,8 +149,10 @@ def _shows_the_writer(wave_data: dict[str, object], content: str) -> bool:
         return True
     quotes = re.split(r"\.{3}|…", str(wave_data[SHOWN_KEY]))
     text = _words(content)
+    # A long quote is cut at the schema's limit, so its last word may be half one.
     return any(
-        words not in _NO_WORDS and words in text for words in map(_words, quotes)
+        words not in _NO_WORDS and words.rstrip() in text
+        for words in map(_words, quotes)
     )
 
 
