@@ -1696,6 +1696,23 @@ class VaultWriter:
         """
         return self._find_in_fragments(fragment_id)
 
+    def is_filed_under_its_author(self, fragment: Fragment) -> bool:
+        """Return whether another author's folder already holds *fragment*.
+
+        :meth:`find_fragment` never looks there (#1424). This looks in the one
+        folder the fragment would be written to, so it costs no search.
+
+        Args:
+            fragment: The fragment, under the id its note would have.
+
+        Returns:
+            ``False`` for a fragment of the owner's own as well.
+        """
+        if not fragment.source.author_slug:
+            return False
+        folder = self._fragment_target_dir(fragment)
+        return self._find_existing_unlocked(fragment.id, folder) is not None
+
     def find_tombed_fragment(self, fragment_id: str) -> Path | None:
         """Return the *tombed* file for *fragment_id*, or ``None`` (#1332).
 

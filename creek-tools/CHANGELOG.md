@@ -9,6 +9,9 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A page by another author is sorted once.** `creek process` and `creek sync`
+  counted each note under `11-Other-Authors` as new and sent it to the model again
+  on every run (#2555).
 - **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links

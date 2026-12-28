@@ -88,7 +88,8 @@ class SourceMemory:
             ``unknown`` when no ledger holds its file, ``gone`` when one does
             and the owner has since removed the note, ``edited`` when the file
             says something else than the note does or is back after it was set
-            aside as deleted, and ``filed`` when nothing has changed.
+            aside as deleted, and ``filed`` when nothing has changed or the
+            note is in its author's folder (#2555).
         """
         ledger, key = self._ledger_of(item), item.fragment.source.origin_key
         record = None if ledger is None or key is None else ledger.get(key)
@@ -97,6 +98,10 @@ class SourceMemory:
         item.fragment.id = record.fragment_id
         if record.tombed:
             return "edited"
+        if self._writer.is_filed_under_its_author(item.fragment):
+            # An edit to somebody else's page has never reached its note: what
+            # rewrites one looks in ``01-Fragments`` only (#1424).
+            return "filed"
         if self._writer.find_fragment(record.fragment_id) is None:
             return "gone"
         same = record.content_hash == ledger_body_hash(item.body)
