@@ -72,6 +72,8 @@ confidence_scores:
 
 For **Mode**, **Orientation**, and **Dosage** specifically, any reported confidence below `LLMConfig.unclassified_threshold` (default `0.55`) downgrades the model's pick to `unclassified` rather than guessing. **Frequency**, **Phase**, and **Voice Register** are not gated by this bias — they are more stable signals empirically and using them is the point of running an LLM pass.
 
+A **Phase** and a **Dosage** describe the writer, so they need the writer in the text. Before it names them, the model copies the words that show how the writer is. A how-to, an explanation or an argument often has none, and then both stay `unclassified`. They also do when the copied words aren't in the text.
+
 Per-fragment LLM classification is inherently noisy. The reliable wavelength signal is the **weekly aggregation** of many fragments (consumed by the `creek state` audit report in FEAT-006/007), not any single-fragment certainty.
 
 ### Recommended model floor

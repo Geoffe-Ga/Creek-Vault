@@ -37,6 +37,14 @@ if TYPE_CHECKING:
 REASONING_KEY: Final[str] = "reasoning"
 """Where the model reasons before it answers. It is no part of the verdict."""
 
+SHOWN_KEY: Final[str] = "shown"
+"""Where the model copies the writer's words about themselves, before a phase.
+
+``qwen3:8b`` called a guide to sharpening a knife ``peaking``, also when it was
+told what the word means. Asked first for the words that show it, it has a way
+to say that there are none (#2581).
+"""
+
 _SCORE: Final[JSONSchema] = {"type": "number", "minimum": 0, "maximum": 1}
 
 
@@ -77,6 +85,7 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
         ),
         "wavelength": object_schema(
             {
+                SHOWN_KEY: text_schema(200),
                 "phase": _one_of(Phase),
                 "mode": _one_of(Mode),
                 "orientation": _one_of(Orientation),
@@ -114,4 +123,4 @@ cut there and the answers follow; nobody is shown it.
 """
 
 
-__all__ = ["CLASSIFICATION_SCHEMA", "NO_PRACTICE", "REASONING_KEY"]
+__all__ = ["CLASSIFICATION_SCHEMA", "NO_PRACTICE", "REASONING_KEY", "SHOWN_KEY"]

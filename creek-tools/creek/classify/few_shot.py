@@ -37,11 +37,11 @@ DIMENSIONS: Final[tuple[str, ...]] = (
 )
 """Classification dimensions backed by example fixtures."""
 
-EXAMPLES_PER_DIMENSION: Final[int] = 3
+EXAMPLES_PER_DIMENSION: Final[int] = 2
 """Examples included per dimension in a rendered few-shot block.
 
-Three keeps the prompt under the ~12 KiB ceiling even with body
-truncation while still showing the model multiple cases per axis.
+Two, so that what each word means fits beside them under the 12,288 characters
+the shared inference pool takes, note included (#2581).
 """
 
 _RESOURCES_PACKAGE: Final[str] = "creek.classify.examples"

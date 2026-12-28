@@ -297,12 +297,14 @@ class LLMClassifier:
         self,
         fragment: Fragment,
         data: dict[str, object],
+        content: str = "",
     ) -> Fragment:
         """Apply parsed LLM classification data to a fragment.
 
         Args:
             fragment: The original fragment.
             data: Parsed classification dict from ``validate_response``.
+            content: The text that was read.
 
         Returns:
             A new fragment with updated classification fields — or
@@ -328,6 +330,7 @@ class LLMClassifier:
             updates,
             fragment.wavelength,
             unclassified_threshold=self.config.unclassified_threshold,
+            content=content,
         )
         # Issue #1331: the voice block merges axis-by-axis, so it needs the
         # one the fragment already carries — a response that names only
@@ -455,7 +458,7 @@ class LLMClassifier:
                 # is a programmer error, not a transient LLM/network glitch,
                 # so it should propagate instead of triggering a retry.
                 return LLMClassificationResult(
-                    fragment=self._apply_classification(fragment, data),
+                    fragment=self._apply_classification(fragment, data, content),
                     reasoning=reasoning,
                 )
 

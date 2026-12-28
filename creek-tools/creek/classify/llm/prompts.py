@@ -202,6 +202,65 @@ nearly everything.
 """
 
 
+_OWN_WORDS: str = """\
+   First copy, under ``shown``, a few words from the text in which the writer
+   tells how they themselves are now: their energy, mood or drive. Copy them
+   exactly. Most how-tos, explanations, histories, reviews and arguments have
+   none: then write ``none``, and phase and dosage are ``unclassified``.
+   Writing well about a subject is not peaking.
+"""
+"""Asks for the evidence before the answer (``answer_schema.SHOWN_KEY``)."""
+
+_NO_PHASE_TO_LIST: str = """\
+   A text that teaches, reports or argues, and does not tell how the writer
+   is, has no phase and no dosage to list. Writing well is not peaking.
+"""
+"""The same rule, for the prompts that ask for a list of what is there."""
+
+_WAVELENGTH_WORDS: str = """\
+2. **Wavelength Phase**: where the writer's energy is in the cycle as they
+   write this, not how finished, confident or good the writing is:
+   - rising: energy building: a start, a plan, ideas gathering, enthusiasm
+   - peaking: full flow now: absorbed, prolific, glorying in it, belonging
+   - withdrawal: first cracks: doubt, distraction, tension, turning inward
+   - diminishing: going down: losing focus or interest, feeling apart, letting go
+   - bottoming_out: the lowest point: despair, collapse, crisis, emptiness
+   - restoration: coming back: recuperating, waking up, small new energy
+__OWN_WORDS__
+
+3. **Engagement Mode**: the stance the writer takes toward experience:
+   - inhabit: being in the body, at home, in kinship
+   - express: putting energy outward: leading, asserting, devotion, ambition
+   - collaborate: working with others or reality: testing, analysing, empathy
+   - integrate: weaving parts into a whole: systems, patterns
+   - absorb: dissolving into one unified awareness
+
+4. **Orientation**: ``do`` when that stance works through action or thought,
+   ``feel`` when it works through emotion or connection, ``do_feel`` when both
+
+5. **Dosage**: whether that stance is the right size for the writer:
+   - medicine: right-sized: it steadies, connects, or gets something done
+   - toxic: too much, or its shadow: overcommitment, burnout, grandiosity,
+     control, shame, anxiety, self-loathing, isolation
+   - ambiguous: it reads both ways, or both are there at once
+   A calm or useful tone is not enough for medicine: look at what the stance does
+"""
+"""What each wavelength word means, from §7.1 to §7.3 of the ontology (#2581).
+
+Every classification prompt shows it. Bare words left the model to guess, and it
+guessed ``peaking`` for 41 of 60 published posts and ``medicine`` for 57.
+"""
+
+
+WAVELENGTH_BLOCK: str = _WAVELENGTH_WORDS.replace("__OWN_WORDS__\n", _OWN_WORDS)
+"""What the prompt that asks for one of each shows."""
+
+LISTED_WAVELENGTH_BLOCK: str = _WAVELENGTH_WORDS.replace(
+    "__OWN_WORDS__\n", _NO_PHASE_TO_LIST
+)
+"""What the prompts that ask for a list show."""
+
+
 CLASSIFICATION_PROMPT: str = (
     """\
 You are a classification assistant for the Creek knowledge organization system.
@@ -211,15 +270,7 @@ Given a fragment of content, classify it along the following dimensions:
 1. **Frequency** (APTITUDE F1-F10): Which frequency best describes the content?
 __FREQUENCY_BLOCK__
 
-2. **Wavelength Phase**: rising, peaking, withdrawal, diminishing, \
-bottoming_out, restoration
-
-3. **Engagement Mode**: inhabit, express, collaborate, integrate, absorb
-
-4. **Orientation**: do, feel, do_feel
-
-5. **Dosage**: medicine, toxic, ambiguous
-
+__WAVELENGTH_BLOCK__
 6. **Wavelength Color** (Spiral Dynamics color of the primary frequency): \
 __COLOR_BLOCK__. The canonical mapping is:
 __FREQUENCY_COLOR_BLOCK__
@@ -262,11 +313,11 @@ __TEXTURE_BLOCK__. A free-form tag is allowed when none of these fit, but
     contradiction, do NOT resolve it — tag it ``paradox``. Emit an empty
     list rather than inventing a tag for a fragment with no clear texture.
 
-A few labelled examples (do not include these in your YAML output):
+A few labelled examples (not part of your answer):
 
 {examples}
 
-Two-step protocol (FEAT-017):
+Two steps:
 
 Step 1 — Reason briefly. Walk through which frequency this most resonates
 with and why, then which phase, then which mode, orientation, and dosage,
@@ -276,19 +327,16 @@ what type, and finally how it feels — its emotional texture. Two to four
 short sentences total.
 
 Step 2 — Emit your classification as valid YAML inside a fenced
-```yaml ... ``` block. **You MUST emit the full ``wavelength:`` block
-with all six sub-fields (phase, mode, orientation, dosage, color,
-descriptor) on every response — omitting any of them leaves the
-fragment with ``unclassified`` defaults and is treated as a
-regression (issue #319).** The YAML must follow this exact schema (do
-not include any other keys; ``confidence_scores`` reports how certain
-you are about each gated dimension, on a 0.0-1.0 scale):
+```yaml ... ``` block, with every key below, all seven under
+``wavelength`` included, and no others. ``confidence_scores`` says how
+certain you are, from 0.0 to 1.0:
 
 ```yaml
 frequency:
   primary: <one of F1 to F10>
   secondary: [<others strongly present, or leave empty>]
 wavelength:
+  shown: <the writer's own words, or none>
   phase: <phase>
   mode: <mode>
   orientation: <orientation>
@@ -323,6 +371,7 @@ Fragment title: {title}
 Fragment content:
 {content}
 """.replace("__FREQUENCY_BLOCK__", _FREQUENCY_BLOCK)
+    .replace("__WAVELENGTH_BLOCK__", WAVELENGTH_BLOCK)
     .replace(
         "__COLOR_BLOCK__",
         _COLOR_BLOCK,
