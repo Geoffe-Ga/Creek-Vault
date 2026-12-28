@@ -13,10 +13,12 @@ deserialisation, this module handles the FEAT-017 calibration.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import TypeVar
 
 from creek.classify.evidence import layer_determined_over
+from creek.classify.llm.answer_schema import SHOWN_KEY
 from creek.classify.llm.parsing import (
     _parse_descriptor,
     _parse_dosage,
@@ -122,12 +124,43 @@ def _biased_dosage(
     return _parse_dosage(value)
 
 
+_APOSTROPHES: re.Pattern[str] = re.compile("['\u2019]")
+_WORD: re.Pattern[str] = re.compile(r"[^\W_]+")
+
+
+def _words(text: str) -> str:
+    """Return *text* as plain lower-case words, with a space around each."""
+    found = _WORD.findall(_APOSTROPHES.sub("", text.lower()))
+    return f" {' '.join(found)} "
+
+
+_NO_WORDS: frozenset[str] = frozenset({"  ", " none ", " n a ", " unclassified "})
+"""The ways a model says that the text holds nothing about its writer."""
+
+
+def _shows_the_writer(wave_data: dict[str, object], content: str) -> bool:
+    """Say whether the text shows how its writer is, as the model claims (#2581).
+
+    The model copies the writer's own words before it names a phase. An answer
+    whose words are not in the text, or that says ``none``, has nothing to read
+    a phase or a dosage from. An answer without the key was never asked.
+    """
+    if SHOWN_KEY not in wave_data:
+        return True
+    quotes = re.split(r"\.{3}|…", str(wave_data[SHOWN_KEY]))
+    text = _words(content)
+    return any(
+        words not in _NO_WORDS and words in text for words in map(_words, quotes)
+    )
+
+
 def _apply_wavelength(
     data: dict[str, object],
     updates: dict[str, object],
     current: WavelengthClassification,
     *,
     unclassified_threshold: float,
+    content: str = "",
 ) -> None:
     """Layer the response's wavelength verdict over the recorded one (#1421).
 
@@ -173,10 +206,14 @@ def _apply_wavelength(
         unclassified_threshold: Minimum confidence to keep the model's
             pick for Mode / Orientation / Dosage; below this the
             dimension is not adopted.
+        content: The text that was read, to find the words the model says
+            show the writer. Without them, phase and dosage are not adopted.
     """
     wave_data = data.get("wavelength")
     if not isinstance(wave_data, dict):
         return
+    if not _shows_the_writer(wave_data, content):
+        wave_data = {**wave_data, "phase": None, "dosage": None}
     scores = data.get("confidence_scores")
     determined = WavelengthClassification(
         phase=_parse_enum(wave_data.get("phase"), Phase, Phase.UNCLASSIFIED),

@@ -15,10 +15,12 @@ to locate the originating commit for any reference below.
   first idea, so its draft came from nothing you had said. Ideas with notes behind
   them come first now, the unwritten corners differ from each other, and without
   `--phase` Creek uses the phase of your last four weeks of notes (#2552).
-- **The model is told what a phase is.** Sorting listed the wavelength's phases, modes,
-  orientations and dosages as bare words, and nearly every note came back as peaking
-  and medicine. The prompt now says what each one means, in the ontology's terms, and
-  that a text which shows none of the writer's own energy has no phase (#2581).
+- **The model is told what a phase is, and shows where it sees one.** Sorting listed
+  the wavelength's phases, modes, orientations and dosages as bare words, and nearly
+  every note came back as peaking and medicine. The prompt now says what each one
+  means, in the ontology's terms. Before it names a phase, the model copies the
+  writer's own words that show it. When a text has none, like a how-to or an argument,
+  or the words aren't in it, its phase and dosage stay unclassified (#2581).
 - **Pages about a note quote and link it.** A practice page said only "Praxis
   `…` is a insight (proposed)", a paradox quoted each note's title in place of its
   words, a decision named its note by an id, and a mode profile listed plain
