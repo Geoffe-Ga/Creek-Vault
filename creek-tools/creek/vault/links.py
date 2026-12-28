@@ -184,6 +184,26 @@ exactly what #1518 found in ``creek/clean/filters/markdown.py``.
 """
 
 
+_FOLD: Final[re.Pattern[str]] = re.compile(r"\s*\n\s*")
+"""Where YAML went on to a second line inside one value."""
+
+
+def as_yaml_reads_it(name: str) -> str:
+    """Return a page name as YAML gives it, from the text a note's header holds.
+
+    YAML writes an apostrophe in a quoted value twice and folds a long value onto
+    a second line. A link read straight from the file has both, and then names no
+    page: every note in a thread called "Neighbors' Garden" had a broken link.
+
+    Args:
+        name: The name between the brackets, from a header or from the text.
+
+    Returns:
+        The name on one line, with single apostrophes.
+    """
+    return _FOLD.sub(" ", name).strip().replace("''", "'")
+
+
 def extract_wikilinks(content: str) -> list[str]:
     """Extract wiki-link targets from markdown content.
 
@@ -200,7 +220,10 @@ def extract_wikilinks(content: str) -> list[str]:
         List of wiki-link target strings, ready to hand to
         :meth:`LinkIndex.resolve`.
     """
-    return [match[1] for match in finditer_outside_code(WIKILINK_PATTERN, content)]
+    return [
+        as_yaml_reads_it(match[1])
+        for match in finditer_outside_code(WIKILINK_PATTERN, content)
+    ]
 
 
 def _read_header_block(path: Path) -> str | None:

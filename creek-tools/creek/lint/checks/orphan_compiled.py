@@ -43,7 +43,12 @@ from typing import TYPE_CHECKING
 from creek.classify.praxis_writer import PRAXIS_DERIVED_BY_MODEL
 from creek.generate.indexes import GENERATED_INDEX_TYPES
 from creek.lint._result import CheckResult
-from creek.vault.links import build_link_index, iter_link_sources, read_header_meta
+from creek.vault.links import (
+    as_yaml_reads_it,
+    build_link_index,
+    iter_link_sources,
+    read_header_meta,
+)
 from creek.vault.writer import PRAXIS_DERIVED_BY_KEY
 
 if TYPE_CHECKING:
@@ -148,7 +153,8 @@ def _credited_pages(source: Path, link_index: LinkIndex) -> set[Path]:
     return {
         page
         for target in _WIKILINK_RE.findall(text)
-        if (page := link_index.resolve(target)) is not None and page != source
+        if (page := link_index.resolve(as_yaml_reads_it(target))) is not None
+        and page != source
     }
 
 
