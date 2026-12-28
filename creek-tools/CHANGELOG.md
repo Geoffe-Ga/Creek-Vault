@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Ideas start from your notes.** `creek mine` could fill its list with ten
+  near-copies of one corner you had never written from ("Unexplored: rising x
+  Beige x …"), above the ideas your own notes held, and `creek draft` takes the
+  first idea, so its draft came from nothing you had said. Ideas with notes behind
+  them come first now, the unwritten corners differ from each other, and without
+  `--phase` Creek uses the phase of your last four weeks of notes (#2552).
 - **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links

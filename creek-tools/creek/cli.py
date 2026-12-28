@@ -5915,7 +5915,10 @@ def mine(
     vault: Path | None = typer.Option(None, help="Obsidian vault path"),
     phase: str = typer.Option(
         "unclassified",
-        help="Current Archetypal Wavelength phase (rising, peaking, ...).",
+        help=(
+            "Current Archetypal Wavelength phase (rising, peaking, ...). "
+            "Unclassified means the phase of your last four weeks of notes."
+        ),
     ),
     limit: int = typer.Option(
         10,
@@ -6476,7 +6479,7 @@ def draft(
     index: int = typer.Option(
         0,
         "--index",
-        help="Pick the Nth mined idea (0-based, score-ranked).",
+        help="Pick the Nth mined idea (0-based, in the order `creek mine` lists).",
     ),
     voice_core: Path | None = typer.Option(
         None,
