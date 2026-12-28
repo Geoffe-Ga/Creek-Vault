@@ -38,6 +38,7 @@ from creek.models import (
     Thread,
     ThreadStatus,
 )
+from creek.own_words import is_owners_own
 from creek.time import effective_authored_at, ensure_aware, now_la
 from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
@@ -592,6 +593,8 @@ class CompostTracker:
         close to an example passage, and hardly any note about a plan its
         writer gave up does. This leaves the whole question to whoever asks
         the model. The same screen applies: a withheld fragment is not here.
+        Nor is a note in somebody else's words, which gives up no plan of the
+        owner's (#2554).
 
         Args:
             fragments: Every fragment loaded for this pass.
@@ -603,6 +606,7 @@ class CompostTracker:
         return [
             self._fragment_candidate(fragment, reason="")
             for fragment in self._screen(fragments).fragments
+            if is_owners_own(fragment)
         ]
 
     def is_withheld(self, fragment: Fragment) -> bool:
@@ -748,7 +752,7 @@ class CompostTracker:
         if self._similarity_fn is None:
             return []
         candidates: list[CompostCandidate] = []
-        for fragment in admitted.fragments:
+        for fragment in filter(is_owners_own, admitted.fragments):
             body = bodies.get(fragment.id, "")
             text = f"{fragment.title}\n{body}".strip() if body else fragment.title
             similarity = self._similarity_fn(text)

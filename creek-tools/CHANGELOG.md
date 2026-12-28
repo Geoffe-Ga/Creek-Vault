@@ -9,6 +9,11 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **What Creek finds about you comes from your words.** Decisions, paradoxes,
+  plans you gave up and practices were looked for in every note, so an answer from
+  ChatGPT or Claude could become a decision or a habit of yours. They now read only
+  what you wrote yourself, which also saves a model call for every answer in an
+  imported chat. Pages made before stay until you delete them (#2554).
 - **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links

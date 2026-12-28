@@ -15,6 +15,8 @@ that justifies it.
 
 Rules this pass keeps:
 
+* **Only the owner's.** Advice in an assistant's answer is not a practice of
+  theirs (#2554).
 * **Only ``explicit``.** ``latent`` is a practice the author has not named;
   proposing one would be guessing.
 * **Only with the model's type.** The page's ``praxis_type``, and so its
@@ -58,6 +60,7 @@ from typing import TYPE_CHECKING, Final
 from creek._containment import escaping_child
 from creek.classify.privacy_filter import raw_privacy_tier
 from creek.models import Praxis, PraxisPotential, PraxisType
+from creek.own_words import is_owners_own
 from creek.vault.links import read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
@@ -290,7 +293,7 @@ def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
     if record is None:
         return None
     fragment, body, raw = record
-    if fragment.id in done:
+    if fragment.id in done or not is_owners_own(fragment):
         return None
     writer.write_praxis(
         praxis_from_fragment(fragment, body),

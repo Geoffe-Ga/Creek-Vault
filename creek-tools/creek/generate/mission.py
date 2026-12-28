@@ -62,7 +62,8 @@ from creek.generate.drafts import (
     DraftLLMResponse,
     reserve_dated_path,
 )
-from creek.models import Authorship, Frequency, PraxisPotential, PrivacyTier
+from creek.models import Frequency, PraxisPotential, PrivacyTier
+from creek.own_words import is_owners_own
 from creek.time import now_la
 from creek.vault.reader import iter_vault_fragments
 
@@ -174,8 +175,6 @@ _ASPIRATION_BONUS: Final[int] = 1
 _PRAXIS_BONUS: Final[int] = 1
 """Score added for a fragment with praxis potential: a value acted on."""
 
-_OWN_AUTHORSHIP: Final[str] = Authorship.SELF.value
-_REFERENCE: Final[str] = "reference"
 _ASPIRATIONAL: Final[str] = "aspirational"
 _ELLIPSIS: Final[str] = "…"
 
@@ -263,16 +262,6 @@ class MissionResult:
 # ---------------------------------------------------------------------------
 
 
-def _is_owners_own(fragment: Fragment) -> bool:
-    """Return whether *fragment* holds the owner's own words."""
-    source = fragment.source
-    return (
-        str(source.author) == _OWN_AUTHORSHIP
-        and source.author_slug is None
-        and str(fragment.representativeness) != _REFERENCE
-    )
-
-
 def _value_score(fragment: Fragment, body: str) -> int:
     """Return how strongly *fragment* states a value; ``0`` means not at all.
 
@@ -349,7 +338,7 @@ def select_mission_sources(
     ranked: list[tuple[tuple[int, float, str], MissionSource]] = []
     for _path, fragment, body, raw in iter_vault_fragments(vault_path / "01-Fragments"):
         tier = _source_tier(fragment, raw)
-        if not tier_within_override(tier, override) or not _is_owners_own(fragment):
+        if not tier_within_override(tier, override) or not is_owners_own(fragment):
             continue
         score = _value_score(fragment, body)
         source = MissionSource(
