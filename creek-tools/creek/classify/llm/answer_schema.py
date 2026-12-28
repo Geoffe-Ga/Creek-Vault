@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, get_args
 
-from creek.classify.structured import JSONSchema, object_schema, text_schema
+from creek.classify.structured import (
+    LONGEST_LIMIT,
+    JSONSchema,
+    object_schema,
+    text_schema,
+)
 from creek.models import (
     Audience,
     Color,
@@ -63,7 +68,7 @@ def _up_to(count: int, item: JSONSchema) -> JSONSchema:
 
 CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
     {
-        REASONING_KEY: text_schema(3_000),
+        REASONING_KEY: text_schema(LONGEST_LIMIT),
         "frequency": object_schema(
             {
                 "primary": _one_of(Frequency),
@@ -103,9 +108,9 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
 
 The limits on its texts are what ends an answer that rambles: a local
 classification has no output ceiling, because a model that thinks first would
-run into one. Each is well above what a real answer needs. ``llama3.2:3b``,
-asked 60 times, wrote 176 to 2,674 characters of reasoning, half of them under
-900 (#2476).
+run into one. ``llama3.2:3b``, asked 60 times, wrote 176 to 2,674 characters of
+reasoning, half of them under 900 (#2476). Reasoning that reaches its limit is
+cut there and the answers follow; nobody is shown it.
 """
 
 
