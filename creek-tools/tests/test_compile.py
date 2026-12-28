@@ -1285,6 +1285,7 @@ def test_default_llm_returns_callable(monkeypatch: pytest.MonkeyPatch) -> None:
     provider via the factory and drives it through the provider-neutral
     ``complete`` method.
     """
+    from creek.classify.llm.completion import Completion
     from creek.compile import engine as engine_module
     from creek.config import LLMConfig
 
@@ -1292,7 +1293,7 @@ def test_default_llm_returns_callable(monkeypatch: pytest.MonkeyPatch) -> None:
 
     class _StubProvider:
         def complete(self, prompt: str, **_kw: object) -> object:
-            return type("C", (), {"text": f"echo:{prompt}"})()
+            return Completion(text=f"echo:{prompt}")
 
     def _fake_build(config: object) -> _StubProvider:
         captured["config"] = config
