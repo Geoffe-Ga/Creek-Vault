@@ -42,6 +42,11 @@ to locate the originating commit for any reference below.
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The
   Writing Desk's rewrite of a long paragraph met the same refusal (#2539).
+- **What Creek finds about you comes from your words.** Decisions, paradoxes,
+  plans you gave up and practices were looked for in every note, so an answer from
+  ChatGPT or Claude could become a decision or a habit of yours. They now read only
+  what you wrote yourself, which also saves a model call for every answer in an
+  imported chat. Pages made before stay until you delete them (#2554).
 - **A letter teaches.** `POST /v1/letters` used to read one entry and one margin
   note, and could only agree with you. A letter is now written by your Whole
   Adept: you, further along, reaching back. It names the Frequency, Mode, Phase

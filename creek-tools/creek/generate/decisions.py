@@ -44,6 +44,7 @@ from creek.models import (
     PrivacyTier,
     _generate_decision_id,
 )
+from creek.own_words import is_owners_own
 from creek.vault.reader import (
     FRONTMATTER_LOAD_ERRORS,
     iter_vault_fragments,
@@ -824,7 +825,8 @@ def _admitted_decision_fragments(
 ) -> tuple[list[Passage], int]:
     """Return the passages decisions may name, and how many were withheld (#1431).
 
-    Two independent conditions, in this order:
+    A note in somebody else's words is passed over: a decision is the owner's
+    (#2554). Then two independent conditions, in this order:
 
     1. :func:`~creek.classify.privacy_filter.within_ceiling` — the shared #968
        tier ceiling. This is the operator's dial: ``--include-tier``, or the
@@ -895,6 +897,8 @@ def _admitted_decision_fragments(
         # tests/test_mcp_report_tier_ceiling.py monkeypatches
         # ``creek.generate.decisions.within_ceiling`` and asserts it was
         # actually called.
+        if not is_owners_own(fragment):
+            continue
         if not within_ceiling(raw, override):
             continue
         if raw_privacy_tier(raw) is PrivacyTier.INTIMATE:

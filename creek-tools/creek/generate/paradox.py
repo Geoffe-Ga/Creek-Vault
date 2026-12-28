@@ -43,6 +43,7 @@ from creek.generate.note_links import open_note_links
 from creek.link.neighbours import cosine_neighbours
 from creek.models import PrivacyTier
 from creek.opening_words import cut_on_a_word, opening_words
+from creek.own_words import is_owners_own
 from creek.vault.links import read_header_meta
 
 if TYPE_CHECKING:
@@ -677,6 +678,9 @@ def generate_paradoxes(
     Skipping rather than overwriting is also what preserves a reflection the
     operator wrote into an existing note.
 
+    Only the owner's own words take part: a paradox says two things *they* hold
+    to be true (#2554).
+
     Args:
         vault_path: Root of the Obsidian vault.
         embeddings_config: Embeddings config (model + cache) used to load the
@@ -711,7 +715,7 @@ def generate_paradoxes(
         for _path, fragment, body, raw in iter_vault_fragments(
             vault_path / "01-Fragments",
         )
-        if within_ceiling(raw, override)
+        if within_ceiling(raw, override) and is_owners_own(fragment)
     ]
     cache = EmbeddingLinker(embeddings_config).load_cache(
         embeddings_cache_path(vault_path),

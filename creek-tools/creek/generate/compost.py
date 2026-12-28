@@ -38,6 +38,7 @@ from creek.models import (
     Thread,
     ThreadStatus,
 )
+from creek.own_words import is_owners_own
 from creek.time import effective_authored_at, ensure_aware, now_la
 from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
@@ -592,6 +593,8 @@ class CompostTracker:
         close to an example passage, and hardly any note about a plan its
         writer gave up does. This leaves the whole question to whoever asks
         the model. The same screen applies: a withheld fragment is not here.
+        Nor is a note in somebody else's words, which gives up no plan of the
+        owner's (#2554).
 
         Args:
             fragments: Every fragment loaded for this pass.
@@ -603,6 +606,7 @@ class CompostTracker:
         return [
             self._fragment_candidate(fragment, reason="")
             for fragment in self._screen(fragments).fragments
+            if is_owners_own(fragment)
         ]
 
     def is_withheld(self, fragment: Fragment) -> bool:
@@ -658,6 +662,10 @@ class CompostTracker:
         admitted: _AdmittedFragments,
     ) -> list[CompostCandidate]:
         """Detect compost candidates whose source is a thread.
+
+        A thread counts as silent by its own dates, whoever wrote its notes:
+        its page is already in the vault, and nothing new is claimed about the
+        owner.
 
         Mirrors :meth:`_detect_disappeared_projects`: the per-source
         decision lives in :meth:`_thread_candidate`, and this method only
@@ -748,7 +756,7 @@ class CompostTracker:
         if self._similarity_fn is None:
             return []
         candidates: list[CompostCandidate] = []
-        for fragment in admitted.fragments:
+        for fragment in filter(is_owners_own, admitted.fragments):
             body = bodies.get(fragment.id, "")
             text = f"{fragment.title}\n{body}".strip() if body else fragment.title
             similarity = self._similarity_fn(text)
@@ -822,10 +830,13 @@ class CompostTracker:
         — which is the leak channel that filtering a candidate's
         ``fragment_ids`` cannot close, since the identity *is* the tag.
         Both the ``project_min_fragments`` count and the silence date are
-        therefore computed from admitted fragments alone.
+        therefore computed from admitted fragments alone. A project is made of
+        what the owner wrote about it: an export can put its topic on every
+        answer too (#2554).
         """
         cutoff = self._now - timedelta(days=self.project_gap_days)
-        tag_fragments = self._group_fragments_by_tag(admitted.fragments)
+        own = [fragment for fragment in admitted.fragments if is_owners_own(fragment)]
+        tag_fragments = self._group_fragments_by_tag(own)
         candidates: list[CompostCandidate] = []
         for tag, frags in tag_fragments.items():
             candidate = self._project_candidate(tag, frags, cutoff)
