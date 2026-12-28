@@ -20,8 +20,6 @@ so (:class:`~creek.generate.voice_judge.VoiceJudgmentRefusedError`).
 
 from __future__ import annotations
 
-import re
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -31,6 +29,7 @@ import frontmatter
 from creek.classify.privacy_filter import PrivacyTierOverride
 from creek.derivation import DERIVED_BY_KEY, DERIVED_BY_MODEL
 from creek.generate.note_links import open_note_links
+from creek.generate.own_phrases import count_phrases
 from creek.generate.voice_judge import VoiceJudgmentRefusedError
 
 if TYPE_CHECKING:
@@ -61,9 +60,6 @@ _DEFAULT_TOP_PHRASES: int = 20
 
 _DEFAULT_NGRAM_RANGE: tuple[int, int] = (2, 4)
 """Inclusive ``(min_n, max_n)`` window for distinctive-phrase extraction."""
-
-_WORD_RE: re.Pattern[str] = re.compile(r"[a-zA-Z]+")
-"""Alphabetic token extractor; discards digits and symbols."""
 
 
 # ---------------------------------------------------------------------------
@@ -169,38 +165,12 @@ class Lexicon:
 # ---------------------------------------------------------------------------
 
 
-def _tokenize_words(text: str) -> list[str]:
-    """Return lowercase alphabetic tokens from *text*."""
-    return [m.group(0).lower() for m in _WORD_RE.finditer(text)]
-
-
 def _contexts(usages: tuple[Usage, ...]) -> tuple[LexiconContext, ...]:
     """Return the model's verified usages as lexicon contexts."""
     return tuple(
         LexiconContext(fragment_id=usage.fragment_id, sentence=usage.sentence)
         for usage in usages
     )
-
-
-def _extract_ngrams(tokens: list[str], n: int) -> list[str]:
-    """Return whitespace-joined ``n``-grams from *tokens*."""
-    if n <= 0 or len(tokens) < n:
-        return []
-    return [" ".join(tokens[i : i + n]) for i in range(len(tokens) - n + 1)]
-
-
-def _count_phrases(
-    exemplars: list[Exemplar],
-    ngram_range: tuple[int, int],
-) -> Counter[str]:
-    """Count all ``min_n``- through ``max_n``-word n-grams across exemplars."""
-    min_n, max_n = ngram_range
-    counts: Counter[str] = Counter()
-    for exemplar in exemplars:
-        tokens = _tokenize_words(exemplar.body)
-        for n in range(min_n, max_n + 1):
-            counts.update(_extract_ngrams(tokens, n))
-    return counts
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +471,9 @@ class LexiconGenerator:
         """Count recurring n-grams, filtered by threshold and top-n."""
         if not exemplars:
             return ()
-        counts = _count_phrases(exemplars, self.ngram_range)
+        counts = count_phrases(
+            (exemplar.body for exemplar in exemplars), *self.ngram_range
+        )
         filtered = [
             DistinctivePhraseEntry(phrase=phrase, count=count)
             for phrase, count in counts.most_common()

@@ -80,6 +80,7 @@ from creek.classify.privacy_filter import (
 )
 from creek.config import VoiceAudienceWeightingConfig
 from creek.derivation import DERIVED_BY_KEY, DERIVED_BY_MODEL
+from creek.generate.own_phrases import count_phrases
 from creek.generate.voice_judge import VoiceJudgmentRefusedError
 from creek.models import (
     Authorship,
@@ -1877,23 +1878,11 @@ def _compute_citation_density(
 # ---- Phrase helpers ----
 
 
-def _tokenize_words(text: str) -> list[str]:
-    """Lowercase and extract alphabetic tokens from *text*."""
-    return [w.lower() for w in re.findall(r"[a-zA-Z]+", text)]
-
-
-def _find_recurring_bigrams(
-    documents: list[list[str]],
-) -> tuple[str, ...]:
-    """Find bigrams appearing at least ``_MIN_PHRASE_OCCURRENCES`` times."""
-    bigram_counts: Counter[str] = Counter()
-    for doc in documents:
-        for i in range(len(doc) - 1):
-            bigram = f"{doc[i]} {doc[i + 1]}"
-            bigram_counts[bigram] += 1
+def _find_recurring_bigrams(texts: list[str]) -> tuple[str, ...]:
+    """Find word pairs appearing at least ``_MIN_PHRASE_OCCURRENCES`` times."""
     return tuple(
-        bigram
-        for bigram, count in bigram_counts.most_common()
+        pair
+        for pair, count in count_phrases(texts, 2, 2).most_common()
         if count >= _MIN_PHRASE_OCCURRENCES
     )
 
@@ -1937,9 +1926,7 @@ class VoicePatternExtractor:
             paragraph_metrics=_compute_paragraph_metrics(texts),
             transitions=_count_transitions(combined),
             punctuation=_compute_punctuation(combined, total_words),
-            recurring_phrases=_find_recurring_bigrams(
-                [_tokenize_words(text) for text in texts]
-            ),
+            recurring_phrases=_find_recurring_bigrams(texts),
             citation_density=_compute_citation_density(texts, weights),
         )
 

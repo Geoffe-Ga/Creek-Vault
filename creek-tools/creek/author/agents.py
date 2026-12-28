@@ -55,7 +55,6 @@ from creek.link.embeddings import (
     content_hash_for_text,
     embeddings_cache_path,
 )
-from creek.link.naming import STOPWORDS
 from creek.link.recipe_rows import ReaderRecipe
 from creek.models import (
     Dosage,
@@ -65,6 +64,7 @@ from creek.models import (
     PrivacyTier,
     VoiceRegister,
 )
+from creek.stopwords import STOPWORDS
 from creek.vault.reader import CORPUS_SUBDIRS, iter_vault_fragments
 
 if TYPE_CHECKING:
