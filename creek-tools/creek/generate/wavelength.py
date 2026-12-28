@@ -1480,11 +1480,11 @@ class ModeProfileGenerator:
             "",
             "## Sample Fragments",
             "",
-            *(f"- {f.title} ({f.id})" for f in fragments[:_MODE_PROFILE_SAMPLE_LIMIT]),
+            *(f"- [[{f.id}]]" for f in fragments[:_MODE_PROFILE_SAMPLE_LIMIT]),
             "",
         ]
         post = frontmatter.Post(
-            content="\n".join(lines),
+            content=open_note_links("\n".join(lines), vault_path, admitted=True),
             type="mode_profile",
             mode=mode,
             fragment_count=len(fragments),

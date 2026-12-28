@@ -42,7 +42,11 @@ from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.generate.note_links import open_note_links
 from creek.link.neighbours import cosine_neighbours
 from creek.models import PrivacyTier
+<<<<<<< HEAD
 from creek.own_words import is_owners_own
+=======
+from creek.opening_words import cut_on_a_word, opening_words
+>>>>>>> origin/main
 from creek.vault.links import read_header_meta
 
 if TYPE_CHECKING:
@@ -162,19 +166,18 @@ def _fragment_frequencies(fragment: Fragment) -> set[str]:
     return freqs
 
 
-def _excerpt(fragment: Fragment) -> str:
-    """Return a short, clean excerpt for a fragment: its title, truncated.
+def _excerpt(passage: Passage) -> str:
+    """Return a passage's first words, or its title when it has none.
 
     Args:
-        fragment: The fragment to excerpt.
+        passage: The passage to excerpt.
 
     Returns:
         A single-line excerpt string.
     """
-    raw = fragment.title.strip()
-    if len(raw) <= _EXCERPT_MAX_CHARS:
-        return raw
-    return raw[: _EXCERPT_MAX_CHARS - 1].rstrip() + "\u2026"
+    return opening_words(passage.body, _EXCERPT_MAX_CHARS) or cut_on_a_word(
+        " ".join(passage.fragment.title.split()), _EXCERPT_MAX_CHARS
+    )
 
 
 def _sensitive_tier(a: Fragment, b: Fragment) -> str:
@@ -330,15 +333,16 @@ class ParadoxDetector:
                 or a call failed or came back unusable.
         """
         by_pair = {
-            (a.fragment.id, b.fragment.id): (a.fragment, b.fragment, similarity)
+            (a.fragment.id, b.fragment.id): (a, b, similarity)
             for a, b, similarity in candidates
         }
         verdicts = judge.contradictions([(a, b) for a, b, _ in candidates])
         paradoxes: list[Paradox] = []
         for verdict in verdicts:
-            a, b, similarity = by_pair[
+            first, second, similarity = by_pair[
                 (verdict.fragment_ids[0], verdict.fragment_ids[1])
             ]
+            a, b = first.fragment, second.fragment
             paradoxes.append(
                 Paradox(
                     fragment_ids=[a.id, b.id],
@@ -348,7 +352,7 @@ class ParadoxDetector:
                     frequencies=sorted(
                         _fragment_frequencies(a) & _fragment_frequencies(b)
                     ),
-                    excerpts=[_excerpt(a), _excerpt(b)],
+                    excerpts=[_excerpt(first), _excerpt(second)],
                     similarity=similarity,
                 )
             )

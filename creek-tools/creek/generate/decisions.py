@@ -34,6 +34,7 @@ from creek.generate.liminal_judge import (
     Passage,
     Verdict,
 )
+from creek.generate.note_links import open_note_links
 from creek.models import (
     Decision,
     DecisionCandidate,
@@ -365,7 +366,11 @@ class DecisionDetector:
         decision_id = _generate_decision_id()
         today = date.today()
 
-        body = f"## Source Fragments\n\n- {candidate.fragment_id}\n\n"
+        # The id stays the first bullet: that is what says whose note this is.
+        source = f"[[{candidate.fragment_id}]]"
+        opened = open_note_links(source, vault_path)
+        body = f"## Source Fragments\n\n- {candidate.fragment_id}\n"
+        body += f"- {opened}\n\n" if opened.startswith("[[") else "\n"
         if candidate.reason:
             body += f"## What Is Being Decided\n\n{candidate.reason}\n\n"
         body += "## Options\n\n- _Option 1_\n- _Option 2_\n\n"
