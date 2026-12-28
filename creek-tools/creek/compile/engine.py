@@ -44,6 +44,7 @@ from creek.classify.privacy_filter import (
 from creek.classify.privacy_pass import PRIVACY_TIER_KEY, escalate
 from creek.classify.structured import complete_json, object_schema, text_schema
 from creek.compile.provenance import ProvenanceEntry, merge_provenance
+from creek.generate.note_links import open_note_links
 from creek.hierarchy import (
     LevelPolicy,
     select_by_policy,
@@ -256,7 +257,7 @@ def compile_fragments(
         target_kind=target_kind,
         target_id=target_id,
         title=target_title,
-        body=_render_body(target_title, valid_claims),
+        body=_render_body(target_title, valid_claims, frozenset(by_id)),
         provenance=provenance,
         compiled_at=timestamp,
         compile_method="llm",
@@ -312,7 +313,7 @@ def _filter_valid_claims(
     said: set[str] = set()
     ids: set[str] = set()
     for claim in claims:
-        claim_id = str(claim.get("id", "")).strip()
+        claim_id = "-".join(str(claim.get("id", "")).split())
         words = " ".join(str(claim.get("text", "")).casefold().split())
         if not claim_id or (words and words in said):
             continue
@@ -621,7 +622,12 @@ def _compile_to_vault_with_content_lock_held(
         existing_provenance=_provenance_in(existing or {}),
         level_policy=level_policy,
     )
-    page = result.page.model_copy(update={"privacy_tier": _page_tier(tier, existing)})
+    page = result.page.model_copy(
+        update={
+            "privacy_tier": _page_tier(tier, existing),
+            "body": open_note_links(result.page.body, vault_path),
+        }
+    )
     _write_compiled_page(target_path, page)
     if result.paradoxes:
         _append_paradox_log(vault_path, result.paradoxes)
@@ -909,16 +915,33 @@ def _require_object_array(items: list[object]) -> list[dict[str, object]]:
     return objects
 
 
-def _render_body(title: str, claims: list[dict[str, object]]) -> str:
-    """Render the synthesis body with per-claim provenance footnotes."""
+def _render_body(
+    title: str, claims: list[dict[str, object]], sources: frozenset[str]
+) -> str:
+    """Render the page's claims, each with a footnote that names its notes.
+
+    Args:
+        title: The page's title.
+        claims: The claims to render. One with no text is left out.
+        sources: The ids this compile read. A model can make one up, and a
+            link to it would open nothing.
+
+    Returns:
+        The body, its footnotes linking each note by id.
+    """
     lines: list[str] = [f"# {title}", ""]
+    notes: list[str] = []
     for claim in claims:
         text = str(claim.get("text", "")).strip()
         claim_id = str(claim.get("id", ""))
         if not text:
             continue
-        lines.extend((f"{text} [^{claim_id}]", ""))
-    return "\n".join(lines).rstrip() + "\n"
+        named = dict.fromkeys(_str_list(claim.get("fragment_ids")))
+        links = ", ".join(f"[[{note}]]" for note in named if note in sources)
+        if links:
+            notes.append(f"[^{claim_id}]: {links}")
+        lines.extend((f"{text} [^{claim_id}]" if links else text, ""))
+    return "\n".join([*lines, *notes]).rstrip() + "\n"
 
 
 def _load_fragments_for_compile(
