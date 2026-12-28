@@ -262,6 +262,10 @@ def test_the_run_counts_the_sources_it_could_not_find(tmp_path: Path) -> None:
         (("products", "[1]"), "(ChatGPT showed products)"),
         (("navlist", "turn0news1"), "(ChatGPT showed a list of links)"),
         (
+            ("navlist", "More on weirs", " "),
+            "(ChatGPT showed a list of links: More on weirs)",
+        ),
+        (
             ("filenavlist", "Plans", "\ue205weir.pdf\ue206"),
             "(ChatGPT showed a list of files)",
         ),

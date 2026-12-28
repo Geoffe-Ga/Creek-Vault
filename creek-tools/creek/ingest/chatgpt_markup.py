@@ -163,6 +163,8 @@ def _card(fields: list[str]) -> str:
         " ".join(_LEFTOVER.sub(" ", name).split())
         for name in _names_in(kind, rest[0] if rest else "")
     ]
+    if kind == "navlist" and len(rest) > 1:
+        names = [rest[0].strip()]
     said = ", ".join(dict.fromkeys(filter(None, names)))
     return f"(ChatGPT showed {_CARDS[kind]}{': ' if said else ''}{said})"
 
