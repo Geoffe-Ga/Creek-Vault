@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 from creek.ingest._detection import CLAUDE_MESSAGES_KEY, claude_conversations
 from creek.ingest.base import (
+    EARLIER_FORM_KEY,
+    EarlierForm,
     ParsedFragment,
     RawDocument,
     normalize_encoding,
@@ -47,6 +49,9 @@ logger = logging.getLogger(__name__)
 # human turn is the owner's voice, the AI turn is not.
 _ROLE_SELF = Authorship.SELF.value
 _ROLE_AI = Authorship.AI.value
+
+_WORDS_ALONE = "words_alone"
+"""Where a normalized message keeps its text without the files sent with it."""
 
 # ---- Content Extraction ----
 
@@ -73,6 +78,47 @@ def _extract_text(content: str | list[dict[str, Any]]) -> str:
         ]
         return "\n".join(parts)
     return str(content)
+
+
+def _sent_with(msg: dict[str, Any]) -> list[str]:
+    """Name the files sent with a message, a line each (#2521).
+
+    claude.ai lists a picture under ``files`` and a document under
+    ``attachments``, where long pasted text is an entry without a name.
+
+    Args:
+        msg: A raw message dict.
+
+    Returns:
+        One ``Attachment:`` line for each file, in the export's order. A name
+        listed twice is said once; each file without a name counts.
+    """
+    lines: list[str] = []
+    for key, unnamed in (("files", "a file"), ("attachments", "pasted text")):
+        listed = msg.get(key)
+        for one in listed if isinstance(listed, list) else []:
+            if not isinstance(one, dict):
+                continue
+            name = " ".join(str(one.get("file_name") or "").split())
+            line = f"Attachment: {name or unnamed}"
+            if not name or line not in lines:
+                lines.append(line)
+    return lines
+
+
+def _as_note(text: str, role: str) -> str:
+    """Return a turn as it stands in a note: the owner's words are quoted.
+
+    Args:
+        text: The turn's words.
+        role: Who wrote them.
+
+    Returns:
+        The Markdown.
+    """
+    if role == _ROLE_AI:
+        return text
+    return "\n".join(f"> {line}" for line in text.split("\n"))
 
 
 # ---- Conversation Normalization ----
@@ -136,7 +182,9 @@ def _normalize_messages(
     ``role``, when the canonical name is absent. A claude.ai message carries
     its words twice, as typed ``content`` parts and as a flat ``text`` that
     also names the tools a reply used; the parts are read, and ``text`` only
-    when they hold no words, as in exports from before there were parts.
+    when they hold no words, as in exports from before there were parts. The
+    names of the files sent with a message follow its words, and the words
+    alone are kept under :data:`_WORDS_ALONE`, as an older Creek filed them.
 
     Args:
         messages: List of raw message dicts.
@@ -153,6 +201,10 @@ def _normalize_messages(
             m["role"] = m["sender"]
         if not _extract_text(m.get("content", "")) and m.get("text"):
             m["content"] = m["text"]
+        words = _extract_text(m.get("content", ""))
+        if files := _sent_with(m):
+            m["content"] = "\n".join([words, *files] if words.strip() else files)
+        m[_WORDS_ALONE] = words
         normalized.append(m)
     return normalized
 
@@ -195,6 +247,9 @@ def _collapse_run(
     merged = carrier.copy()
     merged["content"] = merge_turn_texts(
         [_extract_text(msg.get("content", "")) for msg in run]
+    )
+    merged[_WORDS_ALONE] = merge_turn_texts(
+        [str(msg.get(_WORDS_ALONE, "")) for msg in run]
     )
     return merged
 
@@ -307,6 +362,26 @@ def _resolve_authored_at(
     return None
 
 
+def _has_words(fragment: ParsedFragment) -> bool:
+    """Say whether one half of a turn holds anything to read."""
+    return bool(fragment.content.strip())
+
+
+def _title_of(fragment: ParsedFragment) -> str:
+    """Return the title of one half of a turn.
+
+    Args:
+        fragment: The half, with its conversation's name in its metadata.
+
+    Returns:
+        The conversation's name, the turn, and whether the model wrote it.
+    """
+    meta = fragment.metadata
+    is_ai = meta.get("author_role", _ROLE_SELF) == _ROLE_AI
+    name = meta.get("conversation_name", "Untitled")
+    return f"{name} (turn {meta.get('turn_index', 0)}{', AI' if is_ai else ''})"
+
+
 # ---- Claude Ingestor ----
 
 
@@ -337,6 +412,21 @@ class ClaudeIngestor(ExportIngestor):
                 If ``None``, no filtering is applied.
         """
         self._chatbot_filter = chatbot_filter
+        self._without_words = 0
+
+    def left_out(self) -> list[str]:
+        """Say how many halves of a turn held nothing to read (#2521).
+
+        Returns:
+            One sentence, or nothing when there were none.
+        """
+        count, self._without_words = self._without_words, 0
+        if not count:
+            return []
+        return [
+            f"Left out {count} Claude note(s) with nothing to read: a message the "
+            "export gives no words for, or an answer that was only the use of a tool."
+        ]
 
     def discover_tree(self, root: Path) -> list[RawDocument]:
         """Find every Claude export JSON file in a folder and those below it.
@@ -405,10 +495,10 @@ class ClaudeIngestor(ExportIngestor):
         Returns:
             A Markdown-formatted string for that single turn.
         """
-        text = str(fragment.metadata.get("turn_text", ""))
-        if fragment.metadata.get("author_role", _ROLE_SELF) != _ROLE_AI:
-            return "\n".join(f"> {line}" for line in text.split("\n"))
-        return text
+        return _as_note(
+            str(fragment.metadata.get("turn_text", "")),
+            fragment.metadata.get("author_role", _ROLE_SELF),
+        )
 
     def generate_frontmatter(self, fragment: ParsedFragment) -> dict[str, Any]:
         """Generate YAML frontmatter metadata for a Claude conversation fragment.
@@ -429,8 +519,6 @@ class ClaudeIngestor(ExportIngestor):
             A dict of frontmatter key-value pairs.
         """
         meta = fragment.metadata
-        conv_name = meta.get("conversation_name", "Untitled")
-        turn_idx = meta.get("turn_index", 0)
         conv_id = meta.get("conversation_id", "unknown")
         model = meta.get("model")
         is_ai = meta.get("author_role", _ROLE_SELF) == _ROLE_AI
@@ -452,9 +540,8 @@ class ClaudeIngestor(ExportIngestor):
             # nothing consulted.
             source["author"] = _ROLE_AI
 
-        suffix = ", AI" if is_ai else ""
         frontmatter_dict: dict[str, Any] = {
-            "title": f"{conv_name} (turn {turn_idx}{suffix})",
+            "title": _title_of(fragment),
             "created": fragment.timestamp.isoformat(),
             "source": source,
         }
@@ -538,7 +625,9 @@ class ClaudeIngestor(ExportIngestor):
                 )
             )
 
-        return fragments
+        filed = [fragment for fragment in fragments if _has_words(fragment)]
+        self._without_words += len(fragments) - len(filed)
+        return filed
 
     def _build_turn_fragments(
         self,
@@ -575,8 +664,6 @@ class ClaudeIngestor(ExportIngestor):
             ``[human_fragment, ai_fragment]`` for this turn, or the first
             alone.
         """
-        human_text = _extract_text(human_msg.get("content", ""))
-
         ts_string = _resolve_timestamp(human_msg, fallback_ts)
         timestamp = normalize_timestamp(ts_string, source_tz=None)
         # FEAT-031: ``authored_at`` preserves the source's tz; falls
@@ -593,15 +680,23 @@ class ClaudeIngestor(ExportIngestor):
         if model is not None:
             base["model"] = model
 
-        said = [(_ROLE_SELF, human_text)]
+        said = [(_ROLE_SELF, human_msg)]
         if assistant_msg is not None:
-            said.append((_ROLE_AI, _extract_text(assistant_msg.get("content", ""))))
-        return [
-            ParsedFragment(
+            said.append((_ROLE_AI, assistant_msg))
+        fragments: list[ParsedFragment] = []
+        for role, msg in said:
+            text = _extract_text(msg.get("content", ""))
+            fragment = ParsedFragment(
                 content=text,
                 metadata=base | {"author_role": role, "turn_text": text},
                 source_path=source_path,
                 timestamp=timestamp,
             )
-            for role, text in said
-        ]
+            if text != msg[_WORDS_ALONE]:
+                fragment.metadata[EARLIER_FORM_KEY] = EarlierForm(
+                    body=_as_note(msg[_WORDS_ALONE], role),
+                    title=_title_of(fragment),
+                    authored_at=authored_at,
+                )
+            fragments.append(fragment)
+        return fragments
