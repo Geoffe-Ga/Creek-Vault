@@ -167,6 +167,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -174,6 +175,7 @@ from enum import Enum
 from functools import partial
 from itertools import islice
 from pathlib import Path  # noqa: TC003  # no issue: runtime dataclass field
+from time import monotonic
 from typing import TYPE_CHECKING, Final, TypeVar
 
 import frontmatter
@@ -248,7 +250,7 @@ it is serialised to disk and would go stale if a tier-only rewrite
 """
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterator, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 
     from creek._pacing import CpuPacer
     from creek.classify.llm.base import LLMProvider
@@ -268,6 +270,14 @@ go between the two (while the model judges) and between batches, so a journal
 save or an upload waits for at most one batch's file work rather than for the
 whole pass. Small enough that a batch's locked work is about a second on a
 managed vault; large enough that the per-batch lock round trip is noise.
+"""
+
+SAVE_EVERY_SECONDS: Final[float] = 60.0
+"""How long finished verdicts may wait to be written (#2543).
+
+A model on the owner's own computer takes about a minute a note. Holding a whole
+batch until it was judged meant that a killed run lost 25 minutes of answers.
+Calls already running when the time is up are waited for, and saved too.
 """
 
 
@@ -1503,6 +1513,9 @@ def _classify_batch(
 ) -> int:
     """Load *batch* under the lock, judge it without, write it back under it.
 
+    With a slow model it is written back in parts, at least one a minute
+    (:data:`SAVE_EVERY_SECONDS`), so a killed run keeps what it had.
+
     Verdicts already in hand are written even when a later model call in the
     batch raises (a refused key, say): they were paid for, and the re-check
     in :func:`_commit_verdict` is what makes writing them safe. They are not
@@ -1521,23 +1534,54 @@ def _classify_batch(
         How many files the model judged (and the pacer was consulted for).
     """
     staged = [s for s in (_stage_file(f, context) for f in batch) if s is not None]
-    if not staged:
-        return 0
+    waiting = deque(range(len(staged)))
+    while waiting:
+        _judge_and_save(
+            staged, waiting, context, hold=hold, pacer=pacer, workers=workers
+        )
+    return len(staged)
+
+
+def _judge_and_save(
+    staged: Sequence[_Staged],
+    waiting: deque[int],
+    context: _PassContext,
+    *,
+    hold: ContentMutationHold,
+    pacer: CpuPacer | None,
+    workers: int,
+) -> None:
+    """Judge staged files for :data:`SAVE_EVERY_SECONDS`, then write them.
+
+    Args:
+        staged: The batch's files, as they were loaded.
+        waiting: Which of them are still to be judged. Those judged here, at
+            least one, are taken off.
+        context: The pass's shared state.
+        hold: The pass's content-lock hold, held on entry and on return.
+        pacer: Consulted on the worker after every judged file, or ``None``.
+        workers: Model-call pool width (1 = serial).
+    """
     verdicts: dict[int, _Verdict] = {}
+    until = monotonic() + SAVE_EVERY_SECONDS
 
     def judge(index: int) -> None:
         verdicts[index] = _judge(staged[index], context)
         if pacer is not None:
             pacer.pace()
 
+    def while_there_is_time() -> Iterator[int]:
+        yield waiting.popleft()
+        while waiting and monotonic() < until:
+            yield waiting.popleft()
+
     try:
         with hold.released():
-            _dispatch_files(list(range(len(staged))), judge, workers=workers)
+            _dispatch_files(while_there_is_time(), judge, workers=workers)
     finally:
         if hold.held:
             for index in sorted(verdicts):
                 _commit_verdict(verdicts[index], context)
-    return len(staged)
 
 
 def _write_praxis_in_batches(
@@ -1578,7 +1622,7 @@ def _write_praxis_in_batches(
 
 
 def _dispatch_files(
-    files: list[_T],
+    files: Iterable[_T],
     process_one: Callable[[_T], None],
     *,
     workers: int,
@@ -1608,7 +1652,7 @@ def _dispatch_files(
 
 
 def _dispatch_concurrently(
-    files: list[_T],
+    files: Iterable[_T],
     process_one: Callable[[_T], None],
     *,
     workers: int,

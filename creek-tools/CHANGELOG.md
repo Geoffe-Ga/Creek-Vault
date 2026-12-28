@@ -9,6 +9,9 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
+  time, so with a model that takes a minute a note, a killed run could lose 25
+  minutes of answers. It now saves at least once a minute (#2543).
 - **`creek doctor` asks the model a question.** It used to look only whether
   Ollama held the model, so every check could pass and every note still fail to
   sort. It now asks one made-up question in the shape sorting uses, and says what

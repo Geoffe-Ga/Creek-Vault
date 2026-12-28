@@ -267,6 +267,35 @@ def test_a_writer_waiting_mid_pass_is_served_before_the_next_batch(
     assert events == ["load", "write", "writer", "load", "write", "load", "write"]
 
 
+@pytest.mark.parametrize(("seconds", "saved"), [(0.0, [0, 1, 2]), (60.0, [0, 0, 0])])
+def test_a_slow_pass_saves_before_its_batch_is_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float, saved: list[int]
+) -> None:
+    """A killed run used to lose every answer of its batch (#2543)."""
+    vault = tmp_path / "vault"
+    paths = _seed(vault, 3)
+    monkeypatch.setattr(classify_module, "SAVE_EVERY_SECONDS", seconds)
+    on_disk: list[int] = []
+    real = classify_module._classify_one
+
+    def _count_then_classify(**kwargs: Any) -> object:
+        sorted_notes = [
+            path
+            for path in paths
+            if "classification_method" in frontmatter.load(str(path)).metadata
+        ]
+        on_disk.append(len(sorted_notes))
+        return real(**kwargs)
+
+    monkeypatch.setattr(classify_module, "_classify_one", _count_then_classify)
+
+    _run_llm_classify(vault)
+
+    assert on_disk == saved
+    for path in paths:
+        assert frontmatter.load(str(path))["classification_method"] == "llm"
+
+
 def test_a_fragment_edited_while_its_batch_was_out_is_not_overwritten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

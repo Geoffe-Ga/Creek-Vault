@@ -33,9 +33,10 @@ The LLM is faked — no network, no real provider.
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
@@ -244,6 +245,34 @@ def test_llm_classify_runs_calls_concurrently(tmp_path: Path) -> None:
     assert probe.max_active == 4  # all four in flight at once
     assert summary.total == 4
     assert summary.classified == 4  # every fragment counted once, no lost updates
+
+
+def test_saving_between_calls_loses_no_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four calls at once, saved after every fourth: each note once (#2543)."""
+    vault = tmp_path / "vault"
+    _write_fragments(vault, 10)
+    _ProbingClassifier.probes["anthropic"] = _Probe()
+    ticks = itertools.count()
+    monkeypatch.setattr(engine, "monotonic", lambda: float(next(ticks)))
+    monkeypatch.setattr(engine, "SAVE_EVERY_SECONDS", 4.0)
+    saves: list[int] = []
+    real = engine._judge_and_save
+
+    def _count(staged: Any, waiting: Any, context: Any, **kwargs: Any) -> None:
+        real(staged, waiting, context, **kwargs)
+        saves.append(10 - len(waiting))
+
+    monkeypatch.setattr(engine, "_judge_and_save", _count)
+
+    summary = run_classify(
+        vault_path=vault, config=_config(4), method="llm", force=True
+    )
+
+    assert saves == [4, 8, 10]
+    assert _ProbingClassifier.probes["anthropic"].max_active > 1
+    assert summary.total == summary.classified == 10
 
 
 def test_max_concurrent_one_is_serial(tmp_path: Path) -> None:
