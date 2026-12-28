@@ -9,9 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
-- **A page by another author is sorted once.** `creek process` and `creek sync`
-  counted each note under `11-Other-Authors` as new and sent it to the model again
-  on every run (#2555).
+- **Ideas start from your notes.** `creek mine` could fill its list with ten
+  near-copies of one corner you had never written from ("Unexplored: rising x
+  Beige x …"), above the ideas your own notes held, and `creek draft` takes the
+  first idea, so its draft came from nothing you had said. Ideas with notes behind
+  them come first now, the unwritten corners differ from each other, and without
+  `--phase` Creek uses the phase of your last four weeks of notes (#2552).
 - **Pages about a note quote and link it.** A practice page said only "Praxis
   `…` is a insight (proposed)", a paradox quoted each note's title in place of its
   words, a decision named its note by an id, and a mode profile listed plain
@@ -35,6 +38,9 @@ to locate the originating commit for any reference below.
   Ollama held the model, so every check could pass and every note still fail to
   sort. It now asks one made-up question in the shape sorting uses, and says what
   to do when the model refuses it or doesn't answer (#2541).
+- **A page by another author is sorted once.** `creek process` and `creek sync`
+  counted each note under `11-Other-Authors` as new and sent it to the model again
+  on every run (#2555).
 - **Sorting works with every version of Ollama.** Some versions refused the
   shape of a sorted note's answer, because its reasoning could be 3,000
   characters long, and every note stayed unsorted. No limit is over 1,999 now. The
