@@ -37,6 +37,12 @@ if arm == 'show':
         if not said['found']: w['phase'] = w['dosage'] = 'unclassified'
         return apply(data, *a, **kw)
     orchestrator._apply_wavelength = gated
+if arm == 'real':
+    from creek.classify.llm import calibration
+    look = calibration._shows_the_writer
+    def seen(w, text):
+        said['found'] = look(w, text); said['q'] = str(w.get('shown')); said['raw'] = (w.get('phase'), w.get('dosage')); return said['found']
+    calibration._shows_the_writer = seen
 def made(name): return [CalibrationEntry(id=x['id'], title=x['title'], body=x['body'], expected={'phase': x['phase'], 'dosage': x['dosage']}) for x in yaml.safe_load((here/name).read_text())]
 have = {'cal': lambda: load_fixture(Path(prompts.__file__).parents[1]/'examples/calibration_set.yaml'), 'posts': lambda: made('phase_notes.yaml'), 'essays': lambda: made('essays.yaml')}
 entries = [({'posts': 'post', 'essays': 'essay'}.get(s, s), e) for s in sets for e in have[s]()]

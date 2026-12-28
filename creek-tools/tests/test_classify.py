@@ -1,5 +1,6 @@
 """Tests for the creek.classify classification pipeline."""
 
+import json
 import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch, seal
@@ -23,8 +24,16 @@ from creek.classify.llm import (
     _strip_code_fences,
 )
 from creek.classify.llm import LLMClassifier as LLMClassifierDirect
+from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
 from creek.classify.llm.parsing import _apply_praxis, _merge_textures
+from creek.classify.llm.pool_boundary import (
+    POOL_PROMPT_CHARS_PER_TOKEN,
+    POOL_PROMPT_TOKEN_CAP,
+)
+from creek.classify.llm.prompts import build_classification_prompt
+from creek.classify.prompt import PROMPT_ONTOLOGY_TEMPLATE
 from creek.classify.review import ReviewQueueGenerator as ReviewQueueGeneratorDirect
+from creek.classify.weighted import WEIGHTED_CLASSIFICATION_TEMPLATE
 from creek.config import ClassificationConfig, LLMConfig
 from creek.models import (
     Color,
@@ -473,6 +482,44 @@ class TestClassificationPrompt:
         assert "color" in prompt_lower
         assert "descriptor" in prompt_lower
 
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            CLASSIFICATION_PROMPT,
+            WEIGHTED_CLASSIFICATION_TEMPLATE,
+            PROMPT_ONTOLOGY_TEMPLATE,
+        ],
+    )
+    def test_every_prompt_says_what_each_wavelength_word_means(
+        self, prompt: str
+    ) -> None:
+        """Bare names got ``peaking`` for 41 of 60 posts (#2581)."""
+        words = [*Phase, *Mode, *Orientation, *Dosage]
+        unexplained = [
+            word
+            for word in map(str, words)
+            if word != "unclassified"
+            and f"- {word}: " not in prompt
+            and f"``{word}`` when" not in " ".join(prompt.split())
+        ]
+
+        assert unexplained == []
+
+    def test_the_prompt_leaves_the_shared_pool_room_for_a_note(self) -> None:
+        """Longer, it would have had the pool refuse every note (#2581)."""
+        cap = POOL_PROMPT_TOKEN_CAP * POOL_PROMPT_CHARS_PER_TOKEN
+        lengths = [
+            len(
+                build_classification_prompt(
+                    LLMConfig(),
+                    _make_fragment().model_copy(update={"id": f"frag-{number:04d}"}),
+                )
+            )
+            for number in range(40)
+        ]
+
+        assert cap - max(lengths) >= 750
+
     def test_prompt_yaml_example_includes_color_and_descriptor(self) -> None:
         """Issue #319: the YAML schema example must show color + descriptor.
 
@@ -675,6 +722,39 @@ class TestApplyClassification:
         assert result.wavelength.mode == Mode.EXPRESS
         assert result.wavelength.orientation == Orientation.DO
         assert result.wavelength.dosage == Dosage.MEDICINE
+
+    @pytest.mark.parametrize(
+        ("shown", "adopted"),
+        [
+            ("I can't stop writing", True),
+            ("I can\u2019t stop ... the ideas keep coming", True),
+            ("none", False),
+            ("None.", False),
+            ("", False),
+            ("I feel on top of the world", False),
+        ],
+    )
+    def test_a_phase_needs_words_of_the_writer(self, shown: str, adopted: bool) -> None:
+        """A guide to sharpening a knife was sorted as peaking (#2581)."""
+        wave = {"shown": shown, "phase": "peaking", "dosage": "toxic", "mode": "absorb"}
+        text = "I can't stop writing. None of it is planned, and the ideas keep coming."
+
+        result = LLMClassifier(config=LLMConfig())._apply_classification(
+            _make_fragment(), {"wavelength": wave}, text
+        )
+
+        phase, dosage = result.wavelength.phase, result.wavelength.dosage
+        expected = ("peaking", "toxic") if adopted else ("unclassified",) * 2
+        assert (str(phase), str(dosage)) == expected
+        assert result.wavelength.mode == Mode.ABSORB
+
+    def test_the_model_shows_the_words_before_it_names_a_phase(self) -> None:
+        """After the answer, the words would only defend it (#2581)."""
+        schema = json.dumps(CLASSIFICATION_SCHEMA)
+        fields = schema[schema.index('"wavelength"') :]
+        assert fields.index('"shown"') < fields.index('"phase"')
+        form = CLASSIFICATION_PROMPT.partition("wavelength:\n")[2]
+        assert form.index("shown:") < form.index("phase:")
 
     def test_applies_wavelength_color_and_descriptor(self) -> None:
         """Issue #319: ``color`` and ``descriptor`` round-trip from LLM YAML.

@@ -3,11 +3,11 @@
 name: End-to-end check
 on:
   push:
-    branches: [claude/e2e-check-6]
+    branches: [claude/e2e-check-7]
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-13
+  group: e2e-check-14
   cancel-in-progress: false
 jobs:
   compile:
@@ -17,8 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         model: ["qwen3:8b"]
-        what: ["old essays", "final essays", "show essays", "show posts"]
-        shard: [0, 1, 2]
+        what: ["real essays+posts+cal"]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
       MODEL: ${{ matrix.model }}
       LLAMA_ARG_CACHE_RAM: "0"
@@ -38,7 +38,7 @@ jobs:
       - name: Score the prompt
         run: |
           PY="$HOME/.local/share/uv/tools/creek-tools/bin/python"
-          "$PY" e2e-check/phase_check.py ${{ matrix.what }} ${{ matrix.shard }} 3
+          "$PY" e2e-check/phase_check.py ${{ matrix.what }} ${{ matrix.shard }} 10
       - name: What the model server said
         if: always()
         run: |

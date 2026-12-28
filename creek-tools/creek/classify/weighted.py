@@ -59,6 +59,7 @@ from creek.classify.llm.prompts import (
     _FREQUENCY_COLOR_BLOCK,
     _TEXTURE_BLOCK,
     CONFIDENCE_BLOCK,
+    LISTED_WAVELENGTH_BLOCK,
     _sanitise_for_prompt,
 )
 from creek.models import (
@@ -826,15 +827,7 @@ DIMENSIONS:
 1. **Frequencies** (APTITUDE F1-F10):
 __FREQUENCY_BLOCK__
 
-2. **Wavelength Phase**: rising, peaking, withdrawal, diminishing, \
-bottoming_out, restoration
-
-3. **Engagement Mode**: inhabit, express, collaborate, integrate, absorb
-
-4. **Orientation**: do, feel, do_feel
-
-5. **Dosage**: medicine, toxic, ambiguous
-
+__WAVELENGTH_BLOCK__
 6. **Voice Register**: confessional, analytical, playful, prophetic, \
 instructional, raw, conversational
 
@@ -921,6 +914,7 @@ FRAGMENT TITLE: {title}
 FRAGMENT CONTENT:
 {content}
 """.replace("__FREQUENCY_BLOCK__", _FREQUENCY_BLOCK)
+    .replace("__WAVELENGTH_BLOCK__", LISTED_WAVELENGTH_BLOCK)
     .replace("__COLOR_BLOCK__", _COLOR_BLOCK)
     .replace("__FREQUENCY_COLOR_BLOCK__", _FREQUENCY_COLOR_BLOCK)
     .replace("__TEXTURE_BLOCK__", _TEXTURE_BLOCK)
