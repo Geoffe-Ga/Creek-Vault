@@ -34,13 +34,24 @@ to locate the originating commit for any reference below.
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links
   (#2538).
+- **How to keep a small Mac from filling up.** Ollama keeps up to 8 GB of old prompts
+  beside the model, which filled the memory of a 16 GB Mac during a sort. The guide
+  says how to turn that off, and `creek doctor` points there on a computer with less
+  than 24 GB (#2571).
 - **An erased note's title goes even with an apostrophe in it.** YAML writes the
   apostrophe twice and folds a long name onto a second line, and Creek read links
   as they stood in the file. `creek purge fragment` left such a link, title and
   all, and `creek lint` called every link to a thread named "Neighbors' garden"
   broken (#2564).
+- **`creek voice-check` scores the writing.** It read the settings at the top of a
+  page too, the prompt a draft was written from included, so one draft measured 0.33
+  when it was written and 0.50 here. Each finding still names its line in the file
+  (#2570).
 - **A model that gives no answer is one line.** `creek draft` showed a screen of
   code when a slow model ran out of time. It now says which setting helps (#2565).
+- **A quiet thread says it is quiet.** `creek link` calls every old thread resolved,
+  and compost then said "Thread marked resolved" of one nobody had touched. It now
+  says how many days it has been quiet (#2573).
 - **A file sent to Claude leaves its name.** A message that held only a file
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not

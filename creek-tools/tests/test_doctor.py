@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -22,9 +23,6 @@ from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
 from creek.cli import app
 from creek.scaffold import scaffold_vault
 from creek_mcp.audit import MCP_AUDIT_RELPATH
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 runner = CliRunner()
 
@@ -185,6 +183,46 @@ def test_the_model_is_asked_one_question_in_the_shape_sorting_uses(
     assert question["format"] == CLASSIFICATION_SCHEMA
     assert question["prompt"] == "Is it raining?"
     assert question["options"]["num_predict"] == 1
+
+
+@pytest.mark.parametrize(
+    ("pages", "note"),
+    [
+        (16 * 2**18, "It has 16 GB of memory"),
+        (32 * 2**18, ""),
+        (ValueError("unrecognized configuration name"), ""),
+    ],
+)
+def test_a_small_computer_is_shown_where_to_read_before_a_long_sort(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, pages: int | ValueError, note: str
+) -> None:
+    """Ollama's saved prompts filled a Mac with 16 GB, and nothing failed (#2571)."""
+
+    def sysconf(name: str) -> int:
+        if isinstance(pages, ValueError):
+            raise pages
+        return 4096 if name == "SC_PAGE_SIZE" else pages
+
+    _assistant_answers(monkeypatch, available=True)
+    _ollama_holds(monkeypatch, "mistral:latest")
+    monkeypatch.setattr(doctor.os, "sysconf", sysconf)
+    checks = _by_name(vault)
+    check = checks["AI model"]
+
+    assert check.ok
+    assert note in check.detail
+    assert ("GB of memory" in checks["Creek"].detail) is isinstance(pages, int)
+    assert (doctor.SAVED_PROMPTS_HEADING in check.detail) is bool(note)
+
+
+def test_the_guide_has_the_heading_the_doctor_names() -> None:
+    """A pointer to the paragraph above it would leave out the remedy."""
+    guide = Path(__file__).parents[1] / "docs" / "getting-started.md"
+    [_, after] = guide.read_text(encoding="utf-8").split(
+        f"**{doctor.SAVED_PROMPTS_HEADING}.**"
+    )
+
+    assert "LLAMA_ARG_CACHE_RAM" in after.split("\n## ", 1)[0]
 
 
 @pytest.mark.parametrize(

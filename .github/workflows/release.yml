@@ -99,6 +99,7 @@ jobs:
           # These runners have no Ollama, so the model is the one line that may
           # fail; an assistant must still be able to start Creek.
           creek doctor --vault "$RUNNER_TEMP/My Vault" | tee "$RUNNER_TEMP/doctor.txt" || true
+          grep -Eq '^ok  Creek: .* [1-9][0-9]* GB of memory$' "$RUNNER_TEMP/doctor.txt"
           grep -q '^ok  Vault: ' "$RUNNER_TEMP/doctor.txt"
           grep -q '^ok  Linking notes: ' "$RUNNER_TEMP/doctor.txt"
           grep -q '^ok  Assistants: ' "$RUNNER_TEMP/doctor.txt"
