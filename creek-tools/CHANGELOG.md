@@ -9,6 +9,10 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
+  list of products or of files left nothing in the note. It now says what stood
+  there, with the names the export gives, and a list of links holds its links
+  (#2538).
 - **A file sent to Claude leaves its name.** A message that held only a file
   became an empty note, and a file sent with words left nothing. Each file is now
   a line, `Attachment: <name>`, and an answer without words is counted and not

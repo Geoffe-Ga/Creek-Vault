@@ -258,7 +258,7 @@ class TestHiddenMarkup:
             (f"A weir is a low dam {_CITE}.", f"A weir is a low dam ({NOT_FOUND})."),
             (f"\ue203Herons wade\ue204 {_CITE}", f"Herons wade ({NOT_FOUND})"),
             (f"One {_tag('cite')} two", "One two"),
-            (f"One {_tag('navlist', 'turn0news1')} two", "One two"),
+            (f"One {_tag('sparkle', 'turn0news1')} two", "One two"),
             (
                 f"By {_entity(_WYE)} at noon",
                 "By The Wye at noon",
@@ -275,7 +275,7 @@ class TestHiddenMarkup:
             (f"See {_tag('url', 'Weirs', 'turn0search1')}", "See Weirs"),
             (f"See {_tag('url')} now", "See now"),
             ("Cut off \ue200cite\ue202turn0search1", f"Cut off ({NOT_FOUND})"),
-            ("Cut off \ue200navlist\ue202turn0news1", "Cut off"),
+            ("Cut off \ue200sparkle\ue202turn0news1", "Cut off"),
             ("Cut off \ue200cite", "Cut off"),
             ("Cut off \ue200cite\ue202", "Cut off"),
             ("A stray \ue200mark stays", "A stray mark stays"),
@@ -289,7 +289,7 @@ class TestHiddenMarkup:
 
     def test_a_citation_is_the_link_the_export_gives(self, tmp_path: Path) -> None:
         """Each tag its own, and a tag with an empty one goes."""
-        other = _tag("image_group", '{"query":["weir"]}')
+        other = _tag("sparkle", "turn0news1")
         references = [
             {"matched_text": _CITE, "alt": _LINK},
             {"matched_text": other, "alt": ""},

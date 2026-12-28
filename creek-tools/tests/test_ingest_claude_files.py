@@ -104,6 +104,7 @@ def test_files_follow_the_words_and_each_is_named_once(
             attachments=[
                 {"file_name": "permit.pdf", "extracted_content": "Permit 4"},
                 {"file_name": "", "extracted_content": "Somebody else's words"},
+                {"file_name": "", "extracted_content": "A second paste"},
             ],
         ),
         _message("assistant", "One is a permit."),
@@ -116,6 +117,7 @@ def test_files_follow_the_words_and_each_is_named_once(
         "> Attachment: the weir.png",
         "> Attachment: a file",
         "> Attachment: permit.pdf",
+        "> Attachment: pasted text",
         "> Attachment: pasted text",
     ]
 

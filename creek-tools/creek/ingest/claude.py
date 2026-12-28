@@ -90,16 +90,20 @@ def _sent_with(msg: dict[str, Any]) -> list[str]:
         msg: A raw message dict.
 
     Returns:
-        One ``Attachment:`` line for each file, in the export's order.
+        One ``Attachment:`` line for each file, in the export's order. A name
+        listed twice is said once; each file without a name counts.
     """
-    lines: dict[str, None] = {}
+    lines: list[str] = []
     for key, unnamed in (("files", "a file"), ("attachments", "pasted text")):
         listed = msg.get(key)
         for one in listed if isinstance(listed, list) else []:
-            if isinstance(one, dict):
-                name = " ".join(str(one.get("file_name") or "").split())
-                lines[f"Attachment: {name or unnamed}"] = None
-    return list(lines)
+            if not isinstance(one, dict):
+                continue
+            name = " ".join(str(one.get("file_name") or "").split())
+            line = f"Attachment: {name or unnamed}"
+            if not name or line not in lines:
+                lines.append(line)
+    return lines
 
 
 def _as_note(text: str, role: str) -> str:
