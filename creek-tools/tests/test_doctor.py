@@ -198,8 +198,8 @@ def test_the_model_is_asked_one_question_in_the_shape_sorting_uses(
         ),
         (
             httpx.ReadTimeout("slow"),
-            "mistral did not answer",
-            "llm.request_timeout_seconds",
+            "mistral did not answer in 180 seconds",
+            "smaller model",
         ),
         (
             httpx.RemoteProtocolError("gone"),

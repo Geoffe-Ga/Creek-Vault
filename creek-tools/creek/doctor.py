@@ -48,6 +48,9 @@ _EMBEDDING_MODULES: Final[tuple[str, ...]] = (
 """What ``creek link`` needs to compare notes on this computer."""
 
 _OLLAMA_TIMEOUT: Final = 5.0
+_ANSWER_TIMEOUT: Final = 180.0
+"""How long a model may take to load and say one word."""
+
 _SERVER_TIMEOUT: Final = 60.0
 _CONSUMER: Final = "creek-doctor"
 
@@ -153,18 +156,23 @@ def _ask_ollama(config: LLMConfig, model: str) -> Check:
     to know, so the wait is mostly the model being loaded.
     """
     from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
-    from creek.classify.llm.providers import OllamaProvider
+    from creek.classify.llm.providers import build_provider
+    from creek.classify.structured import complete_json
 
+    wait = min(config.request_timeout_seconds or _ANSWER_TIMEOUT, _ANSWER_TIMEOUT)
+    provider = build_provider(
+        config.model_copy(update={"request_timeout_seconds": wait})
+    )
     try:
-        OllamaProvider(config=config).complete_json(
-            "Is it raining?", schema=CLASSIFICATION_SCHEMA, max_tokens=1
+        complete_json(
+            provider, "Is it raining?", schema=CLASSIFICATION_SCHEMA, max_tokens=1
         )
-    except httpx.TimeoutException as exc:
+    except httpx.TimeoutException:
         return Check(
             "AI model",
             ok=False,
-            detail=f"{model} did not answer",
-            fix=f"{exc}.",
+            detail=f"{model} did not answer in {wait:g} seconds",
+            fix="Close other programs to free memory, or use a smaller model.",
         )
     except httpx.HTTPStatusError as exc:
         return Check(
