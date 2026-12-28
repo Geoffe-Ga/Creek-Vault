@@ -42,11 +42,8 @@ from creek.generate.liminal_judge import LiminalJudgmentRefusedError, Passage
 from creek.generate.note_links import open_note_links
 from creek.link.neighbours import cosine_neighbours
 from creek.models import PrivacyTier
-<<<<<<< HEAD
-from creek.own_words import is_owners_own
-=======
 from creek.opening_words import cut_on_a_word, opening_words
->>>>>>> origin/main
+from creek.own_words import is_owners_own
 from creek.vault.links import read_header_meta
 
 if TYPE_CHECKING:

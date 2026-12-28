@@ -59,15 +59,10 @@ from typing import TYPE_CHECKING, Final
 
 from creek._containment import escaping_child
 from creek.classify.privacy_filter import raw_privacy_tier
-<<<<<<< HEAD
-from creek.models import Praxis, PraxisPotential, PraxisType
-from creek.own_words import is_owners_own
-from creek.vault.links import read_header_meta
-=======
 from creek.models import Praxis, PraxisPotential, PraxisType, PrivacyTier
 from creek.opening_words import cut_on_a_word, opening_words, plain_lines
+from creek.own_words import is_owners_own
 from creek.vault.links import link_safe_name, read_header_meta
->>>>>>> origin/main
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
