@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -22,9 +23,6 @@ from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
 from creek.cli import app
 from creek.scaffold import scaffold_vault
 from creek_mcp.audit import MCP_AUDIT_RELPATH
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 runner = CliRunner()
 
@@ -212,7 +210,17 @@ def test_a_small_computer_is_shown_where_to_read_before_a_long_sort(
 
     assert check.ok
     assert note in check.detail
-    assert ("What the model needs" in check.detail) is bool(note)
+    assert (doctor.SAVED_PROMPTS_HEADING in check.detail) is bool(note)
+
+
+def test_the_guide_has_the_heading_the_doctor_names() -> None:
+    """A pointer to the paragraph above it would leave out the remedy."""
+    guide = Path(__file__).parents[1] / "docs" / "getting-started.md"
+    [_, after] = guide.read_text(encoding="utf-8").split(
+        f"**{doctor.SAVED_PROMPTS_HEADING}.**"
+    )
+
+    assert "LLAMA_ARG_CACHE_RAM" in after.split("\n## ", 1)[0]
 
 
 @pytest.mark.parametrize(

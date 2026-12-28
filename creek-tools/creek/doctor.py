@@ -54,6 +54,9 @@ _ANSWER_TIMEOUT: Final = 180.0
 _SMALL_MEMORY_GIB: Final = 24
 """Below this, Ollama's saved prompts and a model may not fit side by side."""
 
+SAVED_PROMPTS_HEADING: Final = "Turn off Ollama's saved prompts on a small computer"
+"""The heading in ``docs/getting-started.md`` that says how."""
+
 _SERVER_TIMEOUT: Final = 60.0
 _CONSUMER: Final = "creek-doctor"
 
@@ -219,8 +222,8 @@ def _memory_note() -> str:
     if memory is None or memory >= _SMALL_MEMORY_GIB:
         return ""
     return (
-        f'. It has {memory} GB of memory, so read "What the model needs" in the '
-        "getting started guide before a long sort"
+        f". It has {memory} GB of memory, so before a long sort read "
+        f'"{SAVED_PROMPTS_HEADING}" in the getting started guide'
     )
 
 
