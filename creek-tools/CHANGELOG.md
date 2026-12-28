@@ -21,6 +21,9 @@ to locate the originating commit for any reference below.
   means, in the ontology's terms. Before it names a phase, the model copies the
   writer's own words that show it. When a text has none, like a how-to or an argument,
   or the words aren't in it, its phase and dosage stay unclassified (#2581).
+- **A chat with an assistant is not written for readers.** Sorting marked nearly every
+  such note `audience-facing`, which gives it the most weight in the voice
+  fingerprint. It counts as `private` now, and essays keep the model's word (#2584).
 - **Pages about a note quote and link it.** A practice page said only "Praxis
   `…` is a insight (proposed)", a paradox quoted each note's title in place of its
   words, a decision named its note by an id, and a mode profile listed plain

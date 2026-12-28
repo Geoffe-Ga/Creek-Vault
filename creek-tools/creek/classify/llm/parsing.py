@@ -22,6 +22,7 @@ import yaml
 from creek.classify.evidence import layer_determined_over
 from creek.classify.llm.answer_schema import NO_PRACTICE, REASONING_KEY
 from creek.classify.praxis_pass import PRAXIS_POTENTIAL_KEY, escalate
+from creek.ingest.turns import CONVERSATION_PLATFORMS
 from creek.models import (
     Audience,
     Confidence,
@@ -604,7 +605,11 @@ _AUDIENCES: frozenset[str] = frozenset(get_args(Audience))
 """The values the model may answer for the audience axis."""
 
 
-def _apply_audience(data: dict[str, object], updates: dict[str, object]) -> None:
+def _apply_audience(
+    data: dict[str, object],
+    updates: dict[str, object],
+    platform: str = "",
+) -> None:
     """Take the model's audience verdict from ``voice.audience`` (#2158).
 
     The model is the axis's only producer: the weighted
@@ -618,16 +623,26 @@ def _apply_audience(data: dict[str, object], updates: dict[str, object]) -> None
     A verdict replaces the recorded one: unlike praxis this axis has no
     "stronger" direction, so the latest judgment of the same text stands.
 
+    One thing is no judgment: a message to an assistant had one reader. The
+    model sees only clear prose, and called 183 of 204 such notes
+    ``audience-facing``, which made chat talk weigh most in the voice
+    fingerprint (#2584). From a chat with an assistant it is ``private``.
+
     Args:
         data: Parsed LLM response.
         updates: Dict to populate with the ``audience`` update.
+        platform: Where the fragment came from (``source.platform``).
     """
     voice_data = data.get("voice")
     if not isinstance(voice_data, dict):
         return
     value = voice_data.get(_AUDIENCE_KEY)
-    if isinstance(value, str) and value.strip().lower() in _AUDIENCES:
-        updates[_AUDIENCE_KEY] = value.strip().lower()
+    if not isinstance(value, str) or value.strip().lower() not in _AUDIENCES:
+        return
+    audience = value.strip().lower()
+    if audience == "audience-facing" and platform in CONVERSATION_PLATFORMS:
+        audience = "private"
+    updates[_AUDIENCE_KEY] = audience
 
 
 def _parse_texture_tag(item: object) -> str | None:

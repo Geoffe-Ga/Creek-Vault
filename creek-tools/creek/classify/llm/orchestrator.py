@@ -339,7 +339,7 @@ class LLMClassifier:
         _apply_voice(data, updates, fragment.voice)
         # Issue #2158: the audience axis rides in the ``voice`` section and has
         # no other producer; a silent or off-vocabulary answer writes nothing.
-        _apply_audience(data, updates)
+        _apply_audience(data, updates, str(fragment.source.platform))
         # Issue #877: ``praxis_potential`` is monotone, so the merge needs
         # the verdict the fragment already carries — a model answering
         # ``latent`` for an ``explicit`` fragment must lose. ``_apply_praxis``
