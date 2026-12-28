@@ -18,6 +18,7 @@ import yaml
 from typer.testing import CliRunner
 
 from creek import __version__, doctor
+from creek.classify.llm.answer_schema import CLASSIFICATION_SCHEMA
 from creek.cli import app
 from creek.scaffold import scaffold_vault
 from creek_mcp.audit import MCP_AUDIT_RELPATH
@@ -57,6 +58,24 @@ def _ollama_holds(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
         return httpx.Response(200, json=body)
 
     monkeypatch.setattr("creek.classify.llm.local_boundary.ollama_get", answer)
+    _ollama_answers(monkeypatch, httpx.Response(200, json={"response": "{"}))
+
+
+def _ollama_answers(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | httpx.HTTPError
+) -> list[dict[str, Any]]:
+    """Make the model answer with *answer*, and return the questions it gets."""
+    asked: list[dict[str, Any]] = []
+
+    def post(_config: object, _path: str, **kwargs: Any) -> httpx.Response:
+        asked.append(kwargs["payload"])
+        if isinstance(answer, httpx.HTTPError):
+            raise answer
+        answer.request = httpx.Request("POST", "http://localhost:11434")
+        return answer
+
+    monkeypatch.setattr("creek.classify.llm.providers.ollama_post", post)
+    return asked
 
 
 def _assistant_answers(monkeypatch: pytest.MonkeyPatch, *, available: bool) -> None:
@@ -152,6 +171,58 @@ def test_a_model_that_was_never_pulled_is_reported(
     check = _by_name(vault)["AI model"]
     assert not check.ok
     assert check.fix == "ollama pull mistral"
+
+
+def test_the_model_is_asked_one_question_in_the_shape_sorting_uses(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call however many settings name the model, and no note in it (#2541)."""
+    _assistant_answers(monkeypatch, available=True)
+    _ollama_holds(monkeypatch, "mistral:latest")
+    asked = _ollama_answers(monkeypatch, httpx.Response(200, json={"response": "{"}))
+    assert _by_name(vault)["AI model"].ok
+    [question] = asked
+    assert question["format"] == CLASSIFICATION_SCHEMA
+    assert question["prompt"] == "Is it raining?"
+    assert question["options"]["num_predict"] == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "detail", "fix"),
+    [
+        (
+            httpx.Response(400, json={"error": "failed to parse grammar"}),
+            "Ollama refused mistral a question like the ones that sort your notes "
+            "(HTTP 400)",
+            "Update Ollama",
+        ),
+        (
+            httpx.ReadTimeout("slow"),
+            "mistral did not answer in 180 seconds",
+            "smaller model",
+        ),
+        (
+            httpx.RemoteProtocolError("gone"),
+            "Ollama stopped while mistral was answering",
+            "smaller model",
+        ),
+    ],
+)
+def test_a_model_that_is_there_but_does_not_answer_is_reported(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: httpx.Response | httpx.HTTPError,
+    detail: str,
+    fix: str,
+) -> None:
+    """Every check passed while every note failed to sort (#2539)."""
+    _assistant_answers(monkeypatch, available=True)
+    _ollama_holds(monkeypatch, "mistral:latest")
+    _ollama_answers(monkeypatch, answer)
+    check = _by_name(vault)["AI model"]
+    assert not check.ok
+    assert check.detail == detail
+    assert fix in check.fix
 
 
 def test_a_cloud_provider_is_judged_by_its_settings(
