@@ -137,10 +137,9 @@ class CompileRequestError(ValueError):
     *target_kind*, requested ids that do not resolve, a *target_id* that
     escapes its compiled-layer directory, a compile LLM answer that was cut
     short, and one that is not the ``{claims, paradoxes}`` shape. The text
-    is fixed prose plus, at
-    most, ids and the target the caller sent — never fragment content, a
-    vault path or a provider's own message — so ``creek_mcp.tools.compile``
-    may hand it to the client verbatim.
+    is fixed prose plus, at most, ids and the target the caller sent — never
+    fragment content, a vault path or a provider's own message — so
+    ``creek_mcp.tools.compile`` may hand it to the client verbatim.
 
     Every other ``ValueError`` the engine can let through (a pydantic
     ``ValidationError`` raised while reading a page's existing provenance
