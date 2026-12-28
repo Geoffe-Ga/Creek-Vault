@@ -9,6 +9,10 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
+  list of products or of files left nothing in the note. It now says what stood
+  there, with the names the export gives, and a list of links holds its links
+  (#2538).
 - **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
   time, so with a model that takes a minute a note, a killed run could lose 25
   minutes of answers. It now saves at least once a minute (#2543).

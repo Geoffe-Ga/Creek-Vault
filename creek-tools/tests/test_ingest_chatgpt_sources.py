@@ -243,3 +243,46 @@ def test_the_run_counts_the_sources_it_could_not_find(tmp_path: Path) -> None:
     assert notice.startswith("Left out 1 link(s) at citations")
     assert NOT_FOUND in notice
     assert not ingestor.left_out()
+
+
+@pytest.mark.parametrize(
+    ("fields", "shown"),
+    [
+        (
+            ("image_group", '{"layout": "row", "query": ["red kite", "a\\nheron", 3]}'),
+            "(ChatGPT showed pictures: red kite, a heron)",
+        ),
+        (("image_group", "not json"), "(ChatGPT showed pictures)"),
+        (("i", "turn0image1", "turn0image4"), "(ChatGPT showed pictures)"),
+        (("map",), "(ChatGPT showed a map)"),
+        (
+            ("products", '{"selections": [["p1", "Kite"], ["p2", "Reel"], ["p3"]]}'),
+            "(ChatGPT showed products: Kite, Reel)",
+        ),
+        (("products", "[1]"), "(ChatGPT showed products)"),
+        (("navlist", "turn0news1"), "(ChatGPT showed a list of links)"),
+        (
+            ("filenavlist", "Plans", "\ue205weir.pdf\ue206"),
+            "(ChatGPT showed a list of files)",
+        ),
+    ],
+)
+def test_a_card_says_what_stood_there(fields: tuple[str, ...], shown: str) -> None:
+    """It used to leave nothing, and nobody was told (#2538)."""
+    text = f"Look.\n{_tag(*fields)}\nThey nest here."
+
+    assert without_markup(text, None) == f"Look.\n{shown}\nThey nest here."
+
+
+def test_a_list_of_links_holds_its_links() -> None:
+    """Under its title, and an id without a source is said to be missing (#2538)."""
+    metadata = {
+        "content_references": [
+            {"items": [_page("Weirs", "https://weirs.example", _ref(1, "news"))]}
+        ]
+    }
+    text = _tag("navlist", "More on weirs", "turn0news1, turn0news2")
+
+    link = "[Weirs](https://weirs.example)"
+    assert without_markup(text, metadata) == f"More on weirs ({link}, {NOT_FOUND})"
+    assert count_sources_not_found(text, metadata) == 1

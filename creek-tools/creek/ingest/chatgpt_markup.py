@@ -38,6 +38,18 @@ _CITATIONS: Final = frozenset({"cite", "filecite"})
 
 _PRODUCTS: Final = frozenset({"product", "product_entity"})
 
+_CARDS: Final = {
+    "image_group": "pictures",
+    "i": "pictures",
+    "map": "a map",
+    "products": "products",
+    "navlist": "a list of links",
+    "filenavlist": "a list of files",
+}
+"""The kinds that stand for a card in an answer, and what the card shows."""
+
+_NAMES_UNDER: Final = {"image_group": "query", "products": "selections"}
+
 _LINES: Final[re.Pattern[str]] = re.compile(r"L\d+(?:-L?\d+)?")
 """The lines of a page that were read, like ``L5-L9``."""
 
@@ -89,10 +101,11 @@ def _read(text: str, metadata: object) -> tuple[str, int]:
     def instead(match: re.Match[str]) -> str:
         fields = match["fields"]
         words = _own_words(fields.split(_FIELD)) or shown.get(fields, "")
-        ids = _cited_ids(fields)
+        title, ids = _list_of_links(fields) or ("", _cited_ids(fields))
         if ids and not words:
-            words = _LEFTOVER.sub("", sources.cited(ids))
+            words = _LEFTOVER.sub("", f"{title} {sources.cited(ids)}").strip()
             not_found.append(words.count(NOT_FOUND))
+        words = words or _card(fields.split(_FIELD))
         return f"{match['space']}{words}" if words else ""
 
     whole = _CUT_OFF.sub(instead, _TAG.sub(instead, text))
@@ -115,6 +128,68 @@ def _cited_ids(fields: str) -> list[str]:
     if kind not in _CITATIONS:
         return []
     return [one for one in ids if one and not _LINES.fullmatch(one)]
+
+
+def _list_of_links(fields: str) -> tuple[str, list[str]] | None:
+    """Return the title of a list of links and the ids in it (#2538).
+
+    Args:
+        fields: The tag's fields.
+
+    Returns:
+        Both, or ``None`` for another kind of tag or a list without ids.
+    """
+    kind, *rest = fields.split(_FIELD)
+    if kind != "navlist" or len(rest) < 2:
+        return None
+    ids = [one.strip() for listed in rest[1:] for one in listed.split(",")]
+    return rest[0].strip(), [one for one in ids if one]
+
+
+def _card(fields: list[str]) -> str:
+    """Say which card ChatGPT showed where a tag stands (#2538).
+
+    Args:
+        fields: The tag's kind, and what follows it.
+
+    Returns:
+        A few words in brackets, with the names the tag carries. Nothing for a
+        kind that shows no card.
+    """
+    kind, *rest = fields
+    if kind not in _CARDS:
+        return ""
+    names = [
+        " ".join(_LEFTOVER.sub(" ", name).split())
+        for name in _names_in(kind, rest[0] if rest else "")
+    ]
+    said = ", ".join(dict.fromkeys(filter(None, names)))
+    return f"(ChatGPT showed {_CARDS[kind]}{': ' if said else ''}{said})"
+
+
+def _names_in(kind: str, listed: str) -> list[str]:
+    """Return the names in what a card's tag carries as JSON.
+
+    Args:
+        kind: The tag's kind.
+        listed: What follows it: an object with the ``query`` of a group of
+            pictures, or the ``selections`` of a list of products, each an id
+            and a name.
+
+    Returns:
+        The names, or none when it holds something else.
+    """
+    try:
+        said = json.loads(listed)
+    except ValueError:
+        return []
+    found = said.get(_NAMES_UNDER.get(kind, "")) if isinstance(said, dict) else None
+    return [
+        name
+        for one in (found if isinstance(found, list) else [])
+        for name in (one[1:2] if isinstance(one, list) else [one])
+        if isinstance(name, str)
+    ]
 
 
 def _own_words(fields: list[str]) -> str:
