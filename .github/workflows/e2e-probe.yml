@@ -9,6 +9,9 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {what: [decisions, paradox]}
     env: {OLLAMA_KEEP_ALIVE: "-1", OLLAMA_NUM_PARALLEL: "1"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -25,4 +28,4 @@ jobs:
           creek init --vault "$RUNNER_TEMP/v"
           sed -i '0,/^    model: null/s//    model: mistral/' "$RUNNER_TEMP/v/00-Creek-Meta/creek_config.yaml"
       - name: Ask
-        run: '"$HOME/.local/share/uv/tools/creek-tools/bin/python" e2e-check/probe.py "$RUNNER_TEMP/v/00-Creek-Meta/creek_config.yaml"'
+        run: '"$HOME/.local/share/uv/tools/creek-tools/bin/python" e2e-check/probe.py "$RUNNER_TEMP/v/00-Creek-Meta/creek_config.yaml" ${{ matrix.what }}'
