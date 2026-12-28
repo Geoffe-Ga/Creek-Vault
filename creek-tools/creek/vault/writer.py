@@ -45,6 +45,7 @@ from creek.vault.authors import (
     OTHER_AUTHORS_DIR,
     load_author_manifest_or_default,
 )
+from creek.vault.dataview import notes_naming_this_page
 from creek.vault.index import index_fragment_removed, index_fragment_written
 from creek.vault.links import ARCHIVE_RELPARTS, link_safe_name
 from creek.vault.page_digest import is_untouched, stamp
@@ -405,21 +406,21 @@ def _sanitize_title(title: str) -> str:
 
 
 def _render_thread_body(thread: Thread) -> str:
-    """Render a one-paragraph summary body for a Thread."""
+    """Render a Thread's body: a line about it, then a live list of its notes."""
     desc = thread.description.strip() or (
         f"Thread `{thread.title}` carries {thread.fragment_count} fragments "
         f"and is currently {thread.status}."
     )
-    return f"{desc}\n"
+    return f"{desc}\n\n{notes_naming_this_page('threads')}"
 
 
 def _render_eddy_body(eddy: Eddy) -> str:
-    """Render a one-paragraph summary body for an Eddy."""
+    """Render an Eddy's body: a line about it, then a live list of its notes."""
     desc = eddy.description.strip() or (
         f"Eddy `{eddy.title}` clusters {eddy.fragment_count} fragments "
         f"across {len(eddy.threads)} thread(s)."
     )
-    return f"{desc}\n"
+    return f"{desc}\n\n{notes_naming_this_page('eddies')}"
 
 
 def _render_praxis_body(praxis: Praxis) -> str:

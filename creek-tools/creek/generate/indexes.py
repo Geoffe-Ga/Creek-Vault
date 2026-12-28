@@ -24,9 +24,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from creek.generate.dataview import DATAVIEW_NOTE
 from creek.models import Frequency, Phase
 from creek.scaffold import VAULT_TEMPLATE_DIR
+from creek.vault.dataview import DATAVIEW_NOTE
 
 if TYPE_CHECKING:
     from pathlib import Path

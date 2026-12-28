@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 import frontmatter
 import pytest
 
-from creek.generate.dataview import DATAVIEW_NOTE
 from creek.generate.wavelength import (
     DEFAULT_ROLLING_WEEKS,
     DEFAULT_TOXIC_CONSECUTIVE_WEEKS,
@@ -36,6 +35,7 @@ from creek.models import (
     SourcePlatform,
     WavelengthClassification,
 )
+from creek.vault.dataview import DATAVIEW_NOTE
 
 if TYPE_CHECKING:
     from pathlib import Path
