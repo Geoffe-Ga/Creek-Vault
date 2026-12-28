@@ -26,6 +26,10 @@ to locate the originating commit for any reference below.
 - **A decision page names the options.** It could say only "the writer needs to
   make a choice" of a note that weighs two. The model is now asked for every
   option the note mentions (#2561).
+- **Your phrases are your words.** Voice profiles and the lexicon counted every run
+  of letters, so a writer who links their own posts was told to lean on pieces of a
+  web address, and "it's" was two words. They now count what a reader sees, and a
+  phrase made only of small words, such as "in the", is left out (#2569).
 - **A card in a ChatGPT answer leaves a trace.** Pictures from the web, a map, a
   list of products or of files left nothing in the note. It now says what stood
   there, with the names the export gives, and a list of links holds its links
