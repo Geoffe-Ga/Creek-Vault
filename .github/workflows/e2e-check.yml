@@ -1,0 +1,42 @@
+# A temporary check on a branch: compile a page and look for dropped plans with a
+# real local model. Never merged.
+name: End-to-end check
+on:
+  push:
+    branches: [claude/e2e-check-4]
+permissions:
+  contents: read
+concurrency:
+  group: e2e-check-8-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["qwen3:8b", "mistral"]
+    env:
+      MODEL: ${{ matrix.model }}
+      LLAMA_ARG_CACHE_RAM: "0"
+      OLLAMA_KEEP_ALIVE: "-1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - name: Install
+        run: |
+          (curl -fsSL https://ollama.com/install.sh | sh) & (curl -LsSf https://astral.sh/uv/0.13.4/install.sh | sh); wait
+          export PATH="$HOME/.local/bin:$PATH"
+          (cd creek-tools && ./scripts/build-release.sh "$RUNNER_TEMP/rel")
+          CREEK_RELEASE_URL="file://$RUNNER_TEMP/rel" bash "$RUNNER_TEMP/rel/install.sh"
+          sudo systemctl stop ollama || true
+          nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for i in $(seq 90); do curl -sf localhost:11434/api/tags >/dev/null && break; sleep 1; done; ollama --version; ollama pull "$MODEL" 2>&1 | tail -1
+      - name: Compile and compost
+        run: python3 e2e-check/compile_check.py "$HOME/.local/bin/creek" "$HOME/.local/share/uv/tools/creek-tools/bin/python" "$RUNNER_TEMP/w"
+      - name: What the model server said
+        if: always()
+        run: |
+          grep -iE 'prompt cache|context shift|n_ctx |truncat' "$RUNNER_TEMP/ollama.log" | cut -c1-200 | sort | uniq -c | sort -rn | head -12
+          grep 'api/generate' "$RUNNER_TEMP/ollama.log" | tail -60
