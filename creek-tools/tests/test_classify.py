@@ -728,7 +728,7 @@ class TestApplyClassification:
         [
             ("I can't stop writing", True),
             ("I can\u2019t stop ... the ideas keep coming", True),
-            ("None of it is planned, and the ide", True),
+            ("None of it is planned, and the ideaskeep", True),
             ("none", False),
             ("None.", False),
             ("", False),

@@ -128,14 +128,18 @@ _APOSTROPHES: re.Pattern[str] = re.compile("['\u2019]")
 _WORD: re.Pattern[str] = re.compile(r"[^\W_]+")
 
 
-def _words(text: str) -> str:
-    """Return *text* as plain lower-case words, with a space around each."""
-    found = _WORD.findall(_APOSTROPHES.sub("", text.lower()))
-    return f" {' '.join(found)} "
-
-
 _NO_WORDS: frozenset[str] = frozenset({"  ", " none ", " n a ", " unclassified "})
 """The ways a model says that the text holds nothing about its writer."""
+
+_ENOUGH_WORDS: int = 6
+"""How much of a quote is looked for. ``qwen3:8b`` garbles the end of one that
+runs into the schema's limit (``I am the onlyone``)."""
+
+
+def _words(text: str, most: int | None = None) -> str:
+    """Return *text* as plain lower-case words, with a space around each."""
+    found = _WORD.findall(_APOSTROPHES.sub("", text.lower()))
+    return f" {' '.join(found[:most])} "
 
 
 def _shows_the_writer(wave_data: dict[str, object], content: str) -> bool:
@@ -149,11 +153,8 @@ def _shows_the_writer(wave_data: dict[str, object], content: str) -> bool:
         return True
     quotes = re.split(r"\.{3}|…", str(wave_data[SHOWN_KEY]))
     text = _words(content)
-    # A long quote is cut at the schema's limit, so its last word may be half one.
-    return any(
-        words not in _NO_WORDS and words.rstrip() in text
-        for words in map(_words, quotes)
-    )
+    starts = (_words(quote, _ENOUGH_WORDS) for quote in quotes)
+    return any(start not in _NO_WORDS and start in text for start in starts)
 
 
 def _apply_wavelength(
