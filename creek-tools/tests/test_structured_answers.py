@@ -29,7 +29,16 @@ from creek.classify.structured import (
     object_schema,
     text_schema,
 )
-from creek.compile.engine import COMPILE_SCHEMA, _parse_llm_payload, default_llm
+from creek.compile.engine import (
+    ANSWER_MAX_TOKENS,
+    COMPILE_SCHEMA,
+    MAX_CLAIM_SOURCES,
+    MAX_CLAIMS,
+    MAX_PARADOXES,
+    CompileRequestError,
+    _parse_llm_payload,
+    default_llm,
+)
 from creek.config import LLMConfig
 from creek.generate.liminal_judge import (
     _CONTRADICTION,
@@ -188,7 +197,7 @@ def _texts(schema: Any) -> list[Any]:
     [
         (CLASSIFICATION_SCHEMA, 3, LONGEST_LIMIT),
         (EXTRACT_SCHEMA, 12, MAX_QUOTE_CHARS),
-        (COMPILE_SCHEMA, 5, 1_000),
+        (COMPILE_SCHEMA, 5, 600),
         (_DECISION.schema(1), 2, MAX_REASON_CHARS),
         (_CONTRADICTION.schema(1), 3, MAX_REASON_CHARS),
     ],
@@ -258,7 +267,53 @@ def test_compile_asks_for_the_payload_it_parses(ollama: MagicMock) -> None:
 
     assert payload["claims"][0]["fragment_ids"] == ["The river is low."]
     assert len(payload["paradoxes"]) == 1
-    assert "num_predict" not in ollama.call_args.kwargs["payload"]["options"]
+    options = ollama.call_args.kwargs["payload"]["options"]
+    assert options["num_predict"] == ANSWER_MAX_TOKENS
+
+
+def _lists(schema: Any) -> list[Any]:
+    """Return every list *schema* allows."""
+    if isinstance(schema, list):
+        return [found for item in schema for found in _lists(item)]
+    if not isinstance(schema, dict):
+        return []
+    inside = [found for value in schema.values() for found in _lists(value)]
+    return [schema, *inside] if schema.get("type") == "array" else inside
+
+
+def test_a_compiled_page_has_an_end() -> None:
+    """With no end to its claims, ``qwen3:8b`` wrote for ten minutes (#2568)."""
+    limits = [found.get("maxItems") for found in _lists(COMPILE_SCHEMA)]
+
+    assert limits == [
+        MAX_CLAIMS,
+        MAX_CLAIM_SOURCES,
+        MAX_PARADOXES,
+        MAX_CLAIM_SOURCES,
+    ]
+
+
+def test_the_fullest_compiled_page_fits_under_its_ceiling() -> None:
+    """At four characters a token, with every list and text at its limit."""
+    ids = ["frag-0123456789ab"] * MAX_CLAIM_SOURCES
+    text = "word " * 120
+    page = {
+        "claims": [{"id": "claim-01", "text": text, "fragment_ids": ids}] * MAX_CLAIMS,
+        "paradoxes": [{"description": text, "fragment_ids": ids}] * MAX_PARADOXES,
+    }
+
+    assert len(json.dumps(page)) / 4 <= ANSWER_MAX_TOKENS
+
+
+def test_a_compiled_page_cut_short_is_refused_in_words(ollama: MagicMock) -> None:
+    """Half an answer is not parsed, and the reader is told what helps."""
+    ollama.side_effect = None
+    ollama.return_value = MagicMock(
+        json=lambda: {"response": '{"claims": [{"id"', "done_reason": "length"}
+    )
+
+    with pytest.raises(CompileRequestError, match="longer than Creek allows"):
+        default_llm(LLMConfig())("Compile this.")
 
 
 def test_a_long_list_is_given_room_to_finish(

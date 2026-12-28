@@ -24,6 +24,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -43,6 +44,7 @@ from creek.classify.privacy_filter import (
 from creek.classify.privacy_pass import PRIVACY_TIER_KEY, escalate
 from creek.classify.structured import complete_json, object_schema, text_schema
 from creek.compile.provenance import ProvenanceEntry, merge_provenance
+from creek.generate.note_links import open_note_links
 from creek.hierarchy import (
     LevelPolicy,
     select_by_policy,
@@ -55,6 +57,7 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
 from creek.vault.tier_reading import DEFAULT_TIER, UNREADABLE_TIER, parse_tier
 
 if TYPE_CHECKING:
+    from creek.classify.llm.base import LLMProvider
     from creek.classify.structured import JSONSchema
     from creek.config import LLMConfig
 
@@ -134,11 +137,11 @@ class CompileRequestError(ValueError):
 
     Raised only where the engine composes the message itself: an unknown
     *target_kind*, requested ids that do not resolve, a *target_id* that
-    escapes its compiled-layer directory, and a compile LLM payload that is
-    not the ``{claims, paradoxes}`` shape. The text is fixed prose plus, at
-    most, ids and the target the caller sent — never fragment content, a
-    vault path or a provider's own message — so ``creek_mcp.tools.compile``
-    may hand it to the client verbatim.
+    escapes its compiled-layer directory, a compile LLM answer that was cut
+    short, and one that is not the ``{claims, paradoxes}`` shape. The text
+    is fixed prose plus, at most, ids and the target the caller sent — never
+    fragment content, a vault path or a provider's own message — so
+    ``creek_mcp.tools.compile`` may hand it to the client verbatim.
 
     Every other ``ValueError`` the engine can let through (a pydantic
     ``ValidationError`` raised while reading a page's existing provenance
@@ -254,7 +257,7 @@ def compile_fragments(
         target_kind=target_kind,
         target_id=target_id,
         title=target_title,
-        body=_render_body(target_title, valid_claims),
+        body=_render_body(target_title, valid_claims, frozenset(by_id)),
         provenance=provenance,
         compiled_at=timestamp,
         compile_method="llm",
@@ -297,15 +300,36 @@ def _apply_level_policy(
     return selected_fragments, selected_pairs
 
 
+_WORDS: Final[re.Pattern[str]] = re.compile(r"\w+")
+
+
 def _filter_valid_claims(
     claims: list[dict[str, object]],
 ) -> list[dict[str, object]]:
-    """Drop malformed claims (missing/empty id) before they reach the page body.
+    """Return the claims the page can carry, each said once and under its own id.
 
-    Otherwise ``_render_body`` would emit a broken Markdown footnote
-    ``[^]`` that downstream readers can't resolve.
+    A claim with no id would leave a broken footnote ``[^]``. A small model
+    says a claim again and again and gives every one the note's own id, so a
+    repeated id is numbered, and a claim is dropped when an earlier one holds
+    all of it: once it had no more to say of a running log, ``qwen3:8b`` went on
+    with "Running log" and "Diary" (#2568).
     """
-    return [c for c in claims if str(c.get("id", "")).strip()]
+    kept: list[dict[str, object]] = []
+    said = " "
+    ids: set[str] = set()
+    for claim in claims:
+        claim_id = "-".join(str(claim.get("id", "")).split())
+        words = " ".join(_WORDS.findall(str(claim.get("text", "")).casefold()))
+        if not claim_id or (words and f" {words} " in said):
+            continue
+        said += f"{words} . "
+        own_id = claim_id
+        numbers = count(2)
+        while own_id in ids:
+            own_id = f"{claim_id}-{next(numbers)}"
+        ids.add(own_id)
+        kept.append(claim | {"id": own_id})
+    return kept
 
 
 def _claims_to_provenance(
@@ -603,7 +627,12 @@ def _compile_to_vault_with_content_lock_held(
         existing_provenance=_provenance_in(existing or {}),
         level_policy=level_policy,
     )
-    page = result.page.model_copy(update={"privacy_tier": _page_tier(tier, existing)})
+    page = result.page.model_copy(
+        update={
+            "privacy_tier": _page_tier(tier, existing),
+            "body": open_note_links(result.page.body, vault_path),
+        }
+    )
     _write_compiled_page(target_path, page)
     if result.paradoxes:
         _append_paradox_log(vault_path, result.paradoxes)
@@ -670,6 +699,8 @@ def _build_prompt(
         "Return JSON with two arrays: 'claims' (each having 'id', 'text', "
         "'fragment_ids') and 'paradoxes' (each having 'description', "
         "'fragment_ids'). Never flatten contradictions into a claim.",
+        f"Make at most {MAX_CLAIMS} claims and list at most {MAX_PARADOXES} "
+        "paradoxes, the ones that matter most, each in one to three sentences.",
         "Respond with raw JSON only. No prose, no preamble, no Markdown code fences.",
         "",
         "Source fragments:",
@@ -689,23 +720,71 @@ def _build_prompt(
     return "\n".join(sections)
 
 
+MAX_CLAIMS: Final[int] = 12
+"""The most claims one compiled page makes."""
+
+MAX_PARADOXES: Final[int] = 3
+"""The most contradictions one compiled page lists."""
+
+MAX_CLAIM_SOURCES: Final[int] = 10
+"""The most fragments one claim or contradiction names."""
+
+ANSWER_MAX_TOKENS: Final[int] = 4_500
+"""The answer's ceiling. An answer that fills every limit above fits in it."""
+
+
+def _up_to(count: int, item: JSONSchema) -> JSONSchema:
+    """Return the schema of a list of at most *count* of *item*."""
+    return {"type": "array", "items": item, "maxItems": count}
+
+
 _ID: Final[JSONSchema] = text_schema(80)
-_IDS: Final[JSONSchema] = {"type": "array", "items": _ID}
-_CLAIM: Final[JSONSchema] = text_schema(1_000)
+_IDS: Final[JSONSchema] = _up_to(MAX_CLAIM_SOURCES, _ID)
+_CLAIM: Final[JSONSchema] = text_schema(600)
 
 COMPILE_SCHEMA: Final[JSONSchema] = object_schema(
     {
-        "claims": {
-            "type": "array",
-            "items": object_schema({"id": _ID, "text": _CLAIM, "fragment_ids": _IDS}),
-        },
-        "paradoxes": {
-            "type": "array",
-            "items": object_schema({"description": _CLAIM, "fragment_ids": _IDS}),
-        },
+        "claims": _up_to(
+            MAX_CLAIMS,
+            object_schema({"id": _ID, "text": _CLAIM, "fragment_ids": _IDS}),
+        ),
+        "paradoxes": _up_to(
+            MAX_PARADOXES, object_schema({"description": _CLAIM, "fragment_ids": _IDS})
+        ),
     }
 )
-"""The shape the compile prompt describes, for a model that can be held to it."""
+"""The shape the compile prompt describes, for a model that can be held to it.
+
+Each list has an end, or a small model goes on making claims until the request
+runs out of time and nothing is written (#2568).
+"""
+
+
+def ask_for_claims(provider: LLMProvider, prompt: str) -> str:
+    """Ask *provider* the compile prompt and return the text of its answer.
+
+    Args:
+        provider: The generation stage's provider.
+        prompt: The whole compile prompt.
+
+    Returns:
+        The answer, still to be parsed.
+
+    Raises:
+        CompileRequestError: When the answer reached :data:`ANSWER_MAX_TOKENS`,
+            so what came back is only its beginning.
+    """
+    answer = complete_json(
+        provider, prompt, schema=COMPILE_SCHEMA, max_tokens=ANSWER_MAX_TOKENS
+    )
+    if answer.stop_reason == "max_tokens":
+        msg = (
+            "The model's answer was longer than Creek allows. Try a shorter "
+            "note, or fewer at once, or a larger model."
+        )
+        raise CompileRequestError(msg)
+    return answer.text
+
 
 _JSON_FENCE_RE = re.compile(
     r"```(?:json|JSON)?[ \t]*\r?\n?(.*?)\r?\n?[ \t]*```",
@@ -841,16 +920,33 @@ def _require_object_array(items: list[object]) -> list[dict[str, object]]:
     return objects
 
 
-def _render_body(title: str, claims: list[dict[str, object]]) -> str:
-    """Render the synthesis body with per-claim provenance footnotes."""
+def _render_body(
+    title: str, claims: list[dict[str, object]], sources: frozenset[str]
+) -> str:
+    """Render the page's claims, each with a footnote that names its notes.
+
+    Args:
+        title: The page's title.
+        claims: The claims to render. One with no text is left out.
+        sources: The ids this compile read. A model can make one up, and a
+            link to it would open nothing.
+
+    Returns:
+        The body, its footnotes linking each note by id.
+    """
     lines: list[str] = [f"# {title}", ""]
+    notes: list[str] = []
     for claim in claims:
         text = str(claim.get("text", "")).strip()
         claim_id = str(claim.get("id", ""))
         if not text:
             continue
-        lines.extend((f"{text} [^{claim_id}]", ""))
-    return "\n".join(lines).rstrip() + "\n"
+        named = dict.fromkeys(_str_list(claim.get("fragment_ids")))
+        links = ", ".join(f"[[{note}]]" for note in named if note in sources)
+        if links:
+            notes.append(f"[^{claim_id}]: {links}")
+        lines.extend((f"{text} [^{claim_id}]" if links else text, ""))
+    return "\n".join([*lines, *notes]).rstrip() + "\n"
 
 
 def _load_fragments_for_compile(
@@ -968,10 +1064,7 @@ def default_llm(config: LLMConfig) -> CompileLLM:
     provider = build_provider(config)
 
     def _complete(prompt: str) -> str:
-        # ``complete`` is the provider-neutral protocol method (every provider
-        # implements it); ``.call`` is Anthropic-only, so routing to Ollama/etc.
-        # must go through ``complete`` to stay backend-agnostic (#646).
-        return complete_json(provider, prompt, schema=COMPILE_SCHEMA).text
+        return ask_for_claims(provider, prompt)
 
     return _complete
 

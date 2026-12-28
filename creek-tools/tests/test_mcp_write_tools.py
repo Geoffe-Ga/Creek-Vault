@@ -2904,7 +2904,9 @@ def test_compile_refusal_walks_the_vault_exactly_once(
 
 
 class _CompletionStub:
-    """A provider completion exposing only the ``.text`` field callers read."""
+    """A whole provider completion, with only the fields callers read."""
+
+    stop_reason = "end_turn"
 
     def __init__(self, text: str) -> None:
         """Store the completion *text*."""
@@ -2938,8 +2940,8 @@ class _ProviderSpy:
     def complete(
         self, prompt: str, *, max_tokens: int | None = None
     ) -> _CompletionStub:
-        """Record *prompt* and return the canned completion, uncapped."""
-        assert max_tokens is None
+        """Record *prompt* and return the canned completion."""
+        del max_tokens
         self.prompts.append(prompt)
         return _CompletionStub(self.text)
 

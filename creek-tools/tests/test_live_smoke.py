@@ -192,7 +192,7 @@ def test_ollama_live_voice_answers_are_whole(ollama: OllamaProvider) -> None:
 
 
 def test_ollama_live_compile_answer_is_whole(ollama: OllamaProvider) -> None:
-    """``creek compile`` asks for a deeper shape, with no ceiling on its length."""
+    """``creek compile`` asks for a deeper shape, and a longer answer."""
     del ollama
     answer = default_llm(_smoke_config("ollama"))(
         "List each claim in this note as JSON with claims (id, text, "
