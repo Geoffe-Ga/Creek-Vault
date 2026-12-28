@@ -35,6 +35,10 @@ to locate the originating commit for any reference below.
   as they stood in the file. `creek purge fragment` left such a link, title and
   all, and `creek lint` called every link to a thread named "Neighbors' garden"
   broken (#2564).
+- **`creek voice-check` scores the writing.** It read the settings at the top of a
+  page too, the prompt a draft was written from included, so one draft measured 0.33
+  when it was written and 0.50 here. Each finding still names its line in the file
+  (#2570).
 - **A model that gives no answer is one line.** `creek draft` showed a screen of
   code when a slow model ran out of time. It now says which setting helps (#2565).
 - **A quiet thread says it is quiet.** `creek link` calls every old thread resolved,

@@ -5981,6 +5981,46 @@ def test_voice_check_slop_file_is_reported_not_failed(
     assert "reported only" in plain
 
 
+def test_voice_check_scores_the_writing_and_not_the_settings_above_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft's saved prompt moved its score from 0.33 to 0.50 (#2570)."""
+    import json
+
+    vault = tmp_path / "vault"
+    _scaffold_voice_vault(vault)
+    _build_and_persist_fingerprint(vault)
+    monkeypatch.delenv("CREEK_CONFIG", raising=False)
+    slop = (_voice_fixture_dir("slop") / "03_wiki_padding.md").read_text(
+        encoding="utf-8"
+    )
+    prompt = "".join(f"  {line}\n" for line in slop.splitlines())
+    settings = f"---\ntitle: A draft\nprompt: |\n{prompt}---\n\n"
+
+    def _check(name: str, text: str) -> dict[str, list[dict[str, int]]]:
+        target = tmp_path / name
+        target.write_text(text, encoding="utf-8")
+        result = runner.invoke(
+            app, ["voice-check", str(target), "--vault", str(vault), "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        answer: dict[str, list[dict[str, int]]] = json.loads(result.output)
+        return answer
+
+    bare = _check("bare.md", slop)
+    draft = _check("draft.md", settings + slop)
+    broken = _check("broken.md", "---\n: [\n---\n" + slop)
+
+    assert draft["voice_distance"] == bare["voice_distance"]
+    assert bare["findings"]
+    above = settings.count("\n")
+    assert [f["line"] for f in draft["findings"]] == [
+        f["line"] + above for f in bare["findings"]
+    ]
+    assert broken["findings"]
+
+
 def test_voice_check_missing_fingerprint_is_graceful(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

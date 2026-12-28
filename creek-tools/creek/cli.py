@@ -4966,7 +4966,7 @@ def voice_check(
     Loads the vault's voice fingerprint (the persisted
     ``00-Creek-Meta/voice-fingerprint.json`` when present, otherwise built
     from self-authored fragments — the same artefact ``creek report --type
-    fingerprint`` and ``creek draft`` consume), scans FILE's content, and
+    fingerprint`` and ``creek draft`` consume), scans FILE's body, and
     prints the resulting ``voice_distance`` plus any divergence findings.
 
     The AI-style tells are report-only measurements (#2162): whether the
@@ -4978,7 +4978,7 @@ def voice_check(
     ``creek report --type fingerprint`` and exits ``0``. The scan is fully
     offline; no LLM or consent is involved.
     """
-    from creek.generate.ai_style.scanner import scan
+    from creek.generate.ai_style.scanner import scan_file_text
 
     if not file.exists():
         console.print(f"[red]File not found: {file}[/red]")
@@ -5012,7 +5012,7 @@ def voice_check(
         )
         return
 
-    report = scan(
+    report = scan_file_text(
         file.read_text(encoding="utf-8"),
         fingerprint=fingerprint,
         config=ai_style,
