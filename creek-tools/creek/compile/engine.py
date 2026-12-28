@@ -751,8 +751,8 @@ def ask_for_claims(provider: LLMProvider, prompt: str) -> str:
     )
     if answer.stop_reason == "max_tokens":
         msg = (
-            "The model's answer was longer than Creek allows. Compile fewer "
-            "notes at once, or use a larger model."
+            "The model's answer was longer than Creek allows. Try a shorter "
+            "note, or fewer at once, or a larger model."
         )
         raise CompileRequestError(msg)
     return answer.text
