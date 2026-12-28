@@ -407,7 +407,7 @@ def test_reads_one_page_with_its_body_and_no_frontmatter(tmp_path: Path) -> None
     assert set(result) == {"status", "tool", "tier_ceiling", "page"}
     assert {key: page[key] for key in listed} == listed
     assert set(page) == {*listed, "markdown"}
-    assert page["markdown"].startswith("Praxis `This season I keep")
+    assert page["markdown"].startswith("This season I keep")
     assert "privacy_tier" not in page["markdown"]
     assert "derived_from" not in page["markdown"]
 

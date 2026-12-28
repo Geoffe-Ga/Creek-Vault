@@ -57,8 +57,9 @@ from typing import TYPE_CHECKING, Final
 
 from creek._containment import escaping_child
 from creek.classify.privacy_filter import raw_privacy_tier
-from creek.models import Praxis, PraxisPotential, PraxisType
-from creek.vault.links import read_header_meta
+from creek.models import Praxis, PraxisPotential, PraxisType, PrivacyTier
+from creek.opening_words import cut_on_a_word, opening_words, plain_lines
+from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
@@ -73,6 +74,9 @@ logger = logging.getLogger(__name__)
 PRAXIS_TITLE_MAX_CHARS: Final[int] = 80
 """Longest title a generated page may carry (the issue's bound)."""
 
+_WORDS_MAX_CHARS: Final[int] = 280
+"""The most of its source's words a generated page opens with."""
+
 PRAXIS_ID_PREFIX: Final[str] = "praxis-"
 """Prefix of a generated page's id; the rest is the source fragment's id."""
 
@@ -81,18 +85,6 @@ _FRAGMENTS_RELDIR: Final[str] = "01-Fragments"
 
 _PRAXIS_RELDIR: Final[str] = "04-Praxis"
 """Where praxis pages live, in any subfolder."""
-
-_LINE_MARKER_RE: Final[re.Pattern[str]] = re.compile(
-    r"^[ \t]*(?:[#>]+[ \t]*|[-*+][ \t]*(?:\[[ xX]\][ \t]*)?)",
-    re.MULTILINE,
-)
-"""Markdown heading, quote, list and task-checkbox prefixes on a line."""
-
-_EMBED_RE: Final[re.Pattern[str]] = re.compile(r"!\[\[[^\]\n]*\]\]")
-"""An embedded picture or page, which opens the note of every scan (#2435)."""
-
-_CODES_RE: Final[re.Pattern[str]] = re.compile(r"\*\*|`")
-"""Bold and code marks, which open the note of every function."""
 
 _SENTENCE_END_RE: Final[re.Pattern[str]] = re.compile(r"[.!?](?=\s|$)")
 """A sentence terminator followed by whitespace or the end of the text."""
@@ -132,24 +124,6 @@ class MissingPraxisTypeError(ValueError):
     """An ``explicit`` fragment the model gave no praxis type (#2186)."""
 
 
-def _bounded(text: str) -> str:
-    """Return *text* cut to :data:`PRAXIS_TITLE_MAX_CHARS`, on a word if possible.
-
-    Args:
-        text: Whitespace-collapsed prose.
-
-    Returns:
-        *text* unchanged when it fits; otherwise its longest prefix within the
-        cap that ends before a space, or a hard cut when there is no space.
-    """
-    if len(text) <= PRAXIS_TITLE_MAX_CHARS:
-        return text
-    cut = text[: PRAXIS_TITLE_MAX_CHARS + 1].rfind(" ")
-    if cut <= 0:
-        return text[:PRAXIS_TITLE_MAX_CHARS]
-    return text[:cut].rstrip()
-
-
 def praxis_title(fragment: Fragment, body: str) -> str:
     """Name a praxis after its source's first sentence.
 
@@ -163,12 +137,12 @@ def praxis_title(fragment: Fragment, body: str) -> str:
         sentence too), bounded to :data:`PRAXIS_TITLE_MAX_CHARS`.
         Falls back to the fragment's own title when the body has no prose.
     """
-    plain = _LINE_MARKER_RE.sub("", _CODES_RE.sub("", _EMBED_RE.sub("", body)))
-    lines = (" ".join(line.split()) for line in plain.splitlines())
-    prose = next((line for line in lines if line), "")
+    prose = next(iter(plain_lines(body)), "")
     end = _SENTENCE_END_RE.search(prose)
     sentence = prose[: end.end()] if end else prose
-    return _bounded(sentence or " ".join(fragment.title.split()))
+    return cut_on_a_word(
+        sentence or " ".join(fragment.title.split()), PRAXIS_TITLE_MAX_CHARS
+    )
 
 
 def praxis_from_fragment(fragment: Fragment, body: str) -> Praxis:
@@ -194,6 +168,29 @@ def praxis_from_fragment(fragment: Fragment, body: str) -> Praxis:
         praxis_type=PraxisType(fragment.praxis_type),
         derived_from=[fragment.id],
     )
+
+
+def praxis_body(fragment: Fragment, body: str, source: Path, tier: PrivacyTier) -> str:
+    """Say what a praxis is: its source's own words, and a link to them.
+
+    An intimate source is only linked. Its words stay in its own file, as an
+    intimate paradox's do (#1506).
+
+    Args:
+        fragment: The source fragment.
+        body: Its markdown body.
+        source: Its file, which the page links.
+        tier: The tier its header records.
+
+    Returns:
+        The page's body.
+    """
+    shown = link_safe_name(fragment.title) or source.stem
+    link = f"From [[{source.stem}|{shown}]].\n"
+    if tier is PrivacyTier.INTIMATE:
+        return link
+    words = opening_words(body, _WORDS_MAX_CHARS)
+    return f"{words}\n\n{link}" if words else link
 
 
 def praxis_page_sources(path: Path) -> list[str]:
@@ -292,10 +289,12 @@ def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
     fragment, body, raw = record
     if fragment.id in done:
         return None
+    tier = raw_privacy_tier(raw)
     writer.write_praxis(
         praxis_from_fragment(fragment, body),
-        privacy_tier=raw_privacy_tier(raw),
+        privacy_tier=tier,
         derived_by=PRAXIS_DERIVED_BY_MODEL,
+        body=praxis_body(fragment, body, path, tier),
     )
     done.add(fragment.id)
     return fragment.id

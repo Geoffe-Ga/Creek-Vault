@@ -135,7 +135,7 @@ class TestDetectParadoxes:
         assert paradox.judged_by == "fake-voice"
         assert paradox.privacy_tier == "personal"
         assert paradox.frequencies == ["F2"]
-        assert paradox.excerpts == ["Title a", "Title b"]
+        assert paradox.excerpts == ["YES solitude", "NO solitude"]
 
     def test_a_pair_the_model_does_not_call_contradictory_is_dropped(self) -> None:
         """Close vectors alone make no paradox."""
