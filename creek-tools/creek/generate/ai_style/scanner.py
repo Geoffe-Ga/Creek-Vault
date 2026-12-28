@@ -10,7 +10,10 @@ tells do) or how the fingerprint was built (issue #419 does).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
+
+import frontmatter
 
 from creek.generate.ai_style.distance import (
     FeatureContribution,
@@ -20,6 +23,7 @@ from creek.generate.ai_style.distance import (
 )
 from creek.generate.ai_style.model import Finding, ScanReport, Span
 from creek.generate.ai_style.tells import effective_polarity, get_tells
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
     from creek.config import AIStyleConfig
@@ -250,4 +254,35 @@ def scan(
         voice_distance=distance,
         thin_fingerprint=thin,
         signature_gaps=gaps,
+    )
+
+
+def scan_file_text(
+    text: str, *, fingerprint: VoiceFingerprint, config: AIStyleConfig
+) -> ScanReport:
+    """Scan the writing in a Markdown file, leaving out its settings block.
+
+    A draft's frontmatter holds the prompt it was written from, which is no
+    prose of anybody's (#2570). Each finding still names its line in the file.
+
+    Args:
+        text: The whole file, frontmatter included.
+        fingerprint: The user's voice fingerprint.
+        config: The AI-style configuration.
+
+    Returns:
+        The report on the file's body. A block that does not parse is scanned
+        with the rest, because nothing says where it ends.
+    """
+    try:
+        post = frontmatter.loads(text)
+    except FRONTMATTER_LOAD_ERRORS:
+        post = frontmatter.Post(text)
+    body = post.content
+    above = text[: max(text.rfind(body), 0)].count("\n")
+    report = scan(body, fingerprint=fingerprint, config=config)
+    return replace(
+        report,
+        findings=[replace(f, line=f.line + above) for f in report.findings],
+        signature_gaps=[replace(f, line=f.line + above) for f in report.signature_gaps],
     )

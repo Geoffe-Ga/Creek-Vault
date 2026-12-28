@@ -51,6 +51,12 @@ _OLLAMA_TIMEOUT: Final = 5.0
 _ANSWER_TIMEOUT: Final = 180.0
 """How long a model may take to load and say one word."""
 
+_SMALL_MEMORY_GIB: Final = 24
+"""Below this, Ollama's saved prompts and a model may not fit side by side."""
+
+SAVED_PROMPTS_HEADING: Final = "Turn off Ollama's saved prompts on a small computer"
+"""The heading in ``docs/getting-started.md`` that says how."""
+
 _SERVER_TIMEOUT: Final = 60.0
 _CONSUMER: Final = "creek-doctor"
 
@@ -73,11 +79,13 @@ class Check:
 
 
 def _check_install() -> Check:
-    """Report the running version, which is what a support request needs first."""
+    """Report what a support request needs first: the version and the memory."""
+    size = _memory_gib()
+    memory = "" if size is None else f", {size} GB of memory"
     return Check(
         "Creek",
         ok=True,
-        detail=f"{__version__} on Python {platform.python_version()}",
+        detail=f"{__version__} on Python {platform.python_version()}{memory}",
     )
 
 
@@ -191,7 +199,34 @@ def _ask_ollama(config: LLMConfig, model: str) -> Check:
             detail=f"Ollama stopped while {model} was answering",
             fix="Open Ollama again. If it stops again, use a smaller model.",
         )
-    return Check("AI model", ok=True, detail=f"{model}, on this computer")
+    return Check(
+        "AI model", ok=True, detail=f"{model}, on this computer{_memory_note()}"
+    )
+
+
+def _memory_gib() -> int | None:
+    """Return this computer's memory in GiB, or ``None`` where Python can't say."""
+    try:
+        size = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+    return round(size / 2**30)
+
+
+def _memory_note() -> str:
+    """Return where to read on when a long sort could fill this computer's memory.
+
+    Ollama keeps up to 8 GB of old prompts beside the model, which filled a Mac
+    with 16 GB (#2571). It doesn't say whether that is switched off, so this is
+    a pointer and never a failure.
+    """
+    memory = _memory_gib()
+    if memory is None or memory >= _SMALL_MEMORY_GIB:
+        return ""
+    return (
+        f". It has {memory} GB of memory, so before a long sort read "
+        f'"{SAVED_PROMPTS_HEADING}" in the getting started guide'
+    )
 
 
 def _check_provider(config: LLMConfig) -> Check:

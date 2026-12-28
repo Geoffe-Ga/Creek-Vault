@@ -65,7 +65,7 @@ Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score,
 
 `CompostTracker` surfaces threads, fragments, and projects that have died or been abandoned and writes a compost note that **preserves** rather than deletes. Three detection paths:
 
-1. **Thread dormancy** — a `Thread.status` is `resolved`, or `last_seen` is older than `dormancy_days` (180 by default).
+1. **Thread dormancy** — `last_seen` is older than `dormancy_days` (180 by default), or a `Thread.status` is `resolved`. `creek link` resolves every old thread by age, so the note says how long it has been quiet; only a thread resolved early says "Thread marked resolved" (#2573).
 2. **A plan given up (FEAT-018, #2479)** — a model reads each note and answers plain questions about it: which plan it is about, whether that was finished, whether the writer means to go back to it, and whether it was dropped. Dropped, unfinished and not going back files it; answers that point both ways send it to `10-Liminal/Compost/Review/` for you to decide. Without a model, a similarity gate against example passages (`creek/generate/exemplars/compost.yaml`) stands in, and everything it finds goes to that review folder. The gate used to choose what the model read, and let through almost nothing: of twelve made-up notes about abandoned plans the closest scored 0.38 against a floor of 0.6.
 3. **Project silence** — a tag appears in at least `project_min_fragments` fragments but has not been mentioned for more than `project_gap_days`.
 
