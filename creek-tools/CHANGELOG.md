@@ -870,6 +870,10 @@ to locate the originating commit for any reference below.
     0.4 ms, 3 stats and 0 opens after.
   - 2,000 fragments: 682 ms before; 0.3 ms after.
 
+- **The unused thread-merge suggestion is gone (#2610, epic #2155).**
+  `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
+  called it, so no output changes.
+
 - **Mining compares by embeddings, the jargon check asks the model, and the
   quality scorer is gone (#2162, epic #2155).** `IdeaMiner` scores the
   thread-terminus essay echo and the liminal cross-eddy match by cosine
