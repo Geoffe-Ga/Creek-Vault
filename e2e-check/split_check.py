@@ -16,5 +16,5 @@ for x in yaml.safe_load((Path(__file__).parent/file).read_text()):
     body = '\n\n'.join(p[1] for p in x['paragraphs']) if 'paragraphs' in x else x['body']
     (src/f"{x['id']}.md").write_text(f"---\ntitle: \"{x['id']} {x['title']}\"\ndate: 2026-12-20\n---\n{body}\n")
 run('init'); c = vault/'00-Creek-Meta/creek_config.yaml'; t = c.read_text()
-t = re.sub(r'(?m)^    model: null', f"    model: {os.environ['MODEL']}\n    request_timeout_seconds: 1500", t, count=1); c.write_text(t)
+t = re.sub(r'(?m)^    model: null', f"    model: {os.environ['MODEL']}", t, count=1).replace("request_timeout_seconds: null", "request_timeout_seconds: 1500", 1); c.write_text(t)
 run('ingest', '--type', 'markdown', '--input', str(src), '--yes'); run('classify', '--reatomize'); notes('first'); run('classify', '--reatomize'); notes('again')
