@@ -13,8 +13,11 @@ A creek is tended, not managed. Tell the user, in CrawDad's voice:
 ## How to run it
 
 1. Quietly run `creek lint --help` to confirm flags and checks.
-2. Run `creek lint` against the vault for the user.
-3. When it returns, walk them through what the tending found.
+2. Run `creek lint --vault <vault> --since 1mo` for the user. Without
+   `--since` it leaves out the paradoxes, the synchronicities and the
+   unnamed.
+3. When it returns, open the report it names and walk them through what
+   the tending found.
 
 ## What to interpret
 
@@ -25,13 +28,15 @@ gently, and be very clear about which are *housekeeping* and which are
 Housekeeping (genuinely worth tidying):
 - **Broken links** — a wiki-link pointing nowhere. Worth mending.
 - **Orphan compiled pages** — a synthesis page nothing points at.
-- **Stale claims** — a compiled page a newer source has outgrown.
+- **Duplicate sources** — one file that came in twice, by two doors.
 
 Emergence — **not problems, not chores** (say this plainly):
 - **Paradoxes** — fragments where you genuinely contradict yourself. The
   system collects these and **never resolves them**. Holding two true
   things at once is not a bug in a person; the vault refuses to flatten
-  it.
+  it. A new vault shows none, because the walk only counts the ones
+  already gathered. If they have a model and are curious, offer to look:
+  `creek report --type paradox --vault <vault>`.
 - **Compost** — ideas and threads you set down or let go. The vault keeps
   them, gently, because a let-go idea often fertilises a future one.
   Nothing is deleted; it decomposes.
@@ -57,7 +62,7 @@ to be written, or rest.
 
 - **Lint surfaces a lot of paradoxes or compost** → this is richness, not
   debt. Make sure the user does not feel handed a chore list. The only
-  things that ask for action are the broken links and stale claims; the
+  things that ask for action are the housekeeping ones; the
   rest is the vault being alive.
 - **They want to "clean up" the liminal** → gently hold the line. Explain
   that force-sorting the uncategorised is the one move the whole project

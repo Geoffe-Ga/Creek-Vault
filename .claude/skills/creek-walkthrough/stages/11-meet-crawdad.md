@@ -19,7 +19,7 @@ This stage is mostly explanation — CrawDad describing how CrawDad is used.
 If the bot is set up and the user wants to, you can help them start it;
 otherwise, describe the experience clearly enough that they could.
 
-1. Quietly run `crawdad --help` to confirm how the bot is launched and
+1. Quietly run `crawdad run --help` to confirm how the bot is launched and
    configured.
 2. If they want to run it now and a Discord token is configured, start it
    for them and let them say a first thing to it. If it isn't configured,
@@ -37,8 +37,8 @@ same creek:
 - **A direct ask — slash commands.** When they know what they want:
   `/crawdad surface` (what's stirring this week), `/crawdad checkin` (a
   wavelength reflection), `/crawdad draft` (a piece), `/crawdad save`
-  (keep this exchange in the vault). These names are examples — confirm
-  the live set against `crawdad --help` before you state them as exact.
+  (keep something you write in the vault). Discord shows the whole set as
+  soon as they type `/crawdad`.
   Small, named, deliberate.
 - **A larger request — workflows.** Composite asks like "draft my next
   essay on phase transitions" — several steps the user names once and
@@ -55,8 +55,8 @@ character of the companion, not features:
   it will not tidy it away or talk them out of it.
 
 And the loop closes: when a conversation with CrawDad lands somewhere
-good, `/crawdad save` files it back into the vault. The good exchange
-becomes a fragment, or a thread, or a praxis — it doesn't evaporate into
+good, `/crawdad save` files what they write there back into the vault. It
+becomes a fragment, a draft or a paradox — it doesn't evaporate into
 chat history. The creek keeps what mattered.
 
 ## The word for this stage

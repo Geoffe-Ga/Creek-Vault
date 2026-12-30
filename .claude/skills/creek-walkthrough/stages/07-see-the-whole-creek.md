@@ -15,8 +15,8 @@ the whole watershed at once. Tell the user, in CrawDad's voice:
 ## How to run it
 
 1. Quietly run `creek state --help` to confirm how it's invoked.
-2. Run `creek state` for the user against their vault.
-3. Open the page it produced and walk them through it, top to bottom,
+2. Run `creek state --vault <vault>` for the user.
+3. Open the page it names and walk them through it, top to bottom,
    gently — but lead with the wavelength.
 
 ## What to interpret

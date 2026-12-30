@@ -15,9 +15,19 @@ in CrawDad's voice:
 
 ## How to run it
 
-1. Quietly run `creek draft --help` to confirm flags.
-2. Run `creek draft` for the user against the seed they chose in Stage 9.
-3. When it returns, open the draft and read it *to* them, or share it in
+1. Quietly run `creek draft --help` to confirm flags. Drafting needs a
+   language model. If there is none, say so and let the seed keep.
+2. Ask what the draft may read. Unless they have marked their notes
+   otherwise, notes count as personal, and a draft sees only the titles of
+   personal notes. If they are glad for it to read the notes themselves,
+   run `creek mine --vault <vault> --include-tier personal` and find their
+   seed in that list, since it can differ from the first one. Then add
+   `--include-tier personal` to the command below as well. If their model
+   is a cloud one, say that those words will be sent there.
+3. Run `creek draft --vault <vault> --index <n>` for the user. `<n>` is the
+   place of the seed they chose in the list, counting from 0, so the
+   first is 0 and the third is 2.
+4. When it returns, open the draft and read it *to* them, or share it in
    full. Then sit with it together.
 
 ## What to interpret
@@ -29,7 +39,9 @@ Explain, simply, what the system did to make the draft sound like them:
   wants (confessional, analytical, playful, prophetic). It drafts through
   that stack, not through a blank generic voice.
 - It pulled the **source fragments** the seed came from, so the draft is
-  grounded in things you actually wrote, with provenance kept.
+  grounded in things you actually wrote, with provenance kept. A seed from
+  an unexplored corner has no fragments behind it, so its draft is more
+  invention than memory. Say so if that is the one they chose.
 - The draft was saved into the vault as a draft — a real file, with a
   record of which seed and which skills made it. You can ask for it
   again later and watch how the same seed drafts differently as the vault

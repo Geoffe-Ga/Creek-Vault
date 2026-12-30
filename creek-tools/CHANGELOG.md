@@ -1718,6 +1718,14 @@ to locate the originating commit for any reference below.
     (`openapi-0.48.0.json`), adepthood-v1 bundle, both contract ADR change
     logs, api.md, mcp.md and the bundle README updated.
 
+- **The guided walkthrough runs.** Two of its stages ran `classify --method rules`
+  and `link --method temporal`, which are gone, and others gave a command without the
+  options it needs. Every command in it is now written in full, and it says what the
+  commands do today: naming needs a model, `compile` takes one note and reads the whole
+  of it only when it is `open`, and a second `--reatomize` pass needs `--force`. A test
+  reads each command against the real command line, and now sees every command block in
+  the docs: it skipped 39 of 114, one of them wrong in `getting-started.md` (#2634).
+
 - **Every link stage is model-backed or refuses (contract 0.47, breaking,
   #2159).** Epic #2155.
   - `temporal` is deleted (`creek/link/temporal.py`, `LinkMethod`,
