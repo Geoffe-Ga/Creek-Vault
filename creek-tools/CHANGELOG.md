@@ -784,6 +784,11 @@ to locate the originating commit for any reference below.
   raised `--include-tier` now lists the fragments it quoted in
   `audit/privacy.jsonl`, where the list was always empty. The classification
   guide now says that `--force` replaces manual decisions (#1551).
+- **`creek.skills.refresh` records what it quoted, as the command line does
+  (#2377).** Regenerating the voice-skill tree over MCP with a ceiling above
+  `open` left no trace in `audit/privacy.jsonl`. It now adds one entry naming
+  the tool, the agent that asked and the fragments quoted, also when the run
+  fails part way. A refresh at `open` adds none.
 - **`creek ingest --rewrite-source-paths` takes your full paths out of older
   fragments (#1596).** Fragments written before #1575 record where the source
   file lived, such as `/Users/<name>/Documents/...`. This replaces that with

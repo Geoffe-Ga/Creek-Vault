@@ -46,6 +46,7 @@ from pydantic import BaseModel, ValidationError
 from creek._containment import contained_markdown, survey_markdown
 from creek.classify.privacy_filter import (
     PrivacyTierOverride,
+    record_elevated_override,
     tier_of,
     tier_within_override,
 )
@@ -1422,6 +1423,42 @@ class SkillTreeGenerator:
         self.quoted_fragment_ids: set[str] = set()
 
     # -- Public surface ------------------------------------------------
+
+    def generate_and_record(
+        self,
+        vault_path: Path,
+        output_dir: Path,
+        *,
+        command: str,
+        operator: str,
+    ) -> list[Path]:
+        """Write the tree, and record an elevated run in ``audit/privacy.jsonl``.
+
+        The one path ``creek skills generate`` and ``creek.skills.refresh``
+        share (#2377). The entry is written after the run, because only the
+        run knows what it quoted, and in a ``finally`` so that a run which
+        fails part way still records what reached the disk (#1281). A run at
+        the default ceiling records nothing.
+
+        Args:
+            vault_path: Path to the Obsidian vault root.
+            output_dir: Directory under which the tree is written.
+            command: The CLI subcommand or MCP tool that asked for the run.
+            operator: Identity of whoever asked for it.
+
+        Returns:
+            The paths :meth:`generate_all_skills` wrote.
+        """
+        try:
+            return self.generate_all_skills(vault_path, output_dir)
+        finally:
+            record_elevated_override(
+                vault_path=vault_path,
+                command=command,
+                fragment_ids=sorted(self.quoted_fragment_ids),
+                operator=operator,
+                override=self.override,
+            )
 
     def generate_all_skills(
         self,

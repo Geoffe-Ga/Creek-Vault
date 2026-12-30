@@ -33,7 +33,7 @@ from creek.classify.privacy_filter import (
     PrivacyTierOverride,
     override_elevates,
     parse_include_tier,
-    record_privacy_override,
+    record_elevated_override,
 )
 from creek.config import (
     CONFIG_LOAD_FAILURES,
@@ -180,9 +180,7 @@ def _audit_privacy_override_if_needed(
     fragment_ids: list[str],
 ) -> None:
     """Append a privacy-override audit entry when *override* elevates."""
-    if not override_elevates(override):
-        return
-    record_privacy_override(
+    record_elevated_override(
         vault_path=vault_path,
         command=command,
         fragment_ids=fragment_ids,
@@ -5761,22 +5759,15 @@ def skills_generate(
     from creek.generate.skills import SkillTreeGenerator
 
     output_dir = output if output is not None else vault_path / "creek-skills"
-    generator = SkillTreeGenerator(
+    written = SkillTreeGenerator(
         signature_only=signature_only,
         override=override,
+    ).generate_and_record(
+        vault_path,
+        output_dir,
+        command="skills",
+        operator=_operator_identity(),
     )
-    # Audited after the run, because only the run knows what it quoted, and in
-    # a ``finally`` so that one which fails partway still records what reached
-    # the disk (#1281).
-    try:
-        written = generator.generate_all_skills(vault_path, output_dir)
-    finally:
-        _audit_privacy_override_if_needed(
-            vault_path=vault_path,
-            command="skills",
-            override=override,
-            fragment_ids=sorted(generator.quoted_fragment_ids),
-        )
     variant_label = "signature-only" if signature_only else "exemplar-bearing"
     console.print(
         f"[bold green]Voice Skill Tree generated ({len(written)} "
