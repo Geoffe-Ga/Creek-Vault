@@ -83,6 +83,10 @@ balance. Once an idle vault stops as designed, that is most of them.
   to one full pass, so a break is still served as it stands.
 - The image compiles the standard library, the dependencies and Creek.
 - `IndexWarmer.answering()` holds index upkeep until no reflection is waiting.
+- `alert_on_tampering` read the whole log while the app was being built: 0.46 s
+  for 80,000 rows. A start now only marks where the log ends, and the rows up to
+  that mark are checked a minute later, or when the vault stops if that comes
+  first (#2389).
 
 The polling itself is fixed in Adepthood.
 
@@ -91,12 +95,15 @@ The polling itself is fixed in Adepthood.
 - A vault with no balance at all is still slow on its first reflection: on the
   slowest machine modelled (four times slower) it still timed out, and the
   second one answered in 28 seconds.
-- `alert_on_tampering` reads the whole log at each start: 0.46 s for 80,000
-  rows, charged to the same balance.
+- The access-log check still costs about the same CPU once per start. It
+  is only spent later, so a reflection asked for a minute after a start can meet
+  it.
 
 ## Prevention
 
 - `test_a_caught_up_read_costs_the_same_however_long_the_log_is` counts decoded
   rows for a short and a long log.
+- `test_building_and_starting_the_app_reads_no_row_of_the_log` counts the rows a
+  start decodes.
 - `test_index_upkeep_starts_only_once_the_reflection_is_answered` pins the order.
 - `scripts/container-contract.sh` checks the bytecode in the built image.

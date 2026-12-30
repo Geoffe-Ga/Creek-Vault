@@ -64,7 +64,7 @@ from creek_mcp.api.routes import ROUTES
 from creek_mcp.operator_grants import OperatorGrantReason
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -663,7 +663,7 @@ def _rows_from_the_start(path: Path, *, after: int, limit: int) -> AccessPage:
 
 
 class IntegrityProblem(StrEnum):
-    """What the start-up verifier can find, named by type only.
+    """What the once-per-start verifier can find, named by type only.
 
     Attributes:
         MALFORMED: A line that is not a row of exactly the published fields.
@@ -724,7 +724,7 @@ def _as_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return row if shaped else None
 
 
-def _walk(lines: list[str], found: Counter[IntegrityProblem]) -> AccessHead | None:
+def _walk(lines: Iterable[str], found: Counter[IntegrityProblem]) -> AccessHead | None:
     """Check every row's ``seq`` and ``prev``; return the file's own head.
 
     Returns:
@@ -751,46 +751,110 @@ def _walk(lines: list[str], found: Counter[IntegrityProblem]) -> AccessHead | No
     return head
 
 
-def verify_access_log(vault: Path) -> AccessLogVerdict:
-    """Walk the whole log against its chain and its anchor.
+class LogMark(NamedTuple):
+    """Where the log ended at one moment, so it can be checked as it was then.
+
+    Attributes:
+        size: The file's length in bytes, or ``None`` when there was no file.
+        anchor: The stored anchor, or ``None`` when absent or illegible.
+    """
+
+    size: int | None
+    anchor: AccessHead | None
+
+
+def mark_log_end(vault: Path) -> LogMark:
+    """Return where the log ends now, reading its size and anchor but no row.
+
+    Taken under the log's in-process lock, so the two agree while this process
+    is appending.
 
     Args:
         vault: The vault root.
 
     Returns:
-        A count per problem type; empty for an untouched log or no log.
+        The mark to hand :func:`verify_access_log`.
     """
     path = vault / ACCESS_LOG_RELPATH
+    with _lock_for(path.resolve(strict=False)):
+        size = path.stat().st_size if path.exists() else None
+        return LogMark(size=size, anchor=_anchor(vault))
+
+
+def _started_over(vault: Path, mark: LogMark) -> bool:
+    """Return whether the log was removed and begun again since *mark*.
+
+    The anchor only ever moves forward, except when a vault purge
+    (:mod:`creek.purge.meta`) removes it with the log it anchors.
+    """
+    if mark.anchor is None:
+        return False
+    now = _anchor(vault)
+    return now is None or now.seq < mark.anchor.seq
+
+
+def _lines_before(path: Path, size: int | None) -> Iterator[str]:
+    """Yield the non-empty lines in the first *size* bytes of *path*.
+
+    One at a time: a small vault is checked beside its requests, and a long log
+    held whole would take memory from them.
+    """
+    if size is None or not path.exists():
+        return
+    with path.open("rb") as handle:
+        left = size
+        while raw := handle.readline(left):
+            left -= len(raw)
+            yield from (line for line in raw.decode("utf-8").splitlines() if line)
+
+
+def verify_access_log(vault: Path, mark: LogMark | None = None) -> AccessLogVerdict:
+    """Walk the log against its chain and its anchor, as both stood at *mark*.
+
+    Rows appended since *mark* are not read. That is what lets a running vault
+    be checked while it writes, and the answer still be the one its start would
+    have given: an append renews the anchor, so a missing one would otherwise
+    be repaired before anybody noticed. Where the log has been purged and begun
+    again since *mark*, there is nothing left of what was marked, and the log is
+    checked as it stands.
+
+    Args:
+        vault: The vault root.
+        mark: Where the log ended when it was marked, or ``None`` to check it
+            as it stands.
+
+    Returns:
+        A count per problem type; empty for an untouched log or no log.
+    """
+    if mark is None or _started_over(vault, mark):
+        mark = mark_log_end(vault)
     found: Counter[IntegrityProblem] = Counter()
-    lines: list[str] = []
-    if path.exists():
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return AccessLogVerdict(problems={IntegrityProblem.UNREADABLE: 1})
-        lines = [line for line in raw.splitlines() if line]
-    file_head = _walk(lines, found)
-    anchor = _anchor(vault)
-    if anchor is None:
-        if lines:
+    try:
+        file_head = _walk(_lines_before(vault / ACCESS_LOG_RELPATH, mark.size), found)
+    except (OSError, UnicodeDecodeError):
+        return AccessLogVerdict(problems={IntegrityProblem.UNREADABLE: 1})
+    if mark.anchor is None:
+        if file_head != _GENESIS_HEAD:
             found[IntegrityProblem.HEAD_MISSING] += 1
-    elif file_head != anchor:
+    elif file_head != mark.anchor:
         found[IntegrityProblem.HEAD_MISMATCH] += 1
     return AccessLogVerdict(problems=dict(found))
 
 
-def alert_on_tampering(vault: Path) -> AccessLogVerdict:
+def alert_on_tampering(vault: Path, mark: LogMark | None = None) -> AccessLogVerdict:
     """Verify the log and log one alert per problem type, by type and count.
 
     Nothing else is logged: no path, no row, no consumer.
 
     Args:
         vault: The vault root.
+        mark: Where the log ended when it was marked, or ``None`` to check it
+            as it stands.
 
     Returns:
         The verdict, for a caller that wants it.
     """
-    verdict = verify_access_log(vault)
+    verdict = verify_access_log(vault, mark)
     for problem in sorted(verdict.problems):
         logger.warning(
             "access log integrity alert type=%s count=%d",
