@@ -255,6 +255,28 @@ def _fragment_claim(fragment: Fragment, body: str = "") -> EvidenceClaim:
     )
 
 
+@dataclass(frozen=True)
+class DeskRoute:
+    """Where one desk run's texts are embedded (#2626).
+
+    The route is chosen by the caller, from the vault's configuration, and
+    the two retrieval agents share it. Each text's own tier still meets the
+    route's gate, so choosing one admits nothing.
+
+    Attributes:
+        embedder: The route's embedder, or ``None`` for the local model.
+        query_tier: The tier the request itself is sent at. A non-local route
+            refuses an intimate request and, the default, an untiered one.
+    """
+
+    embedder: TextEmbedder | None = None
+    query_tier: PrivacyTier | None = None
+
+
+LOCAL_DESK_ROUTE: Final[DeskRoute] = DeskRoute()
+"""The local model, which sends nothing anywhere: a desk's default route."""
+
+
 _QUERY_NOT_EMBEDDED: Final[str] = "the grounding query was not embedded"
 
 _POOL_SESSIONLESS_LIVE_EMBEDS: Final[int] = 256
@@ -706,6 +728,7 @@ class RetrievalSpecialist:
         linker: EmbeddingLinker | None = None,
         max_live_embeds: int | None = None,
         embedder: TextEmbedder | None = None,
+        query_tier: PrivacyTier | None = None,
     ) -> None:
         """Initialise the specialist with an optional pre-built linker.
 
@@ -723,8 +746,13 @@ class RetrievalSpecialist:
                 — or ``None`` for the local sentence-transformer. Fixed for
                 the instance's life, because it fixes the vector space of
                 every vector the instance reads or produces.
+            query_tier: The tier of the requests this instance serves, for a
+                :meth:`gather` that names none and for
+                :meth:`seed_similarities`. A desk run serves one request, so
+                it is fixed here (#2626); ``None`` leaves a request untiered.
         """
         self._embedder = embedder
+        self._query_tier = query_tier
         self._linker = linker
         self._cache: CachedVectors | None = None
         self._cache_vault: Path | None = None
@@ -778,7 +806,8 @@ class RetrievalSpecialist:
         On this instance rather than the graph agent so that one desk run
         loads one model. The vectors are scored as they stream off the cache
         and none is kept (:mod:`creek.link.query_similarity`). The query goes
-        untiered, so a non-local route refuses it.
+        at the instance's own tier, so a non-local route refuses an intimate
+        or an untiered one.
 
         Args:
             query: The desk's request.
@@ -795,7 +824,7 @@ class RetrievalSpecialist:
         """
         linker = self._get_linker(config)
         rows = cached_similarities(
-            linker, embeddings_cache_path(vault), query, tier=None
+            linker, embeddings_cache_path(vault), query, tier=self._query_tier
         )
         return rows, ReaderRecipe.of(linker)
 
@@ -940,14 +969,16 @@ class RetrievalSpecialist:
             max_live_cache_entries: Hard row bound for *live_cache*.
             query_tier: The query's privacy tier. Ignored on the local route.
                 On a non-local route (#1904) it is checked at the chokepoint
-                **first**: a query the route refuses — INTIMATE, or untiered,
-                the default — returns an empty bundle before any corpus vector
-                is embedded, so a reflection that cannot be grounded spends no
-                dial at all.
+                **first**: a query the route refuses — INTIMATE, or untiered —
+                returns an empty bundle before any corpus vector is embedded,
+                so a reflection that cannot be grounded spends no dial at all.
+                ``None`` takes the instance's own, which is untiered too
+                unless its owner named one.
 
         Returns:
             The configured top-k evidence bundle, possibly empty.
         """
+        query_tier = self._query_tier if query_tier is None else query_tier
         if self._embedder is not None and self._embedder.refuses(query_tier):
             return EvidenceBundle()
         live_cache, max_live_cache_entries = self._bounded_route_cache(
@@ -1702,18 +1733,23 @@ class OntologySpecialist:
 
 
 def default_specialists(
-    *, paradox_admit: Callable[[LLMProvider], bool] | None = None
+    *,
+    paradox_admit: Callable[[LLMProvider], bool] | None = None,
+    route: DeskRoute = LOCAL_DESK_ROUTE,
 ) -> list[Specialist]:
     """Return the ordered default specialist roster (graph, retrieval, ontology).
 
     Args:
         paradox_admit: The ontology agent's provider admission test (a pinned
             surface's model pin), or ``None``.
+        route: Where the graph and retrieval agents embed (#2626).
 
     Returns:
         The three specialists, in order.
     """
-    retrieval = RetrievalSpecialist()
+    retrieval = RetrievalSpecialist(
+        embedder=route.embedder, query_tier=route.query_tier
+    )
     return [
         GraphSpecialist(retrieval=retrieval),
         retrieval,

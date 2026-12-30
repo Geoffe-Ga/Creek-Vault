@@ -932,6 +932,14 @@ to locate the originating commit for any reference below.
   one. It starts at the note whose saved embedding is closest now. With no embeddings,
   or no model, it adds no linked notes and the draft carries a warning that says why.
 
+- **On a hosted vault the Writing Desk finds your notes (#2626, epic #2155).**
+  `creek.author` compared the question with your notes on a local model only,
+  which a hosted vault does not have, so its drafts cited nothing. It now uses the
+  route the vault's link pass uses: the shared pool, or the writer's own key. An
+  intimate note is never sent to either, and neither is a question asked at the
+  `intimate` or `all` ceiling. With no route at all the draft still carries the
+  warning.
+
 - **The unused thread-merge suggestion is gone (#2610, epic #2155).**
   `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
   called it, so no output changes.

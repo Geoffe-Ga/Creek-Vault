@@ -555,6 +555,16 @@ All six mediums in `creek.author.SUPPORTED_MEDIUMS` (`research`,
 `research-piece`, `essay`, `chat`, `how-to`, `book-report`) are wired — any
 other `medium` returns `status: error` naming the wired set.
 
+**The desk embeds where the vault does
+([#2626](https://github.com/Geoffe-Ga/Creek-Vault/issues/2626)).** It compares
+the query with your notes on the link pass's route: the shared pool or the
+writer's own key on a hosted vault, the local model anywhere else. Each note's
+own tier is checked before its text is sent, so an intimate note never goes to
+an off-device route. The query is sent at the tier the ceiling maps to. At
+`intimate` or `all` an off-device route is not shown it, so a hosted vault finds
+no notes there. When nothing can embed the query, the draft cites no notes and
+carries a warning.
+
 **A failed run answers a fixed reason, never the exception's text
 ([#2082](https://github.com/Geoffe-Ga/Creek-Vault/issues/2082)).** Any other
 desk failure — on the draft and the `dry_run` alike — answers `status: error`

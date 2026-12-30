@@ -18,7 +18,13 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol, TypedDict, cast
 
-from creek.author.agents import Specialist, default_specialists, fragment_tier_map
+from creek.author.agents import (
+    LOCAL_DESK_ROUTE,
+    DeskRoute,
+    Specialist,
+    default_specialists,
+    fragment_tier_map,
+)
 from creek.author.contracts import CHAT_MAX_CHARS, load_medium_contract
 from creek.author.models import (
     AuthoredDraft,
@@ -465,6 +471,7 @@ def build_default_conductor(
     voice_client_factory: VoiceClientFactory | None = None,
     contract: MediumContract | None = None,
     paradox_admit: Callable[[LLMProvider], bool] | None = None,
+    route: DeskRoute = LOCAL_DESK_ROUTE,
 ) -> Conductor:
     """Build a conductor wired with the default desk collaborators.
 
@@ -478,6 +485,8 @@ def build_default_conductor(
             paradox judgment (#2235) and the reflection node's
             paradox-preservation judgment (#2250) apply (a pinned surface's
             model pin), or ``None``.
+        route: Where the desk embeds the request and the notes (#2626). The
+            local model by default.
 
     Returns:
         A ready-to-run :class:`Conductor`.
@@ -486,7 +495,7 @@ def build_default_conductor(
         # #658: thread the client into the voice agent — the only collaborator
         # that calls the LLM — so an injected client produces live voicing
         # instead of the deterministic rendering. ``None`` keeps it.
-        specialists=default_specialists(paradox_admit=paradox_admit),
+        specialists=default_specialists(paradox_admit=paradox_admit, route=route),
         voice=VoiceAgent(llm_client=llm_client),
         reflection=ReflectionNode(admit=paradox_admit),
         max_rounds=max_rounds,
@@ -539,6 +548,7 @@ def run_author(
     on_stage: StageCallback = ignore_stage,
     on_evidence: EvidenceSink = ignore_evidence,
     paradox_admit: Callable[[LLMProvider], bool] | None = None,
+    route: DeskRoute = LOCAL_DESK_ROUTE,
 ) -> AuthoredDraft:
     """Author *query* for *medium* against *vault* with the default desk.
 
@@ -563,6 +573,8 @@ def run_author(
             anything is written from them (#2616). Defaults to a no-op.
         paradox_admit: The provider admission test the ontology agent's
             paradox judgment applies, or ``None`` (#2235).
+        route: Where the desk embeds the request and the notes; see
+            :func:`build_default_conductor`.
 
     Returns:
         The shaped :class:`AuthoredDraft`.
@@ -576,6 +588,7 @@ def run_author(
         voice_client_factory=voice_client_factory,
         contract=contract,
         paradox_admit=paradox_admit,
+        route=route,
     ).run(
         medium=medium,
         query=query,
@@ -607,6 +620,7 @@ def plan_author(
     override: PrivacyTierOverride | None = None,
     on_evidence: EvidenceSink = ignore_evidence,
     paradox_admit: Callable[[LLMProvider], bool] | None = None,
+    route: DeskRoute = LOCAL_DESK_ROUTE,
 ) -> AuthorPlan:
     """Return the pipeline plan + evidence summary without authoring (dry run).
 
@@ -624,6 +638,8 @@ def plan_author(
             the returned counts do not name (#2616).
         paradox_admit: The provider admission test the ontology agent's
             paradox judgment applies, or ``None`` (#2235).
+        route: Where the desk embeds the request and the notes; see
+            :func:`build_default_conductor`.
 
     Returns:
         An :class:`AuthorPlan` with the step plan and evidence counts.
@@ -634,7 +650,7 @@ def plan_author(
     require_supported_medium(medium)
     contract = load_medium_contract(medium, vault)
     conductor = build_default_conductor(
-        max_rounds=1, contract=contract, paradox_admit=paradox_admit
+        max_rounds=1, contract=contract, paradox_admit=paradox_admit, route=route
     )
     evidence = conductor.gather_evidence(
         query, vault, override=override, on_evidence=on_evidence

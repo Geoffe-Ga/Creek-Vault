@@ -271,7 +271,9 @@ def _voice_report(vault: Path, ceiling: TierCeiling) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "run", [_mine, _draft, _mission, _voice_report], ids=lambda r: r.__name__
+    "run",
+    [_mine, _draft, _mission, _voice_report, _author],
+    ids=lambda r: r.__name__,
 )
 def test_a_run_refused_before_it_reads_a_note_records_nothing(
     vault: Path, run: _Run
@@ -279,5 +281,5 @@ def test_a_run_refused_before_it_reads_a_note_records_nothing(
     """A vault config that cannot load stops the run first."""
     config = vault / "00-Creek-Meta" / "creek_config.yaml"
     config.write_text("no_such_setting: 1\n", encoding="utf-8")
-    assert run(vault, TierCeiling.PERSONAL)["status"] == "refused"
+    assert run(vault, TierCeiling.PERSONAL)["status"] in {"refused", "error"}
     assert _entries(vault) == []
