@@ -298,6 +298,14 @@ to locate the originating commit for any reference below.
   an attachment, a link or an emoji, or are very short, are left out by default,
   and the run now says how many of each. The `cleaning.discord` settings that
   govern it were read by nothing, and now work (#2496).
+- **A captured Discord channel keeps the privacy level you declared for it.**
+  The CrawDad bot now writes the level from `channel_privacy_tiers` on each
+  message it captures, with the channel's and the author's Discord ids, and
+  Creek files the note at that level. So the bot captures channels declared
+  `intimate`, which it used to refuse because their notes would have become
+  `personal`. Notes from a channel declared `open` are now `open`; they used to
+  be `personal`. A channel declared `all` is still not captured. A note already
+  in your vault keeps its level (#1262).
 - **An unzipped Substack export's subscriber lists are never imported.** Read
   as a folder by `creek process`, or by the spreadsheet and plain-text readers,
   the export's `email_list*.csv`, `*.delivers.csv` and `*.opens.csv` each became

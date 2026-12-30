@@ -36,6 +36,22 @@ that into the layout the ingestor reads. Clean and ToS-compliant, but a bot
 **cannot see DMs** — this covers only channels the bot is a member of. Enable it
 with `discord.bot_capture` (off by default) and `capture_enabled` on the bot.
 
+Each captured message carries the privacy level you declared for its channel in
+the bot's `attachments.channel_privacy_tiers`, and the note is filed at that
+level:
+
+| The channel is declared | The note is |
+|---|---|
+| `open`, `personal` or `intimate` | the same |
+| not at all | `personal` |
+| `all` | not made: the bot does not capture the channel |
+
+A note is as private as the most private message in it, a quoted one included. A
+message captured by an older bot has no level: it takes the strictest one its
+channel's other messages carry, and is never less than `personal`. A level Creek
+cannot read counts as `intimate`. A note already in your vault keeps the level it
+has ([ADR-0021](architecture/ADR/0021-the-owner-sets-the-privacy-level.md)).
+
 ## `exporter` — DMs + breadth, opt-in and ToS-gray
 
 A user-token exporter can reach DMs and full history, but driving a **user**

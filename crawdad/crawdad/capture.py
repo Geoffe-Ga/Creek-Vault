@@ -5,7 +5,14 @@ CrawDad logs each message in the servers/channels it is in to
 lowercase Discord message schema the creek ``DiscordIngestor`` already reads::
 
     {"id": "...", "timestamp": "ISO8601", "content": "...",
-     "author": {"name": "..."}, "reference": {"messageId": "..."}}
+     "channelId": "...", "privacy_tier": "open|personal|intimate",
+     "author": {"id": "...", "name": "...", "isBot": false},
+     "reference": {"messageId": "..."}}
+
+``privacy_tier`` is what the operator declared for the channel (#1262). The
+creek side files the note at that tier, so a record written without it would
+file an ``intimate`` channel as ``personal``. Records from before #1262 have no
+``privacy_tier``, ``channelId``, ``author.id`` or ``author.isBot``.
 
 Tier-A ingest (Epic B's ``creek sync``) reshapes the capture dir into the
 Data-Package layout and ingests it with **no parser rewrite**. A bot **cannot**
@@ -23,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -31,10 +38,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The record key naming how private the message is. Spelled as the vault's own
+# front matter key, because creek-tools reads it by that name.
+PRIVACY_TIER_KEY: Final[str] = "privacy_tier"
+
 
 @runtime_checkable
 class _AuthorLike(Protocol):
-    """The author bits we read — ``name`` always, ``display_name`` if present."""
+    """The author bits we read — these always, ``display_name`` if present."""
+
+    @property
+    def id(self) -> int: ...  # pragma: no cover - protocol stub
+
+    @property
+    def bot(self) -> bool: ...  # pragma: no cover - protocol stub
 
     @property
     def name(self) -> str: ...  # pragma: no cover - protocol stub
@@ -116,6 +133,11 @@ def _reference_id(message: _MessageLike) -> str | None:
     return str(ref_id) if ref_id is not None else None
 
 
+def _channel_id(channel: object) -> str:
+    """The channel's Discord id, or ``unknown`` for an object without one."""
+    return str(getattr(channel, "id", "unknown"))
+
+
 def _channel_label(channel: object) -> str:
     """A filesystem-safe channel folder name (``name`` if usable, else id).
 
@@ -126,20 +148,31 @@ def _channel_label(channel: object) -> str:
     """
     name = getattr(channel, "name", None)
     raw = name if isinstance(name, str) and name.strip() else None
-    fallback = str(getattr(channel, "id", "unknown"))
+    fallback = _channel_id(channel)
     label = (raw or fallback).replace("/", "_").replace("\\", "_").strip()
     if not label or label in {".", ".."}:
         return fallback or "unknown"
     return label
 
 
-def _record_for(message: _MessageLike) -> dict[str, object]:
-    """Build the lowercase-schema JSON record for *message*."""
+def _record_for(message: _MessageLike, *, privacy_tier: str) -> dict[str, object]:
+    """Build the lowercase-schema JSON record for *message*.
+
+    ``channelId`` and ``author.id`` are the stable keys: the folder is named
+    after the channel and ``author.name`` is a display name, and both can change
+    or repeat. ``isBot`` is the key creek's own Discord filter reads.
+    """
     record: dict[str, object] = {
         "id": str(message.id),
         "timestamp": message.created_at.isoformat(),
         "content": message.content,
-        "author": {"name": _author_name(message)},
+        "channelId": _channel_id(message.channel),
+        PRIVACY_TIER_KEY: privacy_tier,
+        "author": {
+            "id": str(message.author.id),
+            "name": _author_name(message),
+            "isBot": message.author.bot,
+        },
     }
     ref_id = _reference_id(message)
     if ref_id is not None:
@@ -153,6 +186,10 @@ class MessageCapture:
     One instance serves the bot's lifetime. ``on_message`` tails the live stream;
     ``backfill`` replays a channel's ``history`` to fill the gap since the last
     captured message. Both skip ids already on disk, so overlap is a clean no-op.
+
+    Both also *require* the channel's privacy tier. There is no default to fall
+    back on by accident: a message written without its tier is a message filed as
+    less private than the operator asked for (#1262).
     """
 
     def __init__(self, capture_dir: Path) -> None:
@@ -167,11 +204,11 @@ class MessageCapture:
         self._dir = capture_dir
         self._seen: dict[str, set[str]] = {}
 
-    async def on_message(self, message: _MessageLike) -> None:
+    async def on_message(self, message: _MessageLike, *, privacy_tier: str) -> None:
         """Append one live message to ``<channel>/<date>.jsonl`` (id-idempotent)."""
-        self._append(message)
+        self._append(message, privacy_tier=privacy_tier)
 
-    async def backfill(self, channel: _BackfillChannel) -> None:
+    async def backfill(self, channel: _BackfillChannel, *, privacy_tier: str) -> None:
         """Replay *channel*'s history since the last capture; append the gap.
 
         The pull is bounded by the latest captured timestamp for the channel
@@ -180,9 +217,9 @@ class MessageCapture:
         label = _channel_label(channel)
         after = self._latest_timestamp(label)
         async for message in channel.history(after=after, oldest_first=True):
-            self._append(message)
+            self._append(message, privacy_tier=privacy_tier)
 
-    def _append(self, message: _MessageLike) -> None:
+    def _append(self, message: _MessageLike, *, privacy_tier: str) -> None:
         """Write *message* as a JSON line, skipping a message id already seen."""
         label = _channel_label(message.channel)
         msg_id = str(message.id)
@@ -193,7 +230,8 @@ class MessageCapture:
         path = self._dir / label / f"{date}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(_record_for(message)) + "\n")
+            record = _record_for(message, privacy_tier=privacy_tier)
+            handle.write(json.dumps(record) + "\n")
         seen.add(msg_id)
 
     def _seen_ids(self, channel: str) -> set[str]:

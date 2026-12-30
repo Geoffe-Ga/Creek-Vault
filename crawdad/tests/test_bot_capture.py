@@ -14,12 +14,13 @@ non-allowlisted ``intimate`` channel still landed in
 ``<vault>/discord-capture/``, untiered, which reads downstream as
 ``unclassified`` and therefore ranks with ``personal``. That is a privacy
 DE-escalation. Capture must now clear the same gate the command path clears
-*plus* a tier gate: only ``open`` and ``personal`` channels are admitted,
-because a capture record carries no tier of its own.
+*plus* a tier gate. Since #1262 the record carries the channel's tier, so
+``intimate`` is admitted too; ``all`` names no tier and stays refused.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,7 +36,7 @@ from crawdad.config import AttachmentConfig, CrawDadConfig
 if TYPE_CHECKING:
     from crawdad.capture import _MessageLike
 
-# Five distinct ids so no assertion can pass by collision. The pre-#1052
+# Six distinct ids so no assertion can pass by collision. The pre-#1052
 # fixture set ``allowed_channel_ids=[999]`` while the fake channel defaulted to
 # ``id=1`` and ``999`` was also the bot's own user id — an arrangement in which
 # "the allowlisted channel was captured" could never actually be observed.
@@ -43,6 +44,7 @@ _ALLOWED_USER_ID = 111
 _OTHER_USER_ID = 112
 _ALLOWED_CHANNEL_ID = 555
 _OTHER_CHANNEL_ID = 556
+_PARENT_CHANNEL_ID = 557
 _BOT_USER_ID = 999
 
 _CAPTURE_DIRNAME = "discord-capture"
@@ -88,6 +90,13 @@ class _FakeChannel:
 
 
 @dataclass
+class _FakeThread(_FakeChannel):
+    """A thread, mirroring ``discord.Thread.parent_id``."""
+
+    parent_id: int | None = None
+
+
+@dataclass
 class _FakeMessage:
     id: int
     content: str
@@ -115,7 +124,7 @@ def _config(
     """A minimal valid bot config rooted at *tmp_path*.
 
     *channel_tiers* populates ``attachments.channel_privacy_tiers`` so a test
-    can declare a channel ``intimate`` / ``all`` and watch capture refuse it.
+    can declare a channel's tier and watch what capture does with it.
     """
     return CrawDadConfig(
         discord_bot_token="t",
@@ -246,7 +255,7 @@ async def test_capture_failure_does_not_break_commands(
     monkeypatch.setattr("crawdad.bot.handle_message", _fake_handle)
 
     class _BrokenCapture(MessageCapture):
-        async def on_message(self, message: _MessageLike) -> None:
+        async def on_message(self, message: _MessageLike, *, privacy_tier: str) -> None:
             raise OSError("disk full")
 
     client = _client(tmp_path, _BrokenCapture(capture_dir=tmp_path / "cap"))
@@ -268,7 +277,7 @@ async def test_non_oserror_capture_failure_is_swallowed(
     monkeypatch.setattr("crawdad.bot.handle_message", _fake_handle)
 
     class _BrokenCapture(MessageCapture):
-        async def on_message(self, message: _MessageLike) -> None:
+        async def on_message(self, message: _MessageLike, *, privacy_tier: str) -> None:
             raise ValueError("unexpected message shape")
 
     client = _client(tmp_path, _BrokenCapture(capture_dir=tmp_path / "cap"))
@@ -380,41 +389,59 @@ async def test_other_bots_messages_are_not_captured(
     assert not (tmp_path / _CAPTURE_DIRNAME).exists()
 
 
-async def test_intimate_channel_is_not_captured(
+async def test_intimate_channel_is_captured_as_intimate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A channel the operator declared ``intimate`` is never captured.
+    """#1262: an ``intimate`` channel is captured, and its record says so.
 
-    This asserts the bypass is closed under the NARROWEST ceiling, not merely
-    under the default one. Every other gate passes — allowlisted user,
-    allowlisted channel, human author, not the bot itself — so only the tier
-    gate can refuse. A capture record carries no tier field, so an intimate
-    message written into ``discord-capture/`` arrives downstream as
-    ``unclassified``, which ranks with ``personal`` (#961): a silent privacy
-    de-escalation of the operator's most sensitive channel. Refusal is the
-    only safe answer until the capture record can carry its ceiling.
+    #1052 refused it because the record had no field for the tier, so the
+    message would have landed as ``personal``. The record carries it now.
+    Captured *without* the tier is the one outcome this must never allow, so
+    the test reads the record and not just the file's existence.
     """
     monkeypatch.setattr("crawdad.bot.handle_message", _noop_handle)
     capture = MessageCapture(capture_dir=tmp_path / _CAPTURE_DIRNAME)
     tiers = {_ALLOWED_CHANNEL_ID: "intimate"}
     client = _client(tmp_path, capture, channel_tiers=tiers)
-    message = _message(
-        msg_id=603, author_id=_ALLOWED_USER_ID, channel_id=_ALLOWED_CHANNEL_ID
+
+    await client.on_message(
+        _message(msg_id=603, author_id=_ALLOWED_USER_ID, channel_id=_ALLOWED_CHANNEL_ID)
     )
+
+    record = json.loads((tmp_path / _CAPTURED_JSONL).read_text(encoding="utf-8"))
+    assert record["privacy_tier"] == "intimate"
+    assert record["channelId"] == str(_ALLOWED_CHANNEL_ID)
+    assert record["author"]["id"] == str(_ALLOWED_USER_ID)
+
+
+async def test_thread_is_captured_at_its_parents_tier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1262 with #1265: the record carries the *resolved* tier.
+
+    ``channel_privacy_tiers`` names only the parent. A record that looked the
+    thread's own id up would say ``personal``.
+    """
+    monkeypatch.setattr("crawdad.bot.handle_message", _noop_handle)
+    capture = MessageCapture(capture_dir=tmp_path / _CAPTURE_DIRNAME)
+    tiers = {_PARENT_CHANNEL_ID: "intimate"}
+    client = _client(tmp_path, capture, channel_tiers=tiers)
+    message = _message(msg_id=609, author_id=_ALLOWED_USER_ID)
+    message.channel = _FakeThread(name="general", parent_id=_PARENT_CHANNEL_ID)
 
     await client.on_message(message)
 
-    assert not (tmp_path / _CAPTURE_DIRNAME).exists()
+    record = json.loads((tmp_path / _CAPTURED_JSONL).read_text(encoding="utf-8"))
+    assert record["privacy_tier"] == "intimate"
 
 
 async def test_all_tier_channel_is_not_captured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A channel declared ``all`` is refused too — ``all`` admits intimate.
+    """A channel declared ``all`` is still refused (#1262).
 
-    ``all`` is the widest ceiling in the vocabulary, which by definition
-    includes intimate content. Treating it as admissible would reopen the
-    exact hole ``intimate`` closes.
+    ``all`` is how far a reader may see, not how private a message is, so it
+    names no tier a note could be filed at. Capture does not guess one.
     """
     monkeypatch.setattr("crawdad.bot.handle_message", _noop_handle)
     capture = MessageCapture(capture_dir=tmp_path / _CAPTURE_DIRNAME)
@@ -463,9 +490,9 @@ async def test_admitted_tier_channels_are_captured(
 
     await client.on_message(message)
 
-    captured = tmp_path / _CAPTURED_JSONL
-    assert captured.is_file()
-    assert f'"id": "{msg_id}"' in captured.read_text(encoding="utf-8")
+    record = json.loads((tmp_path / _CAPTURED_JSONL).read_text(encoding="utf-8"))
+    assert record["id"] == str(msg_id)
+    assert record["privacy_tier"] == (tier or "personal")
 
 
 async def test_gate_failure_refuses_capture_and_keeps_commands_alive(
@@ -543,20 +570,18 @@ class TestEndToEndCaptureBoundary:
         assert message.channel.sent == []
         assert not (tmp_path / _CAPTURE_DIRNAME).exists()
 
-    async def test_end_to_end_intimate_channel_replies_but_does_not_capture(
+    async def test_end_to_end_all_tier_channel_replies_but_does_not_capture(
         self, tmp_path: Path
     ) -> None:
         """The discriminating case: commands still answer, capture refuses.
 
         The tier gate is capture-scoped. ``channel_privacy_tiers`` has never
-        gated whether the bot will *talk* to you in a channel, and this fix
-        must not start: an operator who marks their journal channel
-        ``intimate`` still expects ``/crawdad`` and free text to work there.
-        This test fails if the new gate is bolted onto ``_passes_allowlist``
-        (or into ``handle_message``) instead of onto the capture path.
+        gated whether the bot will *talk* to you in a channel. This test fails
+        if the gate is bolted onto ``_passes_allowlist`` (or into
+        ``handle_message``) instead of onto the capture path.
         """
         capture = MessageCapture(capture_dir=tmp_path / _CAPTURE_DIRNAME)
-        tiers = {_ALLOWED_CHANNEL_ID: "intimate"}
+        tiers = {_ALLOWED_CHANNEL_ID: "all"}
         client = _client(tmp_path, capture, channel_tiers=tiers)
         message = _message(
             msg_id=702,
