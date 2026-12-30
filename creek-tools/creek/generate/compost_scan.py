@@ -23,9 +23,9 @@ asks for. Two things widen that guarantee past egress (issue #1311):
 :meth:`~creek.generate.compost.CompostTracker._screen` removes withheld
 fragments at the detection boundary, so they reach the *note writer* no more
 than they reach the verifier; and :func:`_load_fragments` re-derives each
-tier from raw frontmatter, so a note that declares no tier at all fails
-closed to ``intimate`` instead of inheriting the model's ``unclassified``
-default.
+tier from raw frontmatter, so a note that declares no tier at all reads as
+``personal`` (ADR-0021), as it does everywhere else, instead of inheriting the
+model's ``unclassified`` default.
 
 **Costs are quoted before they are incurred, and paid once.** The number of
 calls is known, and can be refused, before the first one goes out. A note the
@@ -203,17 +203,15 @@ def _load_fragments(vault_path: Path) -> tuple[list[Fragment], dict[str, str]]:
     Each fragment's ``privacy_tier`` is re-derived from its **raw**
     frontmatter through :func:`creek.classify.privacy_filter.raw_privacy_tier`
     before it leaves this function, following the precedent
-    ``creek.generate.mining`` sets for liminal fragments. Reading the tier
-    off the validated model instead would fail *open* on the one case that
-    matters: ``Fragment.privacy_tier`` defaults to ``unclassified`` when the
-    key is absent, so a hand-written or legacy note that never declared a
-    tier at all would be admitted, while ``raw_privacy_tier`` — and
-    therefore every other reader in the codebase — resolves the same file to
-    ``intimate``. Two tools that disagree about one file is a bug class, not
-    a style question (issue #1311).
+    ``creek.generate.mining`` sets for liminal fragments.
+    ``Fragment.privacy_tier`` defaults to ``unclassified`` when the key is
+    absent, while ``raw_privacy_tier`` — and therefore every other reader in
+    the codebase — resolves the same file to ``personal`` (ADR-0021). Two tools
+    that disagree about one file is a bug class, not a style question (issue
+    #1311).
 
-    The narrowing is scoped to the missing key: an explicit ``unclassified``
-    ranks with ``personal`` (#876/#961) and stays admitted. An
+    Only the missing key is changed: an explicit ``unclassified`` stays as it
+    is, ranks with ``personal`` (#876/#961) and is admitted as well. An
     *unrecognised* tier string never reaches here — it fails
     ``Fragment.model_validate`` and
     :func:`creek.vault.reader.try_load_fragment` drops the note — which
@@ -224,7 +222,7 @@ def _load_fragments(vault_path: Path) -> tuple[list[Fragment], dict[str, str]]:
         vault_path: Root of the Obsidian vault.
 
     Returns:
-        ``(fragments, {fragment_id: body})``, with tiers already narrowed.
+        ``(fragments, {fragment_id: body})``, with tiers read off the files.
     """
     records = iter_vault_fragments(vault_path / _FRAGMENTS_RELDIR)
     fragments = [

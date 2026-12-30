@@ -34,8 +34,8 @@ Tiers
 
 Each text is sent with the tier of what it is made of. A liminal fragment
 carries its own. A published essay's title carries its file's raw tier
-(missing is ``intimate``). A thread or eddy carries no tier, so its compiled
-page's provenance is surveyed through
+(missing is ``intimate``, because an essay is no fragment). A thread or eddy
+carries no tier, so its compiled page's provenance is surveyed through
 :func:`~creek.generate.compile_routing.compiled_source_ids` and
 :func:`~creek.classify.privacy_filter.resolved_source_tiers`; an opaque page,
 an uncompiled one, or a provenance id that does not resolve is ``intimate``.

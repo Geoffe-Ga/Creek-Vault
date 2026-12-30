@@ -26,7 +26,7 @@ the only filter left, with nothing to stop the report filling the folder.
 Since #2238 the decision is a model's:
 :meth:`creek.generate.liminal_judge.LiminalJudge.coincidences`, on the
 decisions and paradox reports' routes, per-tier admission (the raw tier, so
-an untiered note counts as intimate) and strict-JSON verdicts. With no model,
+a fragment with none counts as personal) and strict-JSON verdicts. With no model,
 no route that may see a candidate, or an unusable answer the report refuses
 and writes nothing; it never falls back to the threshold alone.
 """
@@ -504,8 +504,8 @@ def _admitted_passages(
 
     The model reader defaults a missing ``privacy_tier:`` to ``unclassified``;
     each passage here may reach a model, so it carries the tier
-    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads, which fails
-    closed to ``intimate``.
+    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads:
+    ``personal`` for a fragment that names none (ADR-0021).
 
     Args:
         vault_path: Root of the Obsidian vault.

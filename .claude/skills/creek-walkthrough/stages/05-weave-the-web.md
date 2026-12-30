@@ -19,16 +19,21 @@ the user, in CrawDad's voice:
 2. Linking has three passes; run them in turn and narrate each:
    - `creek link --vault <vault> --method embeddings` — finds
      **resonances**: fragments that are semantically close.
-   - `creek link --method temporal` — finds **threads**: a topic
-     carried across time, oldest to newest.
-   - `creek link --method eddies` — finds **eddies**: tight clusters
-     where many fragments pool around one concern.
+   - `creek link --vault <vault> --method threads` — finds **threads**: a
+     topic carried across time, oldest to newest.
+   - `creek link --vault <vault> --method eddies` — finds **eddies**:
+     tight clusters where many fragments pool around one concern.
+
+   None of the three needs a language model to find the web. A model only
+   gives threads and eddies their names; without one, their pages carry a
+   plain stand-in title until there is one.
 
 ## What to interpret
 
 When the passes finish, give them the shape of the web in plain numbers —
-how many resonances were drawn, how many threads, how many eddies, the
-longest thread, the largest eddy. Then explain the three kindly:
+how many resonances were found, how many threads, how many eddies, and how
+many fragments the largest thread and the largest eddy hold. Then explain
+the three kindly:
 
 - **Resonance** — a felt kinship between two fragments. Lines of
   similarity, drawn even across years and across very different sources.
@@ -37,11 +42,13 @@ longest thread, the largest eddy. Then explain the three kindly:
 - **Eddy** — a pool: a dense knot of fragments circling one topic, with no
   particular direction. Discovered, not created.
 
-If the linking surfaced any **synchronicities** — strikingly similar
-fragments from very different sources, far apart in time — point at one or
-two. These are often the moment the user feels the vault knows something
-they didn't consciously hold. Let that be quiet and a little uncanny; don't
-oversell it.
+If they have a model and have brought in more than one source, offer to
+look for **synchronicities**: strikingly similar fragments from very
+different sources, far apart in time. With a yes, run
+`creek report --type synchronicity --vault <vault>`, and if it finds any,
+point at one or two. These are often the moment the user feels the vault
+knows something they didn't consciously hold. Let that be quiet and a
+little uncanny; don't oversell it.
 
 ## The word for this stage
 

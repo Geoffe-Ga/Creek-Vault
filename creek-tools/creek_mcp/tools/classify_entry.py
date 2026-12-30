@@ -77,11 +77,10 @@ come with it and none are re-derived here:
 * it is the fragment's **current persisted** tier, never a caller-supplied one
   and never a staged-frontmatter one, both of which are stale the moment
   ``creek classify`` escalates the fragment;
-* a **missing** ``privacy_tier`` key fails closed to ``INTIMATE``, distinctly
-  from an *explicit* ``unclassified``. Reading the tier off the validated
-  :class:`~creek.models.Fragment` instead would fail **open** there (#1033),
-  which is why :func:`creek_mcp.read_gate.iter_admitted_fragments` is not the
-  primitive for this tool;
+* a **missing** ``privacy_tier`` key reads as ``PERSONAL`` (ADR-0021), which is
+  where an *explicit* ``unclassified`` ranks as well. The tier is still read off
+  the raw front matter (#1033), as every other gate reads it, and not off the
+  validated :class:`~creek.models.Fragment`, which cannot tell the two apart;
 * an id resolving to **nothing** reduces to ``INTIMATE`` as well, so every
   locator divergence fails safe — and an id carried by **several** files
   gates on the most sensitive of them, whichever one the answer is served
@@ -243,7 +242,7 @@ def _read_entry(
         ``(tier, record)``. ``tier`` is the most sensitive CURRENT persisted
         tier across every file carrying *entry_ref* — read by
         :func:`~creek.classify.privacy_filter.fragment_tier`, so a missing
-        key ranks ``INTIMATE`` (#1033) — or ``INTIMATE`` when none does: with
+        key ranks ``PERSONAL`` (ADR-0021) — or ``INTIMATE`` when none does: with
         no evidence about what an id holds, the safe assumption is the worst
         one. ``record`` is the first match in vault walk order as
         ``(fragment, raw)``, or ``None``. A vault holding two files with the

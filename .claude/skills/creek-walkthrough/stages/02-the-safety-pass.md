@@ -20,8 +20,8 @@ voice, why:
    offer to continue the walkthrough with a small sample so they
    can see the shape of it, and pick up real ingestion later.
 3. Run the **scan only** first — never the destructive apply yet:
-   `creek redact --scan --source <their path> --report`. Scan looks and
-   reports; it changes nothing.
+   `creek redact --scan --source <their path> --vault <vault> --report`.
+   Scan looks and reports; it changes nothing.
 
 ## What to interpret
 
@@ -46,9 +46,13 @@ gone, with no undo. Before you get their yes, make sure they know that and
 have a copy of their source material somewhere safe (a copy, a commit,
 a backup — anything that isn't the only copy).
 
-Get an explicit yes. Always run `creek redact --apply` with `--dry-run`
-first and walk them through what it would change, then run the real apply.
-Narrate each step.
+Always preview first:
+`creek redact --apply --source <their path> --vault <vault> --dry-run`.
+It says how many places would change, and changes nothing. Then get an
+explicit yes, and only then run the real apply:
+`creek redact --apply --source <their path> --vault <vault> --yes`. The
+`--yes` answers the command's own prompt, which you cannot answer from
+here, so never add it before they have said yes to you. Narrate each step.
 
 ## The word for this stage
 
@@ -72,5 +76,6 @@ in now, or rest.
 - **No source material yet** → offer the sample-data path; the walkthrough
   continues, real ingestion waits.
 - **Scan flags a huge number of things** → reassure: this usually means
-  many false positives in code files; the review queue exists exactly for
-  this, and you'll show it. Don't let them feel the vault is unsafe.
+  many false positives in code files. Add the false ones to
+  `false_positive_allowlist` in the vault's `creek_config.yaml` for them,
+  and scan again. Don't let them feel the vault is unsafe.

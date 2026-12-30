@@ -402,7 +402,7 @@ def _load_liminal_fragments(
     :func:`~creek.classify.privacy_filter.within_ceiling` on the raw
     frontmatter, while this loader reached the same file through the model.
     A note with *no* ``privacy_tier`` key at all therefore came out
-    ``intimate`` on one side (fail-closed, absent means unvouched-for) and
+    ``intimate`` on one side (as an unmarked fragment was read then) and
     ``unclassified`` on the other (the model's default, which ranks with
     ``personal`` per #876/#961) — so one ``10-Liminal/Unnamed`` note needed
     ``ceiling=intimate`` for its stem and only ``ceiling=open`` for its
@@ -410,21 +410,19 @@ def _load_liminal_fragments(
     disagree about the same file" bug class
     :mod:`creek.classify.privacy_filter` names in its own module docstring.
 
-    The divergence is closed by tightening this side up to the report's
-    reader rather than by loosening the report's down to this one, so the
-    change is a strict narrowing at every ceiling:
+    The divergence is closed by giving this side the report's reader. Both now
+    read an unmarked fragment as ``personal`` (ADR-0021):
 
     * :func:`~creek.classify.privacy_filter.raw_privacy_tier` is materialised
       onto the loaded fragment, which is what makes every downstream reader —
       :func:`~creek.classify.privacy_filter.filter_fragments_by_tier` below,
       :func:`~creek.classify.privacy_filter.tier_of` in
       :meth:`creek.generate.state.StateReportGenerator._content_tier` — see
-      one tier for one file instead of each re-deriving its own. It is a
-      narrowing because a raw read never answers *below* the model's: a
-      missing key escalates ``unclassified`` to ``intimate``, and an
-      unrecognised value never reaches here at all (the model refuses to
-      validate it, so :func:`_validate_fragment` has already dropped the
-      note).
+      one tier for one file instead of each re-deriving its own. It never
+      answers *below* the model's: a missing key turns ``unclassified`` into
+      ``personal``, which ranks the same, and an unrecognised value never
+      reaches here at all (the model refuses to validate it, so
+      :func:`_validate_fragment` has already dropped the note).
     * ``within_ceiling`` is applied as a hard rank cutoff *in addition to*
       the body-level filter below, because the two answer different
       questions: the filter *summarises* a personal body as

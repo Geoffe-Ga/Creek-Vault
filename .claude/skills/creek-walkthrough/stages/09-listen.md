@@ -14,8 +14,8 @@ Tell the user, in CrawDad's voice:
 ## How to run it
 
 1. Quietly run `creek mine --help` to confirm strategies and flags.
-2. Run `creek mine` against the vault for the user. By default it surfaces
-   a handful of seeds across several discovery strategies.
+2. Run `creek mine --vault <vault>` for the user. By default it surfaces
+   up to ten seeds across several discovery strategies.
 3. Read the surfaced ideas *to* them, with the small context each carries.
 
 ## What to interpret
@@ -33,6 +33,9 @@ plainly:
   living ones; high-potential seeds.
 - **Wavelength windows** — ideas whose energy matches where you are in
   your cycle right now.
+- **Unexplored corners** — blends of texture, phase and voice you have
+  never written from. A young vault shows mostly these, because they need
+  no history. Say that, so they don't mistake them for their own themes.
 
 Then say the gentle thing: these are **invitations, never assignments**.
 The vault is not handing them a backlog. It is saying *here are some

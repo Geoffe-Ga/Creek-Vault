@@ -227,7 +227,7 @@ built-in of the same name: `crawdad/crawdad/builtin_workflows/`
 | Key | Required | Default | Notes |
 |---|---|---|---|
 | `name` | yes | — | Unique id; the argument to `workflow run <name>`. |
-| `description` | yes | — | Shown by `/crawdad workflow list`. |
+| `description` | yes | — | One line on what the workflow is for. CrawDad reads it when it writes the reply to a run; `/crawdad workflow list` shows names only. |
 | `trigger` | no | — | Documentation only; not read by the walker. |
 | `phase_aware` | no | `false` | If `true`, refuses to run with no session phase. |
 | `allowed_phases` | no | any | Non-empty list narrows `phase_aware` to specific phases. |

@@ -19,10 +19,14 @@ Now the creek actually begins to flow. Tell the user, in CrawDad's voice:
    a **chat export** (Claude or ChatGPT) is a kind first source — it's
    high-volume and shows the fragmenting clearly. But let them choose:
    Discord exports, a folder of notes, documents, code, images all work.
-3. Run the matching ingestor for them — `creek ingest --type <type>
-   --input <path> --vault <vault>`. If they want the whole pipeline at
-   once later, `creek process` chains everything; for the walkthrough,
-   one ingestor at a time is gentler.
+3. The first time Creek reads a folder it wants the user's permission.
+   Tell them which folder you are about to read and ask for that yes.
+4. Run the matching ingestor for them:
+   `creek ingest --type <type> --input <path> --vault <vault> --yes`. The
+   `--yes` passes on the permission they just gave you, and Creek records
+   it. If they want the whole pipeline at once later, `creek process`
+   chains everything; for the walkthrough, one ingestor at a time is
+   gentler.
 
 ## What to interpret
 

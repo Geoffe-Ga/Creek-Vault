@@ -1158,13 +1158,13 @@ class StateReportGenerator:
 
         **Fragments are intersected by id** with the admitted slice.
         ``creek.generate.mining._load_fragments`` reads ``privacy_tier`` off
-        the validated :class:`~creek.models.Fragment`, which defaults a
-        *missing* key to ``unclassified`` and so admits at ``ceiling=personal``
-        a file this report's raw-frontmatter cutoff failed closed to
-        ``intimate``. Without the intersection a wavelength-window seed could
-        carry such a fragment's **title**. Note the intersection is by id and
-        not by object: the miner's copy of an admitted fragment may carry a
-        summarised body, which is stricter and is kept.
+        the validated :class:`~creek.models.Fragment` and this report's cutoff
+        reads the raw frontmatter. The two rank a *missing* key alike
+        (``unclassified`` there, ``personal`` here, ADR-0021), and the
+        intersection keeps a wavelength-window seed from carrying the **title**
+        of a fragment this report left out should they ever differ. Note the
+        intersection is by id and not by object: the miner's copy of an admitted
+        fragment may carry a summarised body, which is stricter and is kept.
 
         **Liminal fragments are left as the miner filtered them**, and since
         #1079 that is no longer a gap: ``_load_liminal_fragments`` applies the
@@ -1659,12 +1659,10 @@ class StateReportGenerator:
         ``creek.generate.mining._load_liminal_fragments`` materialises
         :func:`~creek.classify.privacy_filter.raw_privacy_tier` onto every
         fragment it returns, so a liminal note with *no* ``privacy_tier`` key
-        arrives here already reading ``intimate`` rather than the
-        ``unclassified`` the model would default it to. Before that it read
-        one rank low, and a stamp that under-reports is a read gate that fails
-        open: an untiered ``10-Liminal/Compost`` note is admitted only from
-        ``ceiling=intimate`` upward, yet stamped the artifact ``unclassified``,
-        which ``ceiling=personal`` would then have been allowed to read.
+        arrives here already reading ``personal`` (ADR-0021) rather than the
+        ``unclassified`` the model would default it to, and the stamp is the
+        tier the note was admitted at. A stamp that under-reports is a read
+        gate that fails open.
 
         **Addition two is the lint summary**, derived from the *rendered
         strings* rather than from a flag the section sets. A flag would create

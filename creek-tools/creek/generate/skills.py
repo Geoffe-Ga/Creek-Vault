@@ -741,16 +741,12 @@ def _collect_fragments(
 
     The tier is read with the **model-side**
     :func:`~creek.classify.privacy_filter.tier_of`, not with
-    ``within_ceiling`` / ``raw_privacy_tier``. The two diverge for exactly one
-    note — one with no ``privacy_tier`` key at all, which the raw reader fails
-    closed to ``INTIMATE`` while the model reader sees the schema's
-    ``UNCLASSIFIED`` default — and here the model reader is the honest one:
-    :func:`_load_fragment` has already validated a
-    :class:`~creek.models.Fragment`, so there is no un-modelled note type to
-    protect against, and reading raw would make ``--include-tier personal``
-    useless on the one corpus that needs it most, a freshly ingested vault
-    where every fragment is untiered. ``UNCLASSIFIED`` ranks with ``PERSONAL``
-    (#876), which :func:`tier_within_override` supplies for free.
+    ``within_ceiling`` / ``raw_privacy_tier``. For a fragment the two admit
+    alike. One with no ``privacy_tier`` key at all is ``PERSONAL`` to the raw
+    reader (ADR-0021) and the schema's ``UNCLASSIFIED`` default to the model
+    reader, and those rank the same (#876). :func:`_load_fragment` has already
+    validated a :class:`~creek.models.Fragment`, so there is no un-modelled
+    note type, which the raw reader would fail closed, to protect against.
 
     Args:
         corpus: Every fragment on disk, from :func:`_read_all_fragments`.

@@ -34,7 +34,7 @@ theirs, not the owner's.
 :func:`~creek.classify.privacy_filter.tier_within_override` over
 :func:`~creek.classify.privacy_filter.fragment_tier`: a fragment above the
 override is left out entirely, and a fragment whose frontmatter never wrote a
-tier down ranks as intimate. Personal fragments are never replaced by
+tier down ranks as personal (ADR-0021). Personal fragments are never replaced by
 title-only summaries here, as :func:`filter_fragments_by_tier` does, because
 a summary carries a title into the prompt and nothing a mission can use. So
 every byte the prompt carries is admitted, and :func:`content_tier` over the
@@ -292,7 +292,7 @@ def _source_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
     """Return *fragment*'s fail-closed tier as a :class:`PrivacyTier`.
 
     :func:`~creek.classify.privacy_filter.fragment_tier` owns the rule (a
-    missing ``privacy_tier`` key ranks as intimate) and always answers with a
+    missing ``privacy_tier`` key ranks as personal) and always answers with a
     member.
     """
     return fragment_tier(fragment, raw)

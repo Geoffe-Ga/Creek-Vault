@@ -213,13 +213,13 @@ def _audience_factor(
     this path a zero is a **membership gate** (see :func:`_eligible_texts`)
     and the tier is a one-way ratchet. It is resolved through
     :func:`creek.classify.privacy_filter.raw_privacy_tier`, the repo's single
-    fail-closed raw-frontmatter reader, so an *absent*, empty, or unparseable
-    key weighs exactly as a declared ``intimate`` rather than as the
-    ``unclassified`` this defaulted to until #1529. The point is that the
-    multiplier cannot disagree with the admission gate above it about the same
-    file: two tier opinions inside one module is the bug class #1529 is, not a
-    style question. An explicit ``unclassified`` is untouched — it says out
-    loud what it is, and ranks with ``personal`` (#876/#961).
+    raw-frontmatter reader, so an *absent* or empty key weighs exactly as a
+    declared ``personal`` (ADR-0021) and an unparseable one as ``intimate``,
+    rather than as the ``unclassified`` this defaulted to until #1529. The point
+    is that the multiplier cannot disagree with the admission gate above it
+    about the same file: two tier opinions inside one module is the bug class
+    #1529 is, not a style question. An explicit ``unclassified`` is untouched —
+    it says out loud what it is, and ranks with ``personal`` (#876/#961).
 
     Args:
         metadata: The fragment's frontmatter mapping.
@@ -258,13 +258,14 @@ def _tier_admitted(
 ) -> bool:
     """Return whether a fragment's tier lets it into the fingerprint.
 
-    Fails closed on the tier, through the one shared raw reader. This walk
-    never builds a ``Fragment``, so it cannot use ``fragment_tier``; asking the
-    front matter directly (``.get("privacy_tier") == "intimate"``, as this did
-    until #1529) answers ``False`` for a file with no key at all and *admits*
-    it — a raw read that fails open. ``raw_privacy_tier`` resolves
-    absent/empty/unparseable to INTIMATE, which is refusal here. The caller's
-    ceiling (#2241) is the same hard rank cutoff every report shares.
+    Reads the tier through the one shared raw reader. This walk never builds a
+    ``Fragment``, so it cannot use ``fragment_tier``; asking the front matter
+    directly (``.get("privacy_tier") == "intimate"``, as this did until #1529)
+    *admits* a file whose tier nobody can read — a raw read that fails open.
+    ``raw_privacy_tier`` resolves an unparseable tier to INTIMATE, which is
+    refusal here, and an absent or empty one to PERSONAL (ADR-0021), which is
+    not. The caller's ceiling (#2241) is the same hard rank cutoff every report
+    shares.
 
     Args:
         metadata: The fragment's raw front matter.
@@ -294,11 +295,11 @@ def _eligible_texts(
     :func:`_user_text`) and the privacy policy (intimate excluded unless
     *include_intimate*, where "intimate" is whatever
     :func:`creek.classify.privacy_filter.raw_privacy_tier` says — so a
-    fragment with no ``privacy_tier`` key, an empty one, or an unparseable
-    one is excluded too, #1529). When *audience_weighting* is supplied,
-    each fragment's weight is additionally multiplied by its
-    audience-authority factor so audience-facing documents dominate the
-    fingerprint (#633).
+    fragment whose ``privacy_tier`` nobody can read is excluded too, #1529,
+    while one with none or an empty one is ``personal`` and kept). When
+    *audience_weighting* is supplied, each fragment's weight is additionally
+    multiplied by its audience-authority factor so audience-facing documents
+    dominate the fingerprint (#633).
 
     Args:
         vault_path: Vault root.

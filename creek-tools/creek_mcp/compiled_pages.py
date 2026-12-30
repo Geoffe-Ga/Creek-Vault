@@ -53,9 +53,10 @@ inherited by construction, not by a runtime check.
 
 **Fail-closed tier reading.** Contributor tiers come from
 :func:`creek_mcp.tier_ceiling.frontmatter_tier` over the *raw* front matter, so
-a fragment with the ``privacy_tier`` key missing entirely ranks INTIMATE rather
-than inheriting ``Fragment``'s ``unclassified`` default. A file the vault
-cannot vouch for cannot contribute to a page a remote consumer is handed.
+a fragment whose ``privacy_tier`` nobody can read ranks INTIMATE and cannot
+contribute to a page a remote consumer is handed. One with the key missing
+entirely ranks PERSONAL: the owner brought it in and has not marked it
+(ADR-0021).
 """
 
 from __future__ import annotations

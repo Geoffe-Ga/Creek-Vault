@@ -411,9 +411,9 @@ class IndexedFragment:
         threads: Thread ids the fragment belongs to.
         primary_frequency: ``frequency.primary`` exactly as the model holds
             it, ``unclassified`` included (#2200: the wheel buckets on it).
-        declared_tier: The tier a privacy gate reads, failing closed: the
-            fragment's ``privacy_tier`` when the file declares one, else
-            ``intimate``. The model's own ``privacy_tier`` defaults to
+        declared_tier: The tier a privacy gate reads: the fragment's
+            ``privacy_tier`` when the file declares one, else ``personal``
+            (ADR-0021). The model's own ``privacy_tier`` defaults to
             ``unclassified`` for a file with the key missing, so the two
             columns differ exactly there (#1033, #2200).
         skeleton: JSON of the fragment's bodiless fields a whole-corpus pass

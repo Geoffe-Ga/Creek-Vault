@@ -840,8 +840,9 @@ less than ``creek.reflect`` — which returns model-generated prose grounded in
 the fragment *body* — already publishes over the same id namespace. The tool
 is ``GATED`` on the shared ``refuse_above_ceiling`` primitive against the
 fragment's current **persisted** tier, never a caller-declared one, failing
-closed to ``intimate`` both for a missing ``privacy_tier`` key and for an id
-that resolves to nothing. ``classification_method`` is **clamped** to the three
+closed to ``intimate`` for an id that resolves to nothing (a fragment with no
+``privacy_tier`` key did so too until ADR-0021, and reads as ``personal``
+since). ``classification_method`` is **clamped** to the three
 published methods rather than echoed, because raw frontmatter is arbitrary
 user-controlled bytes.
 

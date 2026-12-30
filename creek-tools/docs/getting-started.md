@@ -123,8 +123,8 @@ Each stage has its own command for incremental work. Common patterns:
 # Re-ingest one source type after fixing a parser bug.
 creek ingest --type discord --input ~/exports/discord.zip --vault ~/Obsidian/Creek-Vault
 
-# Re-classify with a different method without re-ingesting.
-creek classify --vault ~/Obsidian/Creek-Vault --method llm --batch-size 25
+# Classify the notes the model has not read yet, without re-ingesting.
+creek classify --vault ~/Obsidian/Creek-Vault
 
 # Add new resonances and refresh thread/eddy detection.
 creek link --vault ~/Obsidian/Creek-Vault --method embeddings

@@ -1110,12 +1110,13 @@ def _answer_shape(max_notes: int, past_notes: int) -> JSONSchema:
 
 
 def _fragment_tier(metadata: dict[str, Any]) -> PrivacyTier:
-    """Return a fragment's classified ``privacy_tier``, failing closed to INTIMATE.
+    """Return a fragment's ``privacy_tier``: ``personal`` when it names none.
 
-    Mirrors :func:`creek.classify.privacy_filter.tier_of`: a recognised value
-    (including ``unclassified``) is honoured; anything unrecognised — or a
-    missing field — is treated as the most-restrictive tier so an unknown
-    classification is never routed to a cloud provider.
+    Mirrors :func:`creek.classify.privacy_filter.fragment_tier`: a recognised
+    value (including ``unclassified``) is honoured; a missing one is
+    ``personal``, because the owner has not marked it (ADR-0021); anything
+    unrecognised is treated as the most-restrictive tier, so a mark nobody can
+    read is never routed to a cloud provider.
 
     The rule itself lives in :func:`creek_mcp.tier_ceiling.frontmatter_tier`,
     shared with :mod:`creek_mcp.compiled_pages` (#873), which has to rank the
@@ -1142,22 +1143,13 @@ def _resolve_entry(
     :func:`_above_ceiling` (#846) before doing anything else with the text, and
     separately folds it into :func:`_routing_tier` so an admitted INTIMATE
     fragment still routes local. A fragment with the ``privacy_tier`` key
-    missing entirely fails closed to INTIMATE (:func:`_fragment_tier`) — but
-    that only fires for hand-edited or legacy files, and is refused at
-    every ceiling below ``intimate``. A normally pipeline-written,
-    not-yet-classified fragment carries an *explicit*
-    ``privacy_tier: unclassified`` (the ``Fragment`` model default,
-    serialised by every write), which ranks with ``personal`` (#876,
-    extended to the MCP ceiling by #961) and is refused by this same
-    #846 gate at ``ceiling=open`` — it needs at least ``personal`` to be
-    admitted. The distinction between the two cases still matters and is
-    now visible at ``ceiling=personal``: there, an explicit
-    ``unclassified`` entry is admitted while one with a missing key is
-    still refused (routing INTIMATE only, per :func:`_fragment_tier`).
-    That ranking is owned by ``creek_mcp.tier_ceiling._TIER_RANK`` and
-    matches ``creek.classify.privacy_filter._TIER_RANK``, not this
-    fail-closed path. A blank result yields ``("", None)``, which the
-    caller turns into a refusal.
+    missing entirely reads as PERSONAL (:func:`_fragment_tier`, ADR-0021), and
+    an *explicit* ``privacy_tier: unclassified`` ranks with ``personal`` (#876,
+    extended to the MCP ceiling by #961). So this same #846 gate refuses both
+    at ``ceiling=open`` and admits both from ``personal`` up. That ranking is
+    owned by ``creek_mcp.tier_ceiling._TIER_RANK`` and matches
+    ``creek.classify.privacy_filter._TIER_RANK``. A blank result yields ``("",
+    None)``, which the caller turns into a refusal.
 
     A fragment file that cannot be parsed or even read is skipped, debug-logged,
     and the scan continues (#847) — one hand-edited or half-written file must not
@@ -1243,8 +1235,8 @@ def _admit_entry(
             # "entry_ref not found" is itself a coarse existence-and-rank oracle
             # across repeated probes (refused at ``open`` implies tier >=
             # personal; refused at ``personal`` implies the entry *ranks*
-            # intimate -- which includes one whose ``privacy_tier`` is missing
-            # or unrecognised and fails closed, not only classified content).
+            # intimate -- which includes one whose ``privacy_tier`` is
+            # unrecognised and fails closed, not only marked content).
             #
             # *Id unguessability is not a control here.* Both generators are
             # deterministic: :func:`creek.ingest.base.generate_fragment_id`

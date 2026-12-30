@@ -1741,6 +1741,14 @@ to locate the originating commit for any reference below.
     (`openapi-0.48.0.json`), adepthood-v1 bundle, both contract ADR change
     logs, api.md, mcp.md and the bundle README updated.
 
+- **The guided walkthrough runs.** Two of its stages ran `classify --method rules`
+  and `link --method temporal`, which are gone, and others gave a command without the
+  options it needs. Every command in it is now written in full, and it says what the
+  commands do today: naming needs a model, `compile` takes one note and reads the whole
+  of it only when it is `open`, and a second `--reatomize` pass needs `--force`. A test
+  reads each command against the real command line, and now sees every command block in
+  the docs: it skipped 39 of 114, one of them wrong in `getting-started.md` (#2634).
+
 - **Every link stage is model-backed or refuses (contract 0.47, breaking,
   #2159).** Epic #2155.
   - `temporal` is deleted (`creek/link/temporal.py`, `LinkMethod`,
@@ -2667,6 +2675,12 @@ to locate the originating commit for any reference below.
   force since 2026-10-21 (#1903). The pages that still said a fragment with no
   `privacy_tier` counts as `intimate` say `personal` (#2618). No behaviour
   changes.
+- Docs: every other place that names the privacy level of a note with none now names
+  the right one. A fragment counts as `personal` and any other page as `intimate`
+  (ADR-0021). `docs/emergence.md`, `mcp.md`, `generation.md`, `writing-desk.md`,
+  `bench.md` and the docstrings beside the code said that a fragment counts as
+  `intimate`. The HTTP contract record no longer names an old version as the current
+  one (#2638). No behaviour changes.
 - Docs: the fleet-alert receiver is described as it is now. The
   `pool_admin_key` module docstring and `docs/pool-measurement-pin.md` said
   adepthood's receiver "admits six kinds and not even `pool_credential_orphan`"

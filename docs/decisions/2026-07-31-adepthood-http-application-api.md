@@ -39,8 +39,8 @@ remote tier ceiling in order to demo a capability early — see
 ## Versioning
 
 `/v1` in the route path is the HTTP major. Below that, exactly one
-`contract_version` — `creek_mcp.contract.CONTRACT_VERSION`, currently `0.18.0`
-— covers both the MCP surface and `/v1`, because the epic's premise is one
+`contract_version` — `creek_mcp.contract.CONTRACT_VERSION`, whose current value
+is at the top of this page — covers both the MCP surface and `/v1`, because the epic's premise is one
 behavioral implementation: a shape change in a shared `creek_mcp.tools.*`
 function changes what both adapters can honestly promise at the same moment.
 `ontology_version` (`aptitude-wavelength/2026-05-23`) is tracked separately —

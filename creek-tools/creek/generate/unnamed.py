@@ -174,8 +174,8 @@ class UnnamedDigestGenerator:
                 membership. Lower values surface looser patterns.
             override: The caller's tier ceiling (#2241). A note is read only
                 when :func:`~creek.classify.privacy_filter.within_ceiling`
-                admits its raw front matter (a missing tier fails closed to
-                ``intimate``), so an above-ceiling title or excerpt never
+                admits its raw front matter (a fragment with no tier counts as
+                ``personal``), so an above-ceiling title or excerpt never
                 reaches the digest and its counts never reach the history.
                 ``ALL``, the default, is ``creek report``'s own ceiling.
         """

@@ -2369,9 +2369,8 @@ class VoiceAudienceWeightingConfig(BaseModel):
 
         Zero stays legal, and deliberately so:
         ``_default_privacy_tier_authority`` ships ``intimate: 0.0`` because
-        keyless or undeclared-tier content is meant to contribute nothing
-        to the voice. Tightening this to ``<= 0.0`` would look stricter and
-        would break that design.
+        intimate content is meant to contribute nothing to the voice. Tightening
+        this to ``<= 0.0`` would look stricter and would break that design.
 
         Args:
             v: One authority map to validate.

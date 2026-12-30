@@ -1054,8 +1054,8 @@ class Fragment(TieredModel):
           ``creek.generate.voice._eligible_register`` still compares the
           bare attribute, yet every one of its call sites is fed by
           ``_load_fragment_with_body``, which overwrites ``privacy_tier``
-          with ``raw_privacy_tier(metadata)`` — fail-closed to INTIMATE on
-          both a missing key and an unrecognised string, the latter having
+          with ``raw_privacy_tier(metadata)`` — PERSONAL on a missing key
+          (ADR-0021) and INTIMATE on an unrecognised string, the latter having
           already been dropped by ``model_validate``. So the residual there
           is a **canonical-reader inconsistency** (``raw_privacy_tier`` at
           the loader rather than ``tier_of`` at the predicate), **not an

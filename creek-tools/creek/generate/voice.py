@@ -39,12 +39,9 @@ not be "simplified" into one.
 
 Both gates read the same tier because :func:`_load_fragment_with_body`
 materialises the **declared** tier onto every model it returns (#1212): a
-note with no ``privacy_tier`` key resolves to ``intimate`` rather than to
-the model's ``unclassified`` default, so it is refused wherever a
-declared-intimate note is. Without that, the consent gate — which sees only
-the model — admitted unvouched-for content whenever the ceiling gate was at
-:attr:`~creek.classify.privacy_filter.PrivacyTierOverride.ALL` and therefore
-short-circuiting.
+fragment with no ``privacy_tier`` key resolves to ``personal`` (ADR-0021)
+rather than to the model's ``unclassified`` default, so it is treated as any
+note the owner marked ``personal`` is.
 
 Saved exemplars include a per-register summary note recording the breakdown
 of confidence levels and the manifest of the copies the run wrote
@@ -211,13 +208,10 @@ def audience_authority(
     is the model's judgment, not a weighted score.
 
     A fragment whose file declared no ``privacy_tier`` reaches here as
-    ``intimate`` — :func:`_load_fragment_with_body` materialises the declared
-    tier (#1212) — and therefore scores ``0.0`` rather than ``unclassified``'s
-    ``0.75``. That is deliberate and accepted: keyless content behaves exactly
-    like declared-intimate content at every reader in this module, and on the
-    ``allow_intimate=True`` path where it is still admitted a ``0.0`` only
-    discounts its citation habits. Do not carve an exception out here — a second
-    tier opinion inside one module is the bug #1079 and #1212 both were.
+    ``personal`` — :func:`_load_fragment_with_body` materialises the declared
+    tier (#1212, ADR-0021) — and therefore scores as ``personal`` does rather
+    than ``unclassified``'s ``0.75``. Do not carve an exception out here — a
+    second tier opinion inside one module is the bug #1079 and #1212 both were.
 
     Args:
         fragment: The candidate exemplar fragment.
@@ -467,21 +461,18 @@ def _load_fragment_with_body(
     ``privacy_tier`` with
     :func:`~creek.classify.privacy_filter.raw_privacy_tier` of the raw
     frontmatter, so a file with no ``privacy_tier`` key resolves to
-    ``INTIMATE`` (``creek/classify/privacy_filter.py:409-415``) instead of
-    reaching the consent gate as Pydantic's ``unclassified`` default (#1212).
-    That doctrine is not new here — "the tier field is missing → ``intimate``"
-    is already published to every vault at
-    ``creek/templates/skills/privacy-tier.SKILL.md:27`` — and the shape is
-    copied verbatim from :func:`creek.generate.mining._admitted_liminal_entry`
-    (``creek/generate/mining.py:441``), which closed the identical hole in
-    #1079. Doing it once, at the single loader every walk in this module goes
-    through, is what makes all three walks see one tier per file.
+    ``PERSONAL`` (:func:`creek.vault.tier_reading.undeclared_tier`, ADR-0021)
+    instead of reaching the consent gate as Pydantic's ``unclassified`` default
+    (#1212). ``creek/templates/skills/privacy-tier.SKILL.md`` publishes the same
+    rule to every vault, and :func:`creek.generate.mining._admitted_liminal_entry`
+    has the same shape (#1079). Doing it once, at the single loader every walk
+    in this module goes through, is what makes all three walks see one tier per
+    file.
 
-    The substitution is **one-way**: it can only ever refuse more. Whenever the
-    key is present the two readers agree — both read the same dict, and an
-    unparseable value already failed ``model_validate`` above — so the only
-    fragment whose tier moves is the keyless one, and it moves towards
-    ``intimate``.
+    Whenever the key is present the two readers agree — both read the same
+    dict, and an unparseable value already failed ``model_validate`` above — so
+    the only fragment whose tier moves is the keyless one, from
+    ``unclassified`` to ``personal``. Those rank alike, so no gate opens.
 
     The raw frontmatter is still returned alongside the model because the
     ceiling gate (#968) runs *before* the consent gate at each walk and takes
@@ -940,12 +931,11 @@ class VoiceExemplarCollector:
         ``voice.confidence`` is ``settled`` or ``conviction``, their
         ``voice_weight`` is positive, and their ``voice.register`` is set.
         Intimate privacy tier fragments are filtered out unless
-        :attr:`allow_intimate` is ``True``, and so are untiered ones — a file
-        with no ``privacy_tier`` key reads as ``intimate`` at every gate
-        (#1212; see :func:`_load_fragment_with_body`). Every fragment must
-        additionally sit within :attr:`override` (#968). Each register key
-        in the returned dict is always present; empty registers map to
-        ``[]``.
+        :attr:`allow_intimate` is ``True``. A file with no ``privacy_tier`` key
+        reads as ``personal`` at every gate (#1212; see
+        :func:`_load_fragment_with_body`). Every fragment must additionally sit
+        within :attr:`override` (#968). Each register key in the returned dict
+        is always present; empty registers map to ``[]``.
 
         Args:
             vault_path: Path to the root of the Obsidian vault.
@@ -993,10 +983,9 @@ class VoiceExemplarCollector:
 
         Shares the eligibility gate with :meth:`collect_exemplars`
         (self-authored, ``settled`` or ``conviction`` confidence, positive
-        ``voice_weight``, a set register, intimate — and, since #1212,
-        untiered — filtered unless :attr:`allow_intimate`, within
-        :attr:`override`, ``11-Other-Authors`` excluded) but returns a flat
-        :class:`Exemplar` list — fragment paired
+        ``voice_weight``, a set register, intimate filtered unless
+        :attr:`allow_intimate`, within :attr:`override`, ``11-Other-Authors``
+        excluded) but returns a flat :class:`Exemplar` list — fragment paired
         with its on-disk body — rather than per-register ``Fragment`` buckets.
         Consumers that need the whole voice corpus as one unit (e.g. the
         lexicon) use this so they share a single source of truth for *which*
