@@ -152,3 +152,85 @@ def test_a_part_already_gone_is_no_trouble(vault: Path) -> None:
             path.unlink()
     writer.update_fragment(NOTE, "All new.")
     assert sorted(_live(vault)) == ["other", "year"]
+
+
+def _edit(vault: Path, title: str, **header: object) -> Path:
+    """Change the header of a note the way its owner does, and return its file."""
+    for path in (vault / "01-Fragments").rglob("*.md"):
+        post = frontmatter.loads(path.read_text(encoding="utf-8"))
+        if post["title"] == title:
+            post.metadata.update(header)
+            path.write_text(frontmatter.dumps(post), encoding="utf-8")
+            return path
+    raise AssertionError(title)
+
+
+@pytest.mark.parametrize("part", ["low", "word"])
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("mark", ["intimate", "Intimat"])
+def test_an_edited_note_takes_over_the_mark_of_a_part(
+    vault: Path, part: str, mark: str, *, moved: bool
+) -> None:
+    """The new text can say the same words, and the marked copy is gone (#2627)."""
+    page = _edit(vault, part, privacy_tier=mark)
+    if moved:
+        folder = vault / "01-Fragments" / "Mine"
+        folder.mkdir()
+        page.rename(folder / page.name)
+    VaultWriter(vault_path=vault).update_fragment(NOTE, f"{WHOLE} Slowly.")
+    live = _live(vault)
+    assert live["year"]["privacy_tier"] == "intimate"
+    assert live["year"]["voice_proxy_eligible"] is False
+
+
+def test_a_looser_part_loosens_nothing(vault: Path) -> None:
+    """Only the owner lowers a note's mark."""
+    _edit(vault, "low", privacy_tier="open")
+    _edit(vault, "year", privacy_tier="personal")
+    VaultWriter(vault_path=vault).update_fragment(NOTE, "All new.")
+    assert _live(vault)["year"]["privacy_tier"] == "personal"
+
+
+def test_the_same_text_again_takes_over_no_mark(vault: Path) -> None:
+    """The parts are still there, and each has its own."""
+    _edit(vault, "low", privacy_tier="intimate")
+    VaultWriter(vault_path=vault).update_fragment(NOTE, f"{WHOLE}\n")
+    assert _live(vault)["year"]["privacy_tier"] != "intimate"
+
+
+def test_a_part_nobody_can_read_stops_the_edit(vault: Path) -> None:
+    """It may be marked, so the note stays as it was until the owner mends it."""
+    page = _edit(vault, "low", privacy_tier="intimate")
+    broken = page.read_text(encoding="utf-8").replace("tags:", "tags: [", 1)
+    page.write_text(broken, encoding="utf-8")
+    with pytest.raises(ValueError, match=page.name):
+        VaultWriter(vault_path=vault).update_fragment(NOTE, "All new.")
+    (year,) = (vault / "01-Fragments").rglob("*year*.md")
+    assert frontmatter.load(str(year)).content == WHOLE
+    # The same text again takes no part away, so it needs none of them.
+    assert VaultWriter(vault_path=vault).update_fragment(NOTE, f"{WHOLE}\n") == year
+
+
+@pytest.mark.parametrize("change", ["tag", "bare tag", "comment", "folder"])
+def test_a_part_the_owner_kept_something_in_is_set_aside(
+    vault: Path, change: str
+) -> None:
+    """A tag, a line in its header, or a place of their own is theirs."""
+    if change == "folder":
+        page = _edit(vault, "low")
+        folder = vault / "01-Fragments" / "Mine"
+        folder.mkdir()
+        page.rename(folder / page.name)
+    else:
+        mine = {"tag": {"tags": ["keep"]}, "bare tag": {"tags": 2026}}
+        _edit(vault, "low", **mine.get(change, {"mine": 1}))
+    VaultWriter(vault_path=vault).update_fragment(NOTE, "All new.")
+    assert sorted(_live(vault)) == ["other", "year"]
+    assert _aside(vault) == ["low"]
+
+
+def test_parts_that_name_each_other_end_an_edit(vault: Path) -> None:
+    """A header someone edited into a ring is no trouble here either."""
+    _edit(vault, "word", child_ids=["frag-up", "frag-year"], privacy_tier="intimate")
+    VaultWriter(vault_path=vault).update_fragment(NOTE, "All new.")
+    assert _live(vault)["year"]["privacy_tier"] == "intimate"
