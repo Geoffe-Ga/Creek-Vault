@@ -516,6 +516,9 @@ to locate the originating commit for any reference below.
   request deadline for nothing. The route is now asked for its model first.
   The answer is the same: ungrounded. Bounding the read when grounding does
   work stays with #2288.
+- **A test holds the shared pool to that same question (#2371).** The pool needs
+  no local model, and a change that asked it for one would have switched
+  grounding off on a managed vault unseen. No behaviour changes.
 - **A scoped purge erases the notes written from a pair (#2366).** A paradox or
   synchronicity note holds both fragments' titles and a model's sentence about
   them. Purge took the erased id out and left the words, in the note and in an
