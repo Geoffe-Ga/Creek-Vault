@@ -22,7 +22,6 @@ from creek.classify.turns import (
     parts,
     passages,
     questions,
-    stretches,
     turn_finder,
 )
 from creek.config import CreekConfig, LLMConfig
@@ -120,38 +119,30 @@ class TestParts:
         assert parts(["a ", "b "], [OPEN, OPEN]) == [(OPEN, "a b")]
 
 
-class TestAgreed:
-    """The two looks at a part have to name the same phase."""
+W, D, B = Phase.WITHDRAWAL, Phase.DIMINISHING, Phase.BOTTOMING_OUT
+S, R, P = Phase.RESTORATION, Phase.RISING, Phase.PEAKING
 
-    def test_two_phases_of_going_down_will_do(self) -> None:
-        """Energy ebbs in both, and the part keeps the phase it was sorted in."""
-        assert agreed(
-            [Phase.DIMINISHING, Phase.RESTORATION],
-            [Phase.WITHDRAWAL, Phase.RESTORATION],
-        ) == [Phase.WITHDRAWAL, Phase.RESTORATION]
 
-    def test_an_essay_about_getting_better_is_one_part(self) -> None:
-        """The answers ``qwen3:8b`` gave for one that never changes (#2596)."""
-        looks = agreed(
-            [Phase.RESTORATION, Phase.WITHDRAWAL, Phase.RESTORATION],
-            [Phase.PEAKING, Phase.RISING, Phase.RESTORATION],
-        )
-        assert looks == [OPEN, OPEN, Phase.RESTORATION]
-        assert len(stretches(looks)) == 1
-
-    def test_down_in_one_and_up_in_the_other_is_no_phase(self) -> None:
-        """The model can't tell, so its word doesn't cut the note."""
-        assert agreed(
-            [Phase.RESTORATION, Phase.WITHDRAWAL, Phase.RESTORATION],
-            [Phase.RESTORATION, Phase.PEAKING, Phase.RESTORATION],
-        ) == [Phase.RESTORATION, OPEN, Phase.RESTORATION]
-
-    def test_one_sure_neighbour_in_the_same_phase_is_enough(self) -> None:
-        """Both parts belong to one stretch."""
-        assert agreed(
-            [Phase.BOTTOMING_OUT, Phase.RISING, Phase.RISING],
-            [Phase.RISING, Phase.RISING, OPEN],
-        ) == [Phase.RISING, Phase.RISING, OPEN]
+@pytest.mark.parametrize(
+    ("turned", "own", "stretches"),
+    [
+        pytest.param([W, B, S], [W, B, S], [(W, 1), (B, 1), (S, 1)], id="burnout"),
+        pytest.param([D, S], [W, S], [(W, 1), (S, 1)], id="an ebb is an ebb"),
+        pytest.param([B, W, S], [B, W, R], [(B, 1), (W, 1), (R, 1)], id="recovery"),
+        pytest.param([D, W, D], [W, D, W], [(W, 3)], id="one long ebb"),
+        pytest.param([S, W, S], [P, R, S], [(S, 3)], id="getting better"),
+        pytest.param([R, P, R], [P, R, R], [(R, 3)], id="a new project"),
+        pytest.param([S, W, S], [S, P, S], [(S, 3)], id="doubt in the middle"),
+        pytest.param([W, S, R], [P, S, R], [(S, 2), (R, 1)], id="doubt at the start"),
+        pytest.param([B, R, R], [R, R, OPEN], [(R, 3)], id="open at the end"),
+        pytest.param([S, R], [OPEN, OPEN], [(OPEN, 2)], id="nothing to go by"),
+    ],
+)
+def test_where_two_looks_agree_on_a_turn(
+    turned: list[Phase], own: list[Phase], stretches: list[tuple[Phase, int]]
+) -> None:
+    """Between the halves of the cycle, or by name inside one (#2596, #2598)."""
+    assert agreed(turned, own) == stretches
 
 
 class TestQuestion:

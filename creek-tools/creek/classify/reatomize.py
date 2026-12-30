@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import TYPE_CHECKING, Literal
 
 from creek.atomize.split import (
@@ -43,7 +44,7 @@ from creek.atomize.split import (
     default_sentence_tokenizer,
     split,
 )
-from creek.classify.turns import agreed, stretches
+from creek.classify.turns import agreed
 from creek.ingest.base import IngestedFragment
 from creek.models import (
     Dosage,
@@ -427,8 +428,7 @@ def _joined(
 ) -> list[tuple[IngestedFragment, bool]]:
     """Sort the parts of *note*, and join those that turn out to be one.
 
-    Neighbours that come out in the same phase are one part. So is a part that
-    shows no phase, or on which the two looks disagree, with the one before it.
+    :func:`~creek.classify.turns.agreed` says which neighbours are one part.
 
     A joined part takes the verdict of its longest member in that phase. It is
     not sorted once more: both looks at its members agreed on the phase, and a
@@ -443,18 +443,28 @@ def _joined(
         The parts that are left, each with whether the model gave a verdict.
     """
     judged = [classifier(_with_open_phase(part)) for part in turned]
-    own = [_phase_of(part) for part, _verdict in judged]
-    found = stretches(agreed([_phase_of(part) for part in turned], own))
-    texts = ["\n\n".join(turned[place].body for place in held) for _, held in found]
+    found = agreed(
+        [_phase_of(part) for part in turned],
+        [_phase_of(part) for part, _verdict in judged],
+    )
+    places = iter(judged)
+    held = [(phase, list(islice(places, size))) for phase, size in found]
+    texts = ["\n\n".join(part.body for part, _ in some) for _, some in held]
     result: list[tuple[IngestedFragment, bool]] = []
-    for piece, (phase, held) in zip(cut(note, texts), found, strict=True):
-        showing = [place for place in held if own[place] == phase] or held
-        longest = max(showing, key=lambda place: len(turned[place].body))
-        part, verdict = judged[longest]
+    for piece, (phase, some) in zip(cut(note, texts), held, strict=True):
+        part, verdict = _best_named(some, phase)
         named = {"id": piece.fragment.id, "title": piece.fragment.title}
         fragment = part.fragment.model_copy(update=named)
         result.append((IngestedFragment(fragment=fragment, body=piece.body), verdict))
     return result
+
+
+def _best_named(
+    judged: list[tuple[IngestedFragment, bool]], phase: Phase
+) -> tuple[IngestedFragment, bool]:
+    """Return the longest of *judged* that is in *phase*, or the longest of all."""
+    showing = [(part, ok) for part, ok in judged if _phase_of(part) == phase]
+    return max(showing or judged, key=lambda member: len(member[0].body))
 
 
 def _phase_of(note: IngestedFragment) -> Phase:

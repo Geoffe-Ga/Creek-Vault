@@ -74,9 +74,9 @@ id list means, stay with the callers (``creek.compile.engine``,
 The filter accepts an optional :class:`PrivacyTierOverride` representing
 the operator-supplied ``--include-tier`` flag. When the override raises
 the included tier above the default, the caller is responsible for
-writing an entry to the privacy audit log via
-:func:`record_privacy_override`; the helper exposes
-:func:`override_elevates` so callers can detect when an audit is owed.
+writing an entry to the privacy audit log.
+:func:`record_elevated_override` writes one exactly when
+:func:`override_elevates` says it is owed.
 """
 
 from __future__ import annotations
@@ -527,7 +527,9 @@ def source_tiers(vault_path: Path, fragment_ids: Iterable[str]) -> list[PrivacyT
     hand the LLM the named fragments' own content and render no
     ``structural_path`` breadcrumb, so an ancestor's title never reaches
     their prompts and ranking ancestry there would refuse calls that leak
-    nothing. ``creek.compile`` is the one caller whose prompt *does* render
+    nothing. (A note's own mark does cover the parts it was split into,
+    for every reader: the loader raises them, #2620.)
+    ``creek.compile`` is the one caller whose prompt *does* render
     ancestry, and it ranks :meth:`AncestorIndex.chain_tiers` over the
     engine's walk instead (#930). The two are two
     functions rather than one flag because they answer two different
@@ -928,7 +930,8 @@ def record_privacy_override(
 
     Args:
         vault_path: Vault root under which the audit log lives.
-        command: CLI subcommand name (e.g. ``"mine"``, ``"draft"``).
+        command: CLI subcommand name (e.g. ``"mine"``, ``"draft"``) or MCP
+            tool name (``"creek.skills.refresh"``).
         fragment_ids: Fragment IDs included by the override.
         operator: Identity of the operator that issued the override.
         override: The :class:`PrivacyTierOverride` value that was
@@ -943,6 +946,38 @@ def record_privacy_override(
         "fragment_ids": list(fragment_ids),
     }
     log.append(payload)
+
+
+def record_elevated_override(
+    *,
+    vault_path: Path,
+    command: str,
+    fragment_ids: Iterable[str],
+    operator: str,
+    override: PrivacyTierOverride | None,
+) -> None:
+    """Append a privacy-override audit entry when *override* elevates.
+
+    The rule for *when* an entry is owed, beside the writer, so the command
+    line and the MCP tools apply the same one (#2377).
+
+    Args:
+        vault_path: Vault root under which the audit log lives.
+        command: The CLI subcommand or MCP tool that ran.
+        fragment_ids: Ids of the fragments the run used.
+        operator: Identity of whoever asked for the run.
+        override: The ceiling the run was given. ``None`` and ``OPEN`` are
+            the default, and record nothing.
+    """
+    if not override_elevates(override):
+        return
+    record_privacy_override(
+        vault_path=vault_path,
+        command=command,
+        fragment_ids=fragment_ids,
+        operator=operator,
+        override=override,
+    )
 
 
 @dataclass(frozen=True)

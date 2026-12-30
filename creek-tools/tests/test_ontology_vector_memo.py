@@ -69,21 +69,27 @@ def _write_cache(path: Path, count: int, seed: int = 2251) -> None:
     linker.save_cache_matrix(metas, matrix, path)
 
 
-def _retained_by_memo(vault: Path) -> int:
-    """Return the traced bytes a filled memo keeps once its read is done."""
-    memo = agents_module._SharedVectors()
+def _held_by_memo(vault: Path) -> int:
+    """Return the traced bytes that come back when a filled memo is let go.
+
+    Counted on the way out and not on the way in: the trace covers the whole
+    process, so a cost paid once by whoever gets there first (an import, the
+    interpreter's table of interned strings doubling) can land in the read.
+    Such a block stays when the memo goes, so it is never in this number.
+    """
     config = CreekConfig()
-    gc.collect()
     tracemalloc.start()
     try:
-        base, _ = tracemalloc.get_traced_memory()
-        memo.get(vault, config)
+        memo = agents_module._SharedVectors()
+        assert memo.get(vault, config)
         gc.collect()
-        retained, _ = tracemalloc.get_traced_memory()
+        with_memo, _ = tracemalloc.get_traced_memory()
+        del memo
+        gc.collect()
+        without, _ = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert memo.get(vault, config)  # still held after the measurement
-    return retained - base
+    return with_memo - without
 
 
 class TestTheMemoIsMatrixLevelPerFragment:
@@ -93,49 +99,44 @@ class TestTheMemoIsMatrixLevelPerFragment:
     are not traced): a ``dict[str, list[float]]`` memo retains ~31 KB
     (~7.6 rows) per fragment; the matrix memo ~4.2 KB (~1 row). The bound
     sits between, with margin either way.
-
-    Each size is read several times and the lowest figure kept. The trace
-    covers the whole process, so a cost paid once by whoever gets there first
-    is charged to the read it lands in: a first import, or the interpreter's
-    table of interned strings doubling, a single 7.7 MB block late in a full
-    run that read as 12.7 KB per fragment. Such a cost lands in one read; what
-    the memo keeps is in all of them. Three reads, because two costs did once
-    land in two: the doubling, and the block the last test here allocates.
     """
 
     _SMALL = 300
     _LARGE = 1200
-    _RETAINED_BOUND = 2 * _ROW_BYTES
-    _READS = 3
+    _HELD_BOUND = 2 * _ROW_BYTES
 
-    def _kept(self, tmp_path: Path, count: int) -> int:
+    def _held(self, tmp_path: Path, count: int) -> int:
         vault = tmp_path / f"vault-{count}"
         _write_cache(embeddings_cache_path(vault), count)
-        return min(_retained_by_memo(vault) for _ in range(self._READS))
+        return _held_by_memo(vault)
+
+    def _held_per_fragment(self, tmp_path: Path) -> float:
+        """Return the slope between the two cache sizes, so fixed costs cancel."""
+        small = self._held(tmp_path, self._SMALL)
+        large = self._held(tmp_path, self._LARGE)
+        return (large - small) / (self._LARGE - self._SMALL)
 
     def test_the_shared_memo(self, tmp_path: Path) -> None:
         """What one ``OntologySpecialist`` keeps between gathers."""
-        small = self._kept(tmp_path, self._SMALL)
-        large = self._kept(tmp_path, self._LARGE)
-        kept = (large - small) / (self._LARGE - self._SMALL)
+        held = self._held_per_fragment(tmp_path)
 
-        assert kept <= self._RETAINED_BOUND, f"{kept / 1e3:.1f} KB kept per fragment"
+        assert _ROW_BYTES <= held <= self._HELD_BOUND, f"{held / 1e3:.1f} KB held"
 
     def test_a_one_time_process_cost_is_not_charged_to_the_memo(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Blocks the process allocates once each, mid-read, do not fail the memo."""
+        """Blocks the process allocates and keeps, in every read, change nothing."""
         real = agents_module._cached_vectors
         process_wide: list[bytearray] = []
 
         def _read(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
-            if vault.name.endswith(str(self._LARGE)) and len(process_wide) < 2:
+            if vault.name.endswith(str(self._LARGE)):
                 process_wide.append(bytearray(8_000_000))
             return real(vault, config)
 
         monkeypatch.setattr(agents_module, "_cached_vectors", _read)
         self.test_the_shared_memo(tmp_path)
-        assert len(process_wide) == 2
+        assert process_wide
 
 
 def test_the_memo_holds_a_float32_matrix(tmp_path: Path) -> None:

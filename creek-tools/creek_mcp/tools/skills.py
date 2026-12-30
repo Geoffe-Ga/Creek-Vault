@@ -6,11 +6,10 @@ treated as a write tool because it produces new files. The wrapper
 records the skill-tree directory in the audit entry's ``created_path``
 field.
 
-``affected_fragment_ids`` is still empty here, and #1281 left it that way on
-purpose. That issue gave ``creek skills generate`` a scope in
-``audit/privacy.jsonl``. This tool writes ``audit/mcp.jsonl`` instead and never
-appends to ``privacy.jsonl`` at any ceiling, which is a wider gap than an empty
-list and needs its own decision about what an elevated MCP call should record.
+A refresh above ``open`` also appends one entry to ``audit/privacy.jsonl``,
+naming the fragments it quoted, through the same call ``creek skills generate``
+uses (#2377). ``affected_fragment_ids`` in ``audit/mcp.jsonl`` stays empty: the
+list of what was quoted is kept in the privacy log alone.
 """
 
 from __future__ import annotations
@@ -73,11 +72,20 @@ def skills_refresh_tool(
     tree whose ``## Exemplar Passages`` sections all carry the "no
     qualifying exemplars" placeholder. That is the gate working, not an
     empty vault; a broader ceiling recovers them.
+
+    A refresh above ``open`` is recorded in ``audit/privacy.jsonl`` with the
+    ids it quoted, under this tool's name and *consumer*, and so is one that
+    fails part way (#2377). A refresh at ``open`` records nothing there.
     """
     output = vault_path / _SKILLS_RELDIR
     written = SkillTreeGenerator(
         override=to_privacy_override(privacy_tier_ceiling),
-    ).generate_all_skills(vault_path, output)
+    ).generate_and_record(
+        vault_path,
+        output,
+        command=TOOL_NAME,
+        operator=consumer,
+    )
     relative = [str(p.relative_to(vault_path)) for p in written]
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,

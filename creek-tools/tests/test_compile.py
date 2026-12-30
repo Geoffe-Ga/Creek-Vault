@@ -2104,9 +2104,11 @@ def test_compile_to_vault_routes_on_a_parent_the_level_policy_dropped(
     # (i) the dropped parent still set the routing tier.
     assert factory.tiers == [PrivacyTier.INTIMATE]
     prompt = factory.prompts[0]
-    # the policy really did drop it — its body is gone, the child's is not.
+    # the policy really did drop it — it has no entry of its own, the child has.
     assert "the intimate parent body" not in prompt
-    assert "the open child body" in prompt
+    assert "title: On grief" in prompt
+    # The child is a piece of an intimate note, so it is summarised as one (#2620).
+    assert "the open child body" not in prompt
     # (ii) and yet its title egressed anyway, as the child's breadcrumb.
     assert f"structural_path: {_INTIMATE_TITLE}" in prompt
 
