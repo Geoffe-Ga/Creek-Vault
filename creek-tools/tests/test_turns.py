@@ -15,7 +15,9 @@ from creek.classify.llm import LLMClassificationResult, LLMClassifier
 from creek.classify.llm.providers import RequestKeyRejectedError
 from creek.classify.structured import ShapedPrompt
 from creek.classify.turns import (
-    MAX_PASSAGE_CHARS,
+    ANSWER_TOKENS,
+    MIN_ANSWER_TOKENS,
+    CutUnansweredError,
     agreed,
     build_turns_prompt,
     parse_turns,
@@ -94,7 +96,7 @@ class TestPassages:
         groups = questions(read)
         assert len(groups) > 1
         assert [text for group in groups for text in group] == read
-        assert all(sum(map(len, group)) <= MAX_PASSAGE_CHARS for group in groups)
+        assert all(sum(map(len, group)) < 8_192 for group in groups)
 
 
 class TestParts:
@@ -179,14 +181,49 @@ class TestQuestion:
             _answer(("I have nothing left", "none")),
         ],
     )
-    def test_an_unreadable_answer_finds_no_turn(self, answer: str) -> None:
+    def test_an_answer_without_a_phase_finds_no_turn(self, answer: str) -> None:
         """Nothing is guessed."""
         assert parse_turns(answer, [LOW, UP]) == [OPEN, OPEN]
 
+    def test_an_unreadable_answer_is_logged_without_its_words(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An answer that was cut off looks like a note that never turns."""
+        parse_turns('{"passages": [{"shown": "I have nothing', [LOW, UP])
+        assert "2 passages could not be read" in caplog.text
+        assert "nothing left" not in caplog.text
+        assert "I have" not in caplog.text
+
+    def test_there_is_room_for_every_passage_in_the_answer(self) -> None:
+        """A long note's answer is longer than a provider's own limit."""
+        asked: list[int] = []
+
+        def _short(_prompt: str, *, max_tokens: int) -> str:
+            asked.append(max_tokens)
+            return "{}"
+
+        for count in (2, 60):
+            with patch.object(LLMClassifier, "invoke_prompt", side_effect=_short):
+                turn_finder(LLMClassifier(LLMConfig(), available=True))(
+                    _note("\n\n".join([" ".join(["word"] * 20)] * count))
+                )
+        assert asked == [MIN_ANSWER_TOKENS, 60 * ANSWER_TOKENS]
+
+    def test_the_last_passage_is_whole_in_every_question(self) -> None:
+        """Code fences are longer in the prompt than in the note (#2621)."""
+        fenced = "```\nx = 1\n```\n" * 12 + "The last words of it."
+        asked = questions([fenced] * 60)
+        assert len(asked) > 1
+        assert sum(len(group) for group in asked) == 60
+        for group in asked:
+            prompt = build_turns_prompt(group)
+            assert prompt.count("The last words of it.") == len(group)
+
     @pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), ValueError("bad")])
-    def test_a_failed_call_leaves_the_note_whole(self, failure: Exception) -> None:
-        """The note keeps the label it already has."""
-        assert _find(failure) == []
+    def test_a_failed_call_is_no_answer(self, failure: Exception) -> None:
+        """Nobody has said that the note stays in one phase (#2621)."""
+        with pytest.raises(CutUnansweredError):
+            _find(failure)
 
     def test_a_refused_key_ends_the_run(self) -> None:
         """As it does everywhere else: every further call would be refused."""
@@ -197,16 +234,20 @@ class TestQuestion:
 def _find(failure: Exception) -> list[IngestedFragment]:
     """Look for turns with a model whose call ends in *failure*."""
     llm = LLMClassifier(LLMConfig(), available=True)
-    note = IngestedFragment(
+    with patch.object(LLMClassifier, "invoke_prompt", side_effect=failure):
+        return turn_finder(llm)(_note(f"{LOW}\n\n{UP}"))
+
+
+def _note(body: str) -> IngestedFragment:
+    """Return a note that says *body*."""
+    return IngestedFragment(
         fragment=Fragment(
             id="frag-two",
             title="Two states",
             source=FragmentSource(platform=SourcePlatform.MARKDOWN),
         ),
-        body=f"{LOW}\n\n{UP}",
+        body=body,
     )
-    with patch.object(LLMClassifier, "invoke_prompt", side_effect=failure):
-        return turn_finder(llm)(note)
 
 
 # ---- The whole pass --------------------------------------------------------
@@ -257,7 +298,7 @@ class _Vault:
             self.asked.append(content)
             return sort(fragment, content)
 
-        def _turns(prompt: str) -> str:
+        def _turns(prompt: str, *, max_tokens: int | None = None) -> str:
             self.asked.append(prompt)
             return turns
 

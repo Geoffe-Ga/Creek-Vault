@@ -217,7 +217,7 @@ from creek.classify.reatomize import (
     without_own_phase,
 )
 from creek.classify.tags_pass import TAGS_KEY, apply_tags
-from creek.classify.turns import turn_finder
+from creek.classify.turns import CutUnansweredError, turn_finder
 from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
 from creek.models import Fragment, PraxisPotential, PrivacyTier
@@ -230,7 +230,12 @@ from creek.vault.mutations import (
     hold_content_mutation_in_batches,
 )
 from creek.vault.notes_above import NotesAbove
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
+from creek.vault.reader import (
+    FRONTMATTER_LOAD_ERRORS,
+    at_tier,
+    load_post_or_raise,
+    try_load_fragment,
+)
 from creek.vault.writer import VaultWriter
 
 LLM_PROGRESS_FILENAME = "llm-progress.jsonl"
@@ -1409,11 +1414,15 @@ class _Staged:
         fingerprint: :func:`~creek.vault.mutations.file_fingerprint` of the
             file as loaded, which it must still match when the verdict is
             written.
+        parts: The parts below it that the vault holds.
+        named: Those that it names itself.
     """
 
     md_file: Path
     prepared: _PreparedFragment
     fingerprint: Fingerprint | None
+    parts: frozenset[str] = frozenset()
+    named: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1427,6 +1436,8 @@ class _Verdict:
         reasoning: The routed reasoning trace.
         tags_before: The fragment's tags before the hashtag merge.
         tree: The fragment and its parts, when it is to be split.
+        parts_by: The provider that sorted the parts.
+        uncut: The fragment as it is written when the parts can't be.
     """
 
     staged: _Staged
@@ -1435,6 +1446,8 @@ class _Verdict:
     reasoning: str
     tags_before: list[str]
     tree: ClassificationTree | None = None
+    parts_by: str = ""
+    uncut: Fragment | None = None
 
 
 def _paced(
@@ -1875,9 +1888,67 @@ def _stage_file(md_file: Path, context: _PassContext) -> _Staged | None:
     )
     if prepared is None:
         return None
+    parts = context.notes_above.below(prepared.fragment)
+    routed = _routed_by_its_parts(prepared, parts, context)
+    if routed.llm is None:
+        context.counts.withheld_above_ceiling += 1
+        _leave_unjudged(md_file, routed, context.counts)
+        return None
     return _Staged(
-        md_file=md_file, prepared=prepared, fingerprint=file_fingerprint(md_file)
+        md_file=md_file,
+        prepared=routed,
+        fingerprint=file_fingerprint(md_file),
+        parts=parts,
+        named=_named_parts(prepared.fragment, parts, context.vault_writer),
     )
+
+
+def _named_parts(
+    note: Fragment, parts: frozenset[str], writer: VaultWriter | None
+) -> list[str]:
+    """Return those of the parts *note* names that are in the vault.
+
+    One whose front matter is broken has no row in the index, so its file is
+    looked for too. A pass that doesn't cut has no use for the answer, and
+    takes the note's word for it.
+    """
+    if writer is None:
+        return note.child_ids
+    return [
+        part
+        for part in note.child_ids
+        if part in parts or writer.find_fragment(part) is not None
+    ]
+
+
+def _routed_by_its_parts(
+    prepared: _PreparedFragment, parts: frozenset[str], context: _PassContext
+) -> _PreparedFragment:
+    """Return *prepared*, kept on the device when one of its *parts* has to be.
+
+    The note holds the same words as its parts. When the owner marked one of
+    them intimate and not the note, the note goes where that part may go, and
+    keeps its own mark (#2621). With no model on the device, only this note is
+    left out and not the whole run.
+    """
+    note = prepared.fragment
+    tier = tier_of(_as_private_as_its_parts(note, parts, context))
+    if tier is tier_of(note) or tier is not PrivacyTier.INTIMATE:
+        return prepared
+    try:
+        llm = context.tier_classifiers.for_tier(tier)
+    except IntimateRoutingError:
+        llm = None
+    return replace(prepared, llm=llm, pool_tier=pool_wire_tier(tier))
+
+
+def _as_private_as_its_parts(
+    note: Fragment, parts: frozenset[str], context: _PassContext
+) -> Fragment:
+    """Return *note*, at the tier of the most private of *parts* if that is more."""
+    for part in parts:
+        note = at_tier(note, {}, context.notes_above.tier(part))[0]
+    return note
 
 
 def _judge(staged: _Staged, context: _PassContext) -> _Verdict:
@@ -1908,44 +1979,89 @@ def _judge(staged: _Staged, context: _PassContext) -> _Verdict:
             llm=prepared.llm,
             weighted_classification=context.classification_config.weighted_classification,
         )
-    tags_before = new_fragment.tags.copy()
-    tree: ClassificationTree | None = None
-    if outcome is not ClassifyOutcome.LLM_FAILED:
-        # #878: extract the body's hashtags into ``tags``; a union, so it is
-        # order-independent with respect to everything around it.
-        new_fragment = apply_tags(new_fragment, prepared.body)
-        if new_fragment.child_ids:
-            new_fragment = without_own_phase(new_fragment)
-        tree = _split_when_asked(new_fragment, prepared, context)
-    return _Verdict(
+    verdict = _Verdict(
         staged=staged,
         new_fragment=new_fragment,
         outcome=outcome,
         reasoning=reasoning,
-        tags_before=tags_before,
+        tags_before=new_fragment.tags.copy(),
+    )
+    if outcome is ClassifyOutcome.LLM_FAILED:
+        return verdict
+    # #878: extract the body's hashtags into ``tags``; a union, so it is
+    # order-independent with respect to everything around it.
+    tagged = apply_tags(new_fragment, prepared.body)
+    try:
+        return _split_when_asked(replace(verdict, new_fragment=tagged), context)
+    except CutUnansweredError as exc:
+        # Kept, the verdict would settle the note whole, and no later pass
+        # would ask where it turns (#2621).
+        return replace(verdict, outcome=ClassifyOutcome.LLM_FAILED, reasoning=str(exc))
+
+
+def _split_when_asked(verdict: _Verdict, context: _PassContext) -> _Verdict:
+    """Return *verdict* with the note as it splits, when this pass splits notes.
+
+    A note that has all its parts keeps them, and has no phase of its own. One
+    whose parts are all gone is whole again, and one that lacks a few is cut
+    anew to get them back. No pass takes a part away: they are the owner's. So a
+    note is only cut when the parts there are belong to that cut (#2621).
+    """
+    staged, note = verdict.staged, verdict.new_fragment
+    held = staged.named
+    whole = note.model_copy(update={"child_ids": []})
+    uncut = _still_cut(note, staged.prepared.fragment) if held else whole
+    verdict = replace(verdict, new_fragment=uncut, uncut=uncut)
+    if context.vault_writer is None or (held and held == note.child_ids):
+        return verdict
+    return _cut_anew(verdict, whole, context)
+
+
+def _cut_anew(verdict: _Verdict, whole: Fragment, context: _PassContext) -> _Verdict:
+    """Return *verdict* with the parts of *whole*, or as it is without any."""
+    prepared, held = verdict.staged.prepared, verdict.staged.parts
+    # #1877: resolved from the tier being written, never assumed.
+    llm = _reatomize_classifier_for(
+        context.tier_classifiers,
+        _as_private_as_its_parts(whole, held, context),
+        recorded=not prepared.owns_tier,
+    )
+    if llm is None:
+        return verdict
+    with (
+        _classify_permit(context.throttle, llm),
+        declared_pool_request(prepared.pool_tier),
+    ):
+        tree = _reatomize(
+            root_fragment=whole,
+            body=prepared.body,
+            llm=llm,
+            classification_config=context.classification_config,
+        )
+    if tree is None or not held.union(verdict.staged.named) <= {
+        node.fragment.fragment.id for node in _nodes_below(tree)
+    }:
+        return verdict
+    return replace(
+        verdict,
+        new_fragment=tree.fragment.fragment,
         tree=tree,
+        parts_by=llm.config.provider,
     )
 
 
-def _split_when_asked(
-    fragment: Fragment, prepared: _PreparedFragment, context: _PassContext
-) -> ClassificationTree | None:
-    """Return *fragment* as it splits, when this pass splits notes at all."""
-    if context.vault_writer is None:
-        return None
-    with (
-        _classify_permit(context.throttle, prepared.llm),
-        declared_pool_request(prepared.pool_tier),
-    ):
-        return _reatomize(
-            root_fragment=fragment,
-            body=prepared.body,
-            # #1877: resolved from the tier being written, never assumed.
-            llm=_reatomize_classifier_for(
-                context.tier_classifiers, fragment, recorded=not prepared.owns_tier
-            ),
-            classification_config=context.classification_config,
-        )
+def _still_cut(sorted_again: Fragment, note: Fragment) -> Fragment:
+    """Return *sorted_again* with what its parts say left to them.
+
+    Its phase is in its parts, a practice is filed from the part that holds it,
+    and a weighted profile was added up from theirs.
+    """
+    kept = {
+        "praxis_potential": note.praxis_potential,
+        "praxis_type": note.praxis_type,
+        "weighted": note.weighted or sorted_again.weighted,
+    }
+    return without_own_phase(sorted_again).model_copy(update=kept)
 
 
 def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
@@ -1971,23 +2087,17 @@ def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
         counts.llm_failure_reason = verdict.reasoning or counts.llm_failure_reason
         _record_failed_call(staged.md_file, prepared, counts)
         return
-    new_fragment = verdict.new_fragment
+    # FEAT-023 wire-up (issue #318): the parts are persisted first, so the
+    # root's own write below can name them. (Commits run on the batch thread
+    # alone, so the shared VaultWriter is never touched concurrently.)
+    new_fragment = _place_parts(verdict, context)
+    if new_fragment is None:
+        return
     _record_praxis(
         PraxisPotential(prepared.fragment.praxis_potential), new_fragment, counts
     )
     _record_tags(verdict.tags_before, new_fragment, counts)
     llm = prepared.llm
-    # FEAT-023 wire-up (issue #318): the parts are persisted first, so the
-    # root's own write below can name them. (Commits run on the batch thread
-    # alone, so the shared VaultWriter is never touched concurrently.)
-    if verdict.tree is not None and context.vault_writer is not None:
-        new_fragment = _persist_children(
-            verdict.tree,
-            root_tier=tier_of(new_fragment),
-            provider=llm.config.provider if llm is not None else "",
-            vault_writer=context.vault_writer,
-            counts=counts,
-        )
     _finalise_fragment_write(
         md_file=staged.md_file,
         new_fragment=new_fragment,
@@ -2003,6 +2113,93 @@ def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
         progress_path=context.progress_path,
         trace_log_path=context.trace_log_path,
     )
+
+
+def _place_parts(verdict: _Verdict, context: _PassContext) -> Fragment | None:
+    """Write the parts a note was cut into, and return the note that names them.
+
+    The parts come first, and the note's own file after them. A pass that fails
+    or is broken off in between leaves the note as it was, and the next one cuts
+    it again and keeps the parts that are there already (#2621).
+
+    Args:
+        verdict: The model's verdict on the note.
+        context: The pass's shared state.
+
+    Returns:
+        The note as it is to be written. ``None`` when a part could not be
+        written: the note then has no verdict from this pass.
+    """
+    note, writer = verdict.new_fragment, context.vault_writer
+    if verdict.tree is None or writer is None:
+        return note
+    try:
+        fits = _fits(verdict.tree, writer, context.notes_above)
+        placed = (
+            _persist_children(
+                verdict.tree,
+                root_tier=tier_of(note),
+                provider=verdict.parts_by,
+                vault_writer=writer,
+            )
+            if fits
+            else verdict.uncut
+        )
+    except (OSError, KeyError, ValueError) as exc:
+        # The exception's type only: its text can name a file, or quote one.
+        context.counts.errors.append(
+            f"failed to write the parts of {note.id} ({type(exc).__name__})"
+        )
+        staged = verdict.staged
+        _leave_unjudged(staged.md_file, staged.prepared, context.counts)
+        return None
+    return placed
+
+
+def _fits(
+    tree: ClassificationTree, writer: VaultWriter, notes_above: NotesAbove
+) -> bool:
+    """Return whether every part of *tree* that is there already says the same.
+
+    A part's id is its place in the note, and a file that has the id is kept. One
+    that the owner has written in, or that an earlier cut made elsewhere in the
+    note or cut further, would leave words out of the parts, or have them twice.
+    """
+    for node in _nodes_below(tree):
+        planned = node.fragment
+        path = writer.find_fragment(planned.fragment.id)
+        if path is None:
+            if notes_above.tier(planned.fragment.id) is not None:
+                # Its owner has moved it out of reach of the writer.
+                return False
+        elif not _says_the_same(path, planned, _named_below(node)):
+            return False
+    return True
+
+
+def _says_the_same(path: Path, planned: IngestedFragment, parts: list[str]) -> bool:
+    """Return whether the file at *path* has the words and the *parts* planned."""
+    try:
+        post = load_post_or_raise(path)
+    except ValueError:
+        # Nobody can tell what is in it, so it is left alone.
+        return False
+    return (
+        post.content.split() == planned.body.split()
+        and post.get("child_ids", []) == parts
+    )
+
+
+def _named_below(tree: ClassificationTree) -> list[str]:
+    """Return the ids of the parts that *tree*'s own note is to name."""
+    return [node.fragment.fragment.id for node in tree.children]
+
+
+def _nodes_below(tree: ClassificationTree) -> Iterator[ClassificationTree]:
+    """Yield every node under *tree*."""
+    for node in tree.children:
+        yield node
+        yield from _nodes_below(node)
 
 
 def _record_failed_call(
@@ -2693,7 +2890,6 @@ def _persist_children(
     root_tier: PrivacyTier,
     provider: str,
     vault_writer: VaultWriter,
-    counts: _RunCounts,
 ) -> Fragment:
     """Write every descendant of *tree* to the vault, and return its root.
 
@@ -2708,34 +2904,31 @@ def _persist_children(
             child that arrives untiered (issue #876).
         provider: The provider that sorted the parts.
         vault_writer: Shared :class:`VaultWriter` instance.
-        counts: Mutable per-run counters; write failures are recorded
-            on :attr:`_RunCounts.errors`, so one does not end the run.
 
     Returns:
-        The root's fragment, naming the parts that were written.
+        The root's fragment, naming its parts.
+
+    Raises:
+        OSError: When a part could not be written. A note that named only some
+            of its parts would hide the rest of its words (#2621).
     """
-    written: list[str] = []
     for node in tree.children:
-        child = _child_with_concrete_tier(
-            _persist_children(
-                node,
-                root_tier=root_tier,
-                provider=provider,
-                vault_writer=vault_writer,
-                counts=counts,
-            ),
-            root_tier,
-        )
-        stamp = _stamp(LLM_METHOD, provider, "") if node.verdict else None
-        try:
+        part = node.fragment.fragment
+        # Before its own parts: they would be nobody's if the pass broke off.
+        if vault_writer.find_fragment(part.id) is None:
             vault_writer.write_fragment(
-                child, body=node.fragment.body, extra_frontmatter=stamp
+                _child_with_concrete_tier(
+                    part.model_copy(update={"child_ids": _named_below(node)}), root_tier
+                ),
+                body=node.fragment.body,
+                extra_frontmatter=(
+                    _stamp(LLM_METHOD, provider, "") if node.verdict else None
+                ),
             )
-        except (OSError, KeyError) as exc:
-            counts.errors.append(f"failed to write reatomized child {child.id}: {exc}")
-        else:
-            written.append(child.id)
-    return tree.fragment.fragment.model_copy(update={"child_ids": written})
+        _persist_children(
+            node, root_tier=root_tier, provider=provider, vault_writer=vault_writer
+        )
+    return tree.fragment.fragment.model_copy(update={"child_ids": _named_below(tree)})
 
 
 def _child_with_concrete_tier(child: Fragment, root_tier: PrivacyTier) -> Fragment:

@@ -15,6 +15,15 @@ to locate the originating commit for any reference below.
   takes a part as at least as private as the note above it, and a classify pass writes
   the mark into the part's file before it asks a model anything. Loosening a note's
   mark loosens nothing else (#2620).
+- **Cutting a note leaves nothing half done.** With `--reatomize`, a failed model call
+  or a part that couldn't be written settled the note without its phase, for good. Now
+  the note stays whole and unsorted, the run counts it, and the next one tries again. A
+  pass that is broken off leaves its parts for the next one to complete. Sorting never
+  removes or replaces a part. A note whose parts you deleted is whole again, and
+  `--force` cuts it anew. A note with an intimate part is sorted by the local model, like
+  that part. Parts no longer copy the feelings, hashtags and practice of the whole note,
+  long notes get room for the whole answer, and the last passages of a question are no
+  longer cut off (#2621).
 - **A note that moves through several phases can be cut where it turns.** An essay
   that starts in a burnout and ends in recovery got one phase, wrong for half of it.
   With `creek classify --reatomize`, which stays off by default, Creek asks the model

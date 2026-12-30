@@ -33,7 +33,7 @@ the persistence concern reusable.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import islice
 from typing import TYPE_CHECKING, Literal
@@ -44,7 +44,8 @@ from creek.atomize.split import (
     default_sentence_tokenizer,
     split,
 )
-from creek.classify.turns import agreed
+from creek.classify.tags_pass import apply_tags, extract
+from creek.classify.turns import CutUnansweredError, agreed
 from creek.ingest.base import IngestedFragment
 from creek.models import (
     Dosage,
@@ -52,6 +53,7 @@ from creek.models import (
     FragmentLevel,
     Frequency,
     Phase,
+    PraxisPotential,
     SourcePlatform,
 )
 
@@ -402,6 +404,61 @@ def _is_accepted(fragment: Fragment, *, verdict: bool) -> bool:
     return verdict and fragment.frequency.primary != Frequency.UNCLASSIFIED.value
 
 
+def _unmarked(part: IngestedFragment, note: IngestedFragment) -> IngestedFragment:
+    """Return *part* without what the model or a hashtag said of all of *note*.
+
+    A part starts as a copy of its note. The phase, the feelings, the practice
+    and the hashtags are each somewhere in the note, and not in every part of
+    it (#2621). A tag that isn't in the note's text was put there by the owner
+    or the source, and stays.
+    """
+    own = _of_its_own(part, note)
+    return _with_open_phase(own)
+
+
+def _of_its_own(part: IngestedFragment, note: IngestedFragment) -> IngestedFragment:
+    """Return *part* without the feelings, practice and hashtags of *note*."""
+    theirs = extract(note.body)
+    fragment = part.fragment.model_copy(
+        update={
+            "emotional_texture": [],
+            "praxis_potential": PraxisPotential.NONE.value,
+            "tags": [tag for tag in part.fragment.tags if tag not in theirs],
+        }
+    )
+    return IngestedFragment(fragment=fragment, body=part.body)
+
+
+def _with_own_tags(part: IngestedFragment) -> IngestedFragment:
+    """Return *part* with the hashtags in its own words."""
+    return IngestedFragment(
+        fragment=apply_tags(part.fragment, part.body), body=part.body
+    )
+
+
+def _all_below(trees: Iterable[ClassificationTree]) -> Iterator[IngestedFragment]:
+    """Yield the parts at the top of *trees* and every part below them."""
+    for tree in trees:
+        yield tree.fragment
+        yield from _all_below(tree.children)
+
+
+def _practised_below(
+    note: IngestedFragment, parts: Iterable[IngestedFragment]
+) -> IngestedFragment:
+    """Return *note* without a practice that one of its *parts* holds.
+
+    It is filed from the part. Filed from the note as well, it would be there
+    twice (#2621).
+    """
+    explicit = PraxisPotential.EXPLICIT.value
+    if all(part.fragment.praxis_potential != explicit for part in parts):
+        return note
+    none = {"praxis_potential": PraxisPotential.NONE.value}
+    fragment = note.fragment.model_copy(update=none)
+    return IngestedFragment(fragment=fragment, body=note.body)
+
+
 def _with_open_phase(note: IngestedFragment) -> IngestedFragment:
     """Return *note* with no phase or dosage of its own."""
     return IngestedFragment(fragment=without_own_phase(note.fragment), body=note.body)
@@ -425,7 +482,7 @@ def _joined(
     note: IngestedFragment,
     turned: list[IngestedFragment],
     classifier: Classifier,
-) -> list[tuple[IngestedFragment, bool]]:
+) -> list[IngestedFragment]:
     """Sort the parts of *note*, and join those that turn out to be one.
 
     :func:`~creek.classify.turns.agreed` says which neighbours are one part.
@@ -440,31 +497,45 @@ def _joined(
         classifier: Sorts one part.
 
     Returns:
-        The parts that are left, each with whether the model gave a verdict.
+        The parts that are left.
+
     """
-    judged = [classifier(_with_open_phase(part)) for part in turned]
+    judged = _sorted_parts(note, turned, classifier)
     found = agreed(
         [_phase_of(part) for part in turned],
-        [_phase_of(part) for part, _verdict in judged],
+        [_phase_of(part) for part in judged],
     )
     places = iter(judged)
     held = [(phase, list(islice(places, size))) for phase, size in found]
-    texts = ["\n\n".join(part.body for part, _ in some) for _, some in held]
-    result: list[tuple[IngestedFragment, bool]] = []
+    texts = ["\n\n".join(part.body for part in some) for _, some in held]
+    result: list[IngestedFragment] = []
     for piece, (phase, some) in zip(cut(note, texts), held, strict=True):
-        part, verdict = _best_named(some, phase)
+        part = _best_named(some, phase)
         named = {"id": piece.fragment.id, "title": piece.fragment.title}
-        fragment = part.fragment.model_copy(update=named)
-        result.append((IngestedFragment(fragment=fragment, body=piece.body), verdict))
+        fragment = apply_tags(part.fragment.model_copy(update=named), piece.body)
+        result.append(IngestedFragment(fragment=fragment, body=piece.body))
     return result
 
 
-def _best_named(
-    judged: list[tuple[IngestedFragment, bool]], phase: Phase
-) -> tuple[IngestedFragment, bool]:
+def _sorted_parts(
+    note: IngestedFragment, turned: list[IngestedFragment], classifier: Classifier
+) -> list[IngestedFragment]:
+    """Return the parts of *note*, each sorted by itself.
+
+    Raises:
+        CutUnansweredError: When the model gave one of them no verdict.
+    """
+    asked = [classifier(_unmarked(part, note)) for part in turned]
+    if not all(verdict for _part, verdict in asked):
+        msg = "the model did not sort every part of a note"
+        raise CutUnansweredError(msg)
+    return [part for part, _verdict in asked]
+
+
+def _best_named(judged: list[IngestedFragment], phase: Phase) -> IngestedFragment:
     """Return the longest of *judged* that is in *phase*, or the longest of all."""
-    showing = [(part, ok) for part, ok in judged if _phase_of(part) == phase]
-    return max(showing or judged, key=lambda member: len(member[0].body))
+    showing = [part for part in judged if _phase_of(part) == phase]
+    return max(showing or judged, key=lambda part: len(part.body))
 
 
 def _phase_of(note: IngestedFragment) -> Phase:
@@ -497,16 +568,15 @@ def _cut_at_turns(
     ):
         return None
     sorted_parts = _joined(note, find_turns(note), classifier)
-    phases = {_phase_of(part) for part, _verdict in sorted_parts}
+    phases = {_phase_of(part) for part in sorted_parts}
     if len(phases - {Phase.UNCLASSIFIED}) < 2:
         return None
     return ClassificationTree(
-        fragment=_with_open_phase(note),
+        fragment=_practised_below(_with_open_phase(note), sorted_parts),
         verdict=True,
         stop_reason="turned",
         children=tuple(
-            _leaf(part, "accepted" if verdict else "terminal", 1, verdict=verdict)
-            for part, verdict in sorted_parts
+            _leaf(part, "accepted", 1, verdict=True) for part in sorted_parts
         ),
     )
 
@@ -524,11 +594,16 @@ def _zoom_in(
     if not children:
         return _leaf(classified, "no_decomposition", depth, verdict=verdict)
     sub_trees = tuple(
-        classify_reatomize(child, classifier, config=config, _depth=depth + 1)
+        classify_reatomize(
+            _with_own_tags(_of_its_own(child, classified)),
+            classifier,
+            config=config,
+            _depth=depth + 1,
+        )
         for child in children
     )
     return ClassificationTree(
-        fragment=classified,
+        fragment=_practised_below(classified, _all_below(sub_trees)),
         verdict=verdict,
         stop_reason="split",
         children=sub_trees,

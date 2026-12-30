@@ -146,11 +146,21 @@ A note gets one phase. An essay that starts in a burnout and ends in recovery ha
 2. Where the phase changes, it cuts the note into parts and sorts each part by itself.
 3. When the parts come out with different phases, they are written as notes of their own, "Title (1 of 3)" and so on. The note itself stays as it is, lists its parts under `child_ids`, and leaves its phase and dosage to them. When they don't, nothing is written.
 
-A note in one phase, or with none, stays whole. So does a chat message, and a note that was cut before. A note the model gave no answer or no frequency is split at its headings and paragraphs instead, down to sentences when that doesn't help.
+Each part has the feelings, hashtags and practice that are in its own words. Tags that aren't in the note's text are kept on all of them.
+
+A note in one phase, or with none, stays whole. So does a chat message, unless you add `--reatomize-direction split`. A note whose answer names no frequency is split at its headings and paragraphs instead, down to sentences when that doesn't help.
+
+Notes that were sorted before are left as they are. To look for turns in those too, add `--force`, which sorts everything again.
+
+Sorting never removes or replaces a part, whatever the flags: they are yours to change. A note that has all its parts keeps them. To have it cut anew, after writing in it for example, delete its parts and run with `--reatomize --force`. If you delete only some, that brings those back.
+
+When a call fails, or a part can't be written, the note gets no verdict and stays whole. The run counts it, and the next one tries again. (Of a note that is split at its paragraphs, only the paragraph whose call failed waits for the next run.) A run that is broken off in the middle of a cut leaves the parts it had written, and the next one adds the rest. If you have written in one of those in the meantime, or the note now turns elsewhere, the note stays whole and the part stays where it is.
+
+A note with a part marked `intimate` is sorted by the model for intimate notes, whatever its own mark.
 
 The parts follow their note. `creek purge` erases them with it, and an edit to the source removes them, so the next run sorts the note again as it now reads. A part you wrote in yourself is set aside in `10-Liminal/Orphaned` instead.
 
-It is off by default. Every note costs one more call to the model, and a cut one a call for each part.
+It is off by default. A note of more than one paragraph costs one more call to the model, and one that seems to turn a call for each part, also when it stays whole in the end.
 
 ## The review queue
 

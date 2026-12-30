@@ -3326,8 +3326,11 @@ def classify(
             "Enable re-atomization for this run regardless of the YAML "
             "default. A fragment whose writer moves through several phases is "
             "cut where the phase changes, and each part is classified. A "
-            "fragment the model gave no verdict or no frequency is split at its "
-            "headings and paragraphs instead."
+            "fragment whose verdict names no frequency is split at its headings "
+            "and paragraphs instead. Fragments sorted before are left as they "
+            "are; add --force to look at those too. Costs one more model call "
+            "for a fragment, and one for each part it may turn into, also when "
+            "it then stays whole."
         ),
     ),
     reatomize_direction: str = typer.Option(
@@ -3335,7 +3338,8 @@ def classify(
         "--reatomize-direction",
         help=(
             "Override the direction heuristic. 'auto' routes by "
-            "source/level; 'split' forces zoom-in."
+            "source/level and leaves chat messages whole; 'split' forces "
+            "zoom-in and cuts those too."
         ),
     ),
 ) -> None:
