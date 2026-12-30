@@ -572,6 +572,12 @@ to locate the originating commit for any reference below.
   where the owner wrote under the reflection prompt, keeps only that. They are
   counted as `pair_notes_erased` (CLI, audit log, `creek.purge.*`), and pair
   notes an earlier purge left behind are cleared by the next one.
+- **A scoped purge reaches a note moved to `10-Liminal/Unnamed/`, and the weekly
+  digest that quotes it (#2369).** Purge looked under `01-Fragments/` only, so a
+  note moved or copied there by hand stayed whole, and its title and first words
+  stayed in the digest. Every file that holds the purged id is now deleted, with
+  every digest that lists it, and all are named in the deleted files. Digests now
+  keep each note's id in a hidden comment so that a purge can find them.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept
