@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 import frontmatter
 
 from creek._containment import vault_markdown
+from creek.classify.llm.pool_boundary import declared_pool_request
 from creek.classify.llm.providers import (
     PROVIDER_CALL_FAILURES,
     RequestKeyRejectedError,
@@ -56,18 +57,21 @@ from creek.classify.llm.router import (
     IntimateRoutingError,
     refuses_off_device,
 )
-from creek.classify.privacy_filter import tier_sensitivity
+from creek.classify.privacy_filter import max_source_tier, tier_sensitivity
 from creek.link import naming
 from creek.models import PrivacyTier
 from creek.vault.links import extract_wikilinks, link_safe_name
 from creek.vault.page_digest import DIGEST_KEY, is_untouched
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+from creek.vault.tier_reading import DEFAULT_TIER
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from creek.classify.llm.base import LLMProvider
+    from creek.classify.llm.pool_boundary import PoolRequestScope
     from creek.config import CreekConfig, LLMConfig
     from creek.models import Fragment
 
@@ -154,6 +158,28 @@ class NamingRoute:
         """
         return not refuses_off_device(tier, self.provider_name)
 
+    def saying(
+        self, tiers: Iterable[PrivacyTier]
+    ) -> AbstractContextManager[PoolRequestScope]:
+        """Say how private one call's text is, for the block that makes it.
+
+        The shared pool refuses a call that doesn't say (#2644); every other
+        provider ignores it. An ``intimate`` tier, one nobody can read, or none
+        at all is never said, so the pool would refuse that call as well. Such
+        a note is kept out before that, by :meth:`admits`.
+
+        Args:
+            tiers: The tier of each note whose words the call carries.
+
+        Returns:
+            The block's declaration: the strictest of *tiers*, where a note
+            with no level counts as ``personal`` (ADR-0021).
+        """
+        strictest = max_source_tier(tiers)
+        return declared_pool_request(
+            DEFAULT_TIER if strictest == PrivacyTier.UNCLASSIFIED else strictest
+        )
+
 
 class _NamedModel(Protocol):
     """An eddy or thread as the naming step sees it."""
@@ -239,10 +265,12 @@ class ClusterNamer:
         chosen = self._route_for(members)
         if chosen is None:
             return None
-        route, shown = chosen
+        route, admitted = chosen
+        shown = admitted[:MAX_NAMING_MEMBERS]
         prompt = self._prompt(shown, kind)
         try:
-            completion = route.provider.complete(prompt, max_tokens=NAME_MAX_TOKENS)
+            with route.saying(member.privacy_tier for member in shown):
+                completion = route.provider.complete(prompt, max_tokens=NAME_MAX_TOKENS)
         except RequestKeyRejectedError:
             raise
         except PROVIDER_CALL_FAILURES as exc:
@@ -271,17 +299,17 @@ class ClusterNamer:
         return best
 
     def _prompt(self, shown: Sequence[Fragment], kind: str) -> str:
-        """Build the naming prompt from the members a route may see.
+        """Build the naming prompt from the members it shows.
 
         Args:
-            shown: Members the chosen route admits.
+            shown: The members, each one the chosen route admits.
             kind: ``"eddy"`` or ``"thread"``.
 
         Returns:
             The formatted prompt.
         """
         excerpts = []
-        for index, member in enumerate(shown[:MAX_NAMING_MEMBERS], start=1):
+        for index, member in enumerate(shown, start=1):
             body = " ".join(self.bodies(member.id).split())
             excerpts.append(
                 f"Note {index}: {member.title}\n{body[:MAX_EXCERPT_CHARS]}".rstrip()

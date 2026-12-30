@@ -48,6 +48,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from creek.classify.llm.providers import PROVIDER_CALL_FAILURES
@@ -55,7 +56,7 @@ from creek.classify.structured import complete_json, object_schema, text_schema
 from creek.link.cluster_names import NamingRoute, stage_routes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from creek.classify.llm.base import LLMProvider
     from creek.classify.llm.completion import Completion
@@ -479,6 +480,7 @@ class LiminalJudge:
                     DECISION_PROMPT.format(notes=notes),
                     _DECISION,
                     len(batch),
+                    _tiers_of(batch),
                 )
                 self.judged.update(p.fragment.id for p in batch)
                 for index, reason in verdicts:
@@ -556,6 +558,7 @@ class LiminalJudge:
                     prompt.format(pairs=listing),
                     shape,
                     len(batch),
+                    _tiers_of(chain.from_iterable(batch)),
                 )
                 for index, reason in verdicts:
                     a, b = batch[index][0], batch[index][1]
@@ -652,6 +655,7 @@ class LiminalJudge:
                     question.prompt.format(**{"draft": text, question.slot: listing}),
                     _Verdict(question.header.lower(), question.flag, "reason"),
                     len(batch),
+                    frozenset().union(*(tiers for _index, _line, tiers in batch)),
                 )
                 judged.update(index for index, _line_shown, _tiers in batch)
                 for position, reason in verdicts:
@@ -705,6 +709,11 @@ def _admits_listed(
     return all(route.admits_tier(tier) for tier in item[2])
 
 
+def _tiers_of(passages: Iterable[Passage]) -> frozenset[PrivacyTier]:
+    """Return the tiers of the notes *passages* are from."""
+    return frozenset(passage.fragment.privacy_tier for passage in passages)
+
+
 def _term_line(term: OntologyTerm) -> str:
     """Return how a glossing prompt lists *term*: its forms and its meaning."""
     forms = ", ".join((term.label, *term.aliases))
@@ -717,7 +726,11 @@ def _excerpt(body: str) -> str:
 
 
 def _ask(
-    route: NamingRoute, prompt: str, shape: _Verdict, count: int
+    route: NamingRoute,
+    prompt: str,
+    shape: _Verdict,
+    count: int,
+    tiers: frozenset[PrivacyTier],
 ) -> list[tuple[int, str]]:
     """Send *prompt* to *route* and return the yeses in its answer.
 
@@ -726,6 +739,8 @@ def _ask(
         prompt: The whole prompt.
         shape: What one candidate's verdict holds.
         count: How many candidates the prompt carries.
+        tiers: Every privacy tier the prompt's text stands on, which the call
+            says to a provider that must know (#2644).
 
     Returns:
         ``(0-based index, reason)`` for every yes, in number order.
@@ -734,7 +749,8 @@ def _ask(
         LiminalJudgmentRefusedError: When the call failed or the answer is
             unusable.
     """
-    answer = _answer(route, prompt, _verdict_schema(shape, count), count)
+    with route.saying(tiers):
+        answer = _answer(route, prompt, _verdict_schema(shape, count), count)
     try:
         return _verdicts(answer.text, shape, count)
     except LiminalJudgmentRefusedError:

@@ -619,6 +619,19 @@ to locate the originating commit for any reference below.
   it, `prompt_sha256`. The next purge also cleans what an earlier one left.
 - **A phase map never names an intimate note (#2615).** It left out the link and
   still wrote the title. The note is now counted and shown by its id.
+- **An empty `privacy_tier:` counts as none (#2643).** A Markdown file with the line in
+  its header and nothing after it was not imported, and a note in the vault whose level
+  you had emptied disappeared from every report. Both are `personal` now, as a note
+  without the line is, and `creek classify` writes the level in. A compiled page with an
+  empty level still reads as `intimate`. A word that is no level, such as a typo, still
+  keeps its file out of the import, which lists the file under its errors.
+- **The pool no longer turns away the reports' judge, the voice judge and the model that
+  names threads and eddies for want of a privacy level (#2644).** The shared pool
+  refuses a call that doesn't say how private its text is, and these three never said.
+  Each call now names the strictest level of the notes in it, where a note without a level counts as `personal`.
+  An intimate note is in no call to the pool. A judgment made inside another request no
+  longer leaves its own level behind for what that request sends next. A call that is too
+  long for the pool is still refused, which ten long notes in one decisions call are.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept

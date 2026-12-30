@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from creek.models import PrivacyTier
+from creek.models import PrivacyTier, names_a_tier
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -91,8 +91,7 @@ def declares_tier(raw: Mapping[str, object]) -> bool:
     Returns:
         ``False`` when ``privacy_tier`` is absent, null or empty.
     """
-    value = raw.get("privacy_tier")
-    return value is not None and value != ""
+    return names_a_tier(raw.get("privacy_tier"))
 
 
 def parse_tier(value: object) -> PrivacyTier | None:

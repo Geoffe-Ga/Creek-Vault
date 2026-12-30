@@ -779,6 +779,24 @@ class PoolRequestScope:
         with self._lock:
             self._tier = pool_wire_tier(tier)
 
+    @contextmanager
+    def declaring(self, tier: object) -> Iterator[None]:
+        """Declare *tier* for the block, then put back what was declared before.
+
+        One request can judge a few open notes and then write from personal
+        ones. The first tier must not be left on the scope, where it would
+        vouch for whatever is sent next (#2644).
+
+        Args:
+            tier: As :meth:`declare`.
+        """
+        before = self.tier
+        self.declare(tier)
+        try:
+            yield
+        finally:
+            self.declare(before)
+
     def require_tier(self) -> str:
         """Return the declared wire tier, refusing when there is none.
 
@@ -915,7 +933,8 @@ def declared_pool_request(tier: object) -> Iterator[PoolRequestScope]:
 
     The declaration happens where the tier is known — the factory that
     resolved the generation stage — rather than where the dial is built, which
-    is the whole reason the scope exists.
+    is the whole reason the scope exists. It holds for the block only: an
+    active scope gets its earlier declaration back.
 
     Args:
         tier: The routing tier the stage was resolved for.
@@ -925,8 +944,8 @@ def declared_pool_request(tier: object) -> Iterator[PoolRequestScope]:
     """
     active = current_pool_scope()
     if active is not None:
-        active.declare(tier)
-        yield active
+        with active.declaring(tier):
+            yield active
         return
     fresh = PoolRequestScope()
     fresh.declare(tier)

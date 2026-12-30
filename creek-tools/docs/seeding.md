@@ -868,7 +868,8 @@ bytes it wrote — not what the pipeline intends.
 Every fragment `creek ingest` writes is stamped `privacy_tier: personal`, with
 the source text after the frontmatter. `--tier open` or `--tier intimate` marks
 the whole import, and `privacy_tier` in a file's own front matter marks that
-file; when both speak, the more private one holds. This is
+file; when both speak, the more private one holds. A `privacy_tier:` with
+nothing after it counts as none. This is
 `01-Fragments/Notes/2026-08-21-Morning-Note.md` as it sits on disk after the
 markdown run above:
 

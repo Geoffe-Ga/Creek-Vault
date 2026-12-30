@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from creek.models import PrivacyTier
-from creek.vault.tier_reading import DEFAULT_TIER
+from creek.vault.tier_reading import DEFAULT_TIER, declares_tier
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -58,10 +58,10 @@ def needs_tier(raw: Mapping[str, object]) -> bool:
         raw: The fragment's frontmatter, exactly as read from disk.
 
     Returns:
-        ``True`` when ``privacy_tier`` is absent or ``unclassified``. Any other
-        value is a decision a pass must not overwrite.
+        ``True`` when ``privacy_tier`` is absent, empty or ``unclassified``. Any
+        other value is a decision a pass must not overwrite.
     """
-    if PRIVACY_TIER_KEY not in raw:
+    if not declares_tier(raw):
         return True
     return raw[PRIVACY_TIER_KEY] == PrivacyTier.UNCLASSIFIED.value
 

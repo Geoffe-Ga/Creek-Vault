@@ -77,7 +77,9 @@ def _only_note(vault: Path) -> frontmatter.Post:
     return frontmatter.load(str(path))
 
 
-def _import(vault: Path, source: Path, tier: PrivacyTier | None = None) -> list[str]:
+def _import(
+    vault: Path, source: Path, tier: PrivacyTier | None = None, *, resort: float = 0.0
+) -> list[str]:
     """Import *source* and return the warnings the operator saw."""
     said: list[str] = []
     result = run_ingest(
@@ -86,6 +88,7 @@ def _import(vault: Path, source: Path, tier: PrivacyTier | None = None) -> list[
         input_path=source,
         vault_path=vault,
         privacy_tier=tier,
+        reclassify_threshold=resort,
         on_warning=said.append,
     )
     assert result.errors == []
@@ -116,7 +119,14 @@ class TestTier:
         assert settle_tier(PrivacyTier(own), whole) is PrivacyTier(filed)
 
     @pytest.mark.parametrize(
-        ("mark", "filed"), [("", "personal"), ("privacy_tier: open\n", "open")]
+        ("mark", "filed"),
+        [
+            ("", "personal"),
+            ("privacy_tier:\n", "personal"),
+            ("privacy_tier: null\n", "personal"),
+            ('privacy_tier: ""\n', "personal"),
+            ("privacy_tier: open\n", "open"),
+        ],
     )
     def test_a_file_marks_itself_in_its_own_front_matter(
         self, vault: Path, tmp_path: Path, mark: str, filed: str
@@ -132,6 +142,57 @@ class TestTier:
         _import(vault, source)
 
         assert _only_note(vault)["privacy_tier"] == filed
+
+    def test_a_whole_import_marks_a_file_whose_own_mark_is_empty(
+        self, vault: Path, tmp_path: Path
+    ) -> None:
+        """An empty mark says nothing, so the import's own holds."""
+        source = tmp_path / "diary.md"
+        source.write_text("---\nprivacy_tier:\n---\nA quiet day.\n", encoding="utf-8")
+
+        _import(vault, source, PrivacyTier.INTIMATE)
+
+        assert _only_note(vault)["privacy_tier"] == "intimate"
+
+    def test_an_emptied_mark_in_the_vault_is_personal_after_an_edit(
+        self, vault: Path, tmp_path: Path
+    ) -> None:
+        """The rewrite used to read ``null`` as a word it did not know."""
+        source = tmp_path / "in"
+        source.mkdir()
+        diary = source / "diary.md"
+        diary.write_text("A quiet day by the river.\n", encoding="utf-8")
+        _import(vault, source)
+        (note,) = (vault / "01-Fragments").rglob("*.md")
+        filed = note.read_text(encoding="utf-8")
+        assert "privacy_tier: personal\n" in filed
+        emptied = filed.replace("privacy_tier: personal\n", "privacy_tier:\n")
+        note.write_text(emptied, encoding="utf-8")
+
+        diary.write_text("Nothing of the first text is left.\n", encoding="utf-8")
+        _import(vault, source, resort=0.9)
+
+        assert _only_note(vault).content == "Nothing of the first text is left."
+        assert _only_note(vault)["privacy_tier"] == "personal"
+
+    def test_the_command_line_names_a_file_it_left_out(
+        self, vault: Path, tmp_path: Path
+    ) -> None:
+        """A mark nobody can read keeps its file out, and the run says which."""
+        source = tmp_path / "in"
+        source.mkdir()
+        for name, mark in (("empty", ""), ("typo", " intimat")):
+            (source / f"{name}.md").write_text(
+                f"---\nprivacy_tier:{mark}\n---\nThe {name} one.\n", encoding="utf-8"
+            )
+        common = ["--type", "markdown", "--input", str(source), "--vault", str(vault)]
+
+        result = CliRunner().invoke(app, ["ingest", *common, "--yes"])
+
+        said = "".join(result.output.split())
+        assert "Ingested1fragment(s).Errors:1" in said
+        assert "typo.md" in said.partition("Errors:1")[2]
+        assert _only_note(vault).content == "The empty one."
 
     def test_the_command_line_marks_a_whole_import(
         self, vault: Path, tmp_path: Path
