@@ -199,6 +199,30 @@ def test_status_records_every_open_gate(runbook: str) -> None:
         assert gate in lowered, f"status banner does not record: {gate}"
 
 
+def test_the_record_and_the_runbook_agree_that_adr_0016_is_in_force(
+    runbook: str,
+) -> None:
+    """Both say the amendment merged, and neither says that makes O5 live.
+
+    ADR-0016 took effect when adepthood's ADR 0009 amendment merged on
+    2026-10-21 (#1903). The record went on saying it had not.
+    """
+    adr = " ".join(
+        (_DOCS / "architecture" / "ADR" / _ADR_NAME)
+        .read_text(encoding="utf-8")
+        .split("- **Date**")[0]
+        .split()
+    )
+    page = " ".join(runbook.split())
+    for text in (adr, page):
+        assert "in force since 2026-10-21" in text.lower()
+        assert "adepthood#3485" in text
+        assert "not yet live" in text
+    assert "has not merged" not in adr
+    assert "not yet been updated" not in page
+    assert "until the adepthood ADR 0009 amendment merges" not in page
+
+
 def _cell(row: str, index: int) -> str:
     """Return one cell of a Markdown table row, lowercased and stripped.
 

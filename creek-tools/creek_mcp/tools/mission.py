@@ -16,7 +16,13 @@ saved note's path and the paste-ready document.
 2. *Nothing to draw on.* With no admitted fragment of the owner's own, the
    tool answers ``empty`` and builds no provider: a mission from no notes
    would be invented.
-3. *Routing.* The tier is :func:`creek_mcp.tier_ceiling.routing_tier` of the
+3. *Choosing.* The admitted notes are ranked by their cached embeddings
+   against one fixed sentence (#2605). When that sentence cannot be embedded,
+   or no admitted note has a current vector, the tool refuses with a fixed
+   reason, builds no provider and saves nothing. The embedding route is the
+   bulk link pass's (:func:`creek_mcp.grounding_route.link_embedder`), since
+   the vectors being compared are the ones it wrote.
+4. *Routing.* The tier is :func:`creek_mcp.tier_ceiling.routing_tier` of the
    ceiling and the sources' own most sensitive tier, so a caller can neither
    declare a low ceiling to win cloud routing for personal sources nor pick
    sources to win it under a broad ceiling. The factory resolves the
@@ -54,13 +60,21 @@ from creek.generate.mission import (
     DEFAULT_MISSION_LIMIT,
     MAX_MISSION_LIMIT,
     MISSION_MAX_OUTPUT_TOKENS,
+    MISSION_NO_VECTORS_REASON,
+    MissionNoVectorsError,
     MissionParseError,
     content_tier,
     generate_mission,
     select_mission_sources,
 )
+from creek.link.embeddings import (
+    EMBEDDING_MODEL_UNAVAILABLE_REASON,
+    EmbeddingLinker,
+    EmbeddingModelUnavailableError,
+)
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
+from creek_mcp.grounding_route import link_embedder
 from creek_mcp.tier_ceiling import (
     TierCeiling,
     refusal_response,
@@ -69,8 +83,11 @@ from creek_mcp.tier_ceiling import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
+    from creek.classify.llm.request_key import RequestKey
+    from creek.config import CreekConfig
     from creek.generate.mission import MissionResult, MissionSource
     from creek.models import PrivacyTier
     from creek_mcp.provenance import InferenceProvenance
@@ -172,14 +189,34 @@ def _provider_refusal(
     return _refusal(ceiling, default)
 
 
-def _style_preamble(vault_path: Path) -> str:
-    """Return the owner's ``## Voice targets`` preamble.
+def _selection_refusal(
+    exc: EmbeddingModelUnavailableError, ceiling: TierCeiling
+) -> dict[str, Any]:
+    """Return the refusal for notes that could not be ranked.
 
-    Reads the vault's own config, so it raises one of
-    :data:`~creek.config.CONFIG_LOAD_FAILURES` when that cannot load; the
-    caller refuses by type name, before any provider is built.
+    Args:
+        exc: Why. Its message may name a model and a cache directory, so it
+            stays in the operator's log.
+        ceiling: The caller's declared ceiling, echoed by the refusal.
+
+    Returns:
+        :data:`~creek.generate.mission.MISSION_NO_VECTORS_REASON` when no
+        admitted note has a vector, else the fixed
+        :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON`.
     """
-    ai_style = load_vault_config(vault_path).ai_style
+    logger.error(
+        "mission refused, its notes cannot be ranked: %s",
+        type(exc).__name__,
+        exc_info=exc,
+    )
+    if isinstance(exc, MissionNoVectorsError):
+        return _refusal(ceiling, MISSION_NO_VECTORS_REASON)
+    return _refusal(ceiling, EMBEDDING_MODEL_UNAVAILABLE_REASON)
+
+
+def _style_preamble(vault_path: Path, config: CreekConfig) -> str:
+    """Return the owner's ``## Voice targets`` preamble."""
+    ai_style = config.ai_style
     return build_style_preamble(load_fingerprint(vault_path, ai_style), ai_style)
 
 
@@ -228,7 +265,7 @@ def _write(
     vault_path: Path,
     *,
     llm_factory: MissionLLMFactory,
-    sources: list[MissionSource],
+    sources: Sequence[MissionSource],
     ceiling: TierCeiling,
     style_preamble: str,
     provenance: InferenceProvenance | None,
@@ -265,6 +302,7 @@ def mission_tool(
     limit: int = DEFAULT_MISSION_LIMIT,
     consumer: str = "unknown",
     provenance: InferenceProvenance | None = None,
+    request_key: RequestKey | None = None,
 ) -> dict[str, Any]:
     """Draft, save and return the owner's mission and values for Reconcile.
 
@@ -280,15 +318,19 @@ def mission_tool(
         provenance: The call's route recorder, filled by the production
             factory when it resolves the provider. Its label is stamped into
             the saved note and echoed as ``inference_source``.
+        request_key: The writer's request-scoped key, or ``None``. It only
+            picks the embedding route, as it does for the bulk link pass; the
+            model client gets its key through *llm_factory*.
 
     Returns:
         ``ok`` with ``mission_path``, ``title``, ``markdown`` (the body to
         paste into Reconcile), ``source_fragments``, ``source_count`` and
         ``value_count``; ``empty`` when no admitted fragment of the owner's
         own exists; or a structured ``refused`` response for a limit out of
-        range, a vault config that cannot load, an unavailable provider, a
-        failed call, or an answer that could not be read. No refusal names a
-        fragment, its tier, or the provider's own error text.
+        range, a vault config that cannot load, notes that cannot be ranked by
+        their embeddings, an unavailable provider, a failed call, or an answer
+        that could not be read. No refusal names a fragment, its
+        tier, or the provider's own error text.
     """
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
@@ -300,18 +342,8 @@ def mission_tool(
         return _refusal(
             privacy_tier_ceiling, f"limit must be between 1 and {MAX_MISSION_LIMIT}"
         )
-    sources = select_mission_sources(
-        vault_path, override=to_privacy_override(privacy_tier_ceiling), limit=limit
-    )
-    if not sources:
-        return {
-            "status": "empty",
-            "tool": TOOL_NAME,
-            "tier_ceiling": privacy_tier_ceiling.value,
-            "reason": "no fragments of the owner's own within the ceiling",
-        }
     try:
-        style_preamble = _style_preamble(vault_path)
+        config = load_vault_config(vault_path)
     except CONFIG_LOAD_FAILURES as exc:
         return config_unavailable_refusal(
             tool=TOOL_NAME,
@@ -319,11 +351,37 @@ def mission_tool(
             prefix=_CONFIG_UNAVAILABLE_PREFIX,
             exc=exc,
         )
+    linker = EmbeddingLinker(
+        config.embeddings, embedder=link_embedder(config.model_router, request_key)
+    )
+    try:
+        selection = select_mission_sources(
+            vault_path,
+            linker=linker,
+            override=to_privacy_override(privacy_tier_ceiling),
+            limit=limit,
+        )
+    except EmbeddingModelUnavailableError as exc:
+        return _selection_refusal(exc, privacy_tier_ceiling)
+    except RequestKeyRejectedError:
+        return _refusal(privacy_tier_ceiling, REQUEST_KEY_REJECTED_REASON)
+    if selection.unranked:
+        logger.warning(
+            "mission left out %d admitted note(s) with no up-to-date embedding",
+            selection.unranked,
+        )
+    if not selection.sources:
+        return {
+            "status": "empty",
+            "tool": TOOL_NAME,
+            "tier_ceiling": privacy_tier_ceiling.value,
+            "reason": "no fragments of the owner's own within the ceiling",
+        }
     return _write(
         vault_path,
         llm_factory=llm_factory,
-        sources=sources,
+        sources=selection.sources,
         ceiling=privacy_tier_ceiling,
-        style_preamble=style_preamble,
+        style_preamble=_style_preamble(vault_path, config),
         provenance=provenance,
     )

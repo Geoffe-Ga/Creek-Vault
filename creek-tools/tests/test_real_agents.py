@@ -40,6 +40,7 @@ from creek.link.embeddings import (
     fragment_embedding_text,
 )
 from creek.models import Frequency, Phase, VoiceRegister
+from tests.helpers import MOCK_VECTOR_DIMENSIONS, save_note_vectors
 from tests.helpers import write_raw_fragment_file as _write
 
 if TYPE_CHECKING:
@@ -127,6 +128,8 @@ def test_graph_walk_respects_depth_bound(tmp_path: Path) -> None:
             tmp_path, "01-Fragments/Notes", f"frag-{name}", f"Node {name}", body=link
         )
 
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
+
     bundle = GraphSpecialist().gather("Node a", tmp_path)
 
     assert bundle.walk_stats is not None
@@ -151,11 +154,13 @@ def test_graph_walk_respects_breadth_bound(
     # Pin the config explicitly so a leaked CREEK_CONFIG can't override it.
     monkeypatch.setenv("CREEK_CONFIG", str(config))
 
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
+
     bundle = GraphSpecialist().gather("Hub node", tmp_path)
 
     # seed + at most 3 neighbours at depth 1.
     assert bundle.walk_stats is not None
-    assert bundle.walk_stats.fragments_visited <= 1 + 3
+    assert bundle.walk_stats.fragments_visited == 1 + 3
 
 
 def test_graph_empty_vault_returns_empty_with_stats(tmp_path: Path) -> None:
@@ -355,6 +360,8 @@ def test_graph_and_retrieval_claims_carry_the_fragment_text(tmp_path: Path) -> N
     """
     body = "I keep correcting the agent and it keeps doing the same thing."
     _write(tmp_path, "01-Fragments/Notes", "frag-a", "Agents and q", body=body)
+
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
 
     for specialist in (GraphSpecialist(), RetrievalSpecialist()):
         bundle = specialist.gather("q", tmp_path)

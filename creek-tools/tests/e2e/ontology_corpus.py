@@ -62,8 +62,9 @@ two weeks from a boundary even after the group's six daily notes.
 _ESSAY_AGE: Final[int] = 700
 """Days before the run the topic essay is dated.
 
-The essay is ``Writing`` and the topic notes are ``Journal``: same vector,
-different platform, more than 30 days apart — the synchronicity criteria.
+The essay is ``Writing`` and the topic notes are ``Journal``, because their front
+matter says so (#2606): same vector, different platform, more than 30 days apart —
+the synchronicity criteria.
 """
 
 _RECENT_AGE: Final[int] = 5

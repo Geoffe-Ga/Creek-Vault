@@ -47,7 +47,7 @@ from creek.vault.authors import (
 )
 from creek.vault.dataview import notes_naming_this_page
 from creek.vault.index import index_fragment_removed, index_fragment_written
-from creek.vault.links import ARCHIVE_RELPARTS, link_safe_name
+from creek.vault.links import ARCHIVE_RELPARTS, link_safe_name, read_header_meta
 from creek.vault.page_digest import is_untouched, stamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
 from creek.vault.tier_reading import DEFAULT_TIER
@@ -1409,7 +1409,8 @@ class VaultWriter:
 
         A *native* fragment (``source.author_slug`` is ``None``/empty) routes by
         source platform via the total ``_PLATFORM_SUBFOLDER`` mapping into
-        ``01-Fragments/<subfolder>/``, unchanged.
+        ``01-Fragments/<subfolder>/``. One the vault already holds in another
+        of those folders stays there and is not filed twice (#2606).
 
         A *borrowed* fragment (``source.author_slug`` set) is other-author
         content (#470): it routes into ``11-Other-Authors/<slug>/`` instead, and
@@ -1439,7 +1440,7 @@ class VaultWriter:
         Returns:
             Path to the written (or existing duplicate) markdown file.
         """
-        target_dir = self._fragment_target_dir(fragment)
+        target_dir = self._folder_holding(fragment)
         slug = fragment.source.author_slug
         if slug:
             # The helper returns a stamped copy, so the caller's Fragment is
@@ -1455,10 +1456,10 @@ class VaultWriter:
         )
 
     def _fragment_target_dir(self, fragment: Fragment) -> Path:
-        """Return the vault directory a fragment routes to (#673).
+        """Return the vault directory a *new* fragment routes to (#673).
 
-        The single source of truth for fragment routing, used by both
-        :meth:`write_fragment` and :meth:`update_fragment`: a borrowed
+        The single source of truth for fragment routing. A note the vault
+        already holds may be elsewhere: see :meth:`_folder_holding`. A borrowed
         fragment (``source.author_slug`` set) lives under
         ``11-Other-Authors/<slug>/``; a native fragment routes by source
         platform into ``01-Fragments/<subfolder>/``.
@@ -1467,6 +1468,53 @@ class VaultWriter:
         if slug:
             return self.vault_path / OTHER_AUTHORS_DIR / slug
         subfolder = _PLATFORM_SUBFOLDER[str(fragment.source.platform)]
+        return self.vault_path / _FRAGMENTS_RELPART / subfolder
+
+    def _folder_holding(self, fragment: Fragment) -> Path:
+        """Return the folder *fragment*'s note is in, or the one it routes to.
+
+        A source file's platform can read differently from one import to the
+        next: until #2606 a Markdown note's was guessed from its words, and the
+        owner can rename a folder. The note already filed is the owner's to
+        move, so it is found where it is by its id. Looking only where the
+        fragment routes to today would miss it and file the note twice.
+
+        Args:
+            fragment: The fragment about to be written or updated.
+
+        Returns:
+            The folder of its live note, else :meth:`_fragment_target_dir`.
+        """
+        routed = self._fragment_target_dir(fragment)
+        if fragment.source.author_slug:
+            return routed
+        if self._find_existing_unlocked(fragment.id, routed) is not None:
+            return routed
+        held = self.find_fragment(fragment.id)
+        return routed if held is None else held.parent
+
+    def _folder_before_tomb(self, fragment: Fragment) -> Path:
+        """Return the folder *fragment*'s tombed note goes back to (#2606).
+
+        That is where the note's own header says it belongs, which can differ
+        from what its source file reads as today (see :meth:`_folder_holding`).
+
+        Args:
+            fragment: The fragment about to be restored.
+
+        Returns:
+            The folder its tombstone's ``source.platform`` names, else
+            :meth:`_fragment_target_dir`.
+        """
+        routed = self._fragment_target_dir(fragment)
+        if fragment.source.author_slug:
+            return routed
+        tombed = self.find_tombed_fragment(fragment.id)
+        source = {} if tombed is None else read_header_meta(tombed).get("source")
+        platform = source.get("platform") if isinstance(source, dict) else None
+        subfolder = _PLATFORM_SUBFOLDER.get(str(platform))
+        if subfolder is None:
+            return routed
         return self.vault_path / _FRAGMENTS_RELPART / subfolder
 
     def update_fragment(
@@ -1515,8 +1563,9 @@ class VaultWriter:
         :meth:`write_fragment`.
 
         Args:
-            fragment: The fragment whose id locates the existing file and
-                whose platform/slug routes the lookup directory.
+            fragment: The fragment whose id locates the existing file, in
+                whichever ``01-Fragments`` folder holds it. A borrowed one is
+                looked for in its author's folder.
             body: The new markdown body to write below the preserved
                 frontmatter.
             reclassify_threshold: Body-similarity floor below which the edit is
@@ -1547,7 +1596,7 @@ class VaultWriter:
             ValueError: If the located file was read but its frontmatter will
                 not parse; the message names the path (same function).
         """
-        target_dir = self._fragment_target_dir(fragment)
+        target_dir = self._folder_holding(fragment)
         if not target_dir.is_dir():
             # Nothing can map to the id, and the index load below would
             # answer the same. Returning here keeps this lookup-shaped
@@ -2100,12 +2149,12 @@ class VaultWriter:
     def restore_fragment(self, fragment: Fragment) -> Path | None:
         """Un-tomb a fragment: move it back from ``10-Liminal/Orphaned/`` (#674).
 
-        Relocates the tombed file for ``fragment.id`` back to its routing
-        directory and clears the ``lifecycle``/``orphaned_at`` marker, so a
-        re-appeared source unit becomes a live fragment again under its
-        preserved id, and so do the parts it was split into (#2589).
-        Returns the restored path, or ``None`` when no tombed
-        file maps to the id.
+        Relocates the tombed file for ``fragment.id`` back to the folder its
+        own header routes to (:meth:`_folder_before_tomb`) and clears the
+        ``lifecycle``/``orphaned_at`` marker, so a re-appeared source unit
+        becomes a live fragment again under its preserved id, and so do the
+        parts it was split into (#2589). Returns the restored path, or ``None``
+        when no tombed file maps to the id.
 
         The tomb freed the origin filename, so an uncontended restore lands
         back on the original name. When a *newer* fragment has since claimed
@@ -2115,8 +2164,9 @@ class VaultWriter:
         authoritative one the id index points at.
 
         Args:
-            fragment: The fragment whose id locates the tombed file and whose
-                platform/slug routes the restore destination.
+            fragment: The fragment whose id locates the tombed file. Its
+                platform/slug routes the restore destination only when the
+                file's own header names none.
 
         Returns:
             Path to the restored file, or ``None`` if no tombed file was
@@ -2142,7 +2192,7 @@ class VaultWriter:
         KeyError)`` — so the exhaustion ``RuntimeError`` aborts the ingest
         run, deliberately, for the reason given there (#1325).
         """
-        return self._restore_to(fragment.id, self._fragment_target_dir(fragment))
+        return self._restore_to(fragment.id, self._folder_before_tomb(fragment))
 
     def _restore_to(self, fragment_id: str, target_dir: Path) -> Path | None:
         """Un-tomb *fragment_id* into *target_dir*, and its parts with it (#2589)."""

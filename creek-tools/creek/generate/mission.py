@@ -2,10 +2,20 @@
 
 Reconcile keeps a person's own mission statement on their device as a title
 and a Markdown body (its personal page). This module drafts one from the
-owner's own vault: it picks their fragments, the ones where they say what
-they value first, asks the ``generation`` model for a mission and a few
+owner's own vault: it picks the fragments closest in meaning to
+:data:`MISSION_QUESTION`, asks the ``generation`` model for a mission and a few
 values in their voice, and renders the answer as Markdown Reconcile accepts
 as it stands.
+
+**How the notes are chosen.** By the vault's own embeddings (#2605, epic
+#2155): each admitted fragment's cached vector is compared with the vector of
+:data:`MISSION_QUESTION`, and the closest come first. No phrase is counted and
+no label adds weight. A fragment with no current vector is left out and
+counted, never slipped in at the end; when none has one, or the question cannot
+be embedded, the selection refuses
+(:class:`~creek.link.embeddings.EmbeddingModelUnavailableError`) and nothing is
+prompted or saved. The question is the only text embedded here: a fixed
+sentence that holds nothing of the owner's, sent as ``open``.
 
 **What Reconcile needs from the text.** A title of 1 to 120 code points after
 NFC, with no space around it, and a body that splits into Atoms at blank
@@ -41,12 +51,14 @@ edits it before it goes anywhere.
 
 from __future__ import annotations
 
+import heapq
 import html
 import json
 import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import chain
 from operator import itemgetter
 from typing import TYPE_CHECKING, Final, TypeAlias
 
@@ -62,17 +74,25 @@ from creek.generate.drafts import (
     DraftLLMResponse,
     reserve_dated_path,
 )
-from creek.models import Frequency, PraxisPotential, PrivacyTier
+from creek.link.embeddings import (
+    EmbeddingModelUnavailableError,
+    embeddings_cache_path,
+)
+from creek.link.query_similarity import cached_similarities, current_score
+from creek.link.recipe_rows import ReaderRecipe
+from creek.models import PrivacyTier
 from creek.own_words import is_owners_own
 from creek.time import now_la
 from creek.vault.reader import iter_vault_fragments
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
     from datetime import datetime
     from pathlib import Path
 
     from creek.classify.privacy_filter import PrivacyTierOverride
+    from creek.link.embeddings import EmbeddingLinker
+    from creek.link.query_similarity import CachedSimilarity
     from creek.models import Fragment
 
 __all__ = [
@@ -83,13 +103,16 @@ __all__ = [
     "MAX_VALUES",
     "MISSION_MAX_OUTPUT_TOKENS",
     "MISSION_NOTE_TYPE",
+    "MISSION_NO_VECTORS_REASON",
+    "MISSION_QUESTION",
     "MISSION_SUBDIR",
     "RECONCILE_TITLE_MAX",
-    "VALUE_CUES",
     "MissionDocument",
     "MissionLLM",
+    "MissionNoVectorsError",
     "MissionParseError",
     "MissionResult",
+    "MissionSelection",
     "MissionSource",
     "MissionValue",
     "build_mission_prompt",
@@ -139,43 +162,23 @@ MISSION_MAX_OUTPUT_TOKENS: Final[int] = 2_048
 _MAX_VALUE_NAME_CHARS: Final[int] = 80
 """The longest value name kept, in code points; a heading, not a sentence."""
 
-VALUE_CUES: Final[tuple[str, ...]] = (
-    "i believe",
-    "i value",
-    "i care about",
-    "matters to me",
-    "what matters",
-    "i stand for",
-    "my purpose",
-    "my mission",
-    "i want to be",
-    "i commit",
-    "i promise",
-    "i refuse to",
-    "i won't",
-    "principle",
-    "integrity",
-    "the kind of person",
-    "i choose to",
-    "values",
+MISSION_QUESTION: Final[str] = (
+    "What I value most and the kind of person I mean to be: what I believe is "
+    "right, what I owe other people, the promises I keep even when it costs me, "
+    "and what I will not do."
 )
-"""Lower-case phrases that mark a fragment where the owner states a value.
+"""What the owner's notes are compared with, in the words a note would use.
 
-Each distinct phrase found adds one to a fragment's score. Matching is plain
-substring matching on the lower-cased title and body: cheap, deterministic,
-and easy to read against a fragment by hand.
+A fixed sentence that holds nothing of anyone's. Its whole meaning is compared
+with a note's; no word of it is looked for.
 """
 
-_F4_BONUS: Final[int] = 2
-"""Score added for F4, Community Love: moral grounding and shared values."""
+MISSION_NO_VECTORS_REASON: Final[str] = (
+    "none of these notes has an up-to-date embedding, so Creek cannot tell "
+    "which ones say what you value; run `creek link --method embeddings` first"
+)
+"""The fixed, content-free reason when no admitted note can be ranked."""
 
-_ASPIRATION_BONUS: Final[int] = 1
-"""Score added for an ``aspirational`` fragment: who the owner means to be."""
-
-_PRAXIS_BONUS: Final[int] = 1
-"""Score added for a fragment with praxis potential: a value acted on."""
-
-_ASPIRATIONAL: Final[str] = "aspirational"
 _ELLIPSIS: Final[str] = "…"
 
 _WHITESPACE: Final[re.Pattern[str]] = re.compile(r"\s+")
@@ -187,6 +190,14 @@ _ORDERED_MARKER: Final[re.Pattern[str]] = re.compile(r"^(\d+)([.)])(?=\s)")
 
 MissionLLM: TypeAlias = Callable[[str], str | DraftLLMResponse]
 """A prompt-completion callable: plain text, or the draft factories' pair."""
+
+
+class MissionNoVectorsError(EmbeddingModelUnavailableError):
+    """The owner has admitted notes and not one of them has a current vector."""
+
+    def __init__(self) -> None:
+        """Carry the fixed reason."""
+        super().__init__(MISSION_NO_VECTORS_REASON)
 
 
 class MissionParseError(ValueError):
@@ -202,14 +213,29 @@ class MissionSource:
         title: The fragment's title, shown to the model beside its excerpt.
         excerpt: The fragment's body, trimmed to :data:`MAX_EXCERPT_CHARS`.
         tier: The fragment's fail-closed tier, for routing only.
-        score: How strongly it states a value; higher ranks first.
+        score: The cosine between its vector and :data:`MISSION_QUESTION`'s;
+            higher ranks first.
     """
 
     fragment_id: str
     title: str
     excerpt: str
     tier: PrivacyTier
-    score: int
+    score: float
+
+
+@dataclass(frozen=True, slots=True)
+class MissionSelection:
+    """The notes a mission draws on, and how many could not be considered.
+
+    Attributes:
+        sources: The chosen fragments, closest first.
+        unranked: How many admitted fragments of the owner's own have no
+            current vector, and so were left out.
+    """
+
+    sources: tuple[MissionSource, ...]
+    unranked: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,27 +288,6 @@ class MissionResult:
 # ---------------------------------------------------------------------------
 
 
-def _value_score(fragment: Fragment, body: str) -> int:
-    """Return how strongly *fragment* states a value; ``0`` means not at all.
-
-    Only a value cue or an F4 classification makes the score positive.
-    Aspiration and praxis potential add weight to a fragment that already
-    states a value, but never lift one that does not: an aspirational
-    shopping list is still a shopping list.
-    """
-    text = f"{fragment.title}\n{body}".lower()
-    score = sum(1 for cue in VALUE_CUES if cue in text)
-    if str(fragment.frequency.primary) == Frequency.F4.value:
-        score += _F4_BONUS
-    if score == 0:
-        return 0
-    if str(fragment.representativeness) == _ASPIRATIONAL:
-        score += _ASPIRATION_BONUS
-    if str(fragment.praxis_potential) != PraxisPotential.NONE.value:
-        score += _PRAXIS_BONUS
-    return score
-
-
 def _source_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
     """Return *fragment*'s fail-closed tier as a :class:`PrivacyTier`.
 
@@ -305,53 +310,107 @@ def _excerpt(body: str) -> str:
     return f"{(head if space else cut).rstrip()}{_ELLIPSIS}"
 
 
+def _admitted(
+    vault_path: Path, override: PrivacyTierOverride | None
+) -> Iterator[tuple[Fragment, str, PrivacyTier]]:
+    """Yield the owner's own fragments within *override*, one at a time."""
+    for _path, fragment, body, raw in iter_vault_fragments(vault_path / "01-Fragments"):
+        tier = _source_tier(fragment, raw)
+        if tier_within_override(tier, override) and is_owners_own(fragment):
+            yield fragment, body, tier
+
+
+class _Ranker:
+    """Scores admitted fragments as they stream by, counting the ones it cannot."""
+
+    def __init__(
+        self, similarities: Mapping[str, CachedSimilarity], recipe: ReaderRecipe
+    ) -> None:
+        """Hold the cached scores and the recipe that says which rows are current."""
+        self._similarities = similarities
+        self._recipe = recipe
+        self.unranked = 0
+
+    def rank(
+        self, admitted: Iterable[tuple[Fragment, str, PrivacyTier]]
+    ) -> Iterator[tuple[tuple[float, float, str], MissionSource]]:
+        """Yield each scored fragment as a source, beside its sort key."""
+        for fragment, body, tier in admitted:
+            score = current_score(self._similarities, self._recipe, fragment, body)
+            if score is None:
+                self.unranked += 1
+                continue
+            yield (
+                (-score, -fragment.created.timestamp(), fragment.id),
+                MissionSource(
+                    fragment_id=fragment.id,
+                    title=fragment.title.strip(),
+                    excerpt=_excerpt(body),
+                    tier=tier,
+                    score=score,
+                ),
+            )
+
+
 def select_mission_sources(
     vault_path: Path,
     *,
+    linker: EmbeddingLinker,
     override: PrivacyTierOverride | None,
     limit: int = DEFAULT_MISSION_LIMIT,
-) -> list[MissionSource]:
-    """Return the owner's value-bearing fragments admitted under *override*.
+) -> MissionSelection:
+    """Return the owner's admitted fragments closest to :data:`MISSION_QUESTION`.
+
+    The vault is read once and only the best *limit* excerpts are kept, and the
+    vectors are scored as they stream off the cache, so the memory held does not
+    grow with the notes' text or their vectors.
 
     Args:
         vault_path: Vault root; fragments are read from ``01-Fragments``.
+        linker: The vault's embedding linker, local or on its hosted route.
         override: The admission ceiling. ``None`` is ``open``, the most
-            restrictive. Above-ceiling fragments are left out entirely.
+            restrictive. Above-ceiling fragments are left out entirely, and
+            are neither ranked nor counted.
         limit: How many sources to keep, at least 1.
 
     Returns:
-        Up to *limit* sources, strongest first, then newest, then by id, so
-        the same vault always gives the same order. A fragment that states no
-        value (score ``0``) still qualifies, after every one that does: on a
-        vault that rarely names its values outright, the owner's recent
-        writing is what the model has to hear their voice in, and the prompt
-        tells it to leave out what the notes only mention in passing. A
-        fragment ``creek classify`` has not tiered yet ranks with personal, so
-        it still needs a personal override to be admitted.
+        Up to *limit* sources, closest first, then newest, then by id, so the
+        same vault always gives the same order; and how many admitted
+        fragments had no current vector. Both are empty when no fragment is
+        admitted, in which case no model is loaded. A fragment
+        ``creek classify`` has not tiered yet ranks with personal, so it still
+        needs a personal override to be admitted.
 
     Raises:
         ValueError: When *limit* is below 1.
+        MissionNoVectorsError: When fragments are admitted and none has a
+            current vector.
+        EmbeddingModelUnavailableError: When the question cannot be embedded
+            or the cache cannot be read.
     """
     if limit < 1:
         msg = f"limit must be at least 1, got {limit}"
         raise ValueError(msg)
-    ranked: list[tuple[tuple[int, float, str], MissionSource]] = []
-    for _path, fragment, body, raw in iter_vault_fragments(vault_path / "01-Fragments"):
-        tier = _source_tier(fragment, raw)
-        if not tier_within_override(tier, override) or not is_owners_own(fragment):
-            continue
-        score = _value_score(fragment, body)
-        source = MissionSource(
-            fragment_id=fragment.id,
-            title=fragment.title.strip(),
-            excerpt=_excerpt(body),
-            tier=tier,
-            score=score,
-        )
-        order = (-score, -fragment.created.timestamp(), fragment.id)
-        ranked.append((order, source))
-    ranked.sort(key=itemgetter(0))
-    return [source for _order, source in ranked[:limit]]
+    admitted = _admitted(vault_path, override)
+    first = next(admitted, None)
+    if first is None:
+        return MissionSelection(sources=(), unranked=0)
+    similarities = cached_similarities(
+        linker,
+        embeddings_cache_path(vault_path),
+        MISSION_QUESTION,
+        tier=PrivacyTier.OPEN,
+    )
+    if not similarities:
+        raise MissionNoVectorsError
+    ranker = _Ranker(similarities, ReaderRecipe.of(linker))
+    ranked = ranker.rank(chain([first], admitted))
+    best = heapq.nsmallest(limit, ranked, key=itemgetter(0))
+    if not best:
+        raise MissionNoVectorsError
+    return MissionSelection(
+        sources=tuple(source for _order, source in best), unranked=ranker.unranked
+    )
 
 
 def content_tier(sources: Iterable[MissionSource]) -> PrivacyTier:

@@ -7,8 +7,8 @@ already written.
 CrawDad does the following for you:
 
 - Answers your Discord messages in your own voice, drawing on what's
-  already in your vault. When something you say holds a paradox, it
-  files that under `10-Liminal/Paradoxes/` so it isn't lost.
+  already in your vault. When Creek's paradox check or report has found a
+  paradox, it files that under `10-Liminal/Paradoxes/` so it isn't lost.
 - Runs the `/crawdad` commands: `reflect`, `checkin`, `surface`,
   `draft`, `ask`, `save`, `register`, `workflow`. Each one asks your
   vault a question for you and answers in your voice.

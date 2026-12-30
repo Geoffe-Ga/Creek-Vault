@@ -8,6 +8,8 @@ that each hold one phase.
 
 **A model answers or nobody does.** A passage whose words the model cannot show
 in that passage is left open, and an answer that cannot be read finds no turn.
+When the call itself fails, nobody has said whether the note turns, and
+:class:`CutUnansweredError` says so.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 import httpx
 
 from creek.atomize.split import cut
-from creek.classify.llm import _sanitise_for_prompt
+from creek.classify.llm import _MAX_PROMPT_CONTENT_CHARS, _sanitise_for_prompt
 from creek.classify.llm.answer_schema import SHOWN_KEY
 from creek.classify.llm.calibration import _shows_the_writer
 from creek.classify.llm.providers import RequestKeyRejectedError
@@ -52,8 +54,14 @@ A heading, a line of dialogue or a list item says too little about its writer
 to be asked about alone.
 """
 
-MAX_PASSAGE_CHARS: Final[int] = 7_500
-"""How much of a note one question holds, under the prompt's own limit."""
+ANSWER_TOKENS: Final[int] = 100
+"""Room for one passage's entry: its number, a few copied words and a phase."""
+
+MIN_ANSWER_TOKENS: Final[int] = 1_024
+"""Room for the shortest answer, whatever a model writes around it."""
+
+_ROOM: Final[int] = _MAX_PROMPT_CONTENT_CHARS
+"""How many characters of a note one question can show."""
 
 OPEN: Final[Phase] = Phase.UNCLASSIFIED
 
@@ -89,6 +97,13 @@ only, one entry for each passage, in order:
 
 {passages}
 """
+
+
+class CutUnansweredError(RuntimeError):
+    """A model call failed while a note was being cut, so nobody knows its parts.
+
+    The note gets no verdict then, and the next pass asks again (#2621).
+    """
 
 
 def passages(body: str) -> list[str]:
@@ -207,14 +222,28 @@ def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[tuple[Phase, i
 
 
 def questions(read: Sequence[str]) -> list[list[str]]:
-    """Return the passages of *read* in groups that each fit one question."""
+    """Return the passages of *read* in groups that each fit one question.
+
+    A passage is counted as the prompt will hold it, with its number above it and
+    its code fences spelled out. The prompt cuts off what is over its limit, and
+    the last passages would be asked about unseen (#2621).
+    """
     groups: list[list[str]] = [[]]
     for passage in read:
-        size = sum(len(other) for other in groups[-1]) + len(passage)
-        if groups[-1] and size > MAX_PASSAGE_CHARS:
+        if groups[-1] and len(_numbered([*groups[-1], passage])) >= _ROOM:
             groups.append([])
         groups[-1].append(passage)
     return [group for group in groups if group]
+
+
+def _numbered(read: Sequence[str]) -> str:
+    """Return *read* as a prompt shows it: numbered, made safe, cut to fit."""
+    return _sanitise_for_prompt(
+        "\n\n".join(
+            f"PASSAGE {number}:\n{passage}"
+            for number, passage in enumerate(read, start=1)
+        )
+    )
 
 
 def turn_finder(llm: LLMClassifier) -> FindTurns:
@@ -225,8 +254,9 @@ def turn_finder(llm: LLMClassifier) -> FindTurns:
 
     Returns:
         A function that gives a note's parts, each in the phase that its turn
-        showed, or nothing when it stays in one
-        phase, is too short to change, or the model gave no answer.
+        showed, or nothing when it stays in one phase, is too short to change, or
+        the answer could not be read. It raises :class:`CutUnansweredError` when
+        a call failed.
     """
 
     def _find(note: IngestedFragment) -> list[IngestedFragment]:
@@ -243,7 +273,8 @@ def turn_finder(llm: LLMClassifier) -> FindTurns:
                 note.fragment.id,
                 type(exc).__name__,
             )
-            return []
+            msg = "the model did not say where a note changes phase"
+            raise CutUnansweredError(msg) from None
         turned = parts(read, phases)
         if len(turned) < 2:
             return []
@@ -265,16 +296,14 @@ def _in_phase(note: IngestedFragment, phase: Phase) -> IngestedFragment:
 
 def _ask(llm: LLMClassifier, read: Sequence[str]) -> list[Phase]:
     """Return the phase *llm* sees in each passage of *read*."""
-    prompt = build_turns_prompt(read)
-    return parse_turns(llm.invoke_prompt(prompt), read)
+    room = max(MIN_ANSWER_TOKENS, len(read) * ANSWER_TOKENS)
+    answer = llm.invoke_prompt(build_turns_prompt(read), max_tokens=room)
+    return parse_turns(answer, read)
 
 
 def build_turns_prompt(read: Sequence[str]) -> ShapedPrompt:
     """Return the prompt that asks how the writer is in each passage of *read*."""
     count = len(read)
-    text = "\n\n".join(
-        f"PASSAGE {number}:\n{passage}" for number, passage in enumerate(read, start=1)
-    )
     schema: JSONSchema = object_schema(
         {
             "passages": {
@@ -297,9 +326,7 @@ def build_turns_prompt(read: Sequence[str]) -> ShapedPrompt:
             }
         }
     )
-    return ShapedPrompt(
-        _PROMPT.format(count=count, passages=_sanitise_for_prompt(text)), schema
-    )
+    return ShapedPrompt(_PROMPT.format(count=count, passages=_numbered(read)), schema)
 
 
 def parse_turns(response: str, read: Sequence[str]) -> list[Phase]:
@@ -315,13 +342,14 @@ def parse_turns(response: str, read: Sequence[str]) -> list[Phase]:
         be read.
     """
     phases = [OPEN] * len(read)
-    start, end = response.find("{"), response.rfind("}")
-    try:
-        answer = json.loads(response[start : end + 1])
-    except ValueError:
-        return phases
-    entries = answer.get("passages") if isinstance(answer, dict) else None
-    if not isinstance(entries, list):
+    entries = _entries(response)
+    if entries is None:
+        # The size only: the answer quotes the owner's notes.
+        logger.warning(
+            "An answer on %d passages could not be read (%d characters)",
+            len(read),
+            len(response),
+        )
         return phases
     for entry in entries:
         if not isinstance(entry, dict):
@@ -333,6 +361,17 @@ def parse_turns(response: str, read: Sequence[str]) -> list[Phase]:
         if _shows_the_writer(shown, read[number - 1]):
             phases[number - 1] = _phase(entry.get("phase"))
     return phases
+
+
+def _entries(response: str) -> list[object] | None:
+    """Return the entries of the answer in *response*, or ``None`` without one."""
+    start, end = response.find("{"), response.rfind("}")
+    try:
+        answer = json.loads(response[start : end + 1])
+    except ValueError:
+        return None
+    entries = answer.get("passages") if isinstance(answer, dict) else None
+    return entries if isinstance(entries, list) else None
 
 
 def _phase(value: object) -> Phase:

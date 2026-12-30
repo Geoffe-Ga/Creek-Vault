@@ -1762,6 +1762,8 @@ MCP_CONTRACT: Final[Mapping[str, Surface]] = {
             "creek.generate.mission:save_mission",
         ),
         kwargs=dict(_ALL),
+        # The notes are ranked by the vectors this pass saves (#2605).
+        prepare=(("link", "--vault", "{vault}", "--method", "embeddings"),),
         effect=Effect(
             writes=("07-Voice/Mission/*.md",),
             contains=(_LLM_CANARY, "source_fragments"),

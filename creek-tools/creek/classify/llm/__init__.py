@@ -71,6 +71,9 @@ from creek.classify.llm.prompts import _FREQUENCY_BLOCK as _FREQUENCY_BLOCK
 from creek.classify.llm.prompts import (
     _FREQUENCY_COLOR_BLOCK as _FREQUENCY_COLOR_BLOCK,
 )
+from creek.classify.llm.prompts import (
+    _MAX_PROMPT_CONTENT_CHARS as _MAX_PROMPT_CONTENT_CHARS,
+)
 from creek.classify.llm.prompts import CLASSIFICATION_PROMPT
 from creek.classify.llm.prompts import (
     LISTED_WAVELENGTH_BLOCK as LISTED_WAVELENGTH_BLOCK,

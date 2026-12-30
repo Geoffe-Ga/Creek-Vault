@@ -20,8 +20,7 @@ and window comparisons — instead of collapsing every fragment to a
 single ingest-time wall-clock.
 
 The module also offers fragment-to-thread assignment (adding wiki-links
-to fragment ``threads`` frontmatter) and a heuristic for suggesting
-thread merges when two threads appear to cover the same topic.
+to fragment ``threads`` frontmatter).
 """
 
 from __future__ import annotations
@@ -64,7 +63,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_WINDOW_DAYS = 30
 _DEFAULT_SIMILARITY_THRESHOLD = 0.6
 _DEFAULT_MIN_FRAGMENTS = 3
-_DEFAULT_MERGE_JACCARD = 0.3
 _ACTIVE_DAYS = 30
 _DORMANT_DAYS = 180
 _DEFAULT_SPLIT_SIMILARITY_STEP = 0.1
@@ -203,8 +201,6 @@ class ThreadDetector:
         window_days: Width of the sliding time window in days.
         similarity_threshold: Minimum cosine similarity to count as a
             semantic match.
-        merge_jaccard: Title-token Jaccard similarity above which two
-            threads are suggested for merging.
         split_policy: Cluster-size guardrail applied to every component.
         split_similarity_step: How much the similarity threshold tightens
             per re-clustering round.
@@ -220,7 +216,6 @@ class ThreadDetector:
         *,
         window_days: int = _DEFAULT_WINDOW_DAYS,
         similarity_threshold: float = _DEFAULT_SIMILARITY_THRESHOLD,
-        merge_jaccard: float = _DEFAULT_MERGE_JACCARD,
         now: datetime | None = None,
         split_policy: SplitPolicy | None = None,
         split_similarity_step: float = _DEFAULT_SPLIT_SIMILARITY_STEP,
@@ -237,8 +232,6 @@ class ThreadDetector:
             window_days: Sliding window width in days. Defaults to 30.
             similarity_threshold: Cosine similarity threshold for the
                 semantic component of topic consistency. Defaults to 0.6.
-            merge_jaccard: Title-token Jaccard threshold used by
-                :meth:`suggest_merges`. Defaults to 0.3.
             now: Reference "now" for status calculation; defaults to
                 :func:`creek.time.now_la` (America/Los_Angeles tz-aware).
                 Useful for deterministic tests.
@@ -259,7 +252,6 @@ class ThreadDetector:
         self.embeddings: Mapping[str, list[float]] = embeddings
         self.window_days = window_days
         self.similarity_threshold = similarity_threshold
-        self.merge_jaccard = merge_jaccard
         self.split_policy = split_policy or SplitPolicy()
         self.split_similarity_step = split_similarity_step
         self.segmentation: SegmentationConfig = segmentation or LinkingConfig()
@@ -775,48 +767,3 @@ class ThreadDetector:
                     merged.append(link)
             updated.append(frag.model_copy(update={"threads": merged}))
         return updated
-
-    def suggest_merges(
-        self,
-        threads: list[Thread],
-    ) -> list[tuple[Thread, Thread]]:
-        """Suggest pairs of threads that appear to cover the same topic.
-
-        Two threads are flagged when their title content-word Jaccard
-        similarity meets or exceeds :attr:`merge_jaccard` and they share
-        at least one frequency in their ``frequency_affinity``.
-
-        Args:
-            threads: Threads to compare pairwise.
-
-        Returns:
-            A list of ``(thread_a, thread_b)`` tuples, with ``a`` ordered
-            before ``b`` by their position in *threads*.
-        """
-        suggestions: list[tuple[Thread, Thread]] = []
-        for i, thread_a in enumerate(threads):
-            for thread_b in threads[i + 1 :]:
-                if self._should_merge(thread_a, thread_b):
-                    suggestions.append((thread_a, thread_b))
-        return suggestions
-
-    def _should_merge(self, a: Thread, b: Thread) -> bool:
-        """Return whether two threads should be suggested for merging.
-
-        Args:
-            a: First thread.
-            b: Second thread.
-
-        Returns:
-            ``True`` if title-token Jaccard similarity passes the
-            threshold and frequency affinities intersect.
-        """
-        words_a = set(naming.content_words(a.title))
-        words_b = set(naming.content_words(b.title))
-        if not words_a or not words_b:
-            return False
-        union = words_a | words_b
-        jaccard = len(words_a & words_b) / len(union)
-        if jaccard < self.merge_jaccard:
-            return False
-        return bool(set(a.frequency_affinity) & set(b.frequency_affinity))

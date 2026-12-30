@@ -1,10 +1,10 @@
 """Personal mission and values documents for Reconcile.
 
-``creek.generate.mission`` picks the owner's own value-bearing fragments under
-a privacy ceiling, asks the model for a mission and a short list of values in
-the owner's voice, and renders the answer as Markdown that Reconcile accepts
-as a personal Document: a title of 1 to 120 code points, and a body whose
-Atoms split at blank lines.
+``creek.generate.mission`` picks the owner's own fragments closest in meaning
+to what they value, under a privacy ceiling, asks the model for a mission and a
+short list of values in the owner's voice, and renders the answer as Markdown
+that Reconcile accepts as a personal Document: a title of 1 to 120 code points,
+and a body whose Atoms split at blank lines.
 """
 
 from __future__ import annotations
@@ -12,20 +12,26 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import frontmatter
 import pytest
 
 from creek.classify.privacy_filter import PrivacyTierOverride
+from creek.config import EmbeddingsConfig
 from creek.generate.drafts import DraftLLMResponse
 from creek.generate.mission import (
+    DEFAULT_MISSION_LIMIT,
     DEFAULT_MISSION_TITLE,
     MAX_EXCERPT_CHARS,
     MAX_VALUES,
+    MISSION_NO_VECTORS_REASON,
     MISSION_NOTE_TYPE,
+    MISSION_QUESTION,
     MISSION_SUBDIR,
     RECONCILE_TITLE_MAX,
     MissionDocument,
+    MissionNoVectorsError,
     MissionParseError,
     MissionSource,
     MissionValue,
@@ -38,7 +44,9 @@ from creek.generate.mission import (
     save_mission,
     select_mission_sources,
 )
+from creek.link.embeddings import EmbeddingLinker, EmbeddingModelUnavailableError
 from creek.models import PrivacyTier
+from tests.helpers import save_note_vectors
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -129,11 +137,48 @@ def _response(**overrides: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_selection_admits_an_open_fragment_that_states_a_value(tmp_path: Path) -> None:
-    """An open, self-authored fragment with a value cue is a source."""
+_PROMISE = "Telling the truth when it costs me is who I am."
+"""A note about what its writer stands for that uses none of the old phrases."""
+
+_TABLE = (
+    "The default values in this table are listed first. By principle the values "
+    "in the second column win, and what matters is the order of the values."
+)
+"""A note about a settings table, dense with the old phrases."""
+
+_CLOSE = (0.9, 0.1)
+_FAR = (0.1, 0.9)
+
+
+@pytest.fixture
+def linker(mock_sentence_transformer: MagicMock) -> EmbeddingLinker:
+    """Return a local linker whose model puts the mission question at (1, 0)."""
+    mock_sentence_transformer.return_value.encode = MagicMock(return_value=[1.0, 0.0])
+    return EmbeddingLinker(EmbeddingsConfig())
+
+
+def _select(
+    vault: Path,
+    linker: EmbeddingLinker,
+    *,
+    override: PrivacyTierOverride | None = None,
+    limit: int = DEFAULT_MISSION_LIMIT,
+) -> list[MissionSource]:
+    """Give every note a vector, then return the sources a mission draws on."""
+    save_note_vectors(vault, {}, default=2)
+    selection = select_mission_sources(
+        vault, linker=linker, override=override, limit=limit
+    )
+    return list(selection.sources)
+
+
+def test_selection_admits_an_open_fragment(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
+    """An open, self-authored fragment is a source, with its own words."""
     _write_fragment(tmp_path, "frag-open")
 
-    sources = select_mission_sources(tmp_path, override=None)
+    sources = _select(tmp_path, linker)
 
     assert _ids(sources) == ["frag-open"]
     assert sources[0].tier is PrivacyTier.OPEN
@@ -141,74 +186,118 @@ def test_selection_admits_an_open_fragment_that_states_a_value(tmp_path: Path) -
     assert sources[0].title == "Title frag-open"
 
 
-def test_selection_ranks_a_fragment_with_no_value_signal_last(tmp_path: Path) -> None:
-    """Groceries are not a value: they rank after every fragment that states one."""
+def test_the_note_about_a_value_beats_the_note_full_of_value_words(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
+    """Meaning decides (#2605): the settings table has the words and loses."""
     _write_fragment(
-        tmp_path,
-        "frag-plain",
-        body=_PLAIN_BODY,
-        created=datetime(2026, 9, 1, tzinfo=UTC),
+        tmp_path, "frag-table", body=_TABLE, created=datetime(2026, 9, 1, tzinfo=UTC)
     )
-    _write_fragment(tmp_path, "frag-cue")
+    _write_fragment(tmp_path, "frag-promise", body=_PROMISE)
+    save_note_vectors(tmp_path, {"frag-table": _FAR, "frag-promise": _CLOSE})
 
-    sources = select_mission_sources(tmp_path, override=None)
+    (chosen,) = select_mission_sources(
+        tmp_path, linker=linker, override=None, limit=1
+    ).sources
 
-    assert _ids(sources) == ["frag-cue", "frag-plain"]
-    assert sources[1].score == 0
-
-
-def test_selection_falls_back_to_recent_writing_when_nothing_states_a_value(
-    tmp_path: Path,
-) -> None:
-    """A vault that never names a value outright still has the owner's voice."""
-    _write_fragment(tmp_path, "frag-plain", body=_PLAIN_BODY)
-
-    assert _ids(select_mission_sources(tmp_path, override=None)) == ["frag-plain"]
+    assert chosen.excerpt == _PROMISE
 
 
-def test_aspiration_alone_does_not_lift_a_fragment_above_one_with_a_value(
-    tmp_path: Path,
-) -> None:
-    """Aspiration adds weight to a value, but is not a value on its own."""
+def test_labels_add_no_weight(tmp_path: Path, linker: EmbeddingLinker) -> None:
+    """F4, aspiration and praxis potential do not lift a note that is further off."""
     _write_fragment(
         tmp_path,
-        "frag-aspire-plain",
-        body=_PLAIN_BODY,
+        "frag-labelled",
+        primary="F4",
         representativeness="aspirational",
-        created=datetime(2026, 9, 1, tzinfo=UTC),
+        praxis="explicit",
     )
-    _write_fragment(tmp_path, "frag-cue")
+    _write_fragment(tmp_path, "frag-close", body=_PLAIN_BODY)
+    save_note_vectors(tmp_path, {"frag-labelled": _FAR, "frag-close": _CLOSE})
 
-    sources = select_mission_sources(tmp_path, override=None)
+    sources = select_mission_sources(tmp_path, linker=linker, override=None).sources
 
-    assert _ids(sources) == ["frag-cue", "frag-aspire-plain"]
-    assert sources[1].score == 0
+    assert _ids(list(sources)) == ["frag-close", "frag-labelled"]
+    assert sources[0].score > sources[1].score
 
 
-def test_selection_admits_a_community_love_fragment_without_a_cue(
-    tmp_path: Path,
+def test_only_the_fixed_question_is_embedded(
+    tmp_path: Path, linker: EmbeddingLinker, mock_sentence_transformer: MagicMock
 ) -> None:
-    """F4 (moral grounding, shared values) qualifies on frequency alone."""
-    _write_fragment(tmp_path, "frag-f4", body=_PLAIN_BODY, primary="F4")
+    """No note's text is sent to the embedder: their vectors are cached already."""
+    _write_fragment(tmp_path, "frag-open")
 
-    assert _ids(select_mission_sources(tmp_path, override=None)) == ["frag-f4"]
+    _select(tmp_path, linker)
+
+    encode = mock_sentence_transformer.return_value.encode
+    assert [call.args for call in encode.call_args_list] == [(MISSION_QUESTION,)]
+
+
+def test_selection_leaves_out_and_counts_a_note_with_no_current_vector(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
+    """A new note and an edited one are not guessed at, and the count says so."""
+    _write_fragment(tmp_path, "frag-kept")
+    _write_fragment(tmp_path, "frag-edited")
+    _write_fragment(tmp_path, "frag-new")
+    _write_fragment(tmp_path, "frag-above", tier="personal")
+    save_note_vectors(tmp_path, {"frag-kept": _FAR, "frag-edited": _CLOSE})
+    _write_fragment(tmp_path, "frag-edited", title="Another title", body="New words.")
+
+    selection = select_mission_sources(tmp_path, linker=linker, override=None)
+
+    assert _ids(list(selection.sources)) == ["frag-kept"]
+    assert selection.unranked == 2
+
+
+@pytest.mark.parametrize("embedded", [{}, {"frag-other": _CLOSE}])
+def test_selection_refuses_when_no_admitted_note_has_a_vector(
+    tmp_path: Path, linker: EmbeddingLinker, embedded: dict[str, tuple[float, float]]
+) -> None:
+    """No vectors, or only an above-ceiling note's, is a refusal and not a guess."""
+    _write_fragment(tmp_path, "frag-open")
+    _write_fragment(tmp_path, "frag-other", tier="intimate")
+    if embedded:
+        save_note_vectors(tmp_path, embedded)
+
+    with pytest.raises(MissionNoVectorsError) as refused:
+        select_mission_sources(tmp_path, linker=linker, override=None)
+
+    assert str(refused.value) == MISSION_NO_VECTORS_REASON
+
+
+def test_selection_refuses_when_the_question_cannot_be_embedded(
+    tmp_path: Path, mock_sentence_transformer: MagicMock
+) -> None:
+    """With vectors saved and no model to embed the question, nothing is ranked."""
+    _write_fragment(tmp_path, "frag-open")
+    save_note_vectors(tmp_path, {"frag-open": _CLOSE})
+    mock_sentence_transformer.side_effect = OSError("no weights")
+
+    with pytest.raises(EmbeddingModelUnavailableError):
+        select_mission_sources(
+            tmp_path, linker=EmbeddingLinker(EmbeddingsConfig()), override=None
+        )
 
 
 def test_selection_leaves_personal_out_entirely_at_the_default_ceiling(
     tmp_path: Path,
+    linker: EmbeddingLinker,
 ) -> None:
     """A hard cutoff: no title-only summary of a personal fragment slips in."""
     _write_fragment(tmp_path, "frag-personal", tier="personal")
 
-    assert select_mission_sources(tmp_path, override=None) == []
-    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.OPEN) == []
+    assert _select(tmp_path, linker) == []
+    assert _select(tmp_path, linker, override=PrivacyTierOverride.OPEN) == []
 
 
-def test_selection_admits_personal_under_a_personal_override(tmp_path: Path) -> None:
+def test_selection_admits_personal_under_a_personal_override(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
     """``--include-tier personal`` admits a personal fragment's full body."""
     _write_fragment(tmp_path, "frag-personal", tier="personal")
 
-    sources = select_mission_sources(tmp_path, override=PrivacyTierOverride.PERSONAL)
+    sources = _select(tmp_path, linker, override=PrivacyTierOverride.PERSONAL)
 
     assert _ids(sources) == ["frag-personal"]
     assert sources[0].excerpt == _CUE_BODY
@@ -217,22 +306,25 @@ def test_selection_admits_personal_under_a_personal_override(tmp_path: Path) -> 
 
 def test_selection_keeps_intimate_out_below_an_intimate_override(
     tmp_path: Path,
+    linker: EmbeddingLinker,
 ) -> None:
     """Intimate content needs an intimate or all override."""
     _write_fragment(tmp_path, "frag-intimate", tier="intimate")
 
-    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.PERSONAL) == []
-    admitted = select_mission_sources(tmp_path, override=PrivacyTierOverride.ALL)
+    assert _select(tmp_path, linker, override=PrivacyTierOverride.PERSONAL) == []
+    admitted = _select(tmp_path, linker, override=PrivacyTierOverride.ALL)
     assert _ids(admitted) == ["frag-intimate"]
     assert admitted[0].tier is PrivacyTier.INTIMATE
 
 
-def test_selection_treats_a_missing_tier_as_personal(tmp_path: Path) -> None:
+def test_selection_treats_a_missing_tier_as_personal(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
     """A fragment nobody marked needs the personal scope, and no more."""
     _write_fragment(tmp_path, "frag-untiered", tier=None)
 
-    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.OPEN) == []
-    admitted = select_mission_sources(tmp_path, override=PrivacyTierOverride.PERSONAL)
+    assert _select(tmp_path, linker, override=PrivacyTierOverride.OPEN) == []
+    admitted = _select(tmp_path, linker, override=PrivacyTierOverride.PERSONAL)
     assert admitted[0].tier is PrivacyTier.PERSONAL
 
 
@@ -246,88 +338,68 @@ def test_selection_treats_a_missing_tier_as_personal(tmp_path: Path) -> None:
     ],
 )
 def test_selection_uses_only_the_owners_own_words(
-    tmp_path: Path, field: str, value: str
+    tmp_path: Path, linker: EmbeddingLinker, field: str, value: str
 ) -> None:
     """A mission statement is the owner's: borrowed or AI words are left out."""
     _write_fragment(tmp_path, "frag-borrowed", **{field: value})
 
-    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.ALL) == []
+    assert _select(tmp_path, linker, override=PrivacyTierOverride.ALL) == []
 
 
-def test_selection_leaves_out_another_authors_fragment(tmp_path: Path) -> None:
+def test_selection_leaves_out_another_authors_fragment(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
     """A fragment carrying an ``author_slug`` belongs to someone else."""
     _write_fragment(tmp_path, "frag-other", author_slug="a-friend")
 
-    assert select_mission_sources(tmp_path, override=PrivacyTierOverride.ALL) == []
+    assert _select(tmp_path, linker, override=PrivacyTierOverride.ALL) == []
 
 
-def test_selection_admits_an_aspirational_fragment(tmp_path: Path) -> None:
+def test_selection_admits_an_aspirational_fragment(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
     """Aspirational writing is exactly what a mission statement draws on."""
     _write_fragment(tmp_path, "frag-aspire", representativeness="aspirational")
 
-    assert _ids(select_mission_sources(tmp_path, override=None)) == ["frag-aspire"]
+    assert _ids(_select(tmp_path, linker, override=None)) == ["frag-aspire"]
 
 
-def test_selection_ranks_by_signal_then_recency_then_id(tmp_path: Path) -> None:
-    """More value cues rank first; ties go to the newer, then the lower id."""
-    two_cues = "I believe in showing up. Integrity matters to me."
+def test_selection_breaks_a_tie_by_recency_then_id(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
+    """Equally close notes go newest first, then by the lower id."""
     _write_fragment(tmp_path, "frag-b-old", created=datetime(2026, 1, 1, tzinfo=UTC))
     _write_fragment(tmp_path, "frag-a-old", created=datetime(2026, 1, 1, tzinfo=UTC))
     _write_fragment(tmp_path, "frag-new", created=datetime(2026, 6, 1, tzinfo=UTC))
-    _write_fragment(tmp_path, "frag-strong", body=two_cues)
 
-    sources = select_mission_sources(tmp_path, override=None)
-
-    assert _ids(sources) == ["frag-strong", "frag-new", "frag-a-old", "frag-b-old"]
-    assert sources[0].score > sources[1].score
+    assert _ids(_select(tmp_path, linker)) == ["frag-new", "frag-a-old", "frag-b-old"]
 
 
-def test_selection_scores_f4_and_aspiration_above_a_bare_cue(tmp_path: Path) -> None:
-    """Each signal adds to the score, so the strongest source leads."""
-    _write_fragment(tmp_path, "frag-bare")
-    _write_fragment(tmp_path, "frag-f4", primary="F4")
-    _write_fragment(
-        tmp_path, "frag-both", primary="F4", representativeness="aspirational"
-    )
-
-    sources = select_mission_sources(tmp_path, override=None)
-
-    assert _ids(sources) == ["frag-both", "frag-f4", "frag-bare"]
-    assert [source.score for source in sources] == [4, 3, 1]
-
-
-def test_selection_adds_weight_for_a_value_acted_on(tmp_path: Path) -> None:
-    """A value acted on (praxis potential) outranks one only stated."""
-    _write_fragment(tmp_path, "frag-said", created=datetime(2026, 9, 1, tzinfo=UTC))
-    _write_fragment(tmp_path, "frag-done", praxis="explicit")
-
-    sources = select_mission_sources(tmp_path, override=None)
-
-    assert _ids(sources) == ["frag-done", "frag-said"]
-    assert [source.score for source in sources] == [2, 1]
-
-
-def test_selection_honours_the_limit(tmp_path: Path) -> None:
+def test_selection_honours_the_limit(tmp_path: Path, linker: EmbeddingLinker) -> None:
     """Only the top *limit* sources are kept."""
     for index in range(5):
         _write_fragment(tmp_path, f"frag-{index}")
 
-    assert len(select_mission_sources(tmp_path, override=None, limit=3)) == 3
+    assert len(_select(tmp_path, linker, override=None, limit=3)) == 3
 
 
 @pytest.mark.parametrize("limit", [0, -1])
-def test_selection_refuses_a_limit_below_one(tmp_path: Path, limit: int) -> None:
+def test_selection_refuses_a_limit_below_one(
+    tmp_path: Path, linker: EmbeddingLinker, limit: int
+) -> None:
     """A mission drawn from nothing is not a request this module accepts."""
     with pytest.raises(ValueError, match="limit must be at least 1"):
-        select_mission_sources(tmp_path, override=None, limit=limit)
+        _select(tmp_path, linker, override=None, limit=limit)
 
 
-def test_selection_trims_a_long_body_to_the_excerpt_budget(tmp_path: Path) -> None:
+def test_selection_trims_a_long_body_to_the_excerpt_budget(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
     """A long fragment is cut at a word boundary and marked with an ellipsis."""
     long_body = "I believe " + "steady work " * 400
     _write_fragment(tmp_path, "frag-long", body=long_body)
 
-    excerpt = select_mission_sources(tmp_path, override=None)[0].excerpt
+    excerpt = _select(tmp_path, linker, override=None)[0].excerpt
 
     assert len(excerpt) <= MAX_EXCERPT_CHARS + 1
     assert excerpt.endswith("…")
@@ -335,9 +407,11 @@ def test_selection_trims_a_long_body_to_the_excerpt_budget(tmp_path: Path) -> No
     assert not excerpt[:-1].endswith(" ")
 
 
-def test_selection_of_an_empty_vault_is_empty(tmp_path: Path) -> None:
+def test_selection_of_an_empty_vault_is_empty(
+    tmp_path: Path, linker: EmbeddingLinker
+) -> None:
     """A freshly initialised vault has nothing to draw on, and that is not an error."""
-    assert select_mission_sources(tmp_path, override=None) == []
+    assert _select(tmp_path, linker) == []
 
 
 # ---------------------------------------------------------------------------

@@ -9,11 +9,13 @@ the tally onto :class:`~creek_mcp.api.models.WheelResponse`.
 a frequency distribution over the classified corpus — how many admitted
 fragments sit at each APTITUDE frequency, and each frequency's share of the
 classified total. Adepthood's Map validates ``{aspects: [{stage_number, aspect,
-fullness}]}``, per-stage aspect fullness from its own 36-week curriculum. Both
-have ten members. That is a coincidence of cardinality, not a shared meaning,
-and translating one into the other here would ship a Map that renders
-confidently wrong numbers under a name its readers trust. Creek publishes the
-fact it owns; the consumer owns the projection into its own domain
+fullness}]}``, per-stage aspect fullness from its own 36-week curriculum. The
+ten frequencies and the ten stages are one set of positions under two names (the
+owner's ruling of 2026-08-21), but a share of the corpus and progress through a
+course are different measurements of them, and passing one off as the other here
+would ship a Map that renders confidently wrong numbers under a name its readers
+trust. Creek publishes the fact it owns; the consumer owns the projection into
+its own domain
 (Geoffe-Ga/adepthood#1937). No stage or aspect vocabulary appears in this module
 or on this wire, and a test sweeps for each term.
 

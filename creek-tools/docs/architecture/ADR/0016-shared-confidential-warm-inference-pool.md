@@ -7,10 +7,13 @@
   deviation explicitly (ciphertext-only egress inside an attestation-bound
   channel in place of no egress); Q2 is **option (i)**, so the pool serves
   the embedding model too, under O5 only with an attested embedding model
-  inside the measurement set, falling back to (iii) otherwise. Accepted
-  takes effect only once the adepthood ADR 0009 amendment merges; that
-  amendment has not merged, so until then O3 is the fallback design and this
-  record is not yet in force. Nothing here is a public claim; every claim
+  inside the measurement set, falling back to (iii) otherwise. **In force
+  since 2026-10-21**, when the adepthood ADR 0009 amendment that this record
+  waited for merged
+  ([adepthood#3485](https://github.com/Geoffe-Ga/adepthood/pull/3485)). In
+  force is not the same as running: O5 is not yet live, and the steps left
+  are on #1896. O3 stays designed, as the successor Decision 0
+  describes. Nothing here is a public claim; every claim
   waits for adepthood B24
   ([adepthood#3076](https://github.com/Geoffe-Ga/adepthood/issues/3076)).
 - **Date**: 2026-10-17

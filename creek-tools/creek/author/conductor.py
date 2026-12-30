@@ -295,22 +295,24 @@ class Conductor:
         order; when ``self.contract`` is present that order is the documented
         assembly order honouring the contract's ``structure`` (the load-bearing
         invariant is grounding, not per-section placement). The first non-None
-        ontology any specialist produced is carried through.
+        ontology and walk stats any specialist produced are carried through.
 
         Args:
             bundles: One evidence bundle per specialist.
 
         Returns:
             A single :class:`EvidenceBundle` of grounded claims plus the first
-            ontological analysis any specialist produced.
+            ontological analysis and walk stats any specialist produced.
         """
         claims: list[EvidenceClaim] = []
         ontology = None
+        walk_stats = None
         for bundle in bundles:
             claims.extend(self._grounded_claims(bundle))
             if ontology is None and bundle.ontology is not None:
                 ontology = bundle.ontology
-        return EvidenceBundle(claims=claims, ontology=ontology)
+            walk_stats = walk_stats or bundle.walk_stats
+        return EvidenceBundle(claims=claims, ontology=ontology, walk_stats=walk_stats)
 
     @staticmethod
     def _grounded_claims(bundle: EvidenceBundle) -> list[EvidenceClaim]:
@@ -435,6 +437,7 @@ class Conductor:
             usage=self.voice.last_usage,
             truncated=self.voice.last_truncated,
             unjudged=unjudged,
+            walk_refusal=evidence.walk_stats.refusal if evidence.walk_stats else None,
         )
 
 

@@ -11,18 +11,18 @@ against a design that is **selected but not yet built**.
 
 - **ADR-0016 is ratified as O5**, the vendor-attested confidential pool (owner
   decision 2026-10-20, recorded on
-  [#1849](https://github.com/Geoffe-Ga/Creek-Vault/issues/1849)). By the
-  record's own Status clause, `Accepted` takes effect only once the **adepthood
-  ADR 0009 amendment** to items 3 and 4 merges. That amendment merged on
-  2026-10-21 ([adepthood#3485](https://github.com/Geoffe-Ga/adepthood/pull/3485));
-  ADR-0016's own Status line has not yet been updated to say so. The attesting
-  client that O5 needs is **built on the vault side but not yet live**
+  [#1849](https://github.com/Geoffe-Ga/Creek-Vault/issues/1849)). It is **in
+  force since 2026-10-21**, when the **adepthood ADR 0009 amendment** to items 3
+  and 4 merged
+  ([adepthood#3485](https://github.com/Geoffe-Ga/adepthood/pull/3485)). The
+  attesting client that O5 needs is **built on the vault side but not yet live**
   ([#1896](https://github.com/Geoffe-Ga/Creek-Vault/issues/1896), section 4a:
   the sidecar launch, the attestation gate, the closed request shape and the
   vault's own admission; the vendor proxy binary, its digest and the
-  attestation-report adapter are owner steps), so
-  **O3 remains documented as the fallback design**, which is why the dormant O3
-  runbook below is kept rather than deleted.
+  attestation-report adapter are owner steps).
+  **O3 remains documented**, as the design ADR-0016 Decision 0 keeps for a
+  successor, which is why the dormant O3 runbook below is kept rather than
+  deleted.
 - **The vendor is chosen: Privatemode, operated by Edgeless Systems GmbH from
   Bochum, Germany** (owner decision 2026-10-21,
   `owner:2026-10-21#attested-vendor-and-waivers`, on
@@ -742,8 +742,8 @@ Report fields and flags are documented in [bench.md](bench.md).
 
 ## 7. The O3 engine-host runbook, dormant
 
-Kept, not deleted: ADR-0016's Status clause keeps **O3 as the standing fallback
-design** until the adepthood ADR 0009 amendment merges, and Decision 3.5
+Kept, not deleted: ADR-0016 Decision 0 keeps **O3 designed and priced as the
+successor** once volume nears the break-even, and Decision 3.5
 mitigates vendor dependency on the contract being portable between the two.
 Nothing in this section is live. If O3 is built, these become requirements and
 the acceptance tests below become live again.

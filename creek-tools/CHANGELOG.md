@@ -15,6 +15,15 @@ to locate the originating commit for any reference below.
   takes a part as at least as private as the note above it, and a classify pass writes
   the mark into the part's file before it asks a model anything. Loosening a note's
   mark loosens nothing else (#2620).
+- **Cutting a note leaves nothing half done.** With `--reatomize`, a failed model call
+  or a part that couldn't be written settled the note without its phase, for good. Now
+  the note stays whole and unsorted, the run counts it, and the next one tries again. A
+  pass that is broken off leaves its parts for the next one to complete. Sorting never
+  removes or replaces a part. A note whose parts you deleted is whole again, and
+  `--force` cuts it anew. A note with an intimate part is sorted by the local model, like
+  that part. Parts no longer copy the feelings, hashtags and practice of the whole note,
+  long notes get room for the whole answer, and the last passages of a question are no
+  longer cut off (#2621).
 - **A note that moves through several phases can be cut where it turns.** An essay
   that starts in a burnout and ends in recovery got one phase, wrong for half of it.
   With `creek classify --reatomize`, which stays off by default, Creek asks the model
@@ -715,6 +724,11 @@ to locate the originating commit for any reference below.
 - **crawdad files the paradoxes it finds (#1493).** Its automatic `creek.save`
   sent no body and no tier, so every one was refused. It now sends the text that
   named the paradox, at the strictest tier read in that turn.
+- **crawdad no longer files a paradox because it read the word (#1043, epic
+  #2155).** Any tool result with "paradox" in it filed a note in
+  `10-Liminal/Paradoxes`, a clean lint included. It now files one only when a
+  tool's own result counts one: a `creek.lint` paradox check that found some, or
+  a paradox `creek.report` that wrote some. Prose alone files nothing.
 - **Two upload behaviors are settled and written down (#2324, #2325).** After a
   whole-vault purge a staged upload's job is unknown, because an erased account
   keeps no record of it; a one-document purge still answers `purged`. Over MCP,
@@ -905,6 +919,25 @@ to locate the originating commit for any reference below.
   - 35,000 fragments: 13.7 s, 35,011 stats and 35,000 file opens before;
     0.4 ms, 3 stats and 0 opens after.
   - 2,000 fragments: 682 ms before; 0.3 ms after.
+
+- **A mission starts from the notes that say what you value (#2605, epic #2155).**
+  `creek mission` chose its notes by counting 18 phrases such as "values" and
+  "principle", so a note on a settings table beat one that said "telling the truth
+  when it costs me is who I am". It compares meaning now, by the embeddings
+  `creek link --method embeddings` saved, and the phrase list and its bonus points
+  are deleted. With no embeddings or no model it refuses and saves nothing, on the
+  command line and over MCP. Notes changed since the last link pass are left out,
+  and the command says how many.
+
+- **The Writing Desk follows links from the note that fits the question (#2609, epic
+  #2155).** `creek author` started its link walk at the note whose title shared the most
+  words with the question, so a question put in other words got no walk, or the wrong
+  one. It starts at the note whose saved embedding is closest now. With no embeddings,
+  or no model, it adds no linked notes and the draft carries a warning that says why.
+
+- **The unused thread-merge suggestion is gone (#2610, epic #2155).**
+  `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
+  called it, so no output changes.
 
 - **Mining compares by embeddings, the jargon check asks the model, and the
   quality scorer is gone (#2162, epic #2155).** `IdeaMiner` scores the
@@ -1747,6 +1780,17 @@ to locate the originating commit for any reference below.
     Pages and frontmatter the deleted code wrote are left on disk for the
     owner-triggered reset (#2163).
 
+- **A Markdown note's words no longer decide what kind of note it is (#2606, epic
+  #2155).** Two regex hits used to make a note a journal entry, an essay or a
+  technical page, which picked its folder and weighed it 0.1 to 2.0 in the voice
+  fingerprint. Those patterns are deleted. A note's `source.platform` now comes
+  from its front matter or from a folder named `daily`, `journal`, `diary`,
+  `essay...` or `writing`; every other note is a plain `markdown` note, at full
+  weight, and the model's `audience` raises or lowers it. A file's own name no
+  longer counts as a folder. **Notes already filed stay put:** importing a file
+  again updates its note where it is and keeps the platform it was given. A note
+  is now found by its id in any `01-Fragments` folder, so a changed platform no
+  longer files a second copy.
 - **Classification is model-only (contract 0.42, #2156, breaking).** "I'd
   rather fail than pass on keywords and rules" (epic #2155). An `llm` pass
   sends every eligible fragment to the model: the rule classifier's keyword
@@ -2568,6 +2612,14 @@ to locate the originating commit for any reference below.
   (`retry-policy.json`, the `ErrorEnvelope` schema, the manifest), the OpenAPI
   golden, both contract ADRs, ADR-0015 and `docs/api.md` move with it.
 
+- Docs: three records say what is true now. Both Adepthood contract ADRs record
+  the owner's ruling of 2026-08-21 that `F1..F10`, the APTITUDE Stages, the
+  Aspects of Wholeness and the Modes are one set of ten positions, joined on
+  colour, and keep the old ruling as marked history (#1094). ADR-0016 and
+  `docs/pool-measurement-pin.md` say that the shared-pool decision has been in
+  force since 2026-10-21 (#1903). The pages that still said a fragment with no
+  `privacy_tier` counts as `intimate` say `personal` (#2618). No behaviour
+  changes.
 - Docs: the fleet-alert receiver is described as it is now. The
   `pool_admin_key` module docstring and `docs/pool-measurement-pin.md` said
   adepthood's receiver "admits six kinds and not even `pool_credential_orphan`"

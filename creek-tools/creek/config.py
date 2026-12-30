@@ -716,8 +716,9 @@ class ClassificationConfig(BaseModel):
     structural decomposition. When ``True``, a note whose writer moves
     through several phases is cut where the phase changes (#2588,
     :mod:`creek.classify.turns`), at the cost of one more model call for every
-    note and one for each part. A unit the model gave no
-    verdict, or no frequency, triggers the
+    note of more than one passage, and one for each part it may turn into, also
+    when it then stays whole. A note that failed to get a verdict is left for the
+    next pass. A verdict that names no frequency triggers the
     zoom-in splitter (FEAT-021), recursing until the model accepts a leaf,
     a terminal level, or :attr:`reatomize_max_depth`. Every child is
     classified by the model or left unclassified (#2157). Fragments the splitter is
@@ -739,8 +740,8 @@ class ClassificationConfig(BaseModel):
 
     ``"auto"`` (default) routes by ``source.platform`` and ``level``
     per the heuristic in :mod:`creek.classify.reatomize`. ``"split"``
-    forces zoom-in regardless of source — useful for triage runs over a
-    known-uniform corpus. The third value this field once accepted,
+    forces zoom-in regardless of source, chat messages included — useful for
+    triage runs over a known-uniform corpus. The third value this field once accepted,
     ``"aggregate"``, was retired with the operator it selected (issue
     #1342, ADR-0011) and is now rejected outright; see
     :meth:`reject_retired_aggregate_direction`.
