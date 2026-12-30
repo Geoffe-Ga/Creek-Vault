@@ -20,11 +20,20 @@ from creek.classify.llm.providers import (
     RequestKeyRejectedError,
 )
 from creek.classify.llm.router import IntimateRoutingError
-from creek.generate.mission import MAX_MISSION_LIMIT, MISSION_SUBDIR
+from creek.generate.mission import (
+    MAX_MISSION_LIMIT,
+    MISSION_NO_VECTORS_REASON,
+    MISSION_SUBDIR,
+)
+from creek.link.embeddings import (
+    EMBEDDING_MODEL_UNAVAILABLE_REASON,
+    embeddings_cache_path,
+)
 from creek.models import PrivacyTier
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.provenance import InferenceProvenance
 from creek_mcp.tier_ceiling import TierCeiling
+from creek_mcp.tools import mission as mission_module
 from creek_mcp.tools.mission import (
     MISSION_PROVIDER_FAILED_REASON,
     MISSION_PROVIDER_UNAVAILABLE_REASON,
@@ -32,10 +41,15 @@ from creek_mcp.tools.mission import (
     TOOL_NAME,
     mission_tool,
 )
+from tests.helpers import save_note_vectors
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+    from unittest.mock import MagicMock
+
+_DIMENSIONS = 384
+"""The length of the vectors ``tests/conftest.py``'s mock model returns."""
 
 _OPEN_WORDS = "I believe in keeping the promises I make to the quiet ones."
 _PERSONAL_WORDS = "I value the slow repair of trust after it breaks at home."
@@ -84,6 +98,7 @@ def vault(tmp_path: Path) -> Path:
     _write_fragment(tmp_path, "frag-open", _OPEN_WORDS, "open")
     _write_fragment(tmp_path, "frag-personal", _PERSONAL_WORDS, "personal")
     _write_fragment(tmp_path, "frag-intimate", _INTIMATE_WORDS, "intimate")
+    save_note_vectors(tmp_path, {}, default=_DIMENSIONS)
     return tmp_path
 
 
@@ -217,6 +232,7 @@ def test_mission_routes_by_the_sources_even_under_a_broad_ceiling(
 ) -> None:
     """A personal source under a personal ceiling routes personal."""
     _write_fragment(tmp_path, "frag-personal", _PERSONAL_WORDS, "personal")
+    save_note_vectors(tmp_path, {}, default=_DIMENSIONS)
     factory = _Factory()
 
     mission_tool(
@@ -248,6 +264,85 @@ def test_mission_of_an_empty_vault_builds_no_provider(tmp_path: Path) -> None:
     assert response["tool"] == TOOL_NAME
     assert factory.tiers == []
     assert _mission_files(tmp_path) == []
+
+
+def test_mission_without_embeddings_is_refused_and_saves_nothing(
+    vault: Path,
+) -> None:
+    """No admitted note has a vector: a fixed reason, no provider, no note (#2605)."""
+    embeddings_cache_path(vault).unlink()
+    factory = _Factory()
+
+    response = mission_tool(vault_path=vault, llm_factory=factory)
+
+    assert response["status"] == "refused"
+    assert response["reason"] == MISSION_NO_VECTORS_REASON
+    assert factory.tiers == []
+    assert _mission_files(vault) == []
+
+
+def test_mission_without_a_model_is_refused_in_the_shared_words(
+    vault: Path, mock_sentence_transformer: MagicMock
+) -> None:
+    """The loader's own text, which names paths, stays out of the refusal."""
+    mock_sentence_transformer.side_effect = OSError(_VENDOR_TEXT)
+    factory = _Factory()
+
+    response = mission_tool(vault_path=vault, llm_factory=factory)
+
+    assert response["status"] == "refused"
+    assert response["reason"] == EMBEDDING_MODEL_UNAVAILABLE_REASON
+    assert _VENDOR_TEXT not in json.dumps(response)
+    assert factory.tiers == []
+    assert _mission_files(vault) == []
+
+
+def test_mission_logs_how_many_admitted_notes_it_could_not_consider(
+    vault: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The count covers notes within the ceiling; one above it is never counted."""
+    _write_fragment(vault, "frag-new", "Written since the link pass.", "open")
+    _write_fragment(vault, "frag-secret", "Written since too.", "personal")
+
+    response = mission_tool(vault_path=vault, llm_factory=_Factory())
+
+    assert response["source_fragments"] == ["frag-open"]
+    assert "left out 1 admitted note(s)" in caplog.text
+
+
+def test_mission_embeds_its_question_on_the_link_passs_route(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vectors compared are the link pass's, so its route is asked for."""
+    key = object()
+    asked: list[object] = []
+
+    def _route(_router: object, request_key: object) -> None:
+        asked.append(request_key)
+
+    monkeypatch.setattr(mission_module, "link_embedder", _route)
+
+    mission_tool(vault_path=vault, llm_factory=_Factory(), request_key=key)
+
+    assert asked == [key]
+
+
+def test_mission_refuses_a_request_key_its_vendor_rejects(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer's key refused while the question is embedded is said as such."""
+
+    def _reject(*_args: object, **_kwargs: object) -> None:
+        raise RequestKeyRejectedError(_VENDOR_TEXT)
+
+    monkeypatch.setattr(mission_module, "select_mission_sources", _reject)
+    factory = _Factory()
+
+    response = mission_tool(vault_path=vault, llm_factory=factory)
+
+    assert response["reason"] == REQUEST_KEY_REJECTED_REASON
+    assert _VENDOR_TEXT not in json.dumps(response)
+    assert factory.tiers == []
 
 
 @pytest.mark.parametrize("limit", [0, MAX_MISSION_LIMIT + 1])

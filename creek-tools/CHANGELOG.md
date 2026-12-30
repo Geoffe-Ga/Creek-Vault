@@ -870,6 +870,15 @@ to locate the originating commit for any reference below.
     0.4 ms, 3 stats and 0 opens after.
   - 2,000 fragments: 682 ms before; 0.3 ms after.
 
+- **A mission starts from the notes that say what you value (#2605, epic #2155).**
+  `creek mission` chose its notes by counting 18 phrases such as "values" and
+  "principle", so a note on a settings table beat one that said "telling the truth
+  when it costs me is who I am". It compares meaning now, by the embeddings
+  `creek link --method embeddings` saved, and the phrase list and its bonus points
+  are deleted. With no embeddings or no model it refuses and saves nothing, on the
+  command line and over MCP. Notes changed since the last link pass are left out,
+  and the command says how many.
+
 - **The unused thread-merge suggestion is gone (#2610, epic #2155).**
   `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
   called it, so no output changes.

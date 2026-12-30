@@ -24,11 +24,14 @@ from creek.generate.mission import (
     MISSION_MAX_OUTPUT_TOKENS,
     MISSION_SUBDIR,
 )
+from creek.link.embeddings import embeddings_cache_path
 from creek.models import PrivacyTier
+from tests.helpers import save_note_vectors
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+    from unittest.mock import MagicMock
 
 runner = CliRunner()
 
@@ -64,6 +67,10 @@ def _write_fragment(vault: Path, frag_id: str, body: str, tier: str) -> None:
         frontmatter.dumps(frontmatter.Post(content=body, **metadata)),
         encoding="utf-8",
     )
+
+
+_DIMENSIONS = 384
+"""The length of the vectors ``tests/conftest.py``'s mock model returns."""
 
 
 class _FactoryStub:
@@ -103,6 +110,7 @@ def vault(tmp_path: Path) -> Path:
     root = tmp_path / "vault"
     _write_fragment(root, "frag-open", "I believe in keeping my word.", "open")
     _write_fragment(root, "frag-personal", "I value repair after a fight.", "personal")
+    save_note_vectors(root, {}, default=_DIMENSIONS)
     return root
 
 
@@ -188,6 +196,51 @@ def test_mission_with_nothing_to_draw_on_reaches_no_model(
     assert result.exit_code == 0
     assert "nothing to draft a mission from" in result.output
     assert stub.tiers == []
+
+
+def test_mission_without_embeddings_exits_1_and_saves_nothing(
+    vault: Path, stub: _FactoryStub
+) -> None:
+    """No vectors: it says why and what to run, and asks no model (#2605)."""
+    embeddings_cache_path(vault).unlink()
+
+    result = runner.invoke(app, ["mission", "--vault", str(vault)])
+
+    said = " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "No mission was written" in said
+    assert "creek link --method embeddings" in said
+    assert stub.tiers == []
+    assert not (vault / MISSION_SUBDIR).exists()
+
+
+def test_mission_without_a_model_exits_1_and_saves_nothing(
+    vault: Path, stub: _FactoryStub, mock_sentence_transformer: MagicMock
+) -> None:
+    """The question cannot be embedded, so nothing is chosen, asked or saved."""
+    mock_sentence_transformer.side_effect = OSError("no weights")
+
+    result = runner.invoke(app, ["mission", "--vault", str(vault)])
+
+    assert result.exit_code == 1
+    assert "could not load embedding model" in " ".join(result.output.split())
+    assert stub.tiers == []
+    assert not (vault / MISSION_SUBDIR).exists()
+
+
+def test_mission_says_how_many_notes_it_could_not_consider(
+    vault: Path, stub: _FactoryStub
+) -> None:
+    """A note newer than the last link pass is left out, and that is said."""
+    _write_fragment(vault, "frag-new", "Written since.", "open")
+
+    result = runner.invoke(app, ["mission", "--vault", str(vault)])
+
+    assert result.exit_code == 0, result.output
+    assert "1 of your notes have no up-to-date embedding" in " ".join(
+        result.output.split()
+    )
+    assert "Written since." not in stub.prompts[0]
 
 
 def test_mission_refuses_a_limit_above_the_cap(vault: Path, stub: _FactoryStub) -> None:

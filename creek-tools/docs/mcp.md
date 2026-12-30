@@ -307,9 +307,13 @@ response may carry the document itself: `{status: "ok", mission_path, title,
 markdown, source_fragments, source_count, value_count}`, plus
 `inference_source` when the route was recorded. The routing tier is the more
 sensitive of the ceiling and the sources' own tiers, and it is never echoed.
-With nothing to draw on the answer is `empty` and no provider is built. Every
-refusal is a fixed reason: `limit must be between 1 and 40`, `mission
-unavailable: <TypeName>` for a config that cannot load, `LLM provider
+With nothing to draw on the answer is `empty` and no provider is built. The
+admitted fragments are ranked by the embeddings the link pass saved, against one
+fixed sentence, on that pass's embedding route. Every refusal is a fixed
+reason: `limit must be between 1 and 40`, `mission unavailable: <TypeName>` for
+a config that cannot load, `none of these notes has an up-to-date embedding,
+…` when none of them can be ranked (run `creek.link` with method `embeddings`),
+`embedding model unavailable` when the sentence cannot be embedded, `LLM provider
 unavailable for mission`, `LLM provider call failed for mission`, the writer's
 refused request key, or `the model's answer could not be read as a mission;
 nothing was saved`. It is one bounded model turn (2,048 output tokens), so it

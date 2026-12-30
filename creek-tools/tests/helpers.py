@@ -15,7 +15,14 @@ from typing import TYPE_CHECKING
 
 import frontmatter
 
+from creek.config import EmbeddingsConfig
+from creek.link.embeddings import EmbeddingLinker, embeddings_cache_path
+from creek.link.recipe_rows import ReaderRecipe
+from creek.vault.reader import CORPUS_SUBDIRS, iter_vault_fragments
+
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from creek.models import Fragment
 
 
@@ -134,3 +141,36 @@ def put_note_in_thread(vault: Path, title: str, tier: str = "open") -> None:
     note = frontmatter.Post("", privacy_tier=tier, threads=[f"[[{title}]]"])
     path = folder / f"{title} {tier}.md"
     path.write_text(frontmatter.dumps(note), encoding="utf-8")
+
+
+def save_note_vectors(
+    vault: Path, vectors: Mapping[str, Sequence[float]], *, default: int = 0
+) -> None:
+    """Save an embeddings cache for *vault* as its local link pass would.
+
+    Each row holds the hash of the text the local route embeds for the note as
+    its file stands now, so the row is current until the note is edited.
+
+    Args:
+        vault: The vault root; its fragments are read from every corpus folder.
+        vectors: Fragment id to the vector its row holds.
+        default: When positive, every note not in *vectors* gets a row too, a
+            vector of this length pointing along the first axis. ``0`` leaves
+            such a note without one.
+    """
+    linker = EmbeddingLinker(EmbeddingsConfig())
+    recipe = ReaderRecipe.of(linker)
+    fragments: list[Fragment] = []
+    hashes: dict[str, str] = {}
+    rows: dict[str, list[float]] = {}
+    for folder in CORPUS_SUBDIRS:
+        for _path, fragment, body, _raw in iter_vault_fragments(vault / folder):
+            if fragment.id in vectors:
+                rows[fragment.id] = list(vectors[fragment.id])
+            elif default:
+                rows[fragment.id] = [1.0] + [0.0] * (default - 1)
+            fragments.append(fragment)
+            hashes[fragment.id] = recipe.target(fragment, body)
+    cache = embeddings_cache_path(vault)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    linker.save_cache(linker.build_cache_entries(fragments, rows, hashes=hashes), cache)
