@@ -11,12 +11,15 @@ note has no such default, so it stays ``intimate``.
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from creek.classify.privacy_filter import fragment_tier, raw_privacy_tier
+from creek.classify.privacy_pass import assign_tier, needs_tier
 from creek.compile.engine import _fragment_excerpt_for_prompt
 from creek.generate.voice import _eligible_register
 from creek.models import (
     Authorship,
+    CompiledPage,
     Confidence,
     Fragment,
     FragmentSource,
@@ -89,6 +92,47 @@ def test_an_unmarked_page_that_is_not_a_note_stays_intimate(
     assert raw_privacy_tier(page) is UNREADABLE_TIER
     assert frontmatter_tier(page) is UNREADABLE_TIER
     assert UNREADABLE_TIER is PrivacyTier.INTIMATE
+
+
+@pytest.mark.parametrize("raw", _UNDECLARED.values(), ids=_UNDECLARED.keys())
+def test_a_note_with_an_empty_tier_loads_as_one_with_none(
+    raw: dict[str, object],
+) -> None:
+    """``privacy_tier:`` with nothing after it used to make the note unreadable."""
+    header = _fragment().model_dump(mode="json", exclude={"privacy_tier"}) | raw
+
+    note = Fragment.model_validate(header)
+
+    assert note.privacy_tier is PrivacyTier.UNCLASSIFIED
+    assert needs_tier(header)
+    assert assign_tier(note, header).privacy_tier is DEFAULT_TIER
+
+
+@pytest.mark.parametrize("raw", _UNDECLARED.values(), ids=_UNDECLARED.keys())
+def test_a_compiled_page_with_an_empty_tier_is_intimate(
+    raw: dict[str, object],
+) -> None:
+    """A page may quote an intimate note, so a level it lacks is the strictest."""
+    page = CompiledPage.model_validate(
+        {
+            "target_kind": "thread",
+            "target_id": "thread-2643",
+            "title": "Boats",
+        }
+        | raw
+    )
+
+    assert page.privacy_tier is PrivacyTier.INTIMATE
+
+
+@pytest.mark.parametrize("value", ["  ", "super-secret", []])
+def test_a_tier_nobody_can_read_is_not_an_empty_one(value: object) -> None:
+    """A mark with a typo in it may have meant ``intimate``, so it isn't dropped."""
+    header = _fragment().model_dump(mode="json") | {"privacy_tier": value}
+
+    assert not needs_tier(header)
+    with pytest.raises(ValidationError):
+        Fragment.model_validate(header)
 
 
 @pytest.mark.parametrize("value", ["super-secret", ["open"], {"tier": "open"}, 3])

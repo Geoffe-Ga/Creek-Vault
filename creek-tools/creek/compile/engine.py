@@ -54,7 +54,12 @@ from creek.hierarchy import (
 from creek.models import CompiledPage, CompileTargetKind, Fragment, PrivacyTier
 from creek.vault.mutations import hold_content_mutation
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, iter_vault_fragments
-from creek.vault.tier_reading import DEFAULT_TIER, UNREADABLE_TIER, parse_tier
+from creek.vault.tier_reading import (
+    DEFAULT_TIER,
+    UNREADABLE_TIER,
+    declares_tier,
+    parse_tier,
+)
 
 if TYPE_CHECKING:
     from creek.classify.llm.base import LLMProvider
@@ -1109,10 +1114,9 @@ def _page_tier(sources: PrivacyTier, existing: dict[str, object] | None) -> Priv
     if existing is None:
         return UNREADABLE_TIER
     tier = DEFAULT_TIER if sources is PrivacyTier.UNCLASSIFIED else sources
-    recorded = existing.get(PRIVACY_TIER_KEY)
-    if recorded in {None, ""}:
+    if not declares_tier(existing):
         return tier
-    return escalate(tier, parse_tier(recorded) or UNREADABLE_TIER)
+    return escalate(tier, parse_tier(existing[PRIVACY_TIER_KEY]) or UNREADABLE_TIER)
 
 
 def _write_compiled_page(target_path: Path, page: CompiledPage) -> None:

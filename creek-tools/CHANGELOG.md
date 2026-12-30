@@ -585,6 +585,17 @@ to locate the originating commit for any reference below.
   lists a source it can't open as an error and not as one without a date. A reflection
   or letter that loses its related notes says so in the server's log. A failed
   provisioning job names the kind of error it hit.
+- **An empty `privacy_tier:` counts as none (#2643).** A Markdown file with the line in
+  its header and nothing after it was not imported, and a note in the vault whose level
+  you had emptied disappeared from every report. Both are `personal` now, as a note
+  without the line is, and `creek classify` writes the level in. A compiled page with an
+  empty level still reads as `intimate`. A word that is no level, such as a typo, still
+  keeps its file out of the import, which lists the file under its errors.
+- **`creek lint` lists notes with a lower privacy level than their original file
+  names (#2632).** The new `privacy-level` check finds the notes that lost their mark
+  before #1406 and were filed as `personal`. It gives each note's path and both levels,
+  and changes nothing: a level you lowered yourself is listed too, and is no error. The
+  summary counts the notes whose original can't be found or opened, which it can't check.
 - **A reflection that cannot be grounded no longer reads the whole vault.**
   The managed vault image has no local embedding model, and a reflection paid
   by the writer's own key takes the local route. Every such reflection, and

@@ -510,6 +510,15 @@ _TIER_FIELDS: Final[tuple[str, ...]] = ("privacy_tier", "default_privacy_tier")
 """Every field name a :class:`TieredModel` keeps as a real tier."""
 
 
+def names_a_tier(value: object) -> bool:
+    """Return whether a header's ``privacy_tier`` says anything at all.
+
+    ``privacy_tier:`` with nothing after it is YAML's null. It says as little as
+    a header without the line, so every reader takes the two as the same.
+    """
+    return value is not None and value != ""
+
+
 def _as_member(value: object) -> object:
     """Return the :class:`PrivacyTier` *value* names, or *value* when it names none.
 
@@ -546,7 +555,19 @@ class TieredModel(BaseModel):
     fails if one does not hold a member, so a new model with a tier belongs
     under this class. A value from anywhere else (raw front matter, an unknown
     word) is still read with ``tier_of`` or its siblings.
+
+    A ``privacy_tier`` left empty is one that was never given (#2643): the model
+    takes its own default, as it does for a missing key. It used to refuse the
+    whole note, which was then left out of an import, or of the vault.
     """
+
+    @field_validator("privacy_tier", mode="before", check_fields=False)
+    @classmethod
+    def _empty_is_not_given(cls, value: object) -> object:
+        """Return the field's default for an empty tier, else *value*."""
+        if names_a_tier(value):
+            return value
+        return cls.model_fields["privacy_tier"].default
 
     @field_validator(*_TIER_FIELDS, mode="after", check_fields=False)
     @classmethod
