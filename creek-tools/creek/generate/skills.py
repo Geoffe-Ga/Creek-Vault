@@ -73,7 +73,7 @@ from creek.models import (
     VoiceRegister,
 )
 from creek.vault.links import read_header_meta
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, at_tier, tiers_from_above
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -701,7 +701,11 @@ _load_fragments_admitted` documents the same
         loaded = _load_fragment(md_file)
         if loaded is not None:
             collected.append(loaded)
-    return collected
+    tiers = tiers_from_above(fragment for fragment, _body in collected)
+    return [
+        (at_tier(fragment, {}, tiers.get(fragment.id))[0], body)
+        for fragment, body in collected
+    ]
 
 
 def _collect_fragments(

@@ -116,7 +116,13 @@ from creek.classify.structured import (
 from creek.config import CONFIG_LOAD_FAILURES
 from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
 from creek.vault.past_notes import Position, Relation
-from creek.vault.reader import CORPUS_SUBDIRS, try_validate_fragment
+from creek.vault.reader import (
+    CORPUS_SUBDIRS,
+    at_tier,
+    tiers_from_above,
+    try_validate_fragment,
+)
+from creek.vault.tier_reading import as_private_as
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.compiled_pages import RelatedCompiled, related_compiled
 from creek_mcp.past_grounding import Entry, ground_in_past_notes, placed_by_model
@@ -348,7 +354,16 @@ def _indexed_entry(
         for relpath in walk_order([*(r.path for r in rows), *others])
     ]
     root = (vault_path / FRAGMENTS_SUBDIR).resolve(strict=False)
-    return _matching_entry(paths, root, entry_ref, read)
+    document = _matching_entry(paths, root, entry_ref, read)
+    if document is None:
+        return None
+    # A row holds the tier of the note above it too, which one file can't show.
+    for row in rows:
+        own = document.metadata.get("privacy_tier")
+        stricter = as_private_as(own, row.declared_tier) if row.parent_id else None
+        if stricter is not None:
+            document.metadata["privacy_tier"] = stricter.value
+    return document
 
 
 def _walked_entry(
@@ -379,7 +394,11 @@ def _walked_retrieval_records(
             fragment = try_validate_fragment(document.metadata, path)
             if fragment is not None:
                 records.append((fragment, document.body))
-    return records
+    tiers = tiers_from_above(fragment for fragment, _body in records)
+    return [
+        (at_tier(fragment, {}, tiers.get(fragment.id))[0], body)
+        for fragment, body in records
+    ]
 
 
 class _ReflectionCorpus:

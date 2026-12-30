@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path  # noqa: TC003  # no issue: runtime use in type hints
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import frontmatter
 import yaml
@@ -33,6 +33,12 @@ from pydantic import ValidationError
 
 from creek._containment import contained_markdown
 from creek.models import Fragment
+from creek.vault.tier_reading import as_private_as
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from creek.models import PrivacyTier
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +261,9 @@ def iter_vault_fragments(
         fragments_root: Path to ``<vault>/01-Fragments`` (or any
             directory tree containing fragment files).
 
+    A part of a split note is returned at least as private as the note above it,
+    in the fragment and in its metadata alike (:func:`_covered_by_the_note_above`).
+
     Returns:
         Sorted list of ``(path, fragment, body, raw_metadata)``
         tuples — one per valid fragment.
@@ -270,7 +279,72 @@ def iter_vault_fragments(
             continue
         fragment, body, raw = record
         out.append((md_file, fragment, body, raw))
-    return out
+    return _covered_by_the_note_above(out)
+
+
+def _covered_by_the_note_above(
+    records: list[tuple[Path, Fragment, str, dict[str, object]]],
+) -> list[tuple[Path, Fragment, str, dict[str, object]]]:
+    """Return *records* with each part at least as private as its note (#2620)."""
+    tiers = tiers_from_above(fragment for _path, fragment, _body, _raw in records)
+    return [
+        (path, marked, body, header)
+        for path, fragment, body, raw in records
+        for marked, header in (at_tier(fragment, raw, tiers.get(fragment.id)),)
+    ]
+
+
+def tiers_from_above(fragments: Iterable[Fragment]) -> dict[str, PrivacyTier]:
+    """Return the tier of each part whose note is marked more private than it is.
+
+    The owner marks the note they know, and its parts are files of their own
+    (#2620). Marks are carried down until nothing changes, so a part of a part
+    is covered too, and a ring of parents ends. A note above that isn't among
+    *fragments* says nothing.
+
+    Args:
+        fragments: Fragments of one vault, each with its own tier.
+
+    Returns:
+        The stricter tier by fragment id, for those that need one.
+    """
+    tiers: dict[str, str] = {}
+    above: dict[str, str] = {}
+    for fragment in fragments:
+        held = tiers.setdefault(fragment.id, fragment.privacy_tier)
+        tiers[fragment.id] = as_private_as(held, fragment.privacy_tier) or held
+        if fragment.parent_id is not None:
+            above[fragment.id] = fragment.parent_id
+    raised: dict[str, PrivacyTier] = {}
+    while found := {
+        part: tier
+        for part, note in above.items()
+        if (tier := as_private_as(tiers[part], tiers.get(note, tiers[part])))
+        is not None
+    }:
+        raised.update(found)
+        tiers.update(found)
+    return raised
+
+
+def at_tier(
+    fragment: Fragment, raw: dict[str, object], tier: str | None
+) -> tuple[Fragment, dict[str, object]]:
+    """Return *fragment* and its header at *tier*, where that is stricter.
+
+    Args:
+        fragment: The fragment as its file has it.
+        raw: Its front matter, which privacy gates read as well.
+        tier: A tier from above (:func:`tiers_from_above`), or ``None``.
+
+    Returns:
+        The two as they were, or copies that both hold the stricter tier.
+    """
+    stricter = None if tier is None else as_private_as(fragment.privacy_tier, tier)
+    if stricter is None:
+        return fragment, raw
+    marked = fragment.model_copy(update={"privacy_tier": stricter.value})
+    return marked, raw | {"privacy_tier": stricter.value}
 
 
 def load_post_or_raise(path: Path) -> frontmatter.Post:

@@ -58,6 +58,7 @@ from creek.generate.ai_style.model import FeatureStat, VoiceFingerprint
 from creek.generate.ai_style.tells import word_count
 from creek.ingest.turns import CONVERSATION_PLATFORMS, split_conversation_body
 from creek.models import PrivacyTier
+from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -322,6 +323,7 @@ def _eligible_texts(
     fragments_root = vault_path / _FRAGMENTS_SUBDIR
     if not fragments_root.exists():
         return out
+    notes_above = NotesAbove(vault_path)
     for md_file in vault_markdown(vault_path, fragments_root):
         try:
             post = frontmatter.load(str(md_file))
@@ -344,7 +346,9 @@ def _eligible_texts(
         if not isinstance(source, dict) or source.get("author") != _SELF:
             continue
         if not _tier_admitted(
-            post.metadata, include_intimate=include_intimate, override=override
+            notes_above.mark(post.metadata),
+            include_intimate=include_intimate,
+            override=override,
         ):
             continue
         platform = str(source.get("platform", "other"))
