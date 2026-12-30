@@ -993,6 +993,25 @@ to locate the originating commit for any reference below.
   `intimate` or `all` ceiling. With no route at all the draft still carries the
   warning.
 
+- **On a hosted vault the reports that compare notes can compare them (#2633).**
+  `creek.report`'s `unnamed` embedded titles on a local model only, so it refused
+  there. `paradox`, `synchronicity` and the Writing Desk's paradox check read only the
+  vectors a local model had saved, so they missed every one the vault had. All four now
+  use the route the vault's link pass uses, and an intimate title is never sent to it;
+  the Unnamed digest says how many notes it left out. `creek.report` is not handed a
+  writer's own key, so with no shared pool its three still refuse, and say so.
+  `synchronicity` now refuses when no note has a saved vector, on the command line too,
+  where it used to say it had found nothing. The grounding check in `creek.draft` is
+  unchanged: it would send whole notes, which a hosted route may not see yet (#2314).
+
+- **The pool no longer turns away the reports' judge, the voice judge and the model that
+  names threads and eddies for want of a privacy level (#2644).** The shared pool refuses a call that doesn't
+  say how private its text is, and these three never said. Each call now names the
+  strictest level of the notes in it, where a note without a level counts as `personal`.
+  An intimate note is in no call to the pool. A judgment made inside another request no
+  longer leaves its own level behind for what that request sends next. A call that is too
+  long for the pool is still refused, which ten long notes in one decisions call are.
+
 - **The unused thread-merge suggestion is gone (#2610, epic #2155).**
   `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
   called it, so no output changes.

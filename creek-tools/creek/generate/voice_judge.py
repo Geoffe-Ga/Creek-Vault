@@ -418,6 +418,7 @@ class VoiceJudge:
                 EXTRACT_PROMPT.format(count=len(batch), passages=_passages(batch)),
                 EXTRACT_MAX_TOKENS,
                 EXTRACT_SCHEMA,
+                batch,
             )
             merged.add(parse_extraction(answer, batch))
         return merged.result()
@@ -508,14 +509,20 @@ class VoiceJudge:
             limit=limit,
             candidates=listing,
         )
-        answer = self._ask(route, prompt, RANK_MAX_TOKENS, _rank_schema(limit))
+        answer = self._ask(
+            route, prompt, RANK_MAX_TOKENS, _rank_schema(limit), candidates
+        )
         return [candidates[n - 1] for n in parse_ranking(answer, len(candidates))][
             :limit
         ]
 
     @staticmethod
     def _ask(
-        route: NamingRoute, prompt: str, max_tokens: int, schema: JSONSchema
+        route: NamingRoute,
+        prompt: str,
+        max_tokens: int,
+        schema: JSONSchema,
+        shown: Sequence[Exemplar],
     ) -> str:
         """Send *prompt* to *route* and return the answer's text.
 
@@ -524,6 +531,7 @@ class VoiceJudge:
             prompt: The prompt.
             max_tokens: The completion ceiling.
             schema: The shape of the answer.
+            shown: The passages the prompt carries, whose levels the call says.
 
         Returns:
             The completion text.
@@ -533,9 +541,10 @@ class VoiceJudge:
             RequestKeyRejectedError: When the writer's relayed key was refused.
         """
         try:
-            return complete_json(
-                route.provider, prompt, schema=schema, max_tokens=max_tokens
-            ).text
+            with route.saying(exemplar.fragment.privacy_tier for exemplar in shown):
+                return complete_json(
+                    route.provider, prompt, schema=schema, max_tokens=max_tokens
+                ).text
         except RequestKeyRejectedError:
             raise
         except PROVIDER_CALL_FAILURES as exc:
