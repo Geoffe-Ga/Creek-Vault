@@ -97,7 +97,7 @@ from creek.hierarchy import select_by_policy
 from creek.link.embeddings import EmbeddingModelUnavailableError
 from creek.models import Eddy, Fragment, Frequency, Praxis, PrivacyTier, Thread
 from creek.vault.links import read_header_meta
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, at_tier, tiers_from_above
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -413,7 +413,11 @@ def _read_fragment_files(
             logger.debug("Skipping invalid fragment frontmatter: %s", md_file)
             continue
         loaded.append((md_file, fragment, metadata))
-    return loaded
+    tiers = tiers_from_above(fragment for _path, fragment, _raw in loaded)
+    return [
+        (path, *at_tier(fragment, raw, tiers.get(fragment.id)))
+        for path, fragment, raw in loaded
+    ]
 
 
 def _load_fragments_admitted(

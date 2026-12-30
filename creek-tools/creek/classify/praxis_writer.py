@@ -63,6 +63,7 @@ from creek.models import Praxis, PraxisPotential, PraxisType, PrivacyTier
 from creek.opening_words import cut_on_a_word, opening_words, plain_lines
 from creek.own_words import is_owners_own
 from creek.vault.links import link_safe_name, read_header_meta
+from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
@@ -267,13 +268,16 @@ def _explicit_candidates(
     return candidates
 
 
-def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
+def _write_one(
+    writer: VaultWriter, path: Path, done: set[str], notes_above: NotesAbove
+) -> str | None:
     """Write the page for one candidate fragment file.
 
     Args:
         writer: The vault writer.
         path: The candidate fragment file.
         done: Ids that already have a page; extended on success.
+        notes_above: How private the note is that a part was split from.
 
     Returns:
         The written source id, or ``None`` when nothing was written.
@@ -292,7 +296,7 @@ def _write_one(writer: VaultWriter, path: Path, done: set[str]) -> str | None:
     fragment, body, raw = record
     if fragment.id in done or not is_owners_own(fragment):
         return None
-    tier = raw_privacy_tier(raw)
+    tier = raw_privacy_tier(notes_above.mark(raw))
     writer.write_praxis(
         praxis_from_fragment(fragment, body),
         privacy_tier=tier,
@@ -339,9 +343,10 @@ def write_praxis_pages(
         return PraxisWriteSummary(written=0, errors=())
     written = 0
     errors: list[str] = []
+    notes_above = NotesAbove(vault_path)
     for path in found:
         try:
-            if _write_one(writer, path, done) is not None:
+            if _write_one(writer, path, done, notes_above) is not None:
                 written += 1
         except MissingPraxisTypeError:
             source = read_header_meta(path).get("id", "?")

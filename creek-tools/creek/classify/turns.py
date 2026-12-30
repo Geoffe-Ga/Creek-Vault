@@ -17,7 +17,7 @@ import logging
 import re
 from itertools import groupby, pairwise
 from operator import itemgetter
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import httpx
 
@@ -60,7 +60,7 @@ OPEN: Final[Phase] = Phase.UNCLASSIFIED
 _GOING_DOWN: Final[frozenset[Phase]] = frozenset(
     {Phase.WITHDRAWAL, Phase.DIMINISHING, Phase.BOTTOMING_OUT}
 )
-"""The phases in which energy ebbs. A model often takes one for its neighbour."""
+"""The half of the cycle in which energy ebbs. In the other it builds or is full."""
 
 _NONE: Final[str] = "none"
 
@@ -114,67 +114,96 @@ def passages(body: str) -> list[str]:
     return [*found[:-1], found[-1] + held] if found else [held]
 
 
-def stretches(phases: Sequence[Phase]) -> list[tuple[Phase, list[int]]]:
-    """Return which neighbours in *phases* belong together.
-
-    Args:
-        phases: The phase each passage or part shows. An open one goes with what
-            stands before it, or after it at the start.
-
-    Returns:
-        The phase of each stretch and the places of its members. A single one
-        when the phase never changes.
-    """
-    found: list[tuple[Phase, list[int]]] = []
-    for place, phase in enumerate(phases):
-        current, members = found[-1] if found else (phase, [])
-        if phase in (OPEN, current) or current == OPEN:
-            named = current if phase == OPEN else phase
-            found[-1:] = [(named, [*members, place])]
-        else:
-            found.append((phase, [place]))
-    return found
-
-
 def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[tuple[Phase, str]]:
     """Return the text of *read*, cut where the writer's phase changes.
 
     Args:
         read: A note's passages.
-        phases: The phase each one shows, joined as :func:`stretches` says.
+        phases: The phase each one shows. An open one goes with what stands
+            before it, or after it at the start of the note.
 
     Returns:
-        The phase and the text of each stretch.
+        The phase and the text of each stretch. A single one when the note
+        never changes.
     """
-    return [
-        (phase, "".join(read[place] for place in members).strip())
-        for phase, members in stretches(phases)
-    ]
+    found: list[tuple[Phase, str]] = []
+    for passage, phase in zip(read, phases, strict=True):
+        current, text = found[-1] if found else (phase, "")
+        if phase in (OPEN, current) or current == OPEN:
+            found[-1:] = [(current if phase == OPEN else phase, text + passage)]
+        else:
+            found.append((phase, passage))
+    return [(phase, text.strip()) for phase, text in found]
 
 
-def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[Phase]:
-    """Return the phase of each part, open where two looks at it disagree.
+class _Look(NamedTuple):
+    """What the two looks say about neighbouring parts."""
+
+    phase: Phase
+    ebbs: bool
+    exact: bool
+    size: int
+
+    def ends_before(self, after: _Look) -> bool:
+        """Return whether the note changes phase between this stretch and the next."""
+        if self.phase in (OPEN, after.phase) or after.phase == OPEN:
+            return False
+        return self.ebbs != after.ebbs or (self.exact and after.exact)
+
+    def joined(self, after: _Look) -> _Look:
+        """Return this stretch and the next as one.
+
+        Doubt spreads: once the looks name different phases for a part of a
+        stretch, only a turn to the other half of the cycle ends it.
+        """
+        size = self.size + after.size
+        if after.phase == OPEN:
+            return self._replace(size=size)
+        if self.phase == OPEN:
+            return after._replace(size=size)
+        named = after if after.exact else self
+        exact = named.exact and self.phase == after.phase
+        return _Look(named.phase, self.ebbs, exact, size)
+
+
+def _look(phase: Phase, turned: Sequence[Phase]) -> _Look:
+    """Return what the two looks say together about parts sorted as *phase*.
+
+    Args:
+        phase: The phase the parts got when each was sorted by itself.
+        turned: The phases they had among the passages.
+    """
+    ebbs = phase in _GOING_DOWN
+    sure = any(first != OPEN and (first in _GOING_DOWN) == ebbs for first in turned)
+    return _Look(phase if sure else OPEN, ebbs, exact=phase in turned, size=len(turned))
+
+
+def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[tuple[Phase, int]]:
+    """Return the stretches of a note on which two looks at its parts agree.
 
     The model named a phase for every passage, and then for each part by itself.
-    A part is sure when both name the same one. ``qwen3:8b`` often takes
-    ``withdrawal`` for ``diminishing``, so any two phases of going down will do.
-    ``peaking`` for ``restoration`` will not: that is how an essay about getting
-    better was cut in two (#2596).
+    ``qwen3:8b`` mostly knows whether energy ebbs or not, and often takes a
+    phase for another in the same half of the cycle. So a turn from the one half
+    to the other needs both looks to see that. A turn inside a half needs them to
+    name the same phase, on both sides of it (#2596, #2598). A part where one
+    look sees an ebb and the other doesn't goes with its neighbour.
 
     Args:
         turned: The phase each part had among the passages.
         own: The phase each part got when it was sorted.
 
     Returns:
-        *own*, with ``unclassified`` for a stretch where no part is sure.
+        The phase of each stretch, and how many parts it holds. A single one
+        when the note doesn't turn.
     """
-    labels: list[Phase] = []
+    found: list[_Look] = []
     for phase, members in groupby(zip(own, turned, strict=True), key=itemgetter(0)):
-        first_looks = [first for _own, first in members]
-        same = _GOING_DOWN if phase in _GOING_DOWN else {phase}
-        sure = not same.isdisjoint(first_looks)
-        labels += [phase if sure else OPEN] * len(first_looks)
-    return labels
+        look = _look(phase, [first for _own, first in members])
+        if not found or found[-1].ends_before(look):
+            found.append(look)
+        else:
+            found[-1] = found[-1].joined(look)
+    return [(look.phase, look.size) for look in found]
 
 
 def questions(read: Sequence[str]) -> list[list[str]]:

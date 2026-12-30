@@ -159,16 +159,31 @@ def corpus_scope(vault_path: Path, *, widen: bool) -> PassScope:
     """
     started_ns = _filesystem_now(vault_path)
     watermark = None if widen else read_watermark(vault_path)
-    relpaths: list[str] = []
+    selected: list[str] = []
+    settled_parts: dict[str, list[tuple[str, str, str]]] = {}
+    reopened: list[str] = []
     settled = {LLM_METHOD: 0, MANUAL_METHOD: 0}
     with open_index(vault_path) as index:
         index.refresh()
         for row in index.iter(subtree=FRAGMENTS_SUBTREE):
             method = row.classification_method
             if watermark is None or method not in settled or row.mtime_ns >= watermark:
-                relpaths.append(row.path)
+                selected.append(row.path)
+                reopened.append(row.id)
             else:
                 settled[method] += 1
+                if row.parent_id is not None:
+                    settled_parts.setdefault(row.parent_id, []).append(
+                        (row.id, row.path, method)
+                    )
+        # The parts of a note that changed are looked at too: its mark may have,
+        # and theirs follows it (#2620).
+        while reopened:
+            for part_id, path, method in settled_parts.pop(reopened.pop(), ()):
+                selected.append(path)
+                reopened.append(part_id)
+                settled[method] -= 1
+        relpaths = selected
         relpaths.extend(index.non_fragment_paths(FRAGMENTS_SUBTREE))
     relpaths.sort(key=PurePosixPath)
     return PassScope(
