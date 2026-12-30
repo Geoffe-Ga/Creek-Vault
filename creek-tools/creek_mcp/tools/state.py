@@ -31,7 +31,8 @@ Consequences worth knowing before calling this:
 * ``10-Liminal/Paradoxes`` notes are ``type: paradox`` and carry no
   ``privacy_tier`` field in their model at all, so they fail closed to
   ``intimate`` and vanish from the Liminal Watch below ``ceiling=intimate``.
-  The same is true of any hand-written note missing the key.
+  The same is true of any hand-written page missing the key, unless it is a
+  fragment, which counts as ``personal`` (ADR-0021).
 * The lint summary is an untierable verbatim copy of a Processing-Log
   artifact, so it is admitted whole or not at all — only at
   ``ceiling=intimate`` or broader.

@@ -12,8 +12,9 @@ fixtures under ``tmp_path``).
 when all of these hold:
 
 - its tier, read by :func:`creek.classify.privacy_filter.raw_privacy_tier`
-  (the shared fail-closed reader: a missing, empty or unrecognised
-  ``privacy_tier`` reads as INTIMATE), is ``open`` or ``personal``. An explicit
+  (the shared reader: a missing or empty ``privacy_tier`` reads as ``personal``,
+  ADR-0021, and an unrecognised one as INTIMATE), is ``open`` or ``personal``.
+  An explicit
   ``unclassified`` is excluded too: content nobody has vouched for is not
   shipped to a provider on a guess;
 - :attr:`creek.models.Fragment.voice_proxy_eligible` holds — self-authored
@@ -98,7 +99,7 @@ class VaultCorpusCounts:
         scanned: Valid fragments the shared loader returned.
         admitted: Fragments that passed every admission rule.
         excluded_by_tier: Refused because their tier is not open or personal
-            (INTIMATE, untiered, missing or unrecognised).
+            (INTIMATE, ``unclassified`` or unrecognised).
         excluded_by_authorship: Of the remainder, refused because they are
             not self-authored or carry a zero ``voice_weight``.
         sampled: Fragments in the bounded sample.
@@ -151,7 +152,8 @@ def tier_admitted(raw: dict[str, object]) -> bool:
         raw: The note's raw frontmatter, before model defaults.
 
     Returns:
-        ``True`` only for an explicit ``open`` or ``personal`` tier.
+        ``True`` only for an ``open`` or ``personal`` tier. A fragment with
+        none counts as ``personal`` (ADR-0021).
     """
     return raw_privacy_tier(raw) in ADMITTED_TIERS
 

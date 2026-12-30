@@ -454,8 +454,8 @@ def _routing_tier_for(
     loader threads each file's *raw* frontmatter this far. A fragment with
     no ``privacy_tier`` key at all is indistinguishable from an explicit
     ``unclassified`` once :class:`~creek.models.Fragment` has applied its
-    default, and the two must route differently: nobody has vouched for
-    the former, so it fails closed to ``INTIMATE``.
+    default. Read raw, it is ``PERSONAL``: it is the owner's own, and they
+    have not marked it (ADR-0021).
 
     Args:
         loaded: Every ``(fragment, body, raw)`` triple the compile loaded,

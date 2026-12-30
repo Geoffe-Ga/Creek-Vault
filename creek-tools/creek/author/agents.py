@@ -1414,10 +1414,10 @@ def _load_passages(vault: Path, override: PrivacyTierOverride | None) -> list[Pa
 
     Admission (#660) reads the validated tier, as every desk specialist does.
     The passage then carries the tier its raw front matter states
-    (:func:`~creek.classify.privacy_filter.raw_privacy_tier`, failing closed
-    to ``intimate``), because its body may be shown to a model and the route
-    gate must not read a missing tier as a cloud-admissible ``unclassified``
-    -- the screen the paradox report applies (#1431).
+    (:func:`~creek.classify.privacy_filter.raw_privacy_tier`; ``personal`` when
+    it states none, ADR-0021), because its body may be shown to a model and the
+    route gate must see the tier every other reader of the file sees -- the
+    screen the paradox report applies (#1431).
 
     Args:
         vault: The vault to read.

@@ -2652,6 +2652,12 @@ to locate the originating commit for any reference below.
   force since 2026-10-21 (#1903). The pages that still said a fragment with no
   `privacy_tier` counts as `intimate` say `personal` (#2618). No behaviour
   changes.
+- Docs: every other place that names the privacy level of a note with none now names
+  the right one. A fragment counts as `personal` and any other page as `intimate`
+  (ADR-0021). `docs/emergence.md`, `mcp.md`, `generation.md`, `writing-desk.md`,
+  `bench.md` and the docstrings beside the code said that a fragment counts as
+  `intimate`. The HTTP contract record no longer names an old version as the current
+  one (#2638). No behaviour changes.
 - Docs: the fleet-alert receiver is described as it is now. The
   `pool_admin_key` module docstring and `docs/pool-measurement-pin.md` said
   adepthood's receiver "admits six kinds and not even `pool_credential_orphan`"

@@ -87,7 +87,7 @@ _TIER_RANK: dict[str, int] = {tier: rank for rank, tier in enumerate(_TIERS_BY_R
 """Each tier's sensitivity rank."""
 
 _INTIMATE_RANK: int = _TIER_RANK[PrivacyTier.INTIMATE.value]
-"""The rank a missing or unrecognised tier takes: fail closed."""
+"""The rank an unrecognised tier takes: fail closed."""
 
 
 _EXCERPT_MAX_CHARS: int = 280
@@ -180,8 +180,9 @@ def _excerpt(passage: Passage) -> str:
 def _sensitive_tier(a: Fragment, b: Fragment) -> str:
     """Return the more sensitive of two fragments' tiers (#1506).
 
-    A fragment whose tier is missing or unrecognised ranks ``intimate``, so the
-    note never declares itself less sensitive than its sources.
+    A tier nobody can read ranks ``intimate``, so the note never declares
+    itself less sensitive than its sources. A fragment whose file names no tier
+    arrives here as ``personal`` (:func:`_tier_from_front_matter`, ADR-0021).
 
     Args:
         a: First fragment.
@@ -811,12 +812,12 @@ def _warn(advisory: str | None, on_warning: Callable[[str], None] | None) -> Non
 def _tier_from_front_matter(fragment: Fragment, raw: Mapping[str, object]) -> Fragment:
     """Return *fragment* carrying the tier its raw front matter states.
 
-    The model reader defaults a missing or unreadable ``privacy_tier:`` to
-    ``unclassified``, a tier a cloud route admits. Each body here may go to a
-    model, so the route gate must see the tier
-    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads, which fails
-    closed to ``intimate`` -- the same screen decisions applies (#1431). The
-    note written for a pair then carries that tier too.
+    The model reader defaults a missing ``privacy_tier:`` to ``unclassified``,
+    which hides that the file named none. Each body here may go to a model, so
+    the route gate sees the tier
+    :func:`~creek.classify.privacy_filter.raw_privacy_tier` reads, the same
+    screen decisions applies (#1431): ``personal`` for a fragment that names
+    none (ADR-0021). The note written for a pair then carries that tier too.
 
     Args:
         fragment: The fragment as the vault reader validated it.

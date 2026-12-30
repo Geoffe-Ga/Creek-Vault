@@ -34,7 +34,8 @@ Rules this pass keeps:
   overwritten and a re-run converges.
 * **The source's tier, never a lower one.** The page copies its source's
   first sentence, so it is stamped with the source's ``privacy_tier`` read
-  fail-closed off raw frontmatter (missing → ``intimate``). The read-side
+  off raw frontmatter (a fragment with none is ``personal``, ADR-0021; a value
+  nobody can read is ``intimate``). The read-side
   gate in :mod:`creek_mcp.compiled_pages` still re-checks every contributor;
   the stamp is what any other whole-vault walker sees.
 * **Says how it was derived.** Every page is stamped ``derived_by: model``

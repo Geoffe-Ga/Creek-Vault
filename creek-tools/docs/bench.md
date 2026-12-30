@@ -796,9 +796,10 @@ provider's own cloud-egress consent gate.
 loader (symlinks out of the tree are skipped; files that fail the schema are
 never seen). A fragment is admitted only when all three of these hold:
 
-- its `privacy_tier` is explicitly `open` or `personal`, read by the shared
-  fail-closed reader `raw_privacy_tier`. INTIMATE, explicit `unclassified`, a
-  missing tier and an unrecognised tier are all excluded;
+- its `privacy_tier` is `open` or `personal`, read by the shared reader
+  `raw_privacy_tier`. A fragment with no tier counts as `personal`, so it is
+  admitted. INTIMATE, explicit `unclassified` and an unrecognised tier are all
+  excluded;
 - it is `voice_proxy_eligible`: self-authored and not INTIMATE;
 - its `voice_weight` is above zero. Ingest stamps AI turns with `0.0`, so this
   is a second quarantine if an authorship field is ever wrong.

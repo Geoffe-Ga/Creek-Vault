@@ -132,13 +132,13 @@ four keys (`status`, `tool`, `tier_ceiling`, `reason`) and nothing else:
 The gate compares the fragment's **current persisted** tier, read from that one
 locked walk with the shared per-file tier rule — never a tier you supplied, and never one staged on
 the entry, both of which are stale the moment `creek classify` escalates the
-fragment. It fails closed twice over: a fragment whose `privacy_tier` key is
-**missing entirely** ranks `intimate`, distinctly from an explicit
-`unclassified`; and an id that resolves to **nothing** ranks `intimate` too, so
-every locator divergence is refused rather than answered. An id carried by
-several files gates on the most sensitive of them. Note that an explicit
-`unclassified` ranks with `personal` (#961) — admitted at `ceiling=personal`,
-refused at `ceiling=open`.
+fragment. An id that resolves to **nothing** ranks `intimate`, so every locator
+divergence is refused rather than answered. An id carried by several files gates
+on the most sensitive of them. A fragment whose `privacy_tier` key is **missing
+entirely** reads as `personal`
+([ADR-0021](architecture/ADR/0021-the-owner-sets-the-privacy-level.md)), and an
+explicit `unclassified` ranks with `personal` (#961): both are admitted at
+`ceiling=personal` and refused at `ceiling=open`.
 
 #### The two `creek.state.*` tools gate in different shapes (#969)
 
@@ -187,15 +187,13 @@ knowing which. The mining corpus behind the suggested questions walks all of
 `10-Liminal` except `Synchronicities` — including `Compost`, which the Liminal
 Watch never reads — so `render` has no admitted list to narrow it against.
 Those notes' tiers are folded into the artefact's stamp instead, which means an
-untiered one pushes the stamp to `unclassified` (ranked with `personal`, #961)
+untiered one pushes the stamp to `personal`
 and the report is refused at `ceiling=open` — the one ceiling at which the
 section does not render anyway. Nothing identifying escapes regardless: the only
-liminal field a prompt renders is the fragment's opaque generated id. The
-consequence to know is a **posture split on the same file**: an `Unnamed` note
-with no `privacy_tier` key needs `ceiling=intimate` to appear in the Liminal
-Watch (read fail-closed off raw frontmatter) but only `ceiling=personal` for its
-id to reach a prompt (read through the validated model's `unclassified`
-default). Tracked as #1079.
+liminal field a prompt renders is the fragment's opaque generated id. Both
+sections read a note's tier the same way (#1079): an `Unnamed` fragment with no
+`privacy_tier` key counts as `personal`, so it needs `ceiling=personal` to
+appear in the Liminal Watch and for its id to reach a prompt.
 
 `read` compares the artefact's stamped `privacy_tier` — the highest tier the
 render admitted — never the `tier_ceiling` the render ran under. Comparing the

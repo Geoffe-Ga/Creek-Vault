@@ -28,12 +28,10 @@ index's own parser and containment rule
 for that batch. A fragment its route refuses by tier is never read at all.
 
 **A body leaves only with a declared tier.** On a non-local route the body is
-read only for a fragment whose *declared* tier (the index's fail-closed
-``declared_tier``: a file that never wrote its tier down counts as INTIMATE)
-the route accepts. An untiered fragment the route still accepts by its model
-tier is embedded from its title, as today, with the title hash as its target;
-an INTIMATE one is refused by the route's chokepoint, as today. The local
-route sends nothing and reads every body.
+read only for a fragment whose *declared* tier (the index's ``declared_tier``:
+a file that never wrote its tier down counts as PERSONAL, ADR-0021) the route
+accepts. An INTIMATE one is refused by the route's chokepoint, as today. The
+local route sends nothing and reads every body.
 
 **Readers outside the pass** (#2312) — the Writing Desk's retrieval, and
 reflection grounding and letters through it — judge a row and embed a miss
@@ -79,7 +77,7 @@ class EmbeddingSource(NamedTuple):
         relpath: The row's vault-relative path: where the body is read from.
         title_hash: The row's ``content_hash``, the ``TITLE`` recipe's hash.
         body_hash: The row's ``body_text_hash``, the ``TITLE_AND_BODY`` hash.
-        declared_tier: The row's fail-closed ``declared_tier``: whether a
+        declared_tier: The row's ``declared_tier``: whether a
             non-local route may be sent the body.
     """
 
@@ -304,7 +302,7 @@ class PassRows:
 
 
 _TIER_KEY = "privacy_tier"
-"""The front-matter key whose absence makes a fragment's declared tier INTIMATE."""
+"""The front-matter key whose absence makes a fragment's declared tier PERSONAL."""
 
 
 def declared_tier(fragment: Fragment) -> PrivacyTier:

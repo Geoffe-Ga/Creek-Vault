@@ -782,7 +782,7 @@ def _raw_tiers(ids: set[str], vault: Path | None) -> frozenset[PrivacyTier]:
 
     Each record's tier is read off its raw front matter
     (:func:`~creek.classify.privacy_filter.raw_privacy_tier`, so a missing key
-    is ``intimate``), from every corpus subtree and without the admission
+    is ``personal``, ADR-0021), from every corpus subtree and without the admission
     ceiling: the question is what text a model would be shown. An id no
     record carries, an unreadable note (it may be one of them), or no vault
     at all adds ``intimate``.
