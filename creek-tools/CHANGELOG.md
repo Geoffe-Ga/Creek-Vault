@@ -2687,6 +2687,13 @@ to locate the originating commit for any reference below.
   IPv4 and IPv6 literals are still refused. `1.0x1:443` was accepted before
   this change and is refused now.
 
+- **pyarrow moves from 24 to 26, and the embeddings cache is type-checked for the
+  first time.** pyarrow ships no types of its own any more, so `pyarrow-stubs` joins
+  the `dev` extra, held to the same major. pyarrow 24 only claimed to have types:
+  nearly every call was `Any`. A cache written by 24 loads and purges as before. 25
+  also began reading ahead by default, which would have loaded every vector at once in
+  a link pass, so Creek turns that off. A cache whose `embedding` column holds no
+  lists is now recomputed like any other malformed cache, not a crash (#1594).
 - Ship `numpy` and `pyarrow` in the managed vault image so the pool-route bulk
   link pass behind `POST /v1/links` can compute resonances and persist
   `00-Creek-Meta/embeddings.parquet` (#1904). Their pins (unchanged:

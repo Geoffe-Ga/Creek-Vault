@@ -1648,9 +1648,6 @@ class EmbeddingLinker:
             entries: Mapping of fragment ID to :class:`CachedEmbedding`.
             path: Destination parquet path; parent dirs must already exist.
         """
-        import pyarrow as pa  # lazy: pyarrow lives in the [embeddings] extra
-        import pyarrow.parquet as pq
-
         vault = _cache_vault(path)
         with _cache_lock(path):
             selected = entries
@@ -1661,17 +1658,17 @@ class EmbeddingLinker:
                     for fragment_id, entry in entries.items()
                     if fragment_id not in withdrawn
                 }
-            self._save_cache_locked(selected, path, pa=pa, pq=pq)
+            self._save_cache_locked(selected, path)
 
     @staticmethod
     def _save_cache_locked(
         entries: Mapping[str, CachedEmbedding],
         path: Path,
-        *,
-        pa: Any,
-        pq: Any,
     ) -> None:
         """Replace one cache from a caller holding its canonical lock."""
+        import pyarrow as pa  # lazy: pyarrow lives in the [embeddings] extra
+        import pyarrow.parquet as pq
+
         rows = list(entries.values())
         table = pa.table(
             {
