@@ -56,6 +56,7 @@ from creek.models import (
     SourcePlatform,
     Thread,
 )
+from creek.vault.notes_above import NotesAbove
 from creek_mcp import compiled_pages, read_gate
 from tests.helpers import put_note_in_thread
 
@@ -372,7 +373,7 @@ def test_the_tag_scan_withholds_a_page_compiled_from_an_intimate_note(
     written = _compile_page(tmp_path, target_kind, "intimate")
     _assert_reachable(tmp_path, written, target_kind)
 
-    result = TagGardenGenerator._extract_tags(written, override)
+    result = TagGardenGenerator._extract_tags(written, override, NotesAbove(tmp_path))
 
     assert (result is None) is withheld
     if result is not None:

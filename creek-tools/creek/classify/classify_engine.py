@@ -229,6 +229,7 @@ from creek.vault.mutations import (
     file_fingerprint,
     hold_content_mutation_in_batches,
 )
+from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, try_load_fragment
 from creek.vault.writer import VaultWriter
 
@@ -959,6 +960,7 @@ def _run_classify_with_content_lock_held(
         trace_log_path=trace_log_path,
         vault_writer=vault_writer,
         throttle=throttle,
+        notes_above=NotesAbove(vault_path),
     )
     _classify_in_batches(files, context, hold=hold, pacer=pacer, workers=workers)
     if counts.changed_mid_pass:
@@ -1382,6 +1384,7 @@ class _PassContext:
         trace_log_path: The FEAT-017 reasoning trace log, or ``None``.
         vault_writer: The re-atomization writer, or ``None``.
         throttle: Per-provider concurrency permits (#783).
+        notes_above: Says how private the note is that a part was split from.
     """
 
     method: str
@@ -1393,6 +1396,7 @@ class _PassContext:
     trace_log_path: Path | None
     vault_writer: VaultWriter | None
     throttle: dict[int, threading.BoundedSemaphore]
+    notes_above: NotesAbove
 
 
 @dataclass(frozen=True)
@@ -1743,6 +1747,7 @@ def _prepare_fragment(
     force: bool,
     tier_classifiers: TierClassifiers,
     counts: _RunCounts,
+    notes_above: NotesAbove,
 ) -> _PreparedFragment | None:
     """Load *md_file*, tier it, and resolve its classifier — or short-circuit.
 
@@ -1760,6 +1765,7 @@ def _prepare_fragment(
         force: Whether to re-derive settled classifications. Never the tier.
         tier_classifiers: Per-tier :class:`LLMClassifier` set.
         counts: Mutable per-run counters; mutated in place.
+        notes_above: Raises a part's tier to that of its note.
 
     Returns:
         The :class:`_PreparedFragment` to classify, or ``None`` when the
@@ -1779,6 +1785,16 @@ def _prepare_fragment(
     fragment = assign_tier(fragment, raw)
     if owns_tier:
         counts.privacy_tiers_assigned += 1
+    # #2620: then a mark on the note above, written down before anything is sent.
+    marked = notes_above.cover(fragment)
+    if marked is not fragment:
+        fragment, owns_tier = marked, False
+        raw = (
+            _persist_tier_only(
+                md_file=md_file, fragment=fragment, body=body, raw=raw, counts=counts
+            )
+            or raw
+        )
 
     # Per-tier routing (#666): pick the classifier for this fragment's
     # privacy tier. ``tier_of`` fails closed to INTIMATE for an unrecognised
@@ -1855,6 +1871,7 @@ def _stage_file(md_file: Path, context: _PassContext) -> _Staged | None:
         force=context.force,
         tier_classifiers=context.tier_classifiers,
         counts=context.counts,
+        notes_above=context.notes_above,
     )
     if prepared is None:
         return None

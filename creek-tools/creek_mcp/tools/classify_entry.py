@@ -149,11 +149,12 @@ from creek.classify.constants import (
     MANUAL_METHOD,
 )
 from creek.classify.privacy_filter import fragment_tier, max_source_tier
+from creek.models import PrivacyTier
 from creek.vault.mutations import (
     CONTENT_MUTATION_BUSY_REASON,
     content_mutation_lock_path,
 )
-from creek.vault.reader import iter_vault_fragments
+from creek.vault.reader import at_tier, iter_vault_fragments
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.read_gate import refuse_above_ceiling
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response
@@ -167,7 +168,7 @@ from creek_mcp.vault_index import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from creek.models import Fragment, PrivacyTier
+    from creek.models import Fragment
     from creek.vault.index import VaultIndex
 
 TOOL_NAME: Final[str] = "creek.classify.entry"
@@ -263,8 +264,10 @@ def _indexed_matches(index: VaultIndex, entry_ref: str) -> list[_Record]:
     """Return the records of *entry_ref*, opening only the files the index names."""
     rows = in_subtree(index.find(entry_ref), FRAGMENTS_SUBDIR)
     loaded = load_fragment_files(index.vault_path, (row.path for row in rows))
+    # A row holds the tier of the note above it too, which one file can't show.
+    above = max_source_tier(PrivacyTier(row.declared_tier) for row in rows)
     return [
-        (fragment, raw)
+        at_tier(fragment, raw, above if fragment.parent_id else None)
         for _path, fragment, _body, raw in loaded
         if fragment.id == entry_ref
     ]

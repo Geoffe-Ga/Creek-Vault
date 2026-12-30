@@ -221,6 +221,11 @@ Generation flows (`mine`, `draft`, `report`, `skills`) honour the tier via the s
 - **A whole import:** `creek ingest --type markdown --input ~/diary --tier intimate`.
   A file whose own front matter is more private keeps its mark.
 
+A mark on a note covers the parts it was split into (`--reatomize`): they are read as
+at least as private from then on, and the next classify pass writes the mark into
+their files. It works in that direction only. To make a note less private, change its
+parts as well.
+
 Nothing else moves a tier: not a classify pass, not `--force`, and not an edit to
 the text. Until 2026-12-23 Creek raised fragments to `intimate` by itself, from a
 journal source, a list of recovery words or a confessional voice. Fragments it

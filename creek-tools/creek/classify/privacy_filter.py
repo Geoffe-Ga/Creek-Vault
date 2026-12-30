@@ -527,7 +527,9 @@ def source_tiers(vault_path: Path, fragment_ids: Iterable[str]) -> list[PrivacyT
     hand the LLM the named fragments' own content and render no
     ``structural_path`` breadcrumb, so an ancestor's title never reaches
     their prompts and ranking ancestry there would refuse calls that leak
-    nothing. ``creek.compile`` is the one caller whose prompt *does* render
+    nothing. (A note's own mark does cover the parts it was split into,
+    for every reader: the loader raises them, #2620.)
+    ``creek.compile`` is the one caller whose prompt *does* render
     ancestry, and it ranks :meth:`AncestorIndex.chain_tiers` over the
     engine's walk instead (#930). The two are two
     functions rather than one flag because they answer two different

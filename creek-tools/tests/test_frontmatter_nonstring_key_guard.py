@@ -1281,6 +1281,7 @@ def test_cited_tier_scan_survives_and_warns(
     PR ships: the operator learns a cited-tier scan was incomplete.
     """
     from creek.author.checks import _scan_subtree_for_cited
+    from creek.vault.notes_above import NotesAbove
 
     root = tmp_path / "01-Fragments"
     write_fragment_file(vault=tmp_path, fragment=_good_fragment(0), body="secret text")
@@ -1288,7 +1289,12 @@ def test_cited_tier_scan_survives_and_warns(
 
     resolved: dict[str, object] = {}
     with caplog.at_level("WARNING"):
-        _scan_subtree_for_cited(root, {_good_fragment(0).id}, resolved)  # type: ignore[arg-type]
+        _scan_subtree_for_cited(
+            root,
+            {_good_fragment(0).id},
+            resolved,  # type: ignore[arg-type]
+            NotesAbove(tmp_path),
+        )
 
     # Positive control: the good fragment was still resolved.
     assert set(resolved) == {_good_fragment(0).id}

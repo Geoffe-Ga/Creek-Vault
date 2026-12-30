@@ -54,6 +54,7 @@ from creek.models import (
     PHASE_LEGACY_ALIASES,
     PrivacyTier,
 )
+from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import (
     CORPUS_SUBDIRS,
     FRONTMATTER_LOAD_ERRORS,
@@ -300,6 +301,7 @@ def _scan_subtree_for_cited(
     root: Path,
     cited: set[str],
     resolved: dict[str, _CitedFragment],
+    notes_above: NotesAbove,
 ) -> None:
     """Fold every cited fragment found under *root* into *resolved*, in place.
 
@@ -328,6 +330,9 @@ def _scan_subtree_for_cited(
         root: An existing corpus subtree to walk.
         cited: The fragment ids the draft cites.
         resolved: Accumulator mapping cited id to its folded record; mutated.
+        notes_above: How private the note is that a part was split from. A part
+            whose note was marked since is judged at that mark, whether or not
+            a classify pass has written it down yet (#2620).
     """
     for md_file in sorted(root.rglob("*.md")):
         try:
@@ -351,6 +356,7 @@ def _scan_subtree_for_cited(
         fragment, body, _raw = record
         if fragment.id not in cited:
             continue
+        fragment = notes_above.cover(fragment)
         # No `tier_within_override` here, deliberately. The admission ceiling
         # decides what the specialists may *gather*; this gate must read the
         # fragment's TRUE tier, or it goes blind to exactly the content it
@@ -409,13 +415,14 @@ def _resolve_cited_tiers(
     resolved: dict[str, _CitedFragment] = {}
     if not cited:
         return resolved
+    notes_above = NotesAbove(vault)
     for sub in CORPUS_SUBDIRS:
         subtree = vault / sub
         # Per-root, never global: bailing on the whole walk because the first
         # root is missing left a vault whose corpus lives under `09-Reference`
         # with no privacy gate at all.
         if subtree.is_dir():
-            _scan_subtree_for_cited(subtree, cited, resolved)
+            _scan_subtree_for_cited(subtree, cited, resolved, notes_above)
     return resolved
 
 
@@ -794,6 +801,7 @@ def _raw_tiers(ids: set[str], vault: Path | None) -> frozenset[PrivacyTier]:
         return frozenset({PrivacyTier.INTIMATE})
     tiers: set[PrivacyTier] = set()
     seen: set[str] = set()
+    notes_above = NotesAbove(vault)
     for sub in CORPUS_SUBDIRS:
         subtree = vault / sub
         if not subtree.is_dir():
@@ -806,7 +814,7 @@ def _raw_tiers(ids: set[str], vault: Path | None) -> frozenset[PrivacyTier]:
                 continue
             if record is not None and record[0].id in ids:
                 seen.add(record[0].id)
-                tiers.add(raw_privacy_tier(record[2]))
+                tiers.add(raw_privacy_tier(notes_above.mark(record[2])))
     if ids - seen:
         tiers.add(PrivacyTier.INTIMATE)
     return frozenset(tiers)

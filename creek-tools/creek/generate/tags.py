@@ -51,6 +51,7 @@ import frontmatter
 from creek._containment import vault_markdown
 from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
 from creek.generate.note_links import open_note_links
+from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -234,12 +235,13 @@ class TagGardenGenerator:
         tag_counts: dict[str, int] = defaultdict(int)
         tag_fragments: dict[str, list[str]] = defaultdict(list)
 
+        notes_above = NotesAbove(self.vault_path)
         for scan_dir in _SCAN_DIRS:
             dir_path = self.vault_path / scan_dir
             if not dir_path.is_dir():
                 continue
             for md_file in vault_markdown(self.vault_path, dir_path):
-                ft = self._extract_tags(md_file, self.override)
+                ft = self._extract_tags(md_file, self.override, notes_above)
                 if ft is None:
                     continue
                 for tag in ft.tags:
@@ -423,6 +425,7 @@ class TagGardenGenerator:
     def _extract_tags(
         md_file: Path,
         override: PrivacyTierOverride,
+        notes_above: NotesAbove,
     ) -> _FragmentTags | None:
         """Extract tags and ID from a markdown file's frontmatter.
 
@@ -434,6 +437,7 @@ class TagGardenGenerator:
         Args:
             md_file: Path to the markdown file.
             override: The tier ceiling this scan admits under.
+            notes_above: How private the note is that a part was split from.
 
         An unreadable note is skipped rather than fatal. This load was
         unguarded, and :func:`creek.lint.checks.tags.run` calls
@@ -459,7 +463,7 @@ class TagGardenGenerator:
         except FRONTMATTER_LOAD_ERRORS:
             logger.debug("Skipping unreadable note in tag scan: %s", md_file)
             return None
-        if not within_ceiling(post.metadata, override):
+        if not within_ceiling(notes_above.mark(post.metadata), override):
             return None
         raw_id = post.get("id", md_file.stem)
         frag_id: str = raw_id if isinstance(raw_id, str) else md_file.stem

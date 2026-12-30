@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Marking a note covers its parts.** A note that `--reatomize` had cut could be marked
+  `intimate` afterwards, and its parts, which hold the same words in files of their own,
+  stayed `personal`. The next forced pass sent them to a cloud model. Every reader now
+  takes a part as at least as private as the note above it, and a classify pass writes
+  the mark into the part's file before it asks a model anything. Loosening a note's
+  mark loosens nothing else (#2620).
 - **A note that moves through several phases can be cut where it turns.** An essay
   that starts in a burnout and ends in recovery got one phase, wrong for half of it.
   With `creek classify --reatomize`, which stays off by default, Creek asks the model
