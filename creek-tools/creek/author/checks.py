@@ -210,14 +210,11 @@ def check_biographical_grounding(
 
 
 def _as_tier(value: PrivacyTier) -> PrivacyTier:
-    """Coerce a tier loaded from a fragment back into the enum.
+    """Return the member behind a fragment's tier, whichever form it is in.
 
-    :class:`~creek.models.Fragment` is configured with ``use_enum_values=True``,
-    so Pydantic hands back the plain ``str`` behind the member even though the
-    annotation says ``PrivacyTier``. Left as a ``str`` it misses every
-    :data:`_TIER_RANK` lookup — the gate would then fail closed at the most
-    restrictive rank for *every* cited fragment — and rendering the finding
-    would raise on the missing ``.value``.
+    A validated :class:`~creek.models.Fragment` already holds a member (#1792).
+    A tier that arrived without validation can still be a plain ``str``, and
+    rendering the finding would raise on its missing ``.value``.
 
     Args:
         value: A ``privacy_tier`` as loaded from a fragment's frontmatter.
@@ -280,7 +277,7 @@ class _CitedFragment:
 
         Args:
             tier: The sighted record's privacy tier (coerced via
-                :func:`_as_tier`, since it arrives as a plain ``str``).
+                :func:`_as_tier`, in case it arrived without validation).
             body: The sighted record's stored body.
 
         Returns:

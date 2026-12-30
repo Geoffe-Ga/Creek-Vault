@@ -12,7 +12,7 @@ import warnings
 from contextlib import suppress
 from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal, TypeVar, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, Self, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
@@ -22,6 +22,8 @@ from creek.time import ensure_aware, now_la, today_la
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     # Type-only import to expose :class:`WeightedFragmentClassification`
     # to mypy / IDEs. At runtime the symbol is resolved by the late
     # import + ``Fragment.model_rebuild`` at the bottom of this module;
@@ -502,7 +504,69 @@ def _safe_float(value: object) -> float | None:
     return None
 
 
-class AuthorManifest(BaseModel):
+# ---- Models that hold a privacy tier ----
+
+_TIER_FIELDS: Final[tuple[str, ...]] = ("privacy_tier", "default_privacy_tier")
+"""Every field name a :class:`TieredModel` keeps as a real tier."""
+
+
+def _as_member(value: object) -> object:
+    """Return the :class:`PrivacyTier` *value* names, or *value* when it names none.
+
+    An unknown value is passed on as it is, never guessed: one gate refuses it
+    by reading it as ``intimate`` (:func:`creek.classify.privacy_filter.tier_of`)
+    and another by leaving it alone (:mod:`creek.clean.context`), so either
+    guess made here would open one of them.
+    """
+    if isinstance(value, str):
+        with suppress(ValueError):
+            return PrivacyTier(value)
+    return value
+
+
+class TieredModel(BaseModel):
+    """Base of every model with a privacy tier: the tier it holds is a real one.
+
+    ``use_enum_values=True`` makes a model keep the plain string behind an enum
+    member while the annotation still promises the member. ``tier is
+    PrivacyTier.INTIMATE`` then type-checks and is ``False`` for an intimate
+    fragment; so did a lying return type and a raising rank lookup, eight times
+    over (#1489, #1742, #1743, #1752). For a privacy tier the promise is kept
+    here (#1792), on the two ways a string gets in: validation, and
+    ``model_copy(update=...)``, which skips validation. Plain assignment needs
+    no help, since mypy checks it against the same annotation.
+
+    Nothing that compares, looks up, formats or dumps a tier changes, because a
+    :class:`PrivacyTier` equals, hashes and formats as its string, and a model
+    still dumps to JSON as that string. An identity or type test can tell the
+    two apart, and now answers what it says. So can YAML's ``SafeDumper``, which
+    refuses a member: front matter built by hand takes ``tier.value``.
+
+    ``tests/test_tier_members.py`` finds every model field typed as a tier and
+    fails if one does not hold a member, so a new model with a tier belongs
+    under this class. A value from anywhere else (raw front matter, an unknown
+    word) is still read with ``tier_of`` or its siblings.
+    """
+
+    @field_validator(*_TIER_FIELDS, mode="after", check_fields=False)
+    @classmethod
+    def _keep_the_member(cls, value: object) -> object:
+        """Undo ``use_enum_values`` for the tier, which has already validated."""
+        return _as_member(value)
+
+    def model_copy(
+        self, *, update: "Mapping[str, Any] | None" = None, deep: bool = False
+    ) -> Self:
+        """Copy as Pydantic does, with a tier in *update* kept as a member."""
+        if update is not None:
+            update = {
+                name: _as_member(value) if name in _TIER_FIELDS else value
+                for name, value in update.items()
+            }
+        return super().model_copy(update=update, deep=deep)
+
+
+class AuthorManifest(TieredModel):
     """Attribution manifest for an ``11-Other-Authors/<slug>/`` entry (FEAT-041 §7.2).
 
     Parsed from an ``_author.md`` frontmatter block. Every field *fails
@@ -600,7 +664,7 @@ CitationNorm = Literal["every-claim", "light", "none"]
 """How strictly a medium requires claims to be cited."""
 
 
-class MediumContract(BaseModel):
+class MediumContract(TieredModel):
     """A medium contract loaded from a ``<medium>.MEDIUM.md`` skill file (FEAT-041 §5).
 
     The Conductor loads one of these to drive structure, specialist weighting,
@@ -729,7 +793,7 @@ class VoiceClassification(BaseModel):
 # ---- Primitive Models ----
 
 
-class Fragment(BaseModel):
+class Fragment(TieredModel):
     """An atomic content unit — the fundamental building block of the Creek system.
 
     Fragments are ingested from various sources and classified along
@@ -906,10 +970,9 @@ class Fragment(BaseModel):
         ``validate_assignment=True`` was considered and **rejected**.
         It would re-enter the fail-closed ``_coerce_voice_weight`` /
         ``_coerce_representativeness`` / ``_coerce_audience`` validators
-        on every attribute write, and three production sites reason
-        explicitly about ``model_copy`` *not* re-running
-        ``use_enum_values`` coercion (``classify/classify_engine.py``,
-        ``classify/llm/parsing.py``, ``generate/voice.py``). The hot path
+        on every attribute write, and ``classify/llm/parsing.py``
+        reasons explicitly about ``model_copy`` *not* re-running
+        ``use_enum_values`` coercion. The hot path
         is ``clean/context.py``, which deep-copies and then assigns once
         per fragment across a 35k-fragment vault. ``model_post_init`` is
         not a middle road either: Pydantic v2 *does* invoke it from
@@ -919,6 +982,14 @@ class Fragment(BaseModel):
         test_validate_assignment_stays_disabled`` guards the flag, and
         the sibling tests in that class pin each bypass as intended
         behaviour rather than an oversight.
+
+        ``use_enum_values=True`` itself was reviewed and **kept** (#1792).
+        Dropping it would change the runtime type of every enum field on
+        every model that sets it. Every read that relied on the untrue
+        annotation was a read of a privacy tier, so the tier is the one enum
+        :class:`TieredModel` keeps as a real member. The other enum fields
+        hold plain strings, and every reader compares them with ``==``: call
+        the enum (``Frequency(value)``) where a member is needed.
 
         ``mode="after"`` is load-bearing rather than stylistic: a
         before-validator sees the raw input, which on the
@@ -1173,7 +1244,7 @@ class Synchronicity(BaseModel):
     tags: list[str] = Field(default_factory=lambda: ["synchronicity"])
 
 
-class CompiledPage(BaseModel):
+class CompiledPage(TieredModel):
     """A compiled-layer synthesis page produced by ``creek compile`` (FEAT-003).
 
     Compile rolls fragments from ``01-Fragments/`` up into Threads,

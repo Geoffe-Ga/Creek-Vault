@@ -1,7 +1,7 @@
 """One fail-closed reading of a file's privacy tier (#2291, #1752, #1742, #1743).
 
-``Fragment`` keeps ``privacy_tier`` as a bare ``str`` (``use_enum_values``), and
-a value can reach one without validation (``model_construct``,
+A validated ``Fragment`` holds a real tier (``tests/test_tier_members.py``), but
+an unknown one can still reach it without validation (``model_construct``,
 ``model_copy(update=...)``). Every reader here must still answer with a
 :class:`PrivacyTier` member, and must treat a tier nobody recognises as
 ``intimate``. A note with no tier at all is ``personal``; a page that is not a
@@ -120,7 +120,7 @@ def test_fragment_tier_fails_closed_on_an_unvalidated_value() -> None:
 
 def test_a_bare_string_unclassified_is_routed_as_personal() -> None:
     """``routing_tier`` never answers ``unclassified``, whatever type came in."""
-    bare = _fragment(PrivacyTier.UNCLASSIFIED).privacy_tier
+    bare = Fragment.model_construct(privacy_tier="unclassified").privacy_tier
     assert type(bare) is str
 
     assert routing_tier(TierCeiling.OPEN, bare) is PrivacyTier.PERSONAL

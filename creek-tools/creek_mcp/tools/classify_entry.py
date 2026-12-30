@@ -313,19 +313,13 @@ def _payload(
 ) -> dict[str, Any]:
     """Build the eight-key success response.
 
-    Every published value goes through :func:`str` rather than ``.value``, and
-    that includes ``privacy_tier``. :class:`~creek.models.Fragment` sets
-    ``use_enum_values=True``, so a field read back off a validated model is
-    already a plain ``str`` and ``.value`` raises ``AttributeError`` there —
-    while a field that came from the model *default* (pydantic does not
-    validate defaults) is still an enum member, which an f-string would render
-    as ``Frequency.UNCLASSIFIED``. The tier is the same case one step removed:
-    :func:`creek.classify.privacy_filter.max_source_tier` is *typed*
-    ``PrivacyTier`` and returns the enum member on its fail-closed
-    ``default=INTIMATE`` path, but on the resolved path it hands back
-    ``fragment.privacy_tier`` — a plain ``str`` for exactly the same reason.
-    All three are ``StrEnum``, so ``str`` is the one spelling correct for both
-    halves of all three.
+    Every published value goes through :func:`str` rather than ``.value``.
+    :class:`~creek.models.Fragment` sets ``use_enum_values=True``, so its
+    frequency and phase read back off a validated model are already plain
+    ``str`` and ``.value`` raises ``AttributeError`` there, while a field that
+    came from the model *default* (pydantic does not validate defaults) is
+    still an enum member. The tier is always a member (#1792). All three are
+    ``StrEnum``, so ``str`` is the one spelling correct for every form.
 
     Args:
         entry_ref: The caller's own input, echoed.

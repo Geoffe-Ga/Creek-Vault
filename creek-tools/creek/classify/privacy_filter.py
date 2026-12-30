@@ -371,9 +371,9 @@ def fragment_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
 
     Returns:
         :func:`~creek.vault.tier_reading.undeclared_tier` when *raw* names no
-        tier, else :func:`tier_of`: always a :class:`PrivacyTier` member, never
-        the bare ``str`` ``Fragment`` stores (#1752), so a caller may compare it
-        by identity.
+        tier, else :func:`tier_of`: always a :class:`PrivacyTier` member, even
+        for a value that reached the fragment without validation (#1752), so a
+        caller may compare it by identity.
     """
     if not declares_tier(raw):
         return undeclared_tier(raw)

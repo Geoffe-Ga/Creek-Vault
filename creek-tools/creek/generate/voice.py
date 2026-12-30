@@ -489,14 +489,9 @@ def _load_fragment_with_body(
     reading frontmatter rather than a model, since the tier it needs precedes
     validation.
 
-    One subtlety the callers depend on: ``Fragment``'s config is
-    ``use_enum_values=True`` (``creek/models.py:766``), so ``privacy_tier`` is
-    normally a plain ``str`` at runtime, and ``model_copy(update=...)``
-    bypasses validation — after this substitution that one field holds a
-    genuine :class:`~creek.models.PrivacyTier` member. Every reader survives
-    because ``PrivacyTier`` is a ``StrEnum`` (``creek/models.py:333``):
-    ``str(member)`` is the value, ``model_dump(mode="json")`` emits the value,
-    and ``!=`` against another tier compares by value.
+    The substituted tier is a :class:`~creek.models.PrivacyTier` member, as a
+    validated one is (:class:`~creek.models.TieredModel`), and
+    ``model_dump(mode="json")`` still emits its plain value.
 
     Args:
         md_file: Markdown file to read.

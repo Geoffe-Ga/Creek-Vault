@@ -782,11 +782,12 @@ class TestFragmentTimestampBypassPaths:
     Closing them was considered and rejected. ``validate_assignment=True``
     would re-enter the fail-closed ``_coerce_*`` validators on every
     attribute write — ``clean/context.py`` does one deep copy plus an
-    attribute write per fragment at 35k scale — and four production sites
-    reason explicitly about ``model_copy`` skipping ``use_enum_values``
-    coercion. ``model_post_init`` is not a middle road either: Pydantic
-    v2 *does* invoke it from ``model_construct``, so it would close one
-    bypass of three at full per-construction cost.
+    attribute write per fragment at 35k scale — and
+    ``classify/llm/parsing.py`` reasons explicitly about ``model_copy``
+    skipping ``use_enum_values`` coercion. ``model_post_init`` is not a
+    middle road either: Pydantic v2 *does* invoke it from
+    ``model_construct``, so it would close one bypass of three at full
+    per-construction cost.
     """
 
     def test_model_construct_leaves_naive_ingested_naive(self) -> None:
@@ -870,10 +871,8 @@ class TestFragmentTimestampBypassPaths:
         A guard rather than an observation. Turning it on re-enters the
         fail-closed ``_coerce_voice_weight`` / ``_coerce_representativeness``
         / ``_coerce_audience`` validators on **every** attribute write,
-        and three production sites document depending on ``model_copy``
-        *not* re-running ``use_enum_values`` coercion:
-        ``classify/classify_engine.py``, ``classify/llm/parsing.py`` and
-        ``generate/voice.py``. The hot
+        and ``classify/llm/parsing.py`` documents depending on ``model_copy``
+        *not* re-running ``use_enum_values`` coercion. The hot
         path is ``clean/context.py``, which copies and assigns once per
         fragment across a 35k-fragment vault.
 

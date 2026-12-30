@@ -343,7 +343,7 @@ def at_tier(
     stricter = None if tier is None else as_private_as(fragment.privacy_tier, tier)
     if stricter is None:
         return fragment, raw
-    marked = fragment.model_copy(update={"privacy_tier": stricter.value})
+    marked = fragment.model_copy(update={"privacy_tier": stricter})
     return marked, raw | {"privacy_tier": stricter.value}
 
 

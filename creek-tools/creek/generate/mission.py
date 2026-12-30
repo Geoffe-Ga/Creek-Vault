@@ -292,12 +292,10 @@ def _source_tier(fragment: Fragment, raw: dict[str, object]) -> PrivacyTier:
     """Return *fragment*'s fail-closed tier as a :class:`PrivacyTier`.
 
     :func:`~creek.classify.privacy_filter.fragment_tier` owns the rule (a
-    missing ``privacy_tier`` key ranks as intimate). It hands back the model's
-    field, which ``use_enum_values`` leaves a plain string, so it is coerced
-    here; the loader validated it against the enum, so the coercion cannot
-    fail.
+    missing ``privacy_tier`` key ranks as intimate) and always answers with a
+    member.
     """
-    return PrivacyTier(fragment_tier(fragment, raw))
+    return fragment_tier(fragment, raw)
 
 
 def _excerpt(body: str) -> str:

@@ -635,6 +635,11 @@ to locate the originating commit for any reference below.
   named (#2278).** `creek link` dropped a cluster whose member was withdrawn
   during the unlocked naming call, but wrote the page when a member was
   edited. Both now wait for a later pass, as the member's own link already did.
+- **A privacy tier on a model is a real tier (#1792).** Fragments, compiled pages, author
+  manifests and medium contracts typed their tier as `PrivacyTier` but held a plain
+  string, so a check written as `is PrivacyTier.INTIMATE` passed the type checker and
+  missed an intimate note. The tier is now kept as the type says, and a test fails for
+  any model that doesn't. Nothing written to a vault changes.
 - **One fail-closed reading of a missing or unknown `privacy_tier` (#2291,
   #1752, #1742, #1743).** The fragment, MCP and index readers share
   `creek.vault.tier_reading`; `fragment_tier` answers an enum member, not a

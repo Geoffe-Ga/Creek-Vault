@@ -2572,9 +2572,8 @@ def _write_tier_only(
             (:func:`_persist_tier_only`) records it and carries on.
     """
     new_metadata = raw.copy()
-    # ``.value`` because ``Fragment`` uses ``use_enum_values=True`` but
-    # ``model_copy`` bypasses that coercion — YAML's SafeDumper cannot
-    # represent a bare StrEnum member.
+    # ``.value`` because the fragment's tier is a member (#1792), and YAML's
+    # SafeDumper cannot represent a bare StrEnum member.
     new_metadata[PRIVACY_TIER_KEY] = PrivacyTier(fragment.privacy_tier).value
     new_metadata[_VOICE_PROXY_ELIGIBLE_KEY] = fragment.voice_proxy_eligible
 
