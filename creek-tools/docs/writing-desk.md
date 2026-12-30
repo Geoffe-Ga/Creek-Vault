@@ -14,9 +14,11 @@ The desk is a `Conductor` that orchestrates four kinds of collaborator:
 
 - **Specialists** — `graph`, `retrieval`, and `ontology`. Each reads the vault
   and returns *structured evidence* (claims traced to fragment ids), never free
-  prose. `graph` seeds its link walk from the fragment whose title shares the
-  most non-stopwords with the request, and contributes nothing when no title
-  does. `retrieval` ranks by embedding similarity (computed from fragment
+  prose. `graph` starts its link walk at the fragment whose saved embedding is
+  closest in meaning to the request; no title is matched word for word. When no
+  admitted fragment has a current embedding, or there is no model to embed the
+  request, it adds nothing and the draft carries a warning that says so. Run
+  `creek link --method embeddings` to save them. `retrieval` ranks by embedding similarity (computed from fragment
   titles) fused with a keyword (BM25) score over each fragment's title and
   body, so fragments sharing a generic title such as `messages` are told apart
   by what they say. `ontology` aggregates the classification `creek classify`

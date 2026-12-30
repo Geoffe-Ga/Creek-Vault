@@ -1408,10 +1408,10 @@ def _mission_factory_for(
     The default is the same output-bounded ``generation`` chokepoint the
     reflection and the letter use (:func:`_bounded_generation_factory`), so a
     mission is exactly as local as a reflection on the same vault. It is built
-    on the factory's first call rather than here: building it reads the vault
-    config, and a call that answers ``empty`` should read nothing it does not
-    need, while a config that cannot load must surface inside the tool's
-    refusal rather than as FastMCP error text naming its path.
+    on the factory's first call rather than here: a call that answers ``empty``
+    should build nothing it does not need, and a config that cannot load must
+    surface inside the tool's refusal rather than as FastMCP error text naming
+    its path.
 
     Args:
         vault: The served vault, bound by ``build_server`` (#1409).
@@ -2006,13 +2006,15 @@ def _register_composition_tools(
     ) -> dict[str, Any]:
         """Draft the owner's mission and values as a Reconcile personal document."""
         provenance = InferenceProvenance()
+        request_key = bound_request_key()
         return mission_tool(
             vault_path=vault,
-            llm_factory=mission_factory(bound_request_key(), provenance),
+            llm_factory=mission_factory(request_key, provenance),
             privacy_tier_ceiling=privacy_tier_ceiling,
             limit=limit,
             consumer=_effective_consumer(consumer),
             provenance=provenance,
+            request_key=request_key,
         )
 
 

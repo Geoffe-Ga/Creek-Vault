@@ -1,13 +1,15 @@
 """Specialist agents for the Creek Writing Desk.
 
 The Graph, Retrieval, and Ontology specialists are real: Graph walks a
-bounded backlink graph over the vault; Retrieval ranks fragments by semantic
-similarity to the query, reusing :mod:`creek.link.embeddings`, fused with a
-lexical score over each fragment's text (:mod:`creek.author.lexical`); Ontology
-aggregates the canonical APTITUDE frequencies / phases / modes / dosages the
-model's classification wrote, and surfaces — never resolves — the paradoxes a
-model finds among the closest cached-vector pairs (#2235). Every specialist
-returns structured, provenance-tracked
+bounded backlink graph over the vault from the note whose cached embedding is
+closest to the query (#2609), and says so when it has none to start from;
+Retrieval ranks fragments by semantic similarity to the query, reusing
+:mod:`creek.link.embeddings`, fused with a lexical score over each fragment's
+text (:mod:`creek.author.lexical`); Ontology aggregates the canonical APTITUDE
+frequencies / phases / modes / dosages the model's classification wrote, and
+surfaces — never resolves — the paradoxes a model finds among the closest
+cached-vector pairs (#2235). Every specialist returns structured,
+provenance-tracked
 :class:`~creek.author.models.EvidenceBundle`s — claims paired with their
 ``source_fragments`` (and an ``author_slug`` for borrowed evidence).
 """
@@ -48,6 +50,7 @@ from creek.generate.paradox import (
     ParadoxEmbeddingsUnavailableError,
 )
 from creek.link.embeddings import (
+    EMBEDDING_MODEL_UNAVAILABLE_REASON,
     LOCAL_EMBEDDING_ROUTE,
     EmbeddingLinker,
     EmbeddingModelUnavailableError,
@@ -55,6 +58,7 @@ from creek.link.embeddings import (
     content_hash_for_text,
     embeddings_cache_path,
 )
+from creek.link.query_similarity import cached_similarities, current_score
 from creek.link.recipe_rows import ReaderRecipe
 from creek.models import (
     Dosage,
@@ -64,17 +68,17 @@ from creek.models import (
     PrivacyTier,
     VoiceRegister,
 )
-from creek.stopwords import STOPWORDS
 from creek.vault.reader import CORPUS_SUBDIRS, iter_vault_fragments
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from enum import StrEnum
     from pathlib import Path
 
     from creek.classify.llm.base import LLMProvider
     from creek.config import CreekConfig, EmbeddingsConfig
     from creek.link.embeddings import TextEmbedder
+    from creek.link.query_similarity import CachedSimilarity
     from creek.link.vector_matrix import CachedVectors, EmbeddingMatrix
     from creek.models import Fragment
 
@@ -96,9 +100,6 @@ _DimT = TypeVar("_DimT", bound="StrEnum")
 
 #: Obsidian wikilink target, ignoring any ``|alias`` or ``#heading`` suffix.
 _WIKILINK = re.compile(r"\[\[([^\]|#]+)")
-
-#: Word characters used to score a seed against a query.
-_WORD = re.compile(r"\w+")
 
 
 @runtime_checkable
@@ -769,6 +770,35 @@ class RetrievalSpecialist:
             self._cache_vault = vault
         return self._cache
 
+    def seed_similarities(
+        self, query: str, vault: Path, config: CreekConfig
+    ) -> tuple[dict[str, CachedSimilarity], ReaderRecipe]:
+        """Return how close each cached note is to *query*, for the link walk.
+
+        On this instance rather than the graph agent so that one desk run
+        loads one model. The vectors are scored as they stream off the cache
+        and none is kept (:mod:`creek.link.query_similarity`). The query goes
+        untiered, so a non-local route refuses it.
+
+        Args:
+            query: The desk's request.
+            vault: The vault whose embeddings cache is read.
+            config: Its loaded config.
+
+        Returns:
+            The similarities by fragment id, unfiltered by any ceiling, and
+            the recipe that says which of them are current.
+
+        Raises:
+            EmbeddingModelUnavailableError: When the query cannot be embedded
+                or the cache cannot be read.
+        """
+        linker = self._get_linker(config)
+        rows = cached_similarities(
+            linker, embeddings_cache_path(vault), query, tier=None
+        )
+        return rows, ReaderRecipe.of(linker)
+
     def warm(self, vault: Path) -> None:
         """Fill both memo slots for *vault* now, so no :meth:`gather` has to.
 
@@ -1003,31 +1033,35 @@ def _ranked_bundle(
     )
 
 
-def _seed_words(text: str) -> set[str]:
-    """Return *text*'s lowercase words, stopwords dropped, for seed matching."""
-    return {
-        word
-        for word in (match.group(0).lower() for match in _WORD.finditer(text))
-        if word not in STOPWORDS
-    }
+GRAPH_NO_VECTORS_REASON: Final[str] = (
+    "none of these notes has an up-to-date embedding to choose a starting note "
+    "by; run `creek link --method embeddings` first"
+)
+"""Why the link walk had nowhere to start when no admitted note has a vector."""
 
 
-def _resolve_seed(query: str, corpus: list[tuple[Fragment, str]]) -> str:
-    """Pick the seed fragment whose title best matches *query* (id tie-break).
+def _resolve_seed(
+    similarities: Mapping[str, CachedSimilarity],
+    recipe: ReaderRecipe,
+    corpus: list[tuple[Fragment, str]],
+) -> str | None:
+    """Return the id of the note closest in meaning to the request (#2609).
 
-    Matching is on lowercase words with stopwords dropped. When no title shares
-    a word with *query* there is no seed and this returns ``""``: seeding from
-    the lowest id instead would hand the walk the same arbitrary fragment for
-    every unrelated query.
+    Args:
+        similarities: Every cached note's closeness to the request.
+        recipe: The recipe that says which cached rows are current.
+        corpus: The admitted notes; only these can be the seed.
+
+    Returns:
+        The closest note, the lower id on a tie. ``None`` when no admitted
+        note has a current vector: no title is matched in its place.
     """
-    words = _seed_words(query)
-    best_id = ""
-    best_score = 0
-    for fragment, _body in sorted(corpus, key=lambda item: item[0].id):
-        score = len(words & _seed_words(fragment.title))
-        if score > best_score:
-            best_score, best_id = score, fragment.id
-    return best_id
+    scored = [
+        (-score, fragment.id)
+        for fragment, body in corpus
+        if (score := current_score(similarities, recipe, fragment, body)) is not None
+    ]
+    return min(scored)[1] if scored else None
 
 
 def _wikilink_targets(
@@ -1120,6 +1154,36 @@ class GraphSpecialist:
 
     name = "graph"
 
+    def __init__(self, *, retrieval: RetrievalSpecialist | None = None) -> None:
+        """Hold the specialist whose embedding model picks the walk's start.
+
+        Args:
+            retrieval: The roster's retrieval specialist, so the desk loads
+                one model; ``None`` makes one of its own.
+        """
+        self._retrieval = retrieval or RetrievalSpecialist()
+
+    def _seed(
+        self,
+        query: str,
+        vault: Path,
+        config: CreekConfig,
+        corpus: list[tuple[Fragment, str]],
+    ) -> tuple[str | None, str | None]:
+        """Return the walk's first note, or ``None`` and why there is none."""
+        try:
+            similarities, recipe = self._retrieval.seed_similarities(
+                query, vault, config
+            )
+        except EmbeddingModelUnavailableError as exc:
+            logger.warning("The link walk has no start: %s", type(exc).__name__)
+            return None, EMBEDDING_MODEL_UNAVAILABLE_REASON
+        seed = _resolve_seed(similarities, recipe, corpus)
+        if seed is None:
+            logger.warning("The link walk has no start: %s", GRAPH_NO_VECTORS_REASON)
+            return None, GRAPH_NO_VECTORS_REASON
+        return seed, None
+
     def gather(
         self,
         query: str,
@@ -1127,14 +1191,15 @@ class GraphSpecialist:
         *,
         override: PrivacyTierOverride | None = None,
     ) -> EvidenceBundle:
-        """Walk the link graph from a query-matched seed within the config bounds.
+        """Walk the link graph from the note closest to *query*, within bounds.
 
         The walk respects ``author.graph_breadth_bound`` / ``graph_depth_bound``
         and reports its reach in ``walk_stats``. Fragments above *override* are
         excluded from the corpus before the graph is built (#660), so the walk
-        never traverses or surfaces above-ceiling content. When no title shares
-        a non-stopword with *query* there is no seed, and the bundle is empty
-        rather than a walk from an arbitrary fragment.
+        never traverses or surfaces above-ceiling content. The walk starts at
+        the admitted note whose saved embedding is closest to *query* (#2609).
+        With no such embedding, or no model to embed *query*, there is no walk:
+        the bundle carries no claim and ``walk_stats.refusal`` says why.
         """
         config = _load_config(vault)
         corpus = _load_corpus(vault, override)
@@ -1142,9 +1207,9 @@ class GraphSpecialist:
         bodies = {fragment.id: body for fragment, body in corpus}
         if not by_id:
             return EvidenceBundle(walk_stats=WalkStats())
-        seed = _resolve_seed(query, corpus)
-        if not seed:
-            return EvidenceBundle(walk_stats=WalkStats())
+        seed, refusal = self._seed(query, vault, config, corpus)
+        if seed is None:
+            return EvidenceBundle(walk_stats=WalkStats(refusal=refusal))
         graph = _build_link_graph(corpus)
         visited, max_depth = _bounded_walk(
             seed,
@@ -1648,8 +1713,9 @@ def default_specialists(
     Returns:
         The three specialists, in order.
     """
+    retrieval = RetrievalSpecialist()
     return [
-        GraphSpecialist(),
-        RetrievalSpecialist(),
+        GraphSpecialist(retrieval=retrieval),
+        retrieval,
         OntologySpecialist(admit=paradox_admit),
     ]

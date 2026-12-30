@@ -92,7 +92,7 @@ if TYPE_CHECKING:
     )
     from creek.generate.liminal_judge import LiminalJudgmentRefusedError
     from creek.generate.mining import MiningRunReport
-    from creek.generate.mission import MissionResult
+    from creek.generate.mission import MissionResult, MissionSelection
     from creek.generate.voice_judge import VoiceJudge, VoiceJudgmentRefusedError
     from creek.ingest.base import Ingestor
     from creek.ingest.discord_dispatch import DiscordMode
@@ -6774,8 +6774,8 @@ def draft(
 # ---------------------------------------------------------------------------
 
 _MISSION_LIMIT_HELP = (
-    "How many of your fragments to draw on: the ones where you state a value "
-    "first, then your other recent writing (default 12, at most 40)."
+    "How many of your fragments to draw on: the ones closest in meaning to "
+    "what you value come first (default 12, at most 40)."
 )
 """``--limit`` help. ``tests/test_cli_mission.py`` pins its two numbers to
 :data:`creek.generate.mission.DEFAULT_MISSION_LIMIT` and
@@ -6809,6 +6809,43 @@ def _mission_limit(limit: int | None) -> int:
         console.print(f"[red]--limit is at most {MAX_MISSION_LIMIT}.[/red]")
         raise typer.Exit(code=2)
     return limit
+
+
+def _select_for_mission(
+    vault_path: Path,
+    config: CreekConfig,
+    override: PrivacyTierOverride | None,
+    limit: int,
+) -> MissionSelection:
+    """Return the notes a mission draws on, exiting 1 when none can be ranked.
+
+    Args:
+        vault_path: Vault root.
+        config: The vault's configuration, naming its embedding model.
+        override: The admission ceiling from ``--include-tier``.
+        limit: How many notes to keep.
+
+    Returns:
+        The chosen notes, and how many had no up-to-date embedding.
+
+    Raises:
+        typer.Exit: With code 1 when the notes cannot be compared (#2605).
+    """
+    from creek.generate.mission import select_mission_sources
+
+    try:
+        return select_mission_sources(
+            vault_path,
+            linker=EmbeddingLinker(config.embeddings),
+            override=override,
+            limit=limit,
+        )
+    except EmbeddingModelUnavailableError as exc:
+        console.print(
+            "[red]No mission was written, because your notes could not be "
+            f"ranked: {escape(str(exc))}[/red]"
+        )
+        raise typer.Exit(code=1) from exc
 
 
 def _print_mission(result: MissionResult) -> None:
@@ -6856,8 +6893,10 @@ def mission(
 ) -> None:
     """Draft a personal mission and values document for Reconcile.
 
-    Picks your own fragments, never another author's or an AI's, ranking the
-    ones where you say what you value first. It asks the generation model for
+    Picks your own fragments, never another author's or an AI's, and puts
+    the ones closest in meaning to what you value first, by the embeddings
+    ``creek link --method embeddings`` saved. Without them it stops and saves
+    nothing. It asks the generation model for
     a one-paragraph mission and three to seven values in your voice, saves
     the result to ``07-Voice/Mission/``, and prints the title and Markdown
     body ready to paste into Reconcile's Personal page.
@@ -6875,15 +6914,15 @@ def mission(
         MissionParseError,
         content_tier,
         generate_mission,
-        select_mission_sources,
     )
 
     vault_path = _resolve_vault(vault)
     override = _parse_include_tier(include_tier)
     voice_text = _read_voice_core(voice_core)
-    sources = select_mission_sources(
-        vault_path, override=override, limit=_mission_limit(limit)
-    )
+    source_limit = _mission_limit(limit)
+    vault_config = _load_config_for_vault(vault)
+    selection = _select_for_mission(vault_path, vault_config, override, source_limit)
+    sources = selection.sources
     if not sources:
         console.print(
             "[yellow]No fragments of your own within this tier; nothing to "
@@ -6898,7 +6937,12 @@ def mission(
         override=override,
         fragment_ids=[source.fragment_id for source in sources],
     )
-    vault_config = _load_config_for_vault(vault)
+    if selection.unranked:
+        console.print(
+            f"[yellow]{selection.unranked} of your notes have no up-to-date "
+            "embedding and were left out. Run `creek link --method embeddings` "
+            "to include them.[/yellow]"
+        )
     ai_style = vault_config.ai_style
     llm_factory = _build_draft_llm_factory(
         vault_config, max_tokens or MISSION_MAX_OUTPUT_TOKENS
