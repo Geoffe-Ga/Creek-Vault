@@ -577,6 +577,14 @@ to locate the originating commit for any reference below.
   privacy level became yours. It now says that the note is marked `intimate`
   and that you let it in by changing `privacy_tier` on the note. The `notice`
   of `creek.report` over MCP carries the same words.
+- **A slip in a note's header no longer loses its privacy mark (#1406).** One colon too
+  many in a title makes the whole front matter unreadable, and a `privacy_tier:
+  intimate` under it went with the rest: the note was filed as `personal`. A header that
+  can't be read and has a mark is filed as `intimate` now, and the warning names the
+  file. Three more failures were hidden by a catch-all. `creek ingest --refresh-dates`
+  lists a source it can't open as an error and not as one without a date. A reflection
+  or letter that loses its related notes says so in the server's log. A failed
+  provisioning job names the kind of error it hit.
 - **A reflection that cannot be grounded no longer reads the whole vault.**
   The managed vault image has no local embedding model, and a reflection paid
   by the writer's own key takes the local route. Every such reflection, and

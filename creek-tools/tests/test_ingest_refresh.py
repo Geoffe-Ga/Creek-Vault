@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from zipfile import BadZipFile
 
 import frontmatter
 import pytest
@@ -349,18 +350,19 @@ class TestRefreshPerFormatHandlers:
         path.write_bytes(b"\x00\x01\x02")
         assert _resolve_authored_at_for_source(path) is None
 
-    def test_resolve_swallows_handler_exceptions(self, tmp_path: Path) -> None:
-        """Handler exceptions are logged and swallowed → ``None``.
+    def test_resolve_lets_a_handler_failure_through(self, tmp_path: Path) -> None:
+        """A handler's failure reaches the run's per-fragment guard (#1406).
 
         Drive this through a real DOCX dispatch: handing the DOCX
-        handler a non-DOCX file makes ``python-docx`` raise, which
-        the dispatcher must convert to ``None`` rather than propagate.
+        handler a non-DOCX file makes ``python-docx`` raise. ``None`` here
+        would say the file has no date, which nobody knows.
         """
         from creek.ingest.refresh import _resolve_authored_at_for_source
 
         path = tmp_path / "broken.docx"
         path.write_bytes(b"not a real docx")
-        assert _resolve_authored_at_for_source(path) is None
+        with pytest.raises(BadZipFile):
+            _resolve_authored_at_for_source(path)
 
 
 class TestRefreshAuthoredDatesIdempotency:

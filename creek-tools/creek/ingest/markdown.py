@@ -19,7 +19,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import frontmatter
 
@@ -33,12 +33,16 @@ from creek.ingest.base import (
     normalize_timestamp,
     parse_authored_at,
 )
-from creek.models import SourcePlatform
+from creek.models import PrivacyTier, SourcePlatform
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, PARSER_FAULTS
 
 if TYPE_CHECKING:
     from datetime import datetime
 
 logger = logging.getLogger(__name__)
+
+_TIER_KEY: Final[str] = "privacy_tier"
+"""Front matter key the owner marks a note's tier with."""
 
 # ---- The Owner's Folder Names ----
 
@@ -106,6 +110,35 @@ def _merge_frontmatter(
     merged = creek_defaults.copy()
     merged.update(existing)
     return merged
+
+
+def _mark_kept_from(text: str, path: Path) -> dict[str, Any]:
+    """Return the privacy mark an unreadable header leaves standing (#1406).
+
+    One colon too many in a title makes the whole header unreadable, and the
+    ``privacy_tier`` under it used to be dropped with the rest. The note was
+    then filed as ``personal``, which a cloud model may read, though its owner
+    had written ``intimate``. What the mark said can't be trusted out of a
+    header that doesn't parse, so a header that names the key at all gets the
+    most private tier, as an unrecognised value does everywhere else.
+
+    Args:
+        text: The full text, whose front matter failed to parse.
+        path: The note's path, for the warning.
+
+    Returns:
+        ``privacy_tier: intimate``, or nothing when the header has no mark.
+    """
+    stripped = text.strip()
+    handler = frontmatter.detect_format(stripped, frontmatter.handlers)
+    if handler is None or _TIER_KEY not in handler.split(stripped)[0]:
+        return {}
+    logger.warning(
+        "%s has a privacy mark that can't be read, so its note is filed as "
+        "intimate. If that is too strict, change privacy_tier in the note",
+        path,
+    )
+    return {_TIER_KEY: PrivacyTier.INTIMATE.value}
 
 
 def _extract_timestamp_from_frontmatter(fm_data: dict[str, Any]) -> str | None:
@@ -384,7 +417,7 @@ class MarkdownIngestor(Ingestor):
             A single-element list containing the parsed fragment.
         """
         text, _encoding = normalize_encoding(raw.content)
-        fm_data, content = self._parse_frontmatter(text)
+        fm_data, content = self._parse_frontmatter(text, raw.path)
         timestamp = self._resolve_timestamp(fm_data, raw.path)
         authored_at = _extract_authored_at_from_frontmatter(fm_data)
 
@@ -400,23 +433,31 @@ class MarkdownIngestor(Ingestor):
             )
         ]
 
-    def _parse_frontmatter(self, text: str) -> tuple[dict[str, Any], str]:
+    def _parse_frontmatter(self, text: str, path: Path) -> tuple[dict[str, Any], str]:
         """Parse YAML frontmatter from markdown text.
 
-        Handles malformed frontmatter gracefully by treating the entire
-        text as content if parsing fails.
+        A header that cannot be parsed does not cost the owner their note: the
+        entire text becomes content. A privacy mark in that header still counts
+        (:func:`_mark_kept_from`).
 
         Args:
             text: The full markdown text (possibly with frontmatter).
+            path: The note's path, for the warning.
 
         Returns:
             A tuple of (frontmatter_dict, content_body).
         """
         try:
             post = frontmatter.loads(text)
-        except Exception:
-            logger.warning("Failed to parse frontmatter, treating as plain content")
-            return {}, text
+        except (*FRONTMATTER_LOAD_ERRORS, *PARSER_FAULTS) as exc:
+            # The type name only: a YAML error quotes the header it choked on.
+            logger.warning(
+                "The front matter of %s can't be read (%s), so the whole file "
+                "is taken as text",
+                path,
+                type(exc).__name__,
+            )
+            return _mark_kept_from(text, path), text
         else:
             return post.metadata.copy(), post.content
 

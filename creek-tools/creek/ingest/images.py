@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -241,7 +242,10 @@ def _tesseract_binary_available(pytesseract: Any) -> bool:
         return True
     try:
         pytesseract.get_tesseract_version()
-    except Exception:  # pytesseract raises TesseractNotFoundError and others here
+    except (OSError, subprocess.SubprocessError, ValueError, SystemExit):
+        # TesseractNotFoundError is an OSError. SystemExit is pytesseract's own
+        # answer to a version it can't read or finds too old: it would end the
+        # whole ``creek`` run, not only the picture that asked (#1406).
         return False
     return True
 

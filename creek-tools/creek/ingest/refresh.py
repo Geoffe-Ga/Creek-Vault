@@ -193,18 +193,17 @@ _EXTENSION_HANDLERS: dict[str, _AuthoredAtHandler] = {
 def _resolve_authored_at_for_source(source: Path) -> datetime | None:
     """Dispatch a source path to the right per-format extraction helper.
 
-    Returns ``None`` when the extension is unsupported or the helper
-    fails — the caller distinguishes "no date found" from "unsupported
+    Returns ``None`` when the extension is unsupported or the source has no
+    date — the caller distinguishes "no date found" from "unsupported
     format" via the absence of a handler for the extension.
+
+    A helper that fails raises through here. Caught here, a source Creek could
+    not open was counted as one that has no date (#1406);
+    :func:`refresh_authored_dates` holds the per-fragment guard and names it
+    among the run's errors.
     """
     handler = _EXTENSION_HANDLERS.get(source.suffix.lower())
-    if handler is None:
-        return None
-    try:
-        return handler(source)
-    except Exception:  # per-format helpers raise wide errors
-        logger.exception("Backfill helper failed for %s", source)
-        return None
+    return None if handler is None else handler(source)
 
 
 def _is_supported_extension(source: Path) -> bool:
