@@ -114,26 +114,42 @@ def passages(body: str) -> list[str]:
     return [*found[:-1], found[-1] + held] if found else [held]
 
 
+def stretches(phases: Sequence[Phase]) -> list[tuple[Phase, list[int]]]:
+    """Return which neighbours in *phases* belong together.
+
+    Args:
+        phases: The phase each passage or part shows. An open one goes with what
+            stands before it, or after it at the start.
+
+    Returns:
+        The phase of each stretch and the places of its members. A single one
+        when the phase never changes.
+    """
+    found: list[tuple[Phase, list[int]]] = []
+    for place, phase in enumerate(phases):
+        current, members = found[-1] if found else (phase, [])
+        if phase in (OPEN, current) or current == OPEN:
+            named = current if phase == OPEN else phase
+            found[-1:] = [(named, [*members, place])]
+        else:
+            found.append((phase, [place]))
+    return found
+
+
 def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[tuple[Phase, str]]:
     """Return the text of *read*, cut where the writer's phase changes.
 
     Args:
         read: A note's passages.
-        phases: The phase each one shows. An open one goes with what stands
-            before it, or after it at the start of the note.
+        phases: The phase each one shows, joined as :func:`stretches` says.
 
     Returns:
-        The phase and the text of each stretch. A single one when the note
-        never changes.
+        The phase and the text of each stretch.
     """
-    stretches: list[tuple[Phase, str]] = []
-    for passage, phase in zip(read, phases, strict=True):
-        current, text = stretches[-1] if stretches else (phase, "")
-        if phase in (OPEN, current) or current == OPEN:
-            stretches[-1:] = [(current if phase == OPEN else phase, text + passage)]
-        else:
-            stretches.append((phase, passage))
-    return [(phase, text.strip()) for phase, text in stretches]
+    return [
+        (phase, "".join(read[place] for place in members).strip())
+        for phase, members in stretches(phases)
+    ]
 
 
 def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[Phase]:
@@ -199,13 +215,13 @@ def turn_finder(llm: LLMClassifier) -> FindTurns:
                 type(exc).__name__,
             )
             return []
-        stretches = parts(read, phases)
-        if len(stretches) < 2:
+        turned = parts(read, phases)
+        if len(turned) < 2:
             return []
-        pieces = cut(note, [text for _phase, text in stretches])
+        pieces = cut(note, [text for _phase, text in turned])
         return [
             _in_phase(piece, phase)
-            for piece, (phase, _text) in zip(pieces, stretches, strict=True)
+            for piece, (phase, _text) in zip(pieces, turned, strict=True)
         ]
 
     return _find

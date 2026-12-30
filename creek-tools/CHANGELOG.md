@@ -14,6 +14,10 @@ to locate the originating commit for any reference below.
   With `creek classify --reatomize`, which stays off by default, Creek asks the model
   how the writer is in each passage, cuts the note where that changes, and sorts each
   part. The phase reports count the parts and not the note as well (#2588).
+- **A cut that two looks agree on stays.** Parts next to each other in one phase are
+  joined, and Creek sorted the joined text once more, which now and then gave another
+  answer and left the note whole. The joined part keeps what its members agreed on, for
+  one model call less (#2594).
 - **Splitting leaves a note without a phase whole.** `--reatomize` took an open phase
   for a doubt, so a how-to of 180 words became 17 more notes, one for every paragraph
   and sentence, and every later run sorted all of them again. An open phase is an

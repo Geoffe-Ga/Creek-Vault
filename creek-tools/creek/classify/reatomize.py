@@ -43,7 +43,7 @@ from creek.atomize.split import (
     default_sentence_tokenizer,
     split,
 )
-from creek.classify.turns import agreed, parts
+from creek.classify.turns import agreed, stretches
 from creek.ingest.base import IngestedFragment
 from creek.models import (
     Dosage,
@@ -429,7 +429,10 @@ def _joined(
 
     Neighbours that come out in the same phase are one part. So is a part that
     shows no phase, or on which the two looks disagree, with the one before it.
-    A joined part is sorted again, and the others are kept as they are.
+
+    A joined part takes the verdict of its longest member in that phase. It is
+    not sorted once more: both looks at its members agreed on the phase, and a
+    third one, at the longer text, now and then undid the cut (#2594).
 
     Args:
         note: The note that is cut.
@@ -439,22 +442,15 @@ def _joined(
     Returns:
         The parts that are left, each with whether the model gave a verdict.
     """
-    sorted_parts = [classifier(_with_open_phase(part)) for part in turned]
-    phases = agreed(
-        [_phase_of(part) for part in turned],
-        [_phase_of(part) for part, _verdict in sorted_parts],
-    )
-    texts = [part.body for part in turned]
-    joined = [text for _phase, text in parts([f"{t}\n\n" for t in texts], phases)]
-    if len(joined) in (1, len(texts)):
-        return sorted_parts[: len(joined)]
-    known = dict(zip(texts, sorted_parts, strict=True))
+    judged = [classifier(_with_open_phase(part)) for part in turned]
+    own = [_phase_of(part) for part, _verdict in judged]
+    found = stretches(agreed([_phase_of(part) for part in turned], own))
+    texts = ["\n\n".join(turned[place].body for place in held) for _, held in found]
     result: list[tuple[IngestedFragment, bool]] = []
-    for piece in cut(note, joined):
-        if piece.body not in known:
-            result.append(classifier(_with_open_phase(piece)))
-            continue
-        part, verdict = known[piece.body]
+    for piece, (phase, held) in zip(cut(note, texts), found, strict=True):
+        showing = [place for place in held if own[place] == phase] or held
+        longest = max(showing, key=lambda place: len(turned[place].body))
+        part, verdict = judged[longest]
         named = {"id": piece.fragment.id, "title": piece.fragment.title}
         fragment = part.fragment.model_copy(update=named)
         result.append((IngestedFragment(fragment=fragment, body=piece.body), verdict))
