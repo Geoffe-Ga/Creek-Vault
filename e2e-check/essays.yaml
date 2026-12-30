@@ -1,0 +1,148 @@
+- id: e01
+  phase: unclassified
+  dosage: unclassified
+  title: Write the decision down
+  body: |
+    Most teams record what they built. Few record what they decided. The two are not the same thing, and the gap between them is where the second year of a project goes wrong.
+
+    A decision has three parts. There is the choice itself, the options that were turned down, and the reason. The code keeps the first part. Nothing keeps the other two unless somebody writes them. When the person who made the choice moves on, the next one finds a strange design and has two ways to go. They can leave it alone out of fear, or they can change it and meet the old problem again.
+
+    The fix is small. Keep one page for each decision that would be expensive to reverse. Give it a title that says what was chosen. Put the rejected options in a list, with a line each on why they lost. Add the date, because reasons expire. Do not wait for the perfect template. A page with four plain sentences is worth more than a form that nobody fills in.
+
+    Teams that do this argue less. An old question comes back, someone opens the page, and either the reason still holds or it doesn't. If it doesn't, the change is easy to defend. The record isn't there to protect the past. It is there so that the past can be changed on purpose.
+- id: e02
+  phase: unclassified
+  dosage: unclassified
+  title: How the tarot got its pictures
+  body: |
+    The tarot began as a card game. The earliest decks that survive were painted for noble families in northern Italy in the fifteenth century, and the people who ordered them wanted to play a game of tricks, a distant cousin of bridge. The picture cards were trumps. They beat the ordinary suits, and that was all they had to do.
+
+    The pictures came from what everyone at the time already knew. Processions with floats passed through the towns, each float showing a virtue or a power that beat the one before it. Love is beaten by chastity, chastity by death, death by fame. A player who had watched a parade could remember which card was higher.
+
+    Fortune telling came some three hundred years later, in France. A writer looked at the old cards, by then printed cheaply in Marseille, and announced that they held the lost wisdom of Egypt. There was no evidence for it. The idea spread all the same, and new decks were drawn to fit it. The one most people know today was painted in London in 1909, and it was the first popular deck to give every small card a scene of its own.
+
+    So the deck on the table is a set of layers. A game sits at the bottom, a parade above it, and a story about Egypt on top. Each layer changed how the pictures were drawn, and none of them quite erased the one below.
+- id: e03
+  phase: unclassified
+  dosage: unclassified
+  title: The case for software that stays home
+  body: |
+    A program that runs on your own computer keeps working when the company behind it does not. That is the plainest argument for local software, and it is usually the one left out.
+
+    The common argument is privacy. It is a good one, but it asks people to care about a harm they can't see. The argument from lifespan is easier to check. Look at any list of services that closed in the past ten years. Behind each name there are people who were given thirty days to export their work, in a format that nothing else could open.
+
+    Defenders of the cloud will say that local software is harder to share and easier to lose. They are right about both. A laptop can be stolen, and two people can't edit the same file on two machines without some help. But these are problems with known answers. Backups exist. Sync can be added on top of files that people own. The reverse doesn't work. Ownership can't be added on top of a service that was built to rent.
+
+    None of this means that every program should live at home. A map needs the world's traffic. A bank needs a ledger that both sides trust. The test is who the data is about and who needs it tomorrow. If the answer to both is one person, then the program should be able to run with the network cable pulled out.
+- id: e04
+  phase: unclassified
+  dosage: unclassified
+  title: A weekly review in five steps
+  body: |
+    A weekly review takes about forty minutes and is best done at the same time each week. Friday afternoon works for most people, because the week is still fresh and nothing new is likely to arrive.
+
+    Start with the calendar. Go back over the last seven days and write down anything that was promised to somebody. Then look at the next fourteen days and note what needs preparing. This step finds more loose ends than any other.
+
+    Second, empty the places where things pile up. That means the inbox, the notes on the phone, the papers on the desk. Do not do the work now. Only decide what each thing is, and put it on a list or throw it away.
+
+    Third, read the list of projects from top to bottom. Each one needs a next step that could be done in one sitting. If a project has none, write one. If no step comes to mind, the project may be finished, or it may never have been a project at all.
+
+    Fourth, choose three things for the coming week. Three is enough. A longer list is a list of wishes.
+
+    Last, close everything. Put the papers away and shut the computer. A review that ends with more windows open than it started with has turned into work. If a week is missed, do not make it up. Begin again on the next Friday.
+- id: e05
+  phase: rising
+  dosage: medicine
+  title: A shed, a lathe and a notebook
+  body: |
+    I bought a lathe. It is older than I am, and it came with a drawer of tools that I can't name yet. The man who sold it showed me how to stop it in a hurry, and that was the whole lesson.
+
+    For years I've said that I would make something with my hands one day. I always had the reasons ready for why it couldn't be now. Last month a neighbour asked if I knew anyone who wanted a shed, and I heard myself say yes, me. Since then the ideas won't leave me alone. I wake up with them. There's a page in my notebook for bowls, one for chair legs, and one that only says "spoons?".
+
+    I've made nothing worth showing. The first piece of ash flew across the shed and dented a paint tin. But I've signed up for the Saturday class, and I've moved my writing to the mornings so that the evenings are free. A friend who turns wood for a living has promised me an hour a week if I sweep his floor.
+
+    I think beginnings get less credit than they should. We talk as if the real thing starts once you're good at it. It has started. I can feel it in how early I get up. If you've been keeping a drawer of reasons, have a look at how old they are. Mine were older than the lathe.
+- id: e06
+  phase: peaking
+  dosage: medicine
+  title: Eleven days of the good kind of tired
+  body: |
+    We are eleven days into the play, and I don't want to be anywhere else. I get to the hall at nine and the next time I look up it's dark. Nobody asks whose job anything is. The baker is painting trees. My sister runs the lights as if she had been born up that ladder.
+
+    Everything I've learned in twenty years seems to be in my hands at once. A scene that we had fought with for weeks came right on Tuesday in ten minutes, and the whole room heard it happen. I wrote four pages before breakfast, and they were the right four pages. I've stopped keeping a list, because the next thing is always obvious.
+
+    I know that this doesn't last. It isn't supposed to. But I want to write down what it's like from the inside, because I'll forget. It isn't excitement. It's quieter than that. It's the feeling that there is no gap between what I can do and what is needed, and that the people beside me feel the same and don't need to say so.
+
+    We eat together at the long table at ten, still in our paint. Last night somebody started to sing, and then we all did. I looked down the table and thought, this is it, this is what all the rest was for.
+- id: e07
+  phase: peaking
+  dosage: toxic
+  title: I have never been this fast
+  body: |
+    I shipped nine things this week. Nine. I slept about four hours a night and I've never felt sharper. People keep telling me to slow down, and I've worked out why. They can't keep up, and it's easier to call me unwell than to run.
+
+    I see how all of it fits together now. The app, the course, the book, the new company. Other people need meetings to find out what I know by looking. I rewrote the whole plan on Sunday night, and on Monday I threw out the parts of the team's work that didn't match it. They'll thank me later. When you're right this often, asking for permission is just theatre.
+
+    I've stopped going to the dinners. I've stopped answering messages that begin with "just checking in". Every hour I don't spend on this is an hour stolen from something that will outlive all of us. I bought two more domains at three in the morning and wrote both landing pages before the sun came up.
+
+    So here's my advice, for whoever can use it. Find the thing that only you can see. Then don't let anyone who can't see it near the controls. Rest is for people who aren't sure. I'm on fire, I'm on the best run of my life, and I'm not going to be the one who stops it.
+- id: e08
+  phase: withdrawal
+  dosage: medicine
+  title: Leaving the party early
+  body: |
+    I've started to leave things early. Not angrily. I find my coat while the talk is still going, and I walk home the long way.
+
+    Something shifted about three weeks ago. The project is going well, and people say kind things about it, and I notice that I hear them from a little further off. Questions that I'd put aside in the busy months have come back. Is this still the thing I meant to make? Who was I trying to please in the second half? I don't have answers, and I've stopped pretending in meetings that I do.
+
+    The old me would have pushed. I'd have booked more, said yes to the panel, talked over the doubt until it gave up. This time I'm letting it have a chair. I've cancelled two trips. I write a page by hand in the morning, only for me, and most of what's on it is small. The light on the stairs. A sentence of my father's that I'd misunderstood for thirty years.
+
+    It isn't sadness, though it stands close to it. It's more like the hour when guests are still laughing in the next room and you're at the sink with your sleeves rolled up, glad of the quiet. I think the work needs me to step back from it before I can see what it is. So I'm stepping back. I'll tell you what I find.
+- id: e09
+  phase: withdrawal
+  dosage: toxic
+  title: Reading the numbers at midnight
+  body: |
+    The last essay did worse than the one before. I know this because I looked nineteen times. I know what time of day people stopped reading. I know the name of the man who unsubscribed, and I've read his page to see whom he follows instead of me.
+
+    It was going so well in the spring. I keep going back to those posts to find out what I had then and don't have now. I've rewritten this opening six times. Each time I hear how it will sound to somebody who is already bored. A friend started writing in June, and she has twice the readers, and I told her that I was thrilled. I've been short with her ever since. I haven't said why.
+
+    I said no to lunch today because I couldn't face being asked how it's going. I should be drafting the next one. I open the document, and then I open the numbers, and then it's one o'clock. I'm starting to think that people were only being polite, all of them, from the beginning, and that everyone but me had noticed.
+
+    Someone will tell me that comparison is the thief of joy. I've said it myself, on a stage, for money. It turns out that you can know a thing well enough to teach it and still lie there at night doing sums. I'm going to look one more time and then go to bed.
+- id: e10
+  phase: diminishing
+  dosage: medicine
+  title: Taking the shop sign down
+  body: |
+    On Saturday I took the sign down. It came away more easily than I'd expected. Two screws had rusted through years ago, and the paint had been holding up the rest.
+
+    The shop has been getting quieter for a long time, and so have I. I used to come in early to rearrange the window. This year I noticed that I'd walked past it for a month without looking. I don't read the catalogues any more. Orders that would have thrilled me go into a pile. At first I took it for tiredness and waited for the old appetite to come back. It didn't. It's been going out like a tide, a little lower each week, and I've stopped standing on the beach shouting at it.
+
+    So I'm letting it go down. I've told the landlord. I've given the good shelves to the school and the bad ones to a man with a van. Every day there's a little less in the room and a little less of me that needs it to be otherwise. I don't feel much when I lock up. That worried me, and now it doesn't.
+
+    People ask what's next, and I say nothing is. They don't like that answer. I'm finding out that you can set a thing down slowly, with both hands, and not pick up another. The room is almost empty now. It's a better room than I remembered.
+- id: e11
+  phase: bottoming_out
+  dosage: toxic
+  title: What nobody tells you about the floor
+  body: |
+    I'm writing this from the bathroom floor, which is where I've been doing most things this week. It's cold, and the door locks.
+
+    I can't work. I don't mean that I'm slow. I open the laptop and the words are there and they don't mean anything. I've lost the big client. I told my partner that it was mutual. The rent goes out on the first, and I've stopped opening the envelopes. On Monday I sat in the car outside the office for two hours and then drove home and said that the day had been fine.
+
+    I built my whole life on being the one who copes. There's nobody under that. I've looked. When I ask myself what I want, nothing comes back, not even something stupid. I'm ashamed all the time. I'm ashamed of the dishes. I yelled at the dog, and she still came and lay down next to me, and I cried until I was sick.
+
+    I know how these essays are supposed to go. This is the place for the lesson, the light under the door, three things that helped. I haven't got any. I used to write that kind of ending for other people and I think now that I was lying. It has all come down, and I'm at the bottom of it, and I don't know how anybody gets up from here. That's the post.
+- id: e12
+  phase: restoration
+  dosage: medicine
+  title: Soup, and then a walk
+  body: |
+    Yesterday I made soup. I'm telling you because in March I couldn't have. Back then I ate standing up, out of packets, when I ate at all.
+
+    It came back in the wrong order. I'd expected the big things first, the work and the plans. What came first was smell. I was in a queue, and somebody ahead of me had oranges, and I noticed them. I stood there like a fool with my eyes full, over oranges. A week later I slept through a night. Then I heard a joke and laughed before I'd decided to.
+
+    I'm going carefully. I work for an hour in the morning and stop while it still feels good. I walk as far as the bridge, and on Sunday I went a little past it. My sister rings at six, and I pick up now. Some days it all goes grey again by the afternoon, and I go to bed early and it's better in the morning. That's new. In the winter it wasn't better in the morning.
+
+    I don't trust anyone who says that they came back stronger. I came back slower, and I like it. There's a bit of green on the plant that I was sure I had killed. I've moved it to the window and turned it around so that it gets the light on the other side. That's about the size of what I can manage, and today it's enough.

@@ -266,7 +266,10 @@ def _in_phase(note: IngestedFragment, phase: Phase) -> IngestedFragment:
 def _ask(llm: LLMClassifier, read: Sequence[str]) -> list[Phase]:
     """Return the phase *llm* sees in each passage of *read*."""
     prompt = build_turns_prompt(read)
-    return parse_turns(llm.invoke_prompt(prompt), read)
+    raw = llm.invoke_prompt(prompt)
+    with open("/tmp/looks.log", "a") as f:
+        print("TURNS", raw.replace("\n", " "), file=f)
+    return parse_turns(raw, read)
 
 
 def build_turns_prompt(read: Sequence[str]) -> ShapedPrompt:

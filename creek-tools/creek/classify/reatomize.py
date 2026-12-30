@@ -449,6 +449,8 @@ def _joined(
     )
     places = iter(judged)
     held = [(phase, list(islice(places, size))) for phase, size in found]
+    with open("/tmp/looks.log", "a") as f:
+        print("LOOKS", note.fragment.title, [(str(_phase_of(p)), str(_phase_of(o)), len(p.body.split())) for p, (o, _) in zip(turned, judged)], [(str(p), n) for p, n in found], file=f)
     texts = ["\n\n".join(part.body for part, _ in some) for _, some in held]
     result: list[tuple[IngestedFragment, bool]] = []
     for piece, (phase, some) in zip(cut(note, texts), held, strict=True):
