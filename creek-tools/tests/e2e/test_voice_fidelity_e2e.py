@@ -200,4 +200,4 @@ class TestDraftVoiceFidelityE2E:
         """
         body = _generate_body(vault, _IN_VOICE_DRAFT)
         post = frontmatter.loads(body)
-        assert post.content.strip()
+        assert post.content.strip() == _IN_VOICE_DRAFT.strip()

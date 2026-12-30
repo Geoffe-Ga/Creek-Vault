@@ -1956,6 +1956,12 @@ to locate the originating commit for any reference below.
   detected whose page never reached disk, previously a log line only — and a
   non-zero count records the link stage `partial`. No `/v1` shape changes.
 
+- **Four owner journeys run end to end from `creek init` (#1029).** First run,
+  write, maintain and withdraw, in `tests/e2e/test_owner_journeys_e2e.py`. The
+  withdraw journey purges three notes from a full vault and reads every byte
+  that is left; the places where a purge still leaves a note's words are listed
+  there by name, and the test fails if the list grows or goes out of date.
+
 - **Contract 0.34.0: `GET /v1/pipeline/status` says what Creek did with each
   upload, and which folders hold something (#2124).** A read on the
   `pipeline` capability, served from `0.34` (earlier minors are refused

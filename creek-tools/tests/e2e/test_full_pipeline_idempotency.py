@@ -72,6 +72,7 @@ def test_pipeline_is_idempotent_for_same_source(
 
     pipeline.run(source_path=synthetic_source, vault_path=synthetic_vault)
     after_first = _vault_files(synthetic_vault)
+    assert after_first, "the first run wrote nothing to duplicate"
 
     pipeline.run(source_path=synthetic_source, vault_path=synthetic_vault)
     after_second = _vault_files(synthetic_vault)

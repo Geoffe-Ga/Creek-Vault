@@ -66,14 +66,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import frontmatter
-import numpy as np
 import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 import creek.ingest.images as images_module
 from creek.cli import app as cli_app
-from creek.ingest.images import OcrResult
 from creek.link import embeddings as embeddings_module
 from creek.vault.folder_writers import ONTOLOGY_FOLDERS
 from creek.vault.links import extract_wikilinks
@@ -109,15 +107,6 @@ _HTTP_ACCEPTED: Final[int] = 202
 
 _SKIPPED_PREFIXES: Final[tuple[str, ...]] = (".", "_")
 """Entries the status route does not count as notes (indexes, scaffold docs)."""
-
-_TOPIC_VECTOR: Final[list[float]] = [1.0, 0.0, 0.0]
-"""The one vector every topic title embeds to: distance 0 inside the topic."""
-
-_OTHER_VECTOR: Final[list[float]] = [0.0, 0.0, 1.0]
-"""Every other title's vector: distance 1 from the topic, so nothing merges."""
-
-_OCR_TEXT: Final[str] = "Whiteboard: garden beds, paths and the shed."
-"""What the lane's OCR engine reads off any image."""
 
 _COMPILE_TARGET: Final[str] = "frequency-f5"
 """The ``06-Frequencies`` index page the compile stage writes."""
@@ -168,55 +157,6 @@ class _Surface(StrEnum):
 
 _MANAGED: Final[frozenset[_Surface]] = frozenset({_Surface.V1, _Surface.MCP})
 """The surfaces a managed vault has: no operator shell, so no CLI."""
-
-
-class _TopicEncoder:
-    """A sentence-transformer stand-in: one fixed vector per fixture topic."""
-
-    def encode(self, sentences: str | list[str], **_kwargs: object) -> np.ndarray:
-        """Return the topic vector for each title.
-
-        Args:
-            sentences: One title or a batch; titles are all the linker embeds.
-            **_kwargs: Batch size and progress flags, unread.
-
-        Returns:
-            A float32 array, one row per title.
-        """
-        if isinstance(sentences, str):
-            return np.array(_vector(sentences), dtype=np.float32)
-        return np.array([_vector(text) for text in sentences], dtype=np.float32)
-
-
-def _vector(text: str) -> list[float]:
-    """Return the fixed vector for *text*'s topic."""
-    return _TOPIC_VECTOR if corpus.TOPIC_KEYWORD in text.lower() else _OTHER_VECTOR
-
-
-class _FixedOcrEngine:
-    """An OCR backend that reads the same sentence off every image."""
-
-    def __init__(self, language: str = "eng") -> None:
-        """Accept the language the production engine is built with.
-
-        Args:
-            language: Unused; present for constructor parity.
-        """
-        self.language = language
-
-    def is_available(self) -> bool:
-        """Report the backend usable."""
-        return True
-
-    def extract_text(self, image_path: Path) -> OcrResult:
-        """Return the fixed reading for *image_path*."""
-        del image_path
-        return OcrResult(text=_OCR_TEXT, confidence=0.95)
-
-    def extract_pdf_pages(self, pdf_path: Path) -> list[OcrResult]:
-        """Return no pages: the corpus holds no scanned PDF."""
-        del pdf_path
-        return []
 
 
 @dataclass(frozen=True)
@@ -857,11 +797,13 @@ def test_every_ontology_folder_is_populated_or_writerless(
 ) -> None:
     """Run every writer over the dummy corpus; every folder fills or says why not."""
     monkeypatch.setattr(
-        embeddings_module, "_load_sentence_transformer", lambda *_a: _TopicEncoder()
+        embeddings_module,
+        "_load_sentence_transformer",
+        lambda *_a: corpus.TopicEncoder(),
     )
     # The registry, not the class: an upload builds the engine the vault's own
     # ``ocr`` settings name (#2406).
-    monkeypatch.setitem(images_module.OCR_ENGINES, "pytesseract", _FixedOcrEngine)
+    monkeypatch.setitem(images_module.OCR_ENGINES, "pytesseract", corpus.FixedOcrEngine)
     # Eddy and thread pages are named by a model since #2159; without one the
     # link stages would be ``partial`` with every page a ``needs-name`` stub.
     namer = install_canned_namer(monkeypatch)
