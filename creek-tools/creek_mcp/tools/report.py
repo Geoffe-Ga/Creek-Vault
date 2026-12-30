@@ -29,9 +29,10 @@ Tier ceiling (#968, closed). ``privacy_tier_ceiling`` is converted here by
 generator, each of which admits a note only when
 :func:`creek.classify.privacy_filter.within_ceiling` says its *raw*
 frontmatter clears :func:`~creek.classify.privacy_filter.tier_within_override`'s
-hard rank cutoff. A missing ``privacy_tier`` key fails closed to
-``intimate``: the model would default it to ``unclassified``, which ranks
-with ``personal`` and would be *admitted* at ``ceiling=personal``.
+hard rank cutoff. A fragment with no ``privacy_tier`` key reads as
+``personal``, because the owner brought it in and has not marked it; any other
+page with none fails closed to ``intimate``, because it was written from
+fragments and may quote an intimate one (ADR-0021).
 
 What #968 closed was **write-side, not read-side**, and that framing is why
 the gap survived two earlier sweeps. This tool returned only

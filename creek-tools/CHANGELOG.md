@@ -508,6 +508,12 @@ to locate the originating commit for any reference below.
   Every import also masks keys, passwords, card and Social Security numbers in
   the note (`masked:`) and names the emails, phone numbers and IP addresses it
   leaves (`contains:`). The imported file is unchanged.
+- **The decisions report gives the right reason for holding a note back
+  (#2380).** It still said that a note with no `privacy_tier` counts as
+  `intimate`, and to re-run `creek classify`. Neither is true since a note's
+  privacy level became yours. It now says that the note is marked `intimate`
+  and that you let it in by changing `privacy_tier` on the note. The `notice`
+  of `creek.report` over MCP carries the same words.
 - **A reflection that cannot be grounded no longer reads the whole vault.**
   The managed vault image has no local embedding model, and a reflection paid
   by the writer's own key takes the local route. Every such reflection, and
