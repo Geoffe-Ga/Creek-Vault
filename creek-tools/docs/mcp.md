@@ -555,6 +555,16 @@ All six mediums in `creek.author.SUPPORTED_MEDIUMS` (`research`,
 `research-piece`, `essay`, `chat`, `how-to`, `book-report`) are wired — any
 other `medium` returns `status: error` naming the wired set.
 
+**The desk embeds where the vault does
+([#2626](https://github.com/Geoffe-Ga/Creek-Vault/issues/2626)).** It compares
+the query with your notes on the link pass's route: the shared pool or the
+writer's own key on a hosted vault, the local model anywhere else. Each note's
+own tier is checked before its text is sent, so an intimate note never goes to
+an off-device route. The query is sent at the tier the ceiling maps to. At
+`intimate` or `all` an off-device route is not shown it, so a hosted vault finds
+no notes there. When nothing can embed the query, the draft cites no notes and
+carries a warning.
+
 **A failed run answers a fixed reason, never the exception's text
 ([#2082](https://github.com/Geoffe-Ga/Creek-Vault/issues/2082)).** Any other
 desk failure — on the draft and the `dry_run` alike — answers `status: error`
@@ -2355,6 +2365,20 @@ scaffold a vault in order to file the paperwork about its not existing, that one
 call is recorded to the server's process log instead, naming the tool, the path
 probed, the consumer and the ceiling. Every call against a real vault — every
 tool, `creek.handshake` included — is audited exactly as described above.
+
+#### A raised ceiling is also in `privacy.jsonl` (#2377, #2616)
+
+A call above `open` to `creek.skills.refresh`, `creek.mine`, `creek.draft`,
+`creek.report`, `creek.state.render`, `creek.mission` or `creek.author` adds
+one more entry, to `<vault>/00-Creek-Meta/audit/privacy.jsonl`, where the same
+commands with `--include-tier` leave theirs. It names the tool (a report adds
+its type, as in `creek.report.voice`), the consumer, the ceiling and the ids of
+the notes the run used, never their words. `creek.report` and
+`creek.state.render` survey the whole vault, so their list is empty.
+
+The entry is written when the run ends, also when it fails part way or carries
+on as a job. A call refused before it reads a note, for a config that cannot
+load or an unknown report type, adds none. Neither does a call at `open`.
 
 #### Tamper-evidence (FEAT-012)
 

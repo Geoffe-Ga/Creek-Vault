@@ -880,6 +880,13 @@ to locate the originating commit for any reference below.
   `open` left no trace in `audit/privacy.jsonl`. It now adds one entry naming
   the tool, the agent that asked and the fragments quoted, also when the run
   fails part way. A refresh at `open` adds none.
+- **Six more MCP tools record a raised ceiling (#2616).** `creek.mine`,
+  `creek.draft`, `creek.report`, `creek.state.render`, `creek.mission` and
+  `creek.author` left no trace in `audit/privacy.jsonl` when called above
+  `open`, though the same commands do. Each call now adds one entry with the ids
+  of the notes it used, also when it fails part way or runs as a job. A report
+  and the state page read the whole vault, so their list is empty, as on the
+  command line.
 - **`creek ingest --rewrite-source-paths` takes your full paths out of older
   fragments (#1596).** Fragments written before #1575 record where the source
   file lived, such as `/Users/<name>/Documents/...`. This replaces that with
@@ -966,6 +973,14 @@ to locate the originating commit for any reference below.
   words with the question, so a question put in other words got no walk, or the wrong
   one. It starts at the note whose saved embedding is closest now. With no embeddings,
   or no model, it adds no linked notes and the draft carries a warning that says why.
+
+- **On a hosted vault the Writing Desk finds your notes (#2626, epic #2155).**
+  `creek.author` compared the question with your notes on a local model only,
+  which a hosted vault does not have, so its drafts cited nothing. It now uses the
+  route the vault's link pass uses: the shared pool, or the writer's own key. An
+  intimate note is never sent to either, and neither is a question asked at the
+  `intimate` or `all` ceiling. With no route at all the draft still carries the
+  warning.
 
 - **The unused thread-merge suggestion is gone (#2610, epic #2155).**
   `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing

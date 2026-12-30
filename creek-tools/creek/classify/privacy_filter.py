@@ -77,7 +77,8 @@ the operator-supplied ``--include-tier`` flag. When the override raises
 the included tier above the default, the caller is responsible for
 writing an entry to the privacy audit log.
 :func:`record_elevated_override` writes one exactly when
-:func:`override_elevates` says it is owed.
+:func:`override_elevates` says it is owed, and :func:`recorded_override` does
+so around a run that finds out which notes it used as it goes.
 """
 
 from __future__ import annotations
@@ -85,6 +86,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -979,6 +981,53 @@ def record_elevated_override(
         operator=operator,
         override=override,
     )
+
+
+@contextmanager
+def recorded_override(
+    *,
+    vault_path: Path,
+    command: str,
+    operator: str,
+    override: PrivacyTierOverride | None,
+    before_reading: tuple[type[Exception], ...] = (),
+) -> Iterator[list[str]]:
+    """Record an elevated run when the block ends, also when it raises.
+
+    For a run that learns which notes it used only as it goes: the block adds
+    each id to the yielded list, and one entry is written through
+    :func:`record_elevated_override` when it ends (#2616). A run that fails
+    part way therefore records what it had used by then.
+
+    Args:
+        vault_path: Vault root under which the audit log lives.
+        command: The CLI subcommand or MCP tool that ran.
+        operator: Identity of whoever asked for the run.
+        override: The ceiling the run was given. ``None`` and ``OPEN`` record
+            nothing.
+        before_reading: What the block raises when it stops before it reads
+            any note. Nothing was accessed, so nothing is recorded.
+
+    Yields:
+        The list to add the ids of the used fragments to. A repeated id is
+        written once, in first-seen order.
+    """
+    used: list[str] = []
+    ran = True
+    try:
+        yield used
+    except before_reading:
+        ran = False
+        raise
+    finally:
+        if ran:
+            record_elevated_override(
+                vault_path=vault_path,
+                command=command,
+                fragment_ids=dict.fromkeys(used),
+                operator=operator,
+                override=override,
+            )
 
 
 @dataclass(frozen=True)

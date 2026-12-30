@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
+from creek.classify.privacy_filter import recorded_override
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.mining import IdeaMiner
 from creek.link.embeddings import (
@@ -48,6 +49,10 @@ def mine_tool(
     refused ``embedding model unavailable`` (published by ``/v1`` as
     ``inference_unavailable``); nothing is mined on a fallback. A vault
     config that cannot load is refused by type name.
+
+    A run above ``open`` is recorded in ``audit/privacy.jsonl`` with the ids
+    of the fragments behind its seeds, as ``creek mine`` records its own, and
+    so is one that fails part way (#2616).
     """
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
@@ -65,10 +70,18 @@ def mine_tool(
             prefix=_CONFIG_UNAVAILABLE_PREFIX,
             exc=exc,
         )
+    current_phase = Phase(phase)
     try:
-        seeds = IdeaMiner(
-            similarity=mining_similarity(config), privacy_override=override
-        ).mine_all(vault_path, current_phase=Phase(phase))
+        with recorded_override(
+            vault_path=vault_path,
+            command=TOOL_NAME,
+            operator=consumer,
+            override=override,
+        ) as used:
+            seeds = IdeaMiner(
+                similarity=mining_similarity(config), privacy_override=override
+            ).mine_all(vault_path, current_phase=current_phase)
+            used.extend(sorted({fid for s in seeds for fid in s.source_fragments}))
     except EmbeddingModelUnavailableError as exc:
         logger.exception("mining refused as unavailable: %s", type(exc).__name__)
         return refusal_response(

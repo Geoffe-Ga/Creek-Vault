@@ -92,7 +92,11 @@ from creek.classify.llm.providers import (
     RequestKeyRejectedError,
 )
 from creek.classify.llm.router import IntimateRoutingError
-from creek.classify.privacy_filter import max_source_tier, source_tiers
+from creek.classify.privacy_filter import (
+    max_source_tier,
+    recorded_override,
+    source_tiers,
+)
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.ai_style.fingerprint import load_fingerprint
 from creek.generate.ai_style.guard import VOICE_GUARD_STATUS_KEY
@@ -130,6 +134,7 @@ from creek_mcp.tier_ceiling import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from creek.config import CreekConfig
     from creek.generate.mining import IdeaSeed
     from creek_mcp.provenance import InferenceProvenance
 
@@ -369,6 +374,11 @@ def draft_tool(
         #2162), or a vault config that cannot load (``draft unavailable:
         <TypeName>``, #2096). No refusal reason names a fragment, its tier,
         the provider's own error text (#2073) or the config's path.
+
+    A run above ``open`` that got as far as mining is recorded in
+    ``audit/privacy.jsonl`` with the chosen seed's source ids, as ``creek
+    draft`` records its own, whatever it answers and however it was run: a
+    call that became a job runs this same function (#2616).
     """
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
@@ -402,38 +412,75 @@ def draft_tool(
             prefix=_CONFIG_UNAVAILABLE_PREFIX,
             exc=exc,
         )
+    current_phase = Phase(phase)
+    with recorded_override(
+        vault_path=vault_path,
+        command=TOOL_NAME,
+        operator=consumer,
+        override=override,
+    ) as used:
+        return _mine_and_draft(
+            vault_path,
+            config=config,
+            llm_factory=llm_factory,
+            skills_dir=skills_dir,
+            ceiling=privacy_tier_ceiling,
+            phase=current_phase,
+            index=index,
+            on_stage=on_stage,
+            provenance=provenance,
+            used=used,
+        )
+
+
+def _mine_and_draft(
+    vault_path: Path,
+    *,
+    config: CreekConfig,
+    llm_factory: DraftLLMFactory,
+    skills_dir: Path,
+    ceiling: TierCeiling,
+    phase: Phase,
+    index: int,
+    on_stage: StageCallback,
+    provenance: InferenceProvenance | None,
+    used: list[str],
+) -> dict[str, Any]:
+    """Mine the seeds, add the chosen one's ids to *used*, and draft it."""
+    override = to_privacy_override(ceiling)
     try:
         seeds = IdeaMiner(
             similarity=mining_similarity(config), privacy_override=override
-        ).mine_all(vault_path, current_phase=Phase(phase))
+        ).mine_all(vault_path, current_phase=phase)
     except EmbeddingModelUnavailableError as exc:
         # Mining compares texts by embedding similarity (#2162); with no
         # model there is no seed to draft, and nothing is guessed.
         logger.exception("draft mining refused as unavailable: %s", type(exc).__name__)
         return refusal_response(
             tool=TOOL_NAME,
-            ceiling=privacy_tier_ceiling,
+            ceiling=ceiling,
             reason=EMBEDDING_MODEL_UNAVAILABLE_REASON,
         )
     if not seeds:
         return {
             "status": "empty",
             "tool": TOOL_NAME,
-            "tier_ceiling": privacy_tier_ceiling.value,
+            "tier_ceiling": ceiling.value,
             "reason": "no idea seeds surfaced",
         }
     if index < 0 or index >= len(seeds):
         return refusal_response(
             tool=TOOL_NAME,
-            ceiling=privacy_tier_ceiling,
+            ceiling=ceiling,
             reason=f"index {index} out of range (0..{len(seeds) - 1})",
         )
     idea = seeds[index]
+    used.extend(idea.source_fragments)
     on_stage(CompositionStage.SEED)
     # Deriving the tier and building the client sit here — below both
     # non-drafting exits, above anything that touches a model — so a call that
     # produces no prompt never reaches a provider.
-    tier = _source_routing_tier(vault_path, idea, privacy_tier_ceiling)
+    tier = _source_routing_tier(vault_path, idea, ceiling)
     try:
         llm = llm_factory(tier)
     except PROVIDER_CALL_FAILURES as exc:
@@ -444,7 +491,7 @@ def draft_tool(
         # fixed reason (#2073). Kept as its own narrow ``try`` so ``generator``
         # below cannot be possibly-unbound.
         return _provider_refusal(
-            exc, privacy_tier_ceiling, default=DRAFT_PROVIDER_UNAVAILABLE_REASON
+            exc, ceiling, default=DRAFT_PROVIDER_UNAVAILABLE_REASON
         )
     generator = DraftGenerator(
         llm=llm,
@@ -466,9 +513,7 @@ def draft_tool(
     try:
         draft = generator.generate_draft(idea, vault_path=vault_path)
     except PROVIDER_CALL_FAILURES as exc:
-        return _provider_refusal(
-            exc, privacy_tier_ceiling, default=DRAFT_PROVIDER_FAILED_REASON
-        )
+        return _provider_refusal(exc, ceiling, default=DRAFT_PROVIDER_FAILED_REASON)
     source = None if provenance is None else provenance.source
     # Stamped with the tier the draft was written under -- the more sensitive
     # of the ceiling and the sources' own tiers -- so creek.drafts.read hands
@@ -479,7 +524,7 @@ def draft_tool(
     response: dict[str, Any] = {
         "status": "ok",
         "tool": TOOL_NAME,
-        "tier_ceiling": privacy_tier_ceiling.value,
+        "tier_ceiling": ceiling.value,
         "draft_path": str(saved.relative_to(vault_path)),
         "title": draft.title,
         "idea_strategy": draft.idea_strategy,

@@ -1936,12 +1936,14 @@ def _register_composition_tools(
         """
         caller = _effective_consumer(consumer)
         provenance = InferenceProvenance()
+        request_key = bound_request_key()
         work = partial(
             author_tool,
             vault_path=vault,
             query=query,
-            llm_factory=author_factory(bound_request_key(), provenance),
+            llm_factory=author_factory(request_key, provenance),
             provenance=provenance,
+            request_key=request_key,
             medium=medium,
             max_rounds=max_rounds,
             dry_run=dry_run,

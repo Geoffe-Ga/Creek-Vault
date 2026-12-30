@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 import frontmatter
 
 from creek.author import plan_author, require_supported_medium, run_author
+from creek.author.agents import DeskRoute
 from creek.author.models import (
     ZERO_EVIDENCE_WARNING,
     has_zero_evidence,
@@ -46,6 +47,8 @@ from creek.classify.llm.providers import (
     RequestKeyRejectedError,
 )
 from creek.classify.llm.router import IntimateRoutingError
+from creek.classify.privacy_filter import recorded_override
+from creek.config import load_vault_config
 from creek.generate.ai_style.rating import (
     VOICE_RATING_KEY,
     load_voice_scorer,
@@ -55,6 +58,7 @@ from creek.generate.drafts import INFERENCE_SOURCE_FRONTMATTER_KEY, reserve_draf
 from creek.models import PrivacyTier
 from creek.progress import CompositionStage, StageCallback, ignore_stage
 from creek_mcp.audit import MCPAuditLog
+from creek_mcp.grounding_route import link_embedder
 from creek_mcp.tier_ceiling import (
     TierCeiling,
     refusal_response,
@@ -69,6 +73,7 @@ if TYPE_CHECKING:
     from creek.author import AuthoredDraft, ReflectionFinding
     from creek.author.client import AuthorLLMClient
     from creek.author.models import FindingDimension
+    from creek.classify.llm.request_key import RequestKey
     from creek_mcp.provenance import InferenceProvenance
 
 TOOL_NAME = "creek.author"
@@ -333,6 +338,37 @@ def _draft_response(
     }
 
 
+def _desk_route(
+    vault_path: Path, ceiling: TierCeiling, request_key: RequestKey | None
+) -> DeskRoute:
+    """Return where this run embeds: the route the vault's link pass uses.
+
+    The saved vectors a request is compared with are the ones that pass wrote,
+    so ``creek.mission`` and the desk both ask
+    :func:`~creek_mcp.grounding_route.link_embedder` (#2626). A hosted vault
+    has no local model, and embedding there found no note.
+
+    The request is sent at the tier the caller's ceiling maps to, as a
+    reflection's is. At ``intimate`` or ``all`` it may hold what only a local
+    model may see, so an off-device route is never shown it and the desk finds
+    no notes there. Which *notes* a route may see is the embedder's own check,
+    per note.
+
+    Args:
+        vault_path: The vault.
+        ceiling: The caller's declared ceiling.
+        request_key: The writer's request-scoped key, or ``None``.
+
+    Returns:
+        The route; the local model on a vault that is not hosted.
+    """
+    router = load_vault_config(vault_path).model_router
+    return DeskRoute(
+        embedder=link_embedder(router, request_key),
+        query_tier=routing_tier(ceiling, None),
+    )
+
+
 def author_tool(
     *,
     vault_path: Path,
@@ -345,6 +381,7 @@ def author_tool(
     consumer: str = "unknown",
     on_stage: StageCallback = ignore_stage,
     provenance: InferenceProvenance | None = None,
+    request_key: RequestKey | None = None,
 ) -> dict[str, Any]:
     """Author *query* via the real Writing Desk and return the result.
 
@@ -377,6 +414,9 @@ def author_tool(
             production voice factory when it resolves a provider. A success
             envelope echoes its label as ``inference_source``; a deterministic
             render, a dry run and a refusal carry none.
+        request_key: The writer's request-scoped key, or ``None``. It only
+            picks the embedding route (:func:`_desk_route`); the voice client
+            gets its key through *llm_factory*.
 
     Returns:
         On success, the draft envelope (body, verdict, provenance, cited
@@ -387,6 +427,11 @@ def author_tool(
         desk failure, yields ``status: error`` with a ``reason``: the medium's
         own message, or the fixed reason :func:`_desk_failure_reason` picks —
         never a desk exception's text (#2082).
+
+    A run above ``open`` is recorded in ``audit/privacy.jsonl`` with the ids
+    of the notes in the desk's evidence, as ``creek author`` records its own:
+    a draft, a dry run, a refusal and a failure alike, and a call that became
+    a job, which runs this same function (#2616).
     """
     # #660: the ceiling is enforced — converted to a PrivacyTierOverride below
     # and threaded into the specialists, which exclude above-ceiling fragments
@@ -418,39 +463,51 @@ def author_tool(
     # threaded into the specialists.
     override = to_privacy_override(privacy_tier_ceiling)
     try:
-        if dry_run:
-            plan = plan_author(
+        # Before the run is recorded: a config that cannot load reads no note.
+        route = _desk_route(vault_path, privacy_tier_ceiling, request_key)
+        with recorded_override(
+            vault_path=vault_path,
+            command=TOOL_NAME,
+            operator=consumer,
+            override=override,
+        ) as used:
+            if dry_run:
+                plan = plan_author(
+                    medium=medium,
+                    query=query,
+                    vault=vault_path,
+                    override=override,
+                    on_evidence=used.extend,
+                    paradox_admit=admitted_by_pin,
+                    route=route,
+                )
+                return {
+                    "status": "ok",
+                    "tool": TOOL_NAME,
+                    "tier_ceiling": privacy_tier_ceiling.value,
+                    "tier_ceiling_enforced": True,
+                    "dry_run": True,
+                    "medium": medium,
+                    "query": query,
+                    "plan": plan["plan"],
+                    "evidence": plan["evidence"],
+                }
+            # #658/#661: the injected factory is tier-keyed so live voicing of
+            # Intimate content is redirected to a local provider by the chokepoint,
+            # and may answer ``None`` (deterministic stub) for an unavailable
+            # provider — so the tool never hard-fails on a missing backend.
+            draft = run_author(
                 medium=medium,
                 query=query,
                 vault=vault_path,
+                max_rounds=max_rounds,
+                voice_client_factory=llm_factory,
                 override=override,
+                on_stage=on_stage,
+                on_evidence=used.extend,
                 paradox_admit=admitted_by_pin,
+                route=route,
             )
-            return {
-                "status": "ok",
-                "tool": TOOL_NAME,
-                "tier_ceiling": privacy_tier_ceiling.value,
-                "tier_ceiling_enforced": True,
-                "dry_run": True,
-                "medium": medium,
-                "query": query,
-                "plan": plan["plan"],
-                "evidence": plan["evidence"],
-            }
-        # #658/#661: the injected factory is tier-keyed so live voicing of
-        # Intimate content is redirected to a local provider by the chokepoint,
-        # and may answer ``None`` (deterministic stub) for an unavailable
-        # provider — so the tool never hard-fails on a missing backend.
-        draft = run_author(
-            medium=medium,
-            query=query,
-            vault=vault_path,
-            max_rounds=max_rounds,
-            voice_client_factory=llm_factory,
-            override=override,
-            on_stage=on_stage,
-            paradox_admit=admitted_by_pin,
-        )
     except Exception as exc:
         # Type name in the message; the text — a vendor message, a URL, a
         # server path — rides only the traceback, passed explicitly (#2082).

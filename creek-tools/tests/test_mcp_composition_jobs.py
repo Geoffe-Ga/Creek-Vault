@@ -450,6 +450,36 @@ def test_a_draft_past_the_deadline_returns_a_handle_that_resolves(
     assert _BODY not in json.dumps(settled)
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("creek.draft", {}), ("creek.author", {"query": "pluralism"})],
+    ids=["draft", "author"],
+)
+def test_a_run_that_became_a_job_is_in_the_privacy_log(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, str],
+) -> None:
+    """A raised ceiling is recorded once, however the call was answered (#2616)."""
+    monkeypatch.setenv(SYNC_DEADLINE_ENV, _SHORT_DEADLINE)
+    gate = _Gate()
+
+    async def _scenario() -> dict[str, Any]:
+        """Detach, release, wait."""
+        server = _server(vault, gate=gate)
+        accepted = await _call(
+            server, tool, privacy_tier_ceiling="personal", **arguments
+        )
+        gate.release()
+        return await _settled(server, accepted["job_id"])
+
+    assert asyncio.run(_scenario())["state"] == "succeeded"
+    log = vault / "00-Creek-Meta" / "audit" / "privacy.jsonl"
+    [line] = log.read_text(encoding="utf-8").splitlines()
+    assert json.loads(line)["command"] == tool
+
+
 def test_the_audit_records_accepted_then_completed_under_one_job_id(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
