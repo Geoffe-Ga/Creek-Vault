@@ -143,6 +143,10 @@ def put_note_in_thread(vault: Path, title: str, tier: str = "open") -> None:
     path.write_text(frontmatter.dumps(note), encoding="utf-8")
 
 
+MOCK_VECTOR_DIMENSIONS = 384
+"""The length of the vectors ``tests/conftest.py``'s mock model returns."""
+
+
 def save_note_vectors(
     vault: Path, vectors: Mapping[str, Sequence[float]], *, default: int = 0
 ) -> None:

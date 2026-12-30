@@ -41,15 +41,12 @@ from creek_mcp.tools.mission import (
     TOOL_NAME,
     mission_tool,
 )
-from tests.helpers import save_note_vectors
+from tests.helpers import MOCK_VECTOR_DIMENSIONS, save_note_vectors
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
     from unittest.mock import MagicMock
-
-_DIMENSIONS = 384
-"""The length of the vectors ``tests/conftest.py``'s mock model returns."""
 
 _OPEN_WORDS = "I believe in keeping the promises I make to the quiet ones."
 _PERSONAL_WORDS = "I value the slow repair of trust after it breaks at home."
@@ -98,7 +95,7 @@ def vault(tmp_path: Path) -> Path:
     _write_fragment(tmp_path, "frag-open", _OPEN_WORDS, "open")
     _write_fragment(tmp_path, "frag-personal", _PERSONAL_WORDS, "personal")
     _write_fragment(tmp_path, "frag-intimate", _INTIMATE_WORDS, "intimate")
-    save_note_vectors(tmp_path, {}, default=_DIMENSIONS)
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
     return tmp_path
 
 
@@ -232,7 +229,7 @@ def test_mission_routes_by_the_sources_even_under_a_broad_ceiling(
 ) -> None:
     """A personal source under a personal ceiling routes personal."""
     _write_fragment(tmp_path, "frag-personal", _PERSONAL_WORDS, "personal")
-    save_note_vectors(tmp_path, {}, default=_DIMENSIONS)
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
     factory = _Factory()
 
     mission_tool(

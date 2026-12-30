@@ -134,12 +134,16 @@ class WalkStats(BaseModel):
     Attributes:
         max_depth: The deepest hop reached from the seed (``0`` = seed only).
         fragments_visited: How many fragments the bounded walk visited.
+        refusal: The fixed reason there was no walk (no note with a current
+            embedding to start from, or no model to embed the request), or
+            ``None`` when it ran or the vault had no admitted note.
     """
 
     model_config = ConfigDict(frozen=True)
 
     max_depth: int = 0
     fragments_visited: int = 0
+    refusal: str | None = None
 
 
 class OntologyParadox(BaseModel):
@@ -257,6 +261,8 @@ class AuthoredDraft(BaseModel):
             rather than hidden, the way ``creek draft`` flags its own.
         unjudged: The final round's checks that could not be judged
             (#2250), surfaced as warnings by :func:`unjudged_warnings`.
+        walk_refusal: Why the graph agent added nothing (#2609), or ``None``;
+            surfaced beside them.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -271,6 +277,7 @@ class AuthoredDraft(BaseModel):
     usage: dict[str, int] | None = None
     truncated: bool = False
     unjudged: list[UnjudgedCheck] = Field(default_factory=list)
+    walk_refusal: str | None = None
 
     # BUG-009: the ``[prop-decorator]`` suppression is the known mypy /
     # Pydantic-v2 limitation when stacking ``@computed_field`` over
@@ -328,21 +335,27 @@ def has_zero_evidence(draft: AuthoredDraft) -> bool:
 
 
 def unjudged_warnings(draft: AuthoredDraft) -> list[str]:
-    """Return one warning per reflection check the draft's last round could not run.
+    """Return one warning per judgment the draft was made without.
 
     How the desk shows a check it could not judge (#2250): as a warning beside
     the draft, on the CLI and in the MCP envelope's ``warnings`` list, never as
     a finding. A finding would send the draft round again and escalate it for
     want of a model; dropping it would read as a pass. Each line names only
-    the dimension and a fixed reason.
+    the dimension and a fixed reason. A link walk with no note to start from
+    (#2609) is said the same way, first.
 
     Args:
         draft: The finished draft.
 
     Returns:
-        The warnings, in check order; empty when every check was judged.
+        The warnings, in check order; empty when nothing was missing.
     """
-    return [
+    walk = (
+        [f"Linked notes were not followed: {draft.walk_refusal}."]
+        if draft.walk_refusal
+        else []
+    )
+    return walk + [
         f"The {check.dimension} check was not run: {check.reason}."
         for check in draft.unjudged
     ]

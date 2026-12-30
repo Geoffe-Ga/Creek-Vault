@@ -879,6 +879,12 @@ to locate the originating commit for any reference below.
   command line and over MCP. Notes changed since the last link pass are left out,
   and the command says how many.
 
+- **The Writing Desk follows links from the note that fits the question (#2609, epic
+  #2155).** `creek author` started its link walk at the note whose title shared the most
+  words with the question, so a question put in other words got no walk, or the wrong
+  one. It starts at the note whose saved embedding is closest now. With no embeddings,
+  or no model, it adds no linked notes and the draft carries a warning that says why.
+
 - **The unused thread-merge suggestion is gone (#2610, epic #2155).**
   `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
   called it, so no output changes.

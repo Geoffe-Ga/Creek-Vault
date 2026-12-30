@@ -26,7 +26,7 @@ from creek.generate.mission import (
 )
 from creek.link.embeddings import embeddings_cache_path
 from creek.models import PrivacyTier
-from tests.helpers import save_note_vectors
+from tests.helpers import MOCK_VECTOR_DIMENSIONS, save_note_vectors
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -69,10 +69,6 @@ def _write_fragment(vault: Path, frag_id: str, body: str, tier: str) -> None:
     )
 
 
-_DIMENSIONS = 384
-"""The length of the vectors ``tests/conftest.py``'s mock model returns."""
-
-
 class _FactoryStub:
     """Stands in for ``_build_draft_llm_factory``, recording what it is given."""
 
@@ -110,7 +106,7 @@ def vault(tmp_path: Path) -> Path:
     root = tmp_path / "vault"
     _write_fragment(root, "frag-open", "I believe in keeping my word.", "open")
     _write_fragment(root, "frag-personal", "I value repair after a fight.", "personal")
-    save_note_vectors(root, {}, default=_DIMENSIONS)
+    save_note_vectors(root, {}, default=MOCK_VECTOR_DIMENSIONS)
     return root
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from creek.author.agents import GraphSpecialist
 from creek.author.conductor import build_default_conductor
 from creek.classify.privacy_filter import PrivacyTierOverride
+from tests.helpers import MOCK_VECTOR_DIMENSIONS, save_note_vectors
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -60,6 +61,7 @@ def test_graph_specialist_excludes_above_override(tmp_path: Path) -> None:
     )
     _seed(tmp_path, "frag-int", "Intimate note about q", tier="intimate")
 
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
     default = GraphSpecialist().gather("q", tmp_path)
     assert "frag-int" not in _ids(default)
     assert "frag-open" in _ids(default)
@@ -85,6 +87,7 @@ def test_personal_excluded_under_open_admitted_under_personal(
     )
     _seed(tmp_path, "frag-pers", "Personal about q", tier="personal")
 
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
     under_open = GraphSpecialist().gather("q", tmp_path)
     assert "frag-pers" not in _ids(under_open)
 
@@ -121,6 +124,7 @@ def test_untiered_excluded_under_open_admitted_under_personal(
     _seed(tmp_path, "frag-untiered", "Untiered about q")  # no privacy_tier key
     _seed(tmp_path, "frag-int", "Intimate about q", tier="intimate")
 
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
     under_open = _ids(GraphSpecialist().gather("q", tmp_path))
     assert "frag-open" in under_open
     assert "frag-untiered" not in under_open
