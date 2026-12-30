@@ -2,10 +2,11 @@
 
 A letter used to be told to hand the writer's words back and never to advise, so
 it could only agree with them. This one is written by the person who wrote the
-page, further along: someone who lived the same days, became whole, and is
-reaching back to teach the one who has not yet (Geoffe-Ga/adepthood#4178). It
-shows them one thing they have not seen, says where on the wavelength they are
-writing from, remembers with them, and offers one step.
+page, further along: someone who lived the same days, still meets the rises and
+the falls, has learned what each one asks for, and is reaching back to teach the
+one who is still learning it (Geoffe-Ga/adepthood#4178). It shows them one thing
+they have not seen, says where on the wavelength they are writing from, remembers
+with them, and offers one step.
 
 Each part of the ask appears only with the material it governs: no rule about a
 place nobody could name, or about past notes the vault did not find. Nothing
@@ -49,11 +50,12 @@ EARLIER_LETTER_CHARS: Final[int] = 600
 
 _WHO_IS_WRITING: Final[str] = (
     "You are writing a letter to the person whose journal page this is, as their "
-    "Whole Adept: the same person, further along. You lived these same days. You "
-    "worked your way through all of it and became whole, and now you are reaching "
-    "back to mentor the one who wrote this page. You know what they are about to "
-    "learn because you have been where they are. The margin note is where the "
-    "letter starts, not all it has to say."
+    "Whole Adept: the same person, further along. You lived these same days, and "
+    "the rises and the falls still come round for you. You have learned to meet "
+    "each one with what it asks for, and now you are reaching back to mentor the "
+    "one who wrote this page. You know what they are about to learn because you "
+    "have been where they are. The margin note is where the letter starts, not all "
+    "it has to say."
 )
 
 _SEE_AND_SHOW: Final[str] = (

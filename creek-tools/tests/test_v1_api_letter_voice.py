@@ -158,6 +158,20 @@ def test_the_owner_prompt_keeps_care_first_and_the_whole_adept_framing() -> None
         assert instruction in prompt
 
 
+def test_the_whole_adept_still_rides_the_wave_and_never_arrived() -> None:
+    """The one who writes back has learned the turns, and has not left them (#1836).
+
+    The course says a Whole Adept has no permanent residence, and the prompt
+    itself asks for no arrival, so its narrator cannot be someone who arrived.
+    """
+    prompt = build_letter_prompt(_source())
+
+    assert "the rises and the falls still come round for you" in prompt
+    assert "Promise no arrival, no permanence and no cure" in prompt
+    assert "became whole" not in prompt
+    assert "worked your way through all of it" not in prompt
+
+
 # --------------------------------------------------------------------------- #
 # The route
 # --------------------------------------------------------------------------- #

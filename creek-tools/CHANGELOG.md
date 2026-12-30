@@ -154,6 +154,10 @@ to locate the originating commit for any reference below.
   and dosage you are writing from, remembers up to three of your own past notes,
   uses what your course teaches about that place, and leaves you one step. An
   entry flagged for care gets a short, careful letter instead (#2530).
+- **Your Whole Adept still rides the wave.** The prompt for a letter introduced its
+  writer as someone who "became whole", while asking the letter to promise no
+  arrival. The one who writes back now still meets the rises and the falls, and has
+  learned what each one asks for (#1836).
 - **A letter goes with the notes it was shown.** Erasing a note erases every
   letter that read it, and the app that asked for the letter is told which notes
   those were (contract 0.67, #2531).
