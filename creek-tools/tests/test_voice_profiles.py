@@ -510,8 +510,7 @@ def test_streamed_payload_serialises_the_tier_as_its_value(vault: Path) -> None:
     The serialisation contract the fix depends on. Materialising the declared
     tier means ``fragment.model_copy(update={"privacy_tier": ...})``, and
     ``model_copy`` bypasses validation — so it stores a genuine
-    :class:`~creek.models.PrivacyTier` member on a model whose config is
-    ``use_enum_values=True`` and whose every other tier is a plain ``str``.
+    :class:`~creek.models.PrivacyTier` member, as a validated tier is too.
     ``_stream_into`` then writes ``model_dump(mode="json")`` into the spool,
     and ``_iter_exemplars_from_jsonl`` re-validates what it finds there. A
     payload reading ``"PrivacyTier.INTIMATE"`` would fail that validation and

@@ -212,8 +212,8 @@ def _routable_tier(content_tier: PrivacyTier) -> PrivacyTier:
         ``PERSONAL`` when *content_tier* is ``unclassified``; *content_tier*
         unchanged otherwise.
     """
-    # By value: a tier read off a ``Fragment`` attribute is a bare ``str``
-    # (``use_enum_values``), and an identity test would let it past (#1752).
+    # By value: a tier read off anything but a validated model can be a bare
+    # ``str``, and an identity test would let it past (#1752).
     if content_tier == PrivacyTier.UNCLASSIFIED:
         return PrivacyTier.PERSONAL
     return content_tier

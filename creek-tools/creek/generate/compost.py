@@ -239,10 +239,9 @@ def _is_intimate(fragment: Fragment) -> bool:
     :mod:`creek.generate.compost_scan` and :mod:`creek.vault.reader`. A
     chokepoint that cannot hold on its own is not a chokepoint.
 
-    The comparison is ``is`` rather than ``==`` because
-    :class:`~creek.models.Fragment` sets ``use_enum_values=True`` — the
-    attribute holds a plain ``str`` at runtime, while ``tier_of`` returns
-    a real :class:`~creek.models.PrivacyTier` member.
+    The comparison is ``is`` because ``tier_of`` always returns a real
+    :class:`~creek.models.PrivacyTier` member, even for a tier that reached
+    the fragment without validation.
 
     Args:
         fragment: The fragment to screen.
