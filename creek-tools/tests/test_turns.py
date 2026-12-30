@@ -130,6 +130,19 @@ class TestAgreed:
             [Phase.WITHDRAWAL, Phase.RESTORATION],
         ) == [Phase.WITHDRAWAL, Phase.RESTORATION]
 
+    def test_one_long_ebb_is_one_part(self) -> None:
+        """The answers ``qwen3:8b`` gave for an essay that ebbs throughout (#2598)."""
+        looks = agreed(
+            [Phase.DIMINISHING, Phase.WITHDRAWAL, Phase.DIMINISHING, Phase.RISING],
+            [Phase.WITHDRAWAL, Phase.DIMINISHING, Phase.WITHDRAWAL, Phase.RISING],
+        )
+        assert looks == [Phase.WITHDRAWAL] * 3 + [Phase.RISING]
+
+    def test_an_ebb_is_cut_where_both_looks_name_both_phases(self) -> None:
+        """A burnout that ends on the floor has two parts."""
+        phases = [Phase.WITHDRAWAL, Phase.BOTTOMING_OUT]
+        assert agreed(phases, phases) == phases
+
     def test_an_essay_about_getting_better_is_one_part(self) -> None:
         """The answers ``qwen3:8b`` gave for one that never changes (#2596)."""
         looks = agreed(

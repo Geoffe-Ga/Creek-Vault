@@ -152,28 +152,41 @@ def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[tuple[Phase, str
     ]
 
 
+def _both_ebb(phase: Phase, *others: Phase) -> bool:
+    """Return whether *phase* and one of *others* are phases of going down."""
+    return phase in _GOING_DOWN and not _GOING_DOWN.isdisjoint(others)
+
+
 def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[Phase]:
     """Return the phase of each part, open where two looks at it disagree.
 
     The model named a phase for every passage, and then for each part by itself.
-    A part is sure when both name the same one. ``qwen3:8b`` often takes
-    ``withdrawal`` for ``diminishing``, so any two phases of going down will do.
-    ``peaking`` for ``restoration`` will not: that is how an essay about getting
-    better was cut in two (#2596).
+    A part is sure when both name the same one. ``peaking`` for ``restoration``
+    will not do: that is how an essay about getting better was cut in two
+    (#2596).
+
+    ``qwen3:8b`` often takes one phase of going down for another. So any two of
+    them make a part sure, and between two such parts there is a turn only when
+    both looks name both phases (#2598).
 
     Args:
         turned: The phase each part had among the passages.
         own: The phase each part got when it was sorted.
 
     Returns:
-        *own*, with ``unclassified`` for a stretch where no part is sure.
+        *own*, with ``unclassified`` for a stretch where no part is sure, and
+        with one phase for a whole ebb that the looks can't tell apart.
     """
     labels: list[Phase] = []
+    exact = True
     for phase, members in groupby(zip(own, turned, strict=True), key=itemgetter(0)):
         first_looks = [first for _own, first in members]
-        same = _GOING_DOWN if phase in _GOING_DOWN else {phase}
-        sure = not same.isdisjoint(first_looks)
-        labels += [phase if sure else OPEN] * len(first_looks)
+        named = phase in first_looks
+        label = phase if named or _both_ebb(phase, *first_looks) else OPEN
+        if labels and not (named and exact) and _both_ebb(phase, labels[-1]):
+            label = labels[-1]
+        labels += [label] * len(first_looks)
+        exact = named
     return labels
 
 

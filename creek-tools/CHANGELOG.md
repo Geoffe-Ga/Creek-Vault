@@ -21,8 +21,8 @@ to locate the originating commit for any reference below.
 - **An essay in one phase is not cut.** Two looks at a part had only to go the same way,
   so one that read as restoration and as peaking passed, and an essay about getting
   better became two notes. They have to name the same phase now. Only withdrawal,
-  diminishing and bottoming out, which a small model mixes up, stand in for each other
-  (#2596).
+  diminishing and bottoming out, which a small model mixes up, stand in for each other,
+  and a cut between two of those needs an exact match on both sides (#2596, #2598).
 - **Splitting leaves a note without a phase whole.** `--reatomize` took an open phase
   for a doubt, so a how-to of 180 words became 17 more notes, one for every paragraph
   and sentence, and every later run sorted all of them again. An open phase is an
