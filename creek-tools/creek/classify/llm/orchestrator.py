@@ -39,7 +39,7 @@ from creek.classify.llm.providers import (
     provider_display_name,
     provider_is_cloud,
 )
-from creek.classify.structured import complete_json
+from creek.classify.structured import complete_json, complete_prompt
 from creek.models import PraxisPotential
 
 if TYPE_CHECKING:
@@ -198,7 +198,8 @@ class LLMClassifier:
         """Dispatch a prompt to the configured provider.
 
         Args:
-            prompt: The fully-formatted prompt.
+            prompt: The fully-formatted prompt, which may carry its answer's
+                shape (:class:`~creek.classify.structured.ShapedPrompt`).
             schema: The shape to hold the answer to, where the provider can.
 
         Returns:
@@ -207,7 +208,7 @@ class LLMClassifier:
         provider = self._provider()
         self.asked = True
         if schema is None:
-            return provider.complete(prompt).text
+            return complete_prompt(provider, prompt).text
         return complete_json(provider, prompt, schema=schema).text
 
     def invoke_prompt(self, prompt: str) -> str:

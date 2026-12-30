@@ -11,11 +11,12 @@ import hashlib
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 from starlette.responses import JSONResponse
 
+from creek_mcp import access_log
 from creek_mcp.access_log import ACCESS_LOG_RELPATH, GENESIS_HASH, canonical_line
 from creek_mcp.api.models import (
     ACCESS_LOG_DEFAULT_LIMIT,
@@ -36,10 +37,11 @@ from tests.v1_api_support import (
     OTHER_TOKEN,
     STRONG_TOKEN,
     WHEEL_PATH,
-    build_app,
     client,
     headers,
+    runtime_of,
     seed_vault,
+    settle_jobs,
     verifier,
 )
 
@@ -354,15 +356,20 @@ def test_every_route_that_audits_writes_one_row_classified_by_its_route(
 
 
 # --------------------------------------------------------------------------- #
-# The verifier runs at start
+# The verifier runs once per start, after the first answers (#2389)
 # --------------------------------------------------------------------------- #
 
+_ALERT: Final[str] = "access log integrity alert type=head_mismatch count=1"
+"""What a log cut by one row is reported as."""
 
-def test_building_the_app_verifies_the_log_and_alerts_by_type(
-    vault: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+_ROWS: Final[int] = 20
+"""Rows enough that reading them all could not pass for reading the end."""
+
+
+def _seed_a_cut_log(vault: Path) -> None:
+    """Write :data:`_ROWS` rows, then drop the last one behind the anchor's back."""
     log = MCPAuditLog(vault)
-    for _ in range(2):
+    for _ in range(_ROWS):
         log.append(
             tool="creek.wheel",
             args={},
@@ -370,10 +377,94 @@ def test_building_the_app_verifies_the_log_and_alerts_by_type(
             consumer=CONSUMER,
         )
     path = vault / ACCESS_LOG_RELPATH
-    first, _second = path.read_text(encoding="utf-8").splitlines()
-    path.write_text(first + "\n", encoding="utf-8")
-    with caplog.at_level(logging.WARNING, logger="creek_mcp.access_log"):
-        build_app(vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)}))
-    assert [record.getMessage() for record in caplog.records] == [
-        "access log integrity alert type=head_mismatch count=1"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+
+
+def _alerts(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return what the verifier has logged so far."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == access_log.__name__
     ]
+
+
+def test_building_and_starting_the_app_reads_no_row_of_the_log(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counted, never timed: only the one-line anchor is read before serving."""
+    _seed_a_cut_log(vault)
+    decoded: list[str] = []
+    real = access_log._decoded
+
+    def spy(line: str) -> dict[str, Any] | None:
+        decoded.append(line)
+        return real(line)
+
+    monkeypatch.setattr(access_log, "_decoded", spy)
+
+    api = client(vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)}))
+    built = len(decoded)
+    with api:
+        started = len(decoded)
+
+    assert (built, started) == (0, 1)
+    assert len(decoded) >= _ROWS - 1
+
+
+def test_a_tampered_log_is_alerted_once_however_soon_the_vault_stops(
+    vault: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A request is answered first; the alert is the one a start used to raise."""
+    _seed_a_cut_log(vault)
+    with caplog.at_level(logging.WARNING, logger=access_log.__name__):
+        with client(
+            vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)})
+        ) as api:
+            assert api.get("/v1/health", headers=headers()).status_code == _OK
+            page = api.get(
+                ACCESS_LOG_PATH, params={"limit": 1}, headers=headers(minor=_MINOR)
+            )
+            assert page.status_code == _OK
+            before = _alerts(caplog)
+        after = _alerts(caplog)
+
+    assert (before, after) == ([], [_ALERT])
+
+
+def test_every_start_checks_the_log_again(
+    vault: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A vault that stops and starts all day is checked each time."""
+    _seed_a_cut_log(vault)
+    with caplog.at_level(logging.WARNING, logger=access_log.__name__):
+        for _ in range(2):
+            with client(
+                vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)})
+            ):
+                pass
+
+    assert _alerts(caplog) == [_ALERT, _ALERT]
+
+
+def test_a_check_still_to_come_does_not_keep_an_idle_vault_up(vault: Path) -> None:
+    """The check is not a job: the idle watchdog sees a vault with nothing to do."""
+    _seed_a_cut_log(vault)
+    with client(
+        vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)})
+    ) as api:
+        settle_jobs(api)
+        assert runtime_of(api).quiescent
+
+
+def test_an_app_that_is_built_but_never_started_checks_nothing(
+    vault: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A bare app, as a test or a schema export builds one, still answers."""
+    _seed_a_cut_log(vault)
+    api = client(vault_path=vault, verifier=verifier({CONSUMER: (STRONG_TOKEN,)}))
+    with caplog.at_level(logging.WARNING, logger=access_log.__name__):
+        assert api.get("/v1/health", headers=headers()).status_code == _OK
+
+    assert _alerts(caplog) == []

@@ -9,6 +9,34 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A note that moves through several phases can be cut where it turns.** An essay
+  that starts in a burnout and ends in recovery got one phase, wrong for half of it.
+  With `creek classify --reatomize`, which stays off by default, Creek asks the model
+  how the writer is in each passage, cuts the note where that changes, and sorts each
+  part. The phase reports count the parts and not the note as well (#2588).
+- **A cut that two looks agree on stays.** Parts next to each other in one phase are
+  joined, and Creek sorted the joined text once more, which now and then gave another
+  answer and left the note whole. The joined part keeps what its members agreed on, for
+  one model call less (#2594).
+- **An essay in one phase is not cut.** Two looks at a part had only to go the same way,
+  so one that read as restoration and as peaking passed, and an essay about getting
+  better became two notes. A turn from an ebb to a rise, or back, still needs no more.
+  Between two phases of the same half of the cycle, which a small model mixes up, both
+  looks have to name both phases (#2596, #2598).
+- **Splitting leaves a note without a phase whole.** `--reatomize` took an open phase
+  for a doubt, so a how-to of 180 words became 17 more notes, one for every paragraph
+  and sentence, and every later run sorted all of them again. An open phase is an
+  answer now, the parts of a note say that they are sorted, and the note lists them
+  (#2587).
+- **The parts of a note go where the note goes.** Erasing a note that `--reatomize` had
+  split left its parts, and the words in them, in the vault. `creek purge` erases them
+  with it now. An edited source removes the parts, which hold the old words, and the
+  note is sorted again; a part you wrote in yourself is set aside instead. When a source
+  goes or comes back, its parts go and come back too (#2589).
+- **A note that was set aside can be erased.** When a source goes, Creek sets its notes
+  aside in `10-Liminal/Orphaned` with their words in them. `creek purge` looked in
+  `01-Fragments` alone, so it reported nothing to erase and the words stayed. Every
+  kind of purge finds them now, and a dry run counts them (#2592).
 - **Ideas start from your notes.** `creek mine` could fill its list with ten
   near-copies of one corner you had never written from ("Unexplored: rising x
   Beige x …"), above the ideas your own notes held, and `creek draft` takes the
@@ -417,6 +445,12 @@ to locate the originating commit for any reference below.
     standard library, the dependencies and Creek again. The image now holds it.
   - The background index check started while the reflection that asked for it
     was still being answered. It now starts once no reflection is waiting.
+- **A woken vault answers before it checks its access log (#2389).** Every start
+  read and hashed the whole log before the vault could answer anything. The
+  check still runs once per start, with the same alerts, but a minute later on a
+  worker thread, or when the vault stops if that comes first. It covers the log
+  as it stood at the start, so rows written meanwhile cannot hide damage or be
+  mistaken for it.
 - **A link planted in the vault cannot carry outside text out of it (#1797).**
   The voice samples, profiles and style fingerprint, the tag garden, the
   compost and unnamed notes, cluster names, the review queue, the pages a
@@ -522,6 +556,9 @@ to locate the originating commit for any reference below.
   request deadline for nothing. The route is now asked for its model first.
   The answer is the same: ungrounded. Bounding the read when grounding does
   work stays with #2288.
+- **A test holds the shared pool to that same question (#2371).** The pool needs
+  no local model, and a change that asked it for one would have switched
+  grounding off on a managed vault unseen. No behaviour changes.
 - **A scoped purge erases the notes written from a pair (#2366).** A paradox or
   synchronicity note holds both fragments' titles and a model's sentence about
   them. Purge took the erased id out and left the words, in the note and in an
@@ -762,6 +799,11 @@ to locate the originating commit for any reference below.
   raised `--include-tier` now lists the fragments it quoted in
   `audit/privacy.jsonl`, where the list was always empty. The classification
   guide now says that `--force` replaces manual decisions (#1551).
+- **`creek.skills.refresh` records what it quoted, as the command line does
+  (#2377).** Regenerating the voice-skill tree over MCP with a ceiling above
+  `open` left no trace in `audit/privacy.jsonl`. It now adds one entry naming
+  the tool, the agent that asked and the fragments quoted, also when the run
+  fails part way. A refresh at `open` adds none.
 - **`creek ingest --rewrite-source-paths` takes your full paths out of older
   fragments (#1596).** Fragments written before #1575 record where the source
   file lived, such as `/Users/<name>/Documents/...`. This replaces that with

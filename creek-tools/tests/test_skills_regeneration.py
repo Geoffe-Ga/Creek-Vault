@@ -3,7 +3,7 @@
 Three halves of one promise. ``creek lint`` tells an owner that a skill tree
 predates its privacy gate and names a command (#1280), that command really does
 clear what the gate would refuse, and an elevated run records which fragments
-it quoted (#1281).
+it quoted, from the command line (#1281) and over MCP (#2377).
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ from creek.generate.skills import (
 )
 from creek.lint.checks.stale_skills import CEILING_GATE, MEMBER_TIER_GATE, run
 from creek.models import Fragment, FragmentSource, PrivacyTier, SourcePlatform
+from creek_mcp.tier_ceiling import TierCeiling
+from creek_mcp.tools.skills import skills_refresh_tool
 from tests.helpers import write_fragment_file
 
 if TYPE_CHECKING:
@@ -93,6 +95,12 @@ def _privacy_audit(vault: Path) -> list[dict[str, object]]:
     if not log.exists():
         return []
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def _fail_at_threads(*_args: object) -> list[Path]:
+    """Stand in for the thread step, which runs after passages are quoted."""
+    msg = "disk full"
+    raise OSError(msg)
 
 
 def _redate(path: Path, when: datetime | None) -> None:
@@ -328,12 +336,9 @@ class TestElevatedRunIsAuditedWithItsScope:
         self, vault: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The frequency skills were on disk when the thread step failed."""
-
-        def _fail(*_args: object) -> list[Path]:
-            msg = "disk full"
-            raise OSError(msg)
-
-        monkeypatch.setattr(SkillTreeGenerator, "_generate_thread_skills", _fail)
+        monkeypatch.setattr(
+            SkillTreeGenerator, "_generate_thread_skills", _fail_at_threads
+        )
 
         result = runner.invoke(
             app,
@@ -351,3 +356,56 @@ class TestElevatedRunIsAuditedWithItsScope:
         assert isinstance(result.exception, OSError)
         (entry,) = _privacy_audit(vault)
         assert entry["fragment_ids"] == ["frag-open", "frag-personal"]
+
+
+class TestRefreshOverMcpIsAuditedWithItsScope:
+    """#2377: a tree regenerated over MCP left no line in ``privacy.jsonl``."""
+
+    @pytest.mark.parametrize(
+        "ceiling", [TierCeiling.PERSONAL, TierCeiling.INTIMATE, TierCeiling.ALL]
+    )
+    def test_a_refresh_above_open_lists_the_fragments_that_were_quoted(
+        self, vault: Path, ceiling: TierCeiling
+    ) -> None:
+        """One entry, naming the tool, who asked, and both quoted fragments.
+
+        The intimate fragment is never quoted over MCP, so it is not listed
+        even where the ceiling would admit it.
+        """
+        _write_fragment(vault, "frag-intimate", PrivacyTier.INTIMATE)
+
+        skills_refresh_tool(
+            vault_path=vault, privacy_tier_ceiling=ceiling, consumer="crawdad"
+        )
+
+        (entry,) = _privacy_audit(vault)
+        assert entry["command"] == "creek.skills.refresh"
+        assert entry["operator"] == "crawdad"
+        assert entry["include_tier"] == ceiling.value
+        assert entry["fragment_ids"] == ["frag-open", "frag-personal"]
+
+    def test_a_refresh_at_open_writes_no_entry(self, vault: Path) -> None:
+        """The tree is written, and nothing was elevated to record."""
+        result = skills_refresh_tool(
+            vault_path=vault, privacy_tier_ceiling=TierCeiling.OPEN
+        )
+
+        assert result["skill_count"] > 0
+        assert _privacy_audit(vault) == []
+
+    def test_a_refresh_that_fails_partway_records_what_it_had_quoted(
+        self, vault: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The frequency skills were on disk when the thread step failed."""
+        monkeypatch.setattr(
+            SkillTreeGenerator, "_generate_thread_skills", _fail_at_threads
+        )
+
+        with pytest.raises(OSError, match="disk full"):
+            skills_refresh_tool(
+                vault_path=vault, privacy_tier_ceiling=TierCeiling.PERSONAL
+            )
+
+        (entry,) = _privacy_audit(vault)
+        assert entry["fragment_ids"] == ["frag-open", "frag-personal"]
+        assert (vault / "creek-skills" / "frequencies" / "F3.SKILL.md").exists()

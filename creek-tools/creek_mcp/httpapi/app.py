@@ -93,7 +93,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.routing import Route
 
-from creek_mcp.access_log import alert_on_tampering, bound_request
+from creek_mcp.access_log import bound_request
 from creek_mcp.api.models import (
     ACCESS_LOG_SINCE_MINOR,
     CAPABILITY_SINCE_MINOR,
@@ -110,6 +110,7 @@ from creek_mcp.api.routes import (
     ROUTES,
 )
 from creek_mcp.httpapi import handlers
+from creek_mcp.httpapi.access_log_check import access_log_checking_lifespan
 from creek_mcp.httpapi.agent_mcp import mounted_agent_mcp
 from creek_mcp.httpapi.auth import BearerAuthMiddleware, build_verifier
 from creek_mcp.httpapi.context import SCOPE_KEY, bind_context, context_of
@@ -629,16 +630,16 @@ def _allocation_path(agent_verifier: JwtAgentTokenVerifier | None) -> str | None
 
 
 def _mcp_server_for(
-    vault_path: Path | None,
+    served: Path | None,
     verifier: ConsumerTokenVerifier,
     agent_verifier: JwtAgentTokenVerifier | None,
     reflect_llm_factory: Callable[[], _LLMFactory] | None,
     job_runtime: JobRuntime,
 ) -> FastMCP | None:
-    """Return the MCP server for ``/mcp``, or ``None`` when no vault resolves.
+    """Return the MCP server for ``/mcp``, or ``None`` when no vault resolved.
 
     Args:
-        vault_path: The explicitly configured vault, or ``None``.
+        served: The vault this process serves, or ``None``.
         verifier: The ``/v1`` app's verifier instance.
         agent_verifier: The OAuth agent-token verifier, or ``None``.
         reflect_llm_factory: The ``/v1`` app's reflection thunk.
@@ -648,13 +649,9 @@ def _mcp_server_for(
     Returns:
         The built server, or ``None`` after warning the operator.
     """
-    served = resolve_vault(vault_path)
     if served is None:
         warn_not_mounted()
         return None
-    # The access log is verified once, at start, against its chain and anchor;
-    # what it finds is logged by type and count only (#2210).
-    alert_on_tampering(served)
     return build_mcp_server(
         vault_path=served,
         verifier=verifier,
@@ -738,13 +735,25 @@ def create_app(
     # and the one-active-job-per-consumer admission rule (#1605), shared by
     # the /v1 pipeline jobs and the /mcp compositions served beside them.
     job_runtime = JobRuntime()
+    served = resolve_vault(vault_path)
     mcp_server = _mcp_server_for(
-        vault_path,
+        served,
         configured_verifier,
         agent_verifier,
         reflect_llm_factory,
         job_runtime,
     )
+    # Resumes the /v1 jobs a dead worker left unfinished (#2203), around the MCP
+    # surface's own lifespan when that is mounted.
+    lifespan = resuming_lifespan(
+        job_runtime,
+        vault_path,
+        None if mcp_server is None else mcp_lifespan(mcp_server),
+    )
+    if served is not None:
+        # The access log is verified once per start against its chain and anchor
+        # (#2210), after the first answers rather than before them (#2389).
+        lifespan = access_log_checking_lifespan(served, lifespan)
     app = Starlette(
         routes=[_route_for(spec) for spec in ROUTES],
         middleware=_middleware(
@@ -758,13 +767,7 @@ def create_app(
             agent_verifier,
         ),
         exception_handlers=routing_exception_handlers(),
-        # Resumes the /v1 jobs a dead worker left unfinished (#2203), around
-        # the MCP surface's own lifespan when that is mounted.
-        lifespan=resuming_lifespan(
-            job_runtime,
-            vault_path,
-            None if mcp_server is None else mcp_lifespan(mcp_server),
-        ),
+        lifespan=lifespan,
     )
     app.router.redirect_slashes = REDIRECT_SLASHES
     app.state.vault_path = vault_path

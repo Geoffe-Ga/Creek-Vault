@@ -1143,6 +1143,26 @@ def _likeness(old_body: str, new_body: str) -> float:
     return max(by_letter, by_word)
 
 
+def _parts(post: frontmatter.Post) -> list[str]:
+    """Return the ids of the notes *post* was split into (#2588)."""
+    listed = post.get("child_ids")
+    return [str(part) for part in listed] if isinstance(listed, list) else []
+
+
+def _let_go_of_parts(post: frontmatter.Post, body: str) -> list[str]:
+    """Return the parts that an edit to *body* leaves behind, no longer *post*'s.
+
+    They hold the old words, and the note's phase was theirs, so the note is to
+    be sorted again (#2589). A rewrite that says the same leaves nothing behind.
+    """
+    parts = _parts(post)
+    if not parts or post.content.strip() == body.strip():
+        return []
+    post["child_ids"] = []
+    _clear_classification(post)
+    return parts
+
+
 def _clear_classification(post: frontmatter.Post) -> None:
     """Drop classification frontmatter so OPS-001 re-classifies on next pass."""
     # Deferred import: `creek.classify.classify_engine` imports `VaultWriter`
@@ -1475,6 +1495,10 @@ class VaultWriter:
         trivial edit (ratio at/above the threshold) preserves classifications.
         The default ``0.0`` never flags — every edit preserves.
 
+        A note that was split is the exception: its phase stands in its parts,
+        which hold the old words, so any edit lets go of them and has the note
+        sorted again, whatever the threshold (#2589).
+
         A material change never moves ``privacy_tier``: the tier is the
         owner's (:func:`_settle_tier_after_rewrite`), so only a missing one is
         filled in.
@@ -1536,6 +1560,8 @@ class VaultWriter:
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
+            before = post.content
+            outdated = _let_go_of_parts(post, body)
             if _is_material_change(post.content, body, reclassify_threshold):
                 _clear_classification(post)
                 _settle_tier_after_rewrite(post, fragment)
@@ -1552,7 +1578,39 @@ class VaultWriter:
             # Record the in-place edit in the provenance log too, so the audit
             # trail captures subsequent rewrites — not just the original write.
             self._log_provenance_locked(fragment.id, fragment.type, existing)
+        self._drop_parts(outdated, target_dir, before)
         return existing
+
+    def _drop_parts(self, part_ids: list[str], folder: Path, whole: str) -> None:
+        """Take the parts of an edited note out of the vault (#2589).
+
+        A part is a copy of some of the note's words. One that still says only
+        what the note said is removed with them. One the owner has written in is
+        theirs, so it is set aside like a note whose source is gone.
+
+        Args:
+            part_ids: The parts' ids. One that is gone already is passed over.
+            folder: The folder of its note, where parts are filed too.
+            whole: What the note said before the edit.
+        """
+        for part_id in part_ids:
+            self._drop_part(part_id, folder, whole)
+
+    def _drop_part(self, part_id: str, folder: Path, whole: str) -> None:
+        """Remove one part and the parts below it, or set it aside."""
+        with vault_lock(self._index_lock_path(folder)), self._lock:
+            located = self._find_existing_locked(part_id, folder)
+            if located is None:
+                return
+            post = load_post_or_raise(located)
+            copied = post.content.strip() in whole
+            if copied:
+                located.unlink()
+                index_fragment_removed(located)
+        if copied:
+            self._drop_parts(_parts(post), folder, whole)
+        else:
+            self.tomb_fragment(part_id)
 
     @staticmethod
     def _fragment_search_dirs(fragments_root: Path) -> list[Path]:
@@ -1954,7 +2012,8 @@ class VaultWriter:
         Relocates the live fragment file for *fragment_id* into the orphaned
         directory and stamps ``lifecycle: orphaned`` + ``orphaned_at`` into its
         frontmatter, so a deleted source unit is reflected without hard-deleting
-        the fragment. Returns the tombed path, or ``None`` when no live fragment
+        the fragment. The parts it was split into go with it (#2589). Returns
+        the tombed path, or ``None`` when no live fragment
         maps to the id (already moved/removed).
 
         ``10-Liminal/Orphaned/`` is a single flat sink fed by every
@@ -2026,13 +2085,17 @@ class VaultWriter:
             post["orphaned_at"] = datetime.now(UTC).isoformat()
             # Create-before-unlink and the #1120 in-memory-before-append
             # ordering both live in the helper; see its docstring.
-            return self._relocate_fragment_locked(
+            tombed = self._relocate_fragment_locked(
                 existing,
                 orphan_dir,
                 frontmatter.dumps(post),
                 fragment_id,
                 "fragment",
             )
+        # Outside the locks, which each part takes for itself (#2589).
+        for part in _parts(post):
+            self.tomb_fragment(part)
+        return tombed
 
     def restore_fragment(self, fragment: Fragment) -> Path | None:
         """Un-tomb a fragment: move it back from ``10-Liminal/Orphaned/`` (#674).
@@ -2040,7 +2103,8 @@ class VaultWriter:
         Relocates the tombed file for ``fragment.id`` back to its routing
         directory and clears the ``lifecycle``/``orphaned_at`` marker, so a
         re-appeared source unit becomes a live fragment again under its
-        preserved id. Returns the restored path, or ``None`` when no tombed
+        preserved id, and so do the parts it was split into (#2589).
+        Returns the restored path, or ``None`` when no tombed
         file maps to the id.
 
         The tomb freed the origin filename, so an uncontended restore lands
@@ -2078,11 +2142,14 @@ class VaultWriter:
         KeyError)`` — so the exhaustion ``RuntimeError`` aborts the ingest
         run, deliberately, for the reason given there (#1325).
         """
+        return self._restore_to(fragment.id, self._fragment_target_dir(fragment))
+
+    def _restore_to(self, fragment_id: str, target_dir: Path) -> Path | None:
+        """Un-tomb *fragment_id* into *target_dir*, and its parts with it (#2589)."""
         orphan_dir = self.vault_path.joinpath(*_ORPHANED_RELPARTS)
-        target_dir = self._fragment_target_dir(fragment)
         # Same shape as ``tomb_fragment``: probe unlocked so a miss creates no
         # lock file and no directory, then take both keys and re-resolve (#1611).
-        if self._find_existing_unlocked(fragment.id, orphan_dir) is None:
+        if self._find_existing_unlocked(fragment_id, orphan_dir) is None:
             return None
         with (
             _index_locks(
@@ -2091,7 +2158,7 @@ class VaultWriter:
             ),
             self._lock,
         ):
-            existing = self._find_existing_locked(fragment.id, orphan_dir)
+            existing = self._find_existing_locked(fragment_id, orphan_dir)
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
@@ -2099,13 +2166,16 @@ class VaultWriter:
             post.metadata.pop("orphaned_at", None)
             # Same helper, same ordering guarantees as ``tomb_fragment``
             # (create-before-unlink; #1120 in-memory-before-append).
-            return self._relocate_fragment_locked(
+            restored = self._relocate_fragment_locked(
                 existing,
                 target_dir,
                 frontmatter.dumps(post),
-                fragment.id,
-                fragment.type,
+                fragment_id,
+                "fragment",
             )
+        for part in _parts(post):
+            self._restore_to(part, target_dir)
+        return restored
 
     def archive_page(self, page: Path, page_id: str, page_type: str) -> Path | None:
         """Move an unedited thread or eddy page into the archive (#1381).

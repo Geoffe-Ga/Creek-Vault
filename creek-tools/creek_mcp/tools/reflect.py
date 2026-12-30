@@ -1923,6 +1923,10 @@ def _default_retrieve(
     ``creek link --method embeddings`` remains the way to ground a large vault
     fully rather than against the bounded prefix.
 
+    With a *session*, the route is asked whether it can embed the query before
+    any corpus file is read (:meth:`GroundingSession.can_embed`): on the local
+    route that loads the model, and one that cannot load reads nothing.
+
     With no *session* — every ``retrieve=``-injecting test, both read-gate
     probes, and any caller that does not pass one — this is unchanged: a fresh
     ``RetrievalSpecialist`` per call, an unbounded cold-cache pass, model load
