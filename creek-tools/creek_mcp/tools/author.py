@@ -46,6 +46,7 @@ from creek.classify.llm.providers import (
     RequestKeyRejectedError,
 )
 from creek.classify.llm.router import IntimateRoutingError
+from creek.classify.privacy_filter import recorded_override
 from creek.generate.ai_style.rating import (
     VOICE_RATING_KEY,
     load_voice_scorer,
@@ -387,6 +388,11 @@ def author_tool(
         desk failure, yields ``status: error`` with a ``reason``: the medium's
         own message, or the fixed reason :func:`_desk_failure_reason` picks —
         never a desk exception's text (#2082).
+
+    A run above ``open`` is recorded in ``audit/privacy.jsonl`` with the ids
+    of the notes in the desk's evidence, as ``creek author`` records its own:
+    a draft, a dry run, a refusal and a failure alike, and a call that became
+    a job, which runs this same function (#2616).
     """
     # #660: the ceiling is enforced — converted to a PrivacyTierOverride below
     # and threaded into the specialists, which exclude above-ceiling fragments
@@ -417,49 +423,57 @@ def author_tool(
     # #660: enforce the ceiling by converting it to the core privacy override
     # threaded into the specialists.
     override = to_privacy_override(privacy_tier_ceiling)
-    try:
-        if dry_run:
-            plan = plan_author(
+    with recorded_override(
+        vault_path=vault_path,
+        command=TOOL_NAME,
+        operator=consumer,
+        override=override,
+    ) as used:
+        try:
+            if dry_run:
+                plan = plan_author(
+                    medium=medium,
+                    query=query,
+                    vault=vault_path,
+                    override=override,
+                    on_evidence=used.extend,
+                    paradox_admit=admitted_by_pin,
+                )
+                return {
+                    "status": "ok",
+                    "tool": TOOL_NAME,
+                    "tier_ceiling": privacy_tier_ceiling.value,
+                    "tier_ceiling_enforced": True,
+                    "dry_run": True,
+                    "medium": medium,
+                    "query": query,
+                    "plan": plan["plan"],
+                    "evidence": plan["evidence"],
+                }
+            # #658/#661: the injected factory is tier-keyed so live voicing of
+            # Intimate content is redirected to a local provider by the chokepoint,
+            # and may answer ``None`` (deterministic stub) for an unavailable
+            # provider — so the tool never hard-fails on a missing backend.
+            draft = run_author(
                 medium=medium,
                 query=query,
                 vault=vault_path,
+                max_rounds=max_rounds,
+                voice_client_factory=llm_factory,
                 override=override,
+                on_stage=on_stage,
+                on_evidence=used.extend,
                 paradox_admit=admitted_by_pin,
             )
-            return {
-                "status": "ok",
-                "tool": TOOL_NAME,
-                "tier_ceiling": privacy_tier_ceiling.value,
-                "tier_ceiling_enforced": True,
-                "dry_run": True,
-                "medium": medium,
-                "query": query,
-                "plan": plan["plan"],
-                "evidence": plan["evidence"],
-            }
-        # #658/#661: the injected factory is tier-keyed so live voicing of
-        # Intimate content is redirected to a local provider by the chokepoint,
-        # and may answer ``None`` (deterministic stub) for an unavailable
-        # provider — so the tool never hard-fails on a missing backend.
-        draft = run_author(
-            medium=medium,
-            query=query,
-            vault=vault_path,
-            max_rounds=max_rounds,
-            voice_client_factory=llm_factory,
-            override=override,
-            on_stage=on_stage,
-            paradox_admit=admitted_by_pin,
-        )
-    except Exception as exc:
-        # Type name in the message; the text — a vendor message, a URL, a
-        # server path — rides only the traceback, passed explicitly (#2082).
-        logger.exception("author failed: %s", type(exc).__name__, exc_info=exc)
-        return _error_response(
-            _desk_failure_reason(exc),
-            tier_ceiling=privacy_tier_ceiling,
-            dry_run=dry_run,
-        )
+        except Exception as exc:
+            # Type name in the message; the text — a vendor message, a URL, a
+            # server path — rides only the traceback, passed explicitly (#2082).
+            logger.exception("author failed: %s", type(exc).__name__, exc_info=exc)
+            return _error_response(
+                _desk_failure_reason(exc),
+                tier_ceiling=privacy_tier_ceiling,
+                dry_run=dry_run,
+            )
     response = _draft_response(draft, tier_ceiling=privacy_tier_ceiling)
     source = None if provenance is None else provenance.source
     if response["status"] == "ok" and source is not None:

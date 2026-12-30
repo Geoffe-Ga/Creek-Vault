@@ -2356,6 +2356,20 @@ call is recorded to the server's process log instead, naming the tool, the path
 probed, the consumer and the ceiling. Every call against a real vault — every
 tool, `creek.handshake` included — is audited exactly as described above.
 
+#### A raised ceiling is also in `privacy.jsonl` (#2377, #2616)
+
+A call above `open` to `creek.skills.refresh`, `creek.mine`, `creek.draft`,
+`creek.report`, `creek.state.render`, `creek.mission` or `creek.author` adds
+one more entry, to `<vault>/00-Creek-Meta/audit/privacy.jsonl`, where the same
+commands with `--include-tier` leave theirs. It names the tool (a report adds
+its type, as in `creek.report.voice`), the consumer, the ceiling and the ids of
+the notes the run used, never their words. `creek.report` and
+`creek.state.render` survey the whole vault, so their list is empty.
+
+The entry is written when the run ends, also when it fails part way or carries
+on as a job. A call refused before it reads a note, for a config that cannot
+load or an unknown report type, adds none. Neither does a call at `open`.
+
 #### Tamper-evidence (FEAT-012)
 
 Every entry carries two integrity fields:

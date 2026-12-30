@@ -223,7 +223,7 @@ def _author(
     monkeypatch.setattr(
         Conductor,
         "gather_evidence",
-        lambda _self, _query, _vault, *, override=None: _open_evidence(),
+        lambda _self, _query, _vault, *, override=None, **_kwargs: _open_evidence(),
     )
     provider = _CloudProvider()
     response = author_tool(

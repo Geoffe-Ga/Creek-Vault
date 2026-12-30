@@ -50,10 +50,17 @@ if TYPE_CHECKING:
     from creek.classify.privacy_filter import PrivacyTierOverride
     from creek.models import MediumContract
 
+    #: Told the ids of the notes each specialist put into the evidence (#2616).
+    EvidenceSink = Callable[[Sequence[str]], None]
+
     #: A callable that builds the voice client for a run's content tier (#661).
     VoiceClientFactory = Callable[[PrivacyTier | None], "AuthorLLMClient | None"]
 
 logger = logging.getLogger(__name__)
+
+
+def ignore_evidence(_fragment_ids: Sequence[str]) -> None:
+    """Take the ids of the gathered notes and do nothing: the default sink."""
 
 
 def _content_tier(
@@ -267,6 +274,7 @@ class Conductor:
         vault: Path,
         *,
         override: PrivacyTierOverride | None = None,
+        on_evidence: EvidenceSink = ignore_evidence,
     ) -> EvidenceBundle:
         """Run the specialist roster then the synthesize step.
 
@@ -276,14 +284,18 @@ class Conductor:
             override: The privacy admission ceiling (#660) threaded to every
                 specialist so above-ceiling fragments never enter the evidence.
                 ``None`` defaults to ``OPEN``.
+            on_evidence: Sink told the ids behind each specialist's claims as
+                soon as it answers (#2616), so a caller that records them has
+                them even when a later step fails.
 
         Returns:
             The synthesized :class:`EvidenceBundle`.
         """
-        bundles = [
-            specialist.gather(query, vault, override=override)
-            for specialist in self.specialists
-        ]
+        bundles: list[EvidenceBundle] = []
+        for specialist in self.specialists:
+            bundle = specialist.gather(query, vault, override=override)
+            on_evidence(bundle.all_source_fragments())
+            bundles.append(bundle)
         return self.synthesize(bundles)
 
     def synthesize(self, bundles: Sequence[EvidenceBundle]) -> EvidenceBundle:
@@ -341,6 +353,7 @@ class Conductor:
         vault: Path,
         override: PrivacyTierOverride | None = None,
         on_stage: StageCallback = ignore_stage,
+        on_evidence: EvidenceSink = ignore_evidence,
     ) -> AuthoredDraft:
         """Run the full author pipeline and return a shaped draft.
 
@@ -355,6 +368,8 @@ class Conductor:
                 and ``VOICE_GUARDED`` after the voice and reflection nodes.
                 Wrapped in :func:`creek.progress.once_per_stage`, so a revision
                 round reports nothing new and the sequence stays monotonic.
+            on_evidence: Sink told the gathered notes' ids; see
+                :meth:`gather_evidence`.
 
         Returns:
             The :class:`AuthoredDraft` with mock provenance and a verdict. A
@@ -366,7 +381,9 @@ class Conductor:
         """
         validated = require_supported_medium(medium)
         report = once_per_stage(on_stage)
-        evidence = self.gather_evidence(query, vault, override=override)
+        evidence = self.gather_evidence(
+            query, vault, override=override, on_evidence=on_evidence
+        )
         report(CompositionStage.SOURCES)
         # #661: route the voice call by the evidence's content tier so Intimate
         # content is redirected to a local provider by the chokepoint. The
@@ -520,6 +537,7 @@ def run_author(
     voice_client_factory: VoiceClientFactory | None = None,
     override: PrivacyTierOverride | None = None,
     on_stage: StageCallback = ignore_stage,
+    on_evidence: EvidenceSink = ignore_evidence,
     paradox_admit: Callable[[LLMProvider], bool] | None = None,
 ) -> AuthoredDraft:
     """Author *query* for *medium* against *vault* with the default desk.
@@ -541,6 +559,8 @@ def run_author(
             ``OPEN``.
         on_stage: Sink told each stage boundary the desk crosses (#1966); see
             :meth:`Conductor.run`. Defaults to a no-op.
+        on_evidence: Sink told the ids of the notes the desk gathered, before
+            anything is written from them (#2616). Defaults to a no-op.
         paradox_admit: The provider admission test the ontology agent's
             paradox judgment applies, or ``None`` (#2235).
 
@@ -562,6 +582,7 @@ def run_author(
         vault=vault,
         override=override,
         on_stage=on_stage,
+        on_evidence=on_evidence,
     )
     return _enforce_chat_ceiling(draft)
 
@@ -584,6 +605,7 @@ def plan_author(
     query: str,
     vault: Path,
     override: PrivacyTierOverride | None = None,
+    on_evidence: EvidenceSink = ignore_evidence,
     paradox_admit: Callable[[LLMProvider], bool] | None = None,
 ) -> AuthorPlan:
     """Return the pipeline plan + evidence summary without authoring (dry run).
@@ -598,6 +620,8 @@ def plan_author(
         vault: The vault to gather evidence from.
         override: The privacy admission ceiling (#660); above-ceiling fragments
             are excluded from the previewed evidence. ``None`` => ``OPEN``.
+        on_evidence: Sink told the ids of the notes the desk gathered, which
+            the returned counts do not name (#2616).
         paradox_admit: The provider admission test the ontology agent's
             paradox judgment applies, or ``None`` (#2235).
 
@@ -612,7 +636,9 @@ def plan_author(
     conductor = build_default_conductor(
         max_rounds=1, contract=contract, paradox_admit=paradox_admit
     )
-    evidence = conductor.gather_evidence(query, vault, override=override)
+    evidence = conductor.gather_evidence(
+        query, vault, override=override, on_evidence=on_evidence
+    )
     return {
         "plan": conductor.plan(),
         "evidence": {

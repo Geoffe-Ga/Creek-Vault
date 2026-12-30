@@ -73,6 +73,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
+from creek.classify.privacy_filter import recorded_override
 from creek.config import CONFIG_LOAD_FAILURES, CreekConfig, load_vault_config
 from creek.generate.ai_style.fingerprint import build_fingerprint, save_fingerprint
 from creek.generate.decisions import generate_decisions, withheld_notice
@@ -610,6 +611,10 @@ def report_tool(
     judged refuses the call with the judge's fixed reason. ``voice`` writes
     every profile's measurements first; the other two write nothing.
 
+    The audit entry those refusals leave out is ``audit/mcp.jsonl``'s. A call
+    above ``open`` that got as far as the notes adds one entry to
+    ``audit/privacy.jsonl``, refused or not, with an empty id list (#2616).
+
     Args:
         vault_path: Vault root.
         report_type: One of :data:`creek.surface_modes.REPORT_TYPES`.
@@ -643,16 +648,24 @@ def report_tool(
                 f"got {period!r}"
             ),
         )
+    override = to_privacy_override(privacy_tier_ceiling)
     try:
-        written_paths, extra_fields = _written(
-            _MCP_REPORTS[report_type](
-                _ReportRequest(
-                    vault_path=vault_path,
-                    override=to_privacy_override(privacy_tier_ceiling),
-                    period=period,
-                ),
+        # No ids: a report surveys the whole vault, so its entry records the
+        # run and names the type, exactly as ``creek report``'s does (#1281).
+        with recorded_override(
+            vault_path=vault_path,
+            command=f"{TOOL_NAME}.{report_type}",
+            operator=consumer,
+            override=override,
+            before_reading=(_ConfigUnavailableError,),
+        ):
+            written_paths, extra_fields = _written(
+                _MCP_REPORTS[report_type](
+                    _ReportRequest(
+                        vault_path=vault_path, override=override, period=period
+                    ),
+                )
             )
-        )
     except EmbeddingModelUnavailableError as exc:
         # Type name in the message, the engine's detail on the traceback only.
         logger.exception(

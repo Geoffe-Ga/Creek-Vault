@@ -253,7 +253,7 @@ def test_content_tier_is_none_when_no_cited_tier_is_known(
     monkeypatch.setattr(
         conductor,
         "gather_evidence",
-        lambda _query, _vault, *, override=None: EvidenceBundle(
+        lambda _query, _vault, *, override=None, **_kwargs: EvidenceBundle(
             claims=[EvidenceClaim(claim="q", source_fragments=["frag-missing"])]
         ),
     )

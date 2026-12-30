@@ -47,6 +47,7 @@ from creek.classify.llm.providers import (
     RequestKeyRejectedError,
 )
 from creek.classify.llm.router import IntimateRoutingError
+from creek.classify.privacy_filter import recorded_override
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.ai_style.fingerprint import load_fingerprint
 from creek.generate.ai_style.preamble import build_style_preamble
@@ -331,6 +332,10 @@ def mission_tool(
         their embeddings, an unavailable provider, a failed call, or an answer
         that could not be read. No refusal names a fragment, its
         tier, or the provider's own error text.
+
+    A run above ``open`` that got as far as the notes is recorded in
+    ``audit/privacy.jsonl`` with the ids it drew on, as ``creek mission``
+    records its own, whatever it answers (#2616).
     """
     MCPAuditLog(vault_path).append(
         tool=TOOL_NAME,
@@ -354,17 +359,48 @@ def mission_tool(
     linker = EmbeddingLinker(
         config.embeddings, embedder=link_embedder(config.model_router, request_key)
     )
+    with recorded_override(
+        vault_path=vault_path,
+        command=TOOL_NAME,
+        operator=consumer,
+        override=to_privacy_override(privacy_tier_ceiling),
+    ) as used:
+        return _select_and_write(
+            vault_path,
+            linker=linker,
+            config=config,
+            llm_factory=llm_factory,
+            ceiling=privacy_tier_ceiling,
+            limit=limit,
+            provenance=provenance,
+            used=used,
+        )
+
+
+def _select_and_write(
+    vault_path: Path,
+    *,
+    linker: EmbeddingLinker,
+    config: CreekConfig,
+    llm_factory: MissionLLMFactory,
+    ceiling: TierCeiling,
+    limit: int,
+    provenance: InferenceProvenance | None,
+    used: list[str],
+) -> dict[str, Any]:
+    """Choose the notes, add their ids to *used*, and write the mission."""
     try:
         selection = select_mission_sources(
             vault_path,
             linker=linker,
-            override=to_privacy_override(privacy_tier_ceiling),
+            override=to_privacy_override(ceiling),
             limit=limit,
         )
     except EmbeddingModelUnavailableError as exc:
-        return _selection_refusal(exc, privacy_tier_ceiling)
+        return _selection_refusal(exc, ceiling)
     except RequestKeyRejectedError:
-        return _refusal(privacy_tier_ceiling, REQUEST_KEY_REJECTED_REASON)
+        return _refusal(ceiling, REQUEST_KEY_REJECTED_REASON)
+    used.extend(source.fragment_id for source in selection.sources)
     if selection.unranked:
         logger.warning(
             "mission left out %d admitted note(s) with no up-to-date embedding",
@@ -374,14 +410,14 @@ def mission_tool(
         return {
             "status": "empty",
             "tool": TOOL_NAME,
-            "tier_ceiling": privacy_tier_ceiling.value,
+            "tier_ceiling": ceiling.value,
             "reason": "no fragments of the owner's own within the ceiling",
         }
     return _write(
         vault_path,
         llm_factory=llm_factory,
         sources=selection.sources,
-        ceiling=privacy_tier_ceiling,
+        ceiling=ceiling,
         style_preamble=_style_preamble(vault_path, config),
         provenance=provenance,
     )

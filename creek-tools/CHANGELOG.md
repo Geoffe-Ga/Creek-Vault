@@ -838,6 +838,13 @@ to locate the originating commit for any reference below.
   `open` left no trace in `audit/privacy.jsonl`. It now adds one entry naming
   the tool, the agent that asked and the fragments quoted, also when the run
   fails part way. A refresh at `open` adds none.
+- **Six more MCP tools record a raised ceiling (#2616).** `creek.mine`,
+  `creek.draft`, `creek.report`, `creek.state.render`, `creek.mission` and
+  `creek.author` left no trace in `audit/privacy.jsonl` when called above
+  `open`, though the same commands do. Each call now adds one entry with the ids
+  of the notes it used, also when it fails part way or runs as a job. A report
+  and the state page read the whole vault, so their list is empty, as on the
+  command line.
 - **`creek ingest --rewrite-source-paths` takes your full paths out of older
   fragments (#1596).** Fragments written before #1575 record where the source
   file lived, such as `/Users/<name>/Documents/...`. This replaces that with

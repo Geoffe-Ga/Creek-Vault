@@ -58,6 +58,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from creek.classify.privacy_filter import recorded_override
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.generate.state import StateReportGenerator
 from creek_mcp.audit import MCPAuditLog
@@ -109,6 +110,10 @@ def state_render_tool(
     declared ceiling and the consumer but no vault content — the ordering
     discipline :mod:`creek_mcp.read_gate` sets out.
 
+    A render above ``open`` also adds one entry to ``audit/privacy.jsonl``,
+    also when it fails (#2616). Its ``fragment_ids`` is empty, as ``creek
+    state``'s is: the report counts and ranks the whole vault (#1281).
+
     Args:
         vault_path: Root of the Obsidian vault.
         privacy_tier_ceiling: The caller's declared ceiling. Threaded into
@@ -127,11 +132,17 @@ def state_render_tool(
         consumer=consumer,
     )
     override = to_privacy_override(privacy_tier_ceiling)
-    written = StateReportGenerator(
+    with recorded_override(
         vault_path=vault_path,
+        command=TOOL_NAME,
+        operator=consumer,
         override=override,
-        similarity=_similarity(vault_path),
-    ).write()
+    ):
+        written = StateReportGenerator(
+            vault_path=vault_path,
+            override=override,
+            similarity=_similarity(vault_path),
+        ).write()
     return {
         "status": "ok",
         "tool": TOOL_NAME,
