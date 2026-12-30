@@ -355,16 +355,14 @@ def _draft_file_body(body: str, *, truncated: bool) -> str:
     return text
 
 
-def _stitch_prompt_digest(stitch_prompt: str) -> str:
-    """Return a short content hash of *stitch_prompt* for frontmatter.
+def _prompt_digest(prompt: str) -> str:
+    """Return a content hash of *prompt* for a saved draft's front matter.
 
-    The full stitch prompt embeds every section body and can run to
-    10-15 KB; persisting it verbatim bloats the YAML frontmatter enough
-    to slow Obsidian's parse. A content-addressable digest keeps the
-    provenance link without the bulk — the outline input is already
-    recorded verbatim, so the prompt stays reproducible.
+    The prompt itself is never saved. It holds the whole text of every source
+    note, which an erasure of one would then have to find in the draft (#2614),
+    and it can run to 15 KB, enough to slow Obsidian's front matter parse.
     """
-    return hashlib.sha256(stitch_prompt.encode("utf-8")).hexdigest()
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -580,7 +578,7 @@ class Draft:
         threads: Related thread IDs.
         eddies: Related eddy IDs.
         skill_stack: Relative paths of activated SKILL.md files.
-        prompt: The full LLM prompt (for reproducibility).
+        prompt: The full LLM prompt. A saved draft keeps only its hash.
         generated_date: When the draft was generated.
         seed_spec: Manual-seed specification (FEAT-032) when the draft
             was produced via ``creek draft --seed-*`` flags; ``None``
@@ -2754,7 +2752,7 @@ class DraftGenerator:
             idea_strategy="seed_outline",
             generated_date=draft.generated_date.isoformat(),
             outline=draft.outline_text,
-            stitch_prompt_sha256=_stitch_prompt_digest(draft.stitch_prompt),
+            stitch_prompt_sha256=_prompt_digest(draft.stitch_prompt),
             truncated=draft.truncated,
             sections=[_serialise_section(section) for section in draft.sections],
         )
@@ -2810,7 +2808,7 @@ class DraftGenerator:
             eddies=list(draft.eddies),
             activated_skills=list(draft.skill_stack),
             generated_date=draft.generated_date.isoformat(),
-            prompt=draft.prompt,
+            prompt_sha256=_prompt_digest(draft.prompt),
             truncated=draft.truncated,
         )
         if draft.seed_spec is not None:

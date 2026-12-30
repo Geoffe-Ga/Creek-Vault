@@ -31,7 +31,6 @@ from creek.hierarchy import LevelPolicy, select_by_policy
 from creek.models import Dosage, Fragment, Frequency, Mode, Phase
 from creek.time import effective_authored_date
 from creek.vault.dataview import DATAVIEW_NOTE
-from creek.vault.links import link_safe_name
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, at_tier, tiers_from_above
 
 if TYPE_CHECKING:
@@ -1153,7 +1152,12 @@ def _render_emotional_texture_cloud(
 
 
 def _render_notable_fragments(fragments: list[Fragment]) -> list[str]:
-    """Render up to ``_NOTABLE_FRAGMENT_LIMIT`` highest-confidence fragments."""
+    """Render up to ``_NOTABLE_FRAGMENT_LIMIT`` highest-confidence fragments.
+
+    Each is named by its id alone. :func:`open_note_links` puts the title in
+    where it makes a link, and an intimate note gets none: the page can be read
+    where the note can't, so its line says only that there is one (#2615).
+    """
     lines = ["## Notable Fragments", ""]
     if not fragments:
         lines.extend(("_No fragments observed in this period._", ""))
@@ -1165,8 +1169,7 @@ def _render_notable_fragments(fragments: list[Fragment]) -> list[str]:
     )
     for fragment in ranked[:_NOTABLE_FRAGMENT_LIMIT]:
         lines.append(
-            f"- [[{fragment.id}|{link_safe_name(fragment.title)}]] "
-            f"(phase: {fragment.wavelength.phase})",
+            f"- [[{fragment.id}]] (phase: {fragment.wavelength.phase})",
         )
     lines.append("")
     return lines

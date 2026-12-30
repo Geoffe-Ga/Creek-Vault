@@ -601,6 +601,16 @@ to locate the originating commit for any reference below.
   stayed in the digest. Every file that holds the purged id is now deleted, with
   every digest that lists it, and all are named in the deleted files. Digests now
   keep each note's id in a hidden comment so that a purge can find them.
+- **A scoped purge takes a note's words out of the pages Creek wrote from it
+  (#2614).** Purge removed the id and the links, and left the note's whole text in
+  the `prompt:` of a draft, its passages in voice skills, and its title or a
+  model's sentence in decisions, compost notes, compiled pages, phase maps and
+  register summaries. A page made from that note alone is now deleted and named
+  among the deleted files. One made from several loses what came from the note. A
+  draft is never deleted: it loses its prompt, and new drafts keep only a hash of
+  it, `prompt_sha256`. The next purge also cleans what an earlier one left.
+- **A phase map never names an intimate note (#2615).** It left out the link and
+  still wrote the title. The note is now counted and shown by its id.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept
@@ -2063,6 +2073,12 @@ to locate the originating commit for any reference below.
   `creek.link` result gain `skipped_materialisation` — eddies or threads
   detected whose page never reached disk, previously a log line only — and a
   non-zero count records the link stage `partial`. No `/v1` shape changes.
+
+- **Four owner journeys run end to end from `creek init` (#1029).** First run,
+  write, maintain and withdraw, in `tests/e2e/test_owner_journeys_e2e.py`. The
+  withdraw journey purges three notes from a full vault and reads every byte
+  that is left; the places where a purge still leaves a note's words are listed
+  there by name, and the test fails if the list grows or goes out of date.
 
 - **Contract 0.34.0: `GET /v1/pipeline/status` says what Creek did with each
   upload, and which folders hold something (#2124).** A read on the

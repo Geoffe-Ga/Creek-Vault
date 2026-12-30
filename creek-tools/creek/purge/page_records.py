@@ -21,6 +21,10 @@ second arm catches a stale row that maps some other id onto a file that is now
 gone. A surviving page's own row is never touched, even when its title, and so
 its filename, is the same as the erased page's in another folder.
 
+A compile's log of contradictions, ``paradoxes-during-compile.jsonl``, is
+cleaned the same way: it holds a model's sentence about the notes it cites
+(#2614).
+
 **A torn index line is matched as text**, since a half-written row is exactly
 what a crash leaves behind and no parser can read it. Such a line may also be
 all that remains of a neighbour's record, and the writer only looks for a lost
@@ -52,6 +56,7 @@ from creek.audit.log import (
     _thread_lock_holder_for,
     fcntl,
 )
+from creek.compile.engine import PARADOX_LOG_RELPATH
 from creek.vault.links import read_header_meta
 from creek.vault.writer import (
     INDEX_FILENAME,
@@ -61,7 +66,7 @@ from creek.vault.writer import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +148,7 @@ def forget_page_records(
         removed
         + _forget_provenance_rows(vault_path, erased, dry_run=dry_run)
         + _forget_legacy_provenance_rows(vault_path, erased, dry_run=dry_run)
+        + _forget_paradox_rows(vault_path, erased, dry_run=dry_run)
     )
 
 
@@ -257,8 +263,8 @@ def _doomed_index_rows(
     return doomed
 
 
-def _provenance_file(vault_path: Path, name: str) -> Path | None:
-    """Return the provenance log called *name*, if a purge may rewrite it.
+def _processing_log(vault_path: Path, name: str) -> Path | None:
+    """Return the processing log called *name*, if a purge may rewrite it.
 
     Args:
         vault_path: The vault root.
@@ -271,7 +277,7 @@ def _provenance_file(vault_path: Path, name: str) -> Path | None:
     if not path.exists():
         return None
     if escaping_child(path, vault_path.resolve(strict=False)):
-        logger.warning("Skipping a provenance log linked out of the vault: %s", path)
+        logger.warning("Skipping a processing log linked out of the vault: %s", path)
         return None
     return path
 
@@ -296,12 +302,54 @@ def _forget_provenance_rows(
     Returns:
         The number of rows removed, or that would be.
     """
-    path = _provenance_file(vault_path, PROVENANCE_FILENAME)
+    path = _processing_log(vault_path, PROVENANCE_FILENAME)
     if path is None:
         return 0
+    return _forget_chained_rows(
+        path, lambda line: _names_erased_page(line, erased), dry_run=dry_run
+    )
+
+
+def _forget_paradox_rows(
+    vault_path: Path, erased: ErasedPages, *, dry_run: bool
+) -> int:
+    """Remove what a compile logged about an erased note (#2614).
+
+    ``creek compile`` logs each contradiction a model saw between notes, in the
+    model's words, with the ids of the notes.
+
+    Args:
+        vault_path: The vault root.
+        erased: The erased pages.
+        dry_run: Count only.
+
+    Returns:
+        The number of rows removed, or that would be.
+    """
+    path = _processing_log(vault_path, PARADOX_LOG_RELPATH.name)
+    if path is None:
+        return 0
+    return _forget_chained_rows(
+        path, lambda line: _cites_erased_note(line, erased.ids), dry_run=dry_run
+    )
+
+
+def _forget_chained_rows(
+    path: Path, doomed: Callable[[bytes], bool], *, dry_run: bool
+) -> int:
+    """Remove rows from a hash-chained log and re-chain the rest.
+
+    Args:
+        path: The log.
+        doomed: Whether a raw line must go.
+        dry_run: Count only.
+
+    Returns:
+        The number of rows removed, or that would be.
+    """
     with _locked_log(path) as handle:
         lines = [line for line in handle.read().split(b"\n") if line.strip()]
-        kept = [not _names_erased_page(line, erased) for line in lines]
+        kept = [not doomed(line) for line in lines]
         removed = kept.count(False)
         if removed and not dry_run:
             survivors = _rechained(lines, kept)
@@ -327,7 +375,7 @@ def _forget_legacy_provenance_rows(
         The number of rows removed, or that would be. An array that will not
         parse counts as one row.
     """
-    path = _provenance_file(vault_path, LEGACY_PROVENANCE_FILENAME)
+    path = _processing_log(vault_path, LEGACY_PROVENANCE_FILENAME)
     if path is None:
         return 0
     data = path.read_bytes()
@@ -394,6 +442,23 @@ def _names_erased_page(line: bytes, erased: ErasedPages) -> bool:
     return row.get("id") in erased.ids or any(
         path == relpath or path.endswith(f"/{relpath}") for relpath in erased.relpaths
     )
+
+
+def _cites_erased_note(line: bytes, ids: Collection[str]) -> bool:
+    """Report whether one line of the compile's paradox log cites an erased note.
+
+    Args:
+        line: One raw line of the log.
+        ids: Erased ids.
+
+    Returns:
+        ``True`` when the line must not survive.
+    """
+    row = _parse(line)
+    cited = row.get("fragment_ids") if row is not None else None
+    if not isinstance(cited, list):
+        return _mentions(line, ids)
+    return any(note_id in ids for note_id in cited)
 
 
 def _rechained(lines: list[bytes], kept: list[bool]) -> list[bytes]:

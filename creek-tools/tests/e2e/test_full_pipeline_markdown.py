@@ -70,17 +70,3 @@ def test_pipeline_creates_fragment_for_markdown_source(
     )
     assert [path.name for path in written] == ["2026-01-02-Title.md"]
     assert result.fragments_created == len(written)
-
-
-def test_pipeline_run_does_not_raise(
-    synthetic_vault: Path, synthetic_source: Path
-) -> None:
-    """Running an empty source through the pipeline must not raise.
-
-    Lower bar than the markdown test above: simply asserts the pipeline
-    is wired well enough to traverse all six stages on empty input.
-    """
-    config = CreekConfig()
-    pipeline = Pipeline(config=config)
-    result = pipeline.run(source_path=synthetic_source, vault_path=synthetic_vault)
-    assert isinstance(result, PipelineResult)

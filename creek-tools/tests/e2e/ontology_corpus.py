@@ -23,6 +23,9 @@ from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING, Final
 
+import numpy as np
+
+from creek.ingest.images import OcrResult
 from tests.archive_export_support import chatgpt_archive, discord_archive
 
 if TYPE_CHECKING:
@@ -160,7 +163,7 @@ def _pptx() -> bytes:
     return buffer.getvalue()
 
 
-def _png() -> bytes:
+def png() -> bytes:
     """Return a tiny blank image (``01-Fragments/Images``, via the lane's OCR)."""
     from PIL import Image
 
@@ -216,7 +219,7 @@ def uploads(today: date) -> list[Upload]:
         Upload("plants.csv", _raw("plants.csv")),  # Data
         Upload("garden-report.docx", _docx()),  # Documents
         Upload("garden-deck.pptx", _pptx()),  # Decks
-        Upload("whiteboard.png", _png()),  # Images
+        Upload("whiteboard.png", png()),  # Images
         Upload("chatgpt-export.zip", chatgpt_archive()),  # Conversations
         Upload("discord-export.zip", discord_archive()),  # Messages
         # Writing/Substack: a Substack export uploaded as loose files (#2123).
@@ -235,3 +238,62 @@ def write_journal(destination: Path, today: date) -> None:
     authored = today - timedelta(days=_RECENT_AGE)
     for page in sorted(JOURNAL_DIR.glob("*.md")):
         (destination / page.name).write_bytes(_dated(f"journal/{page.name}", authored))
+
+
+_TOPIC_VECTOR: Final[list[float]] = [1.0, 0.0, 0.0]
+"""The one vector every topic title embeds to: distance 0 inside the topic."""
+
+_OTHER_VECTOR: Final[list[float]] = [0.0, 0.0, 1.0]
+"""Every other title's vector: distance 1 from the topic, so nothing merges."""
+
+_OCR_TEXT: Final[str] = "Whiteboard: garden beds, paths and the shed."
+"""What the lane's OCR engine reads off any image."""
+
+
+class TopicEncoder:
+    """A sentence-transformer stand-in: one fixed vector per fixture topic."""
+
+    def encode(self, sentences: str | list[str], **_kwargs: object) -> np.ndarray:
+        """Return the topic vector for each title.
+
+        Args:
+            sentences: One title or a batch; titles are all the linker embeds.
+            **_kwargs: Batch size and progress flags, unread.
+
+        Returns:
+            A float32 array, one row per title.
+        """
+        if isinstance(sentences, str):
+            return np.array(_vector(sentences), dtype=np.float32)
+        return np.array([_vector(text) for text in sentences], dtype=np.float32)
+
+
+def _vector(text: str) -> list[float]:
+    """Return the fixed vector for *text*'s topic."""
+    return _TOPIC_VECTOR if TOPIC_KEYWORD in text.lower() else _OTHER_VECTOR
+
+
+class FixedOcrEngine:
+    """An OCR backend that reads the same sentence off every image."""
+
+    def __init__(self, language: str = "eng") -> None:
+        """Accept the language the production engine is built with.
+
+        Args:
+            language: Unused; present for constructor parity.
+        """
+        self.language = language
+
+    def is_available(self) -> bool:
+        """Report the backend usable."""
+        return True
+
+    def extract_text(self, image_path: Path) -> OcrResult:
+        """Return the fixed reading for *image_path*."""
+        del image_path
+        return OcrResult(text=_OCR_TEXT, confidence=0.95)
+
+    def extract_pdf_pages(self, pdf_path: Path) -> list[OcrResult]:
+        """Return no pages: the corpus holds no scanned PDF."""
+        del pdf_path
+        return []

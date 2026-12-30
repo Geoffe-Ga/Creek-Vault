@@ -89,7 +89,7 @@ from creek.models import (
     PrivacyTier,
     VoiceRegister,
 )
-from creek.vault.links import read_header_meta
+from creek.vault.links import link_safe_name, read_header_meta
 from creek.vault.mutations import file_fingerprint
 from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
@@ -1511,7 +1511,7 @@ class VoiceExemplarCollector:
         ]
         if persisted:
             for fragment in persisted:
-                lines.append(f"- [[{fragment.id}|{fragment.title}]]")
+                lines.append(f"- [[{fragment.id}|{link_safe_name(fragment.title)}]]")
         else:
             lines.append("_No exemplars collected._")
         lines.append("")
