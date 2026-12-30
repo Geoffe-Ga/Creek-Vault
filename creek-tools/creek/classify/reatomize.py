@@ -37,7 +37,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
-from creek.atomize.split import SentenceTokenizer, default_sentence_tokenizer, split
+from creek.atomize.split import (
+    SentenceTokenizer,
+    cut,
+    default_sentence_tokenizer,
+    split,
+)
+from creek.classify.turns import agreed, parts
 from creek.ingest.base import IngestedFragment
 from creek.models import (
     Dosage,
@@ -121,7 +127,8 @@ closure and production code adapts the
 FindTurns = Callable[[IngestedFragment], list[IngestedFragment]]
 """Returns a note's parts, cut where its writer's phase changes (#2588).
 
-An empty or a single-item list says that it never does.
+Each part carries the phase that its turn showed. An empty list says that the
+phase never changes.
 """
 
 _CHAT_PLATFORMS: frozenset[SourcePlatform] = frozenset(
@@ -413,6 +420,52 @@ def without_own_phase(fragment: Fragment) -> Fragment:
     return fragment.model_copy(update={"wavelength": wavelength})
 
 
+def _joined(
+    note: IngestedFragment,
+    turned: list[IngestedFragment],
+    classifier: Classifier,
+) -> list[tuple[IngestedFragment, bool]]:
+    """Sort the parts of *note*, and join those that turn out to be one.
+
+    Neighbours that come out in the same phase are one part. So is a part that
+    shows no phase, or on which the two looks disagree, with the one before it.
+    A joined part is sorted again, and the others are kept as they are.
+
+    Args:
+        note: The note that is cut.
+        turned: Its parts, each in the phase that its turn showed.
+        classifier: Sorts one part.
+
+    Returns:
+        The parts that are left, each with whether the model gave a verdict.
+    """
+    sorted_parts = [classifier(_with_open_phase(part)) for part in turned]
+    phases = agreed(
+        [_phase_of(part) for part in turned],
+        [_phase_of(part) for part, _verdict in sorted_parts],
+    )
+    texts = [part.body for part in turned]
+    joined = [text for _phase, text in parts([f"{t}\n\n" for t in texts], phases)]
+    if len(joined) in (1, len(texts)):
+        return sorted_parts[: len(joined)]
+    known = dict(zip(texts, sorted_parts, strict=True))
+    result: list[tuple[IngestedFragment, bool]] = []
+    for piece in cut(note, joined):
+        if piece.body not in known:
+            result.append(classifier(_with_open_phase(piece)))
+            continue
+        part, verdict = known[piece.body]
+        named = {"id": piece.fragment.id, "title": piece.fragment.title}
+        fragment = part.fragment.model_copy(update=named)
+        result.append((IngestedFragment(fragment=fragment, body=piece.body), verdict))
+    return result
+
+
+def _phase_of(note: IngestedFragment) -> Phase:
+    """Return the phase *note* is in."""
+    return Phase(note.fragment.wavelength.phase)
+
+
 def _cut_at_turns(
     note: IngestedFragment,
     classifier: Classifier,
@@ -422,8 +475,8 @@ def _cut_at_turns(
     """Return *note* cut where its phase changes, or ``None`` to leave it whole.
 
     Two looks have to agree. The model first says how the writer is in each
-    passage, and then each part is sorted by itself. When the parts don't come
-    out with different phases, the turn was not there, and nothing is cut.
+    passage, and then each part is sorted by itself (:func:`_joined`). When
+    fewer than two different phases are left, nothing is cut.
 
     A cut note keeps its frequency and has no phase or dosage of its own: its
     parts carry them. A note that is itself a part, or was cut before, is left
@@ -437,9 +490,9 @@ def _cut_at_turns(
         or choose_direction(fragment, config.direction) == "none"
     ):
         return None
-    sorted_parts = [classifier(_with_open_phase(part)) for part in find_turns(note)]
-    phases = {part.fragment.wavelength.phase for part, verdict in sorted_parts}
-    if len(phases - {Phase.UNCLASSIFIED.value}) < 2:
+    sorted_parts = _joined(note, find_turns(note), classifier)
+    phases = {_phase_of(part) for part, _verdict in sorted_parts}
+    if len(phases - {Phase.UNCLASSIFIED}) < 2:
         return None
     return ClassificationTree(
         fragment=_with_open_phase(note),

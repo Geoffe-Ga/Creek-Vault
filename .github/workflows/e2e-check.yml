@@ -3,11 +3,11 @@
 name: End-to-end check
 on:
   push:
-    branches: [claude/e2e-check-9]
+    branches: [claude/e2e-check-10]
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-17
+  group: e2e-check-18
   cancel-in-progress: false
 jobs:
   compile:
@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         model: ["qwen3:8b"]
-        what: ["mixed.yaml m01", "mixed.yaml m02", "mixed.yaml m03", "mixed.yaml m04", "mixed.yaml m05", "mixed.yaml m06", "mixed.yaml m07 m08", "mixed.yaml m09", "mixed.yaml m10", "essays.yaml e10", "essays.yaml e12"]
+        what: ["mixed.yaml m01", "mixed.yaml m02", "mixed.yaml m03", "mixed.yaml m05", "mixed.yaml m06", "mixed.yaml m10", "fresh.yaml n01", "fresh.yaml n02", "fresh.yaml n03", "essays.yaml e05 e06", "essays.yaml e07 e08", "essays.yaml e09 e10", "essays.yaml e11 e12", "essays.yaml e01 e02 e03 e04"]
     env:
       MODEL: ${{ matrix.model }}
       LLAMA_ARG_CACHE_RAM: "0"

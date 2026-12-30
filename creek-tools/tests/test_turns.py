@@ -16,6 +16,7 @@ from creek.classify.llm.providers import RequestKeyRejectedError
 from creek.classify.structured import ShapedPrompt
 from creek.classify.turns import (
     MAX_PASSAGE_CHARS,
+    agreed,
     build_turns_prompt,
     parse_turns,
     parts,
@@ -102,17 +103,44 @@ class TestParts:
     def test_one_phase_is_one_part(self) -> None:
         """An open passage belongs to the stretch around it."""
         assert parts([LOW, HOW_TO, LOW], [Phase.RISING, OPEN, Phase.RISING]) == [
-            LOW + HOW_TO + LOW
+            (Phase.RISING, LOW + HOW_TO + LOW)
         ]
 
     def test_it_cuts_where_the_phase_changes(self) -> None:
         """An open passage goes with the one before it."""
         phases = [OPEN, Phase.BOTTOMING_OUT, OPEN, Phase.RESTORATION]
-        assert parts(["a ", "b ", "c ", "d "], phases) == ["a b c", "d"]
+        assert parts(["a ", "b ", "c ", "d "], phases) == [
+            (Phase.BOTTOMING_OUT, "a b c"),
+            (Phase.RESTORATION, "d"),
+        ]
 
     def test_no_phase_at_all_is_one_part(self) -> None:
         """A how-to stays whole."""
-        assert parts(["a ", "b "], [OPEN, OPEN]) == ["a b"]
+        assert parts(["a ", "b "], [OPEN, OPEN]) == [(OPEN, "a b")]
+
+
+class TestAgreed:
+    """The two looks at a part have to go the same way."""
+
+    def test_a_neighbouring_phase_will_do(self) -> None:
+        """Energy ebbs in both, and the part keeps the phase it was sorted in."""
+        assert agreed(
+            [Phase.DIMINISHING, Phase.RESTORATION], [Phase.WITHDRAWAL, Phase.RISING]
+        ) == [Phase.WITHDRAWAL, Phase.RISING]
+
+    def test_down_in_one_and_up_in_the_other_is_no_phase(self) -> None:
+        """The model can't tell, so its word doesn't cut the note."""
+        assert agreed(
+            [Phase.RESTORATION, Phase.WITHDRAWAL, Phase.RESTORATION],
+            [Phase.RESTORATION, Phase.PEAKING, Phase.RESTORATION],
+        ) == [Phase.RESTORATION, OPEN, Phase.RESTORATION]
+
+    def test_one_sure_neighbour_in_the_same_phase_is_enough(self) -> None:
+        """Both parts belong to one stretch."""
+        assert agreed(
+            [Phase.BOTTOMING_OUT, Phase.RISING, Phase.RISING],
+            [Phase.RISING, Phase.RISING, OPEN],
+        ) == [Phase.RISING, Phase.RISING, OPEN]
 
 
 class TestQuestion:
@@ -298,6 +326,46 @@ def test_a_turn_the_parts_do_not_show_cuts_nothing(tmp_path: Path) -> None:
     (only,) = vault.notes().values()
     assert only["wavelength"]["phase"] == "bottoming_out"
     assert only["child_ids"] == []
+
+
+def test_neighbours_in_one_phase_become_one_part(tmp_path: Path) -> None:
+    """A turn that isn't one between two parts, beside one that is."""
+    body = f"{LOW}\n\n{UP}\n\n{HOW_TO}"
+    vault = _Vault(tmp_path, body, SourcePlatform.MARKDOWN)
+    sorts = {
+        LOW[:30]: Phase.BOTTOMING_OUT,
+        UP[:30]: Phase.RESTORATION,
+        HOW_TO[:30]: Phase.RESTORATION,
+    }
+    turns = _answer(
+        ("I have nothing left", "bottoming_out"),
+        ("A little strength", "restoration"),
+        ("Set the hive on level", "rising"),
+    )
+    assert vault.sort(sorts, turns) == 6  # the note, turns, three parts, one joined
+    notes = vault.notes()
+    assert sorted(notes) == ["The year", "The year (1 of 2)", "The year (2 of 2)"]
+    first, second = notes["The year (1 of 2)"], notes["The year (2 of 2)"]
+    assert (first.content, second.content) == (LOW, f"{UP}\n\n{HOW_TO}")
+    assert second["wavelength"]["phase"] == "restoration"
+    assert notes["The year"]["child_ids"] == [first["id"], second["id"]]
+
+
+def test_a_doubtful_part_in_the_middle_cuts_nothing(tmp_path: Path) -> None:
+    """Restoration on both sides, and two answers that differ in between."""
+    vault = _Vault(tmp_path, f"{LOW}\n\n{UP}\n\n{HOW_TO}", SourcePlatform.MARKDOWN)
+    sorts = {
+        LOW[:30]: Phase.RESTORATION,
+        UP[:30]: Phase.PEAKING,
+        HOW_TO[:30]: Phase.RESTORATION,
+    }
+    turns = _answer(
+        ("I have nothing left", "restoration"),
+        ("A little strength", "withdrawal"),
+        ("Set the hive on level", "restoration"),
+    )
+    vault.sort(sorts, turns)
+    assert list(vault.notes()) == ["The year"]
 
 
 def test_a_note_that_shows_no_phase_stays_whole(tmp_path: Path) -> None:
