@@ -158,7 +158,7 @@ When a call fails, or a part can't be written, the note gets no verdict and stay
 
 A note with a part marked `intimate` is sorted by the model for intimate notes, whatever its own mark.
 
-The parts follow their note. `creek purge` erases them with it, and an edit to the source removes them, so the next run sorts the note again as it now reads. A part you wrote in yourself is set aside in `10-Liminal/Orphaned` instead.
+The parts follow their note. `creek purge` erases them with it, and an edit to the source removes them, so the next run sorts the note again as it now reads. A part that you wrote in, tagged, commented on or moved is set aside in `10-Liminal/Orphaned` instead. If you had marked a part `intimate`, the edited note takes over that mark, because its new text can hold the same words. You can loosen it again by hand.
 
 It is off by default. A note of more than one paragraph costs one more call to the model, and one that seems to turn a call for each part, also when it stays whole in the end.
 
@@ -233,11 +233,12 @@ Generation flows (`mine`, `draft`, `report`, `skills`) honour the tier via the s
 
 A mark on a note covers the parts it was split into (`--reatomize`): they are read as
 at least as private from then on, and the next classify pass writes the mark into
-their files. It works in that direction only. To make a note less private, change its
-parts as well.
+their files. A mark on a part leaves the note as it is, until the note's source is
+edited: the parts go then, and the note takes over the strictest of their marks. To make
+a note less private, change its parts as well.
 
-Nothing else moves a tier: not a classify pass, not `--force`, and not an edit to
-the text. Until 2026-12-23 Creek raised fragments to `intimate` by itself, from a
+Nothing but those marks moves a tier: not a classify pass, not `--force`, and not what
+an edited text says. Until 2026-12-23 Creek raised fragments to `intimate` by itself, from a
 journal source, a list of recovery words or a confessional voice. Fragments it
 raised stay `intimate`, because the vault never recorded who set a tier; change
 `privacy_tier` in any you want lower. `creek classify --retier`, which re-ran that

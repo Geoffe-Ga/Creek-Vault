@@ -50,7 +50,7 @@ from creek.vault.index import index_fragment_removed, index_fragment_written
 from creek.vault.links import ARCHIVE_RELPARTS, link_safe_name
 from creek.vault.page_digest import is_untouched, stamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, load_post_or_raise
-from creek.vault.tier_reading import DEFAULT_TIER
+from creek.vault.tier_reading import DEFAULT_TIER, as_private_as
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -1149,18 +1149,75 @@ def _parts(post: frontmatter.Post) -> list[str]:
     return [str(part) for part in listed] if isinstance(listed, list) else []
 
 
+def _outdated_parts(post: frontmatter.Post, body: str) -> list[str]:
+    """Return the parts of *post* that hold old words once it says *body*."""
+    return [] if post.content.strip() == body.strip() else _parts(post)
+
+
 def _let_go_of_parts(post: frontmatter.Post, body: str) -> list[str]:
     """Return the parts that an edit to *body* leaves behind, no longer *post*'s.
 
     They hold the old words, and the note's phase was theirs, so the note is to
     be sorted again (#2589). A rewrite that says the same leaves nothing behind.
     """
-    parts = _parts(post)
-    if not parts or post.content.strip() == body.strip():
+    parts = _outdated_parts(post, body)
+    if not parts:
         return []
     post["child_ids"] = []
     _clear_classification(post)
     return parts
+
+
+class _Before(NamedTuple):
+    """What a note was before an edit, to tell its parts' own things by.
+
+    Attributes:
+        id: Its id.
+        body: What it said.
+        tags: Its tags. A part's hashtags are among them.
+        keys: The names of its header lines.
+    """
+
+    id: str
+    body: str
+    tags: list[object]
+    keys: frozenset[str]
+
+    @classmethod
+    def of(cls, post: frontmatter.Post) -> _Before:
+        """Return it from the loaded note."""
+        return cls(
+            str(post.get("id")), post.content, _tags(post), frozenset(post.metadata)
+        )
+
+    def made(self, part: frontmatter.Post) -> bool:
+        """Return whether *part* holds nothing but what came from the note."""
+        return (
+            part.content.strip() in self.body
+            and all(tag in self.tags for tag in _tags(part))
+            and self.keys.issuperset(part.metadata)
+        )
+
+
+def _tags(post: frontmatter.Post) -> list[object]:
+    """Return the tags of *post*, however its owner wrote them."""
+    tags = post.get("tags") or []
+    return tags if isinstance(tags, list) else [tags]
+
+
+def _take_over_marks(
+    post: frontmatter.Post, marks: list[object], fragment: Fragment
+) -> None:
+    """Raise the tier of *post* to the strictest of *marks* (#2627).
+
+    Its new text can hold the words of a part that its owner had marked, and
+    that part is about to go.
+    """
+    for mark in marks:
+        stricter = as_private_as(post.get("privacy_tier"), mark)
+        if stricter is not None:
+            post["privacy_tier"] = stricter.value
+            _settle_tier_after_rewrite(post, fragment)
 
 
 def _clear_classification(post: frontmatter.Post) -> None:
@@ -1497,7 +1554,9 @@ class VaultWriter:
 
         A note that was split is the exception: its phase stands in its parts,
         which hold the old words, so any edit lets go of them and has the note
-        sorted again, whatever the threshold (#2589).
+        sorted again, whatever the threshold (#2589). It takes over the
+        strictest tier of those parts, since its new text can hold the words
+        that the owner marked there (#2627).
 
         A material change never moves ``privacy_tier``: the tier is the
         owner's (:func:`_settle_tier_after_rewrite`), so only a missing one is
@@ -1545,7 +1604,8 @@ class VaultWriter:
                 ``OSError`` family so the ingest loop's per-unit handler still
                 catches it (see :func:`load_post_or_raise`).
             ValueError: If the located file was read but its frontmatter will
-                not parse; the message names the path (same function).
+                not parse; the message names the path (same function). The same
+                goes for a part of it, which may be marked: nothing is written.
         """
         target_dir = self._fragment_target_dir(fragment)
         if not target_dir.is_dir():
@@ -1555,16 +1615,21 @@ class VaultWriter:
             # operator's vault as a side effect of finding nothing —
             # the same trap #1332 closed for the empty-index memo.
             return None
+        # Before the lock below, which a lookup in another folder can't take. The
+        # owner's editor takes no lock, so reading them later is no safer.
+        marks = self._marks_below(fragment.id, target_dir, body)
         with vault_lock(self._index_lock_path(target_dir)), self._lock:
             existing = self._find_existing_locked(fragment.id, target_dir)
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
-            before = post.content
+            before = _Before.of(post)
             outdated = _let_go_of_parts(post, body)
             if _is_material_change(post.content, body, reclassify_threshold):
                 _clear_classification(post)
                 _settle_tier_after_rewrite(post, fragment)
+            if outdated:
+                _take_over_marks(post, marks, fragment)
             for key, value in (findings or {}).items():
                 post.metadata.pop(key, None)
                 if value is not None:
@@ -1581,36 +1646,64 @@ class VaultWriter:
         self._drop_parts(outdated, target_dir, before)
         return existing
 
-    def _drop_parts(self, part_ids: list[str], folder: Path, whole: str) -> None:
+    def _marks_below(self, note_id: str, folder: Path, body: str) -> list[object]:
+        """Return the tier of every part that an edit to *body* leaves behind.
+
+        Args:
+            note_id: The note's id.
+            folder: The folder of the note, where parts are filed too. One that
+                its owner has moved is looked for in all of ``01-Fragments/``.
+            body: What the note is to say. The same words leave none behind.
+        """
+        note = self._find_existing_unlocked(note_id, folder)
+        left = [] if note is None else _outdated_parts(load_post_or_raise(note), body)
+        seen, marks = {note_id}, []
+        while left:
+            part_id = left.pop()
+            if part_id in seen:
+                continue
+            seen.add(part_id)
+            located = self._find_existing_unlocked(
+                part_id, folder
+            ) or self.find_fragment(part_id)
+            if located is not None:
+                part = load_post_or_raise(located)
+                marks.append(part.get("privacy_tier"))
+                left.extend(_parts(part))
+        return marks
+
+    def _drop_parts(self, part_ids: list[str], folder: Path, before: _Before) -> None:
         """Take the parts of an edited note out of the vault (#2589).
 
-        A part is a copy of some of the note's words. One that still says only
-        what the note said is removed with them. One the owner has written in is
-        theirs, so it is set aside like a note whose source is gone.
+        A part is a copy of some of the note's words. One that holds nothing
+        else is removed with them. One the owner has written in, tagged or
+        moved is theirs, so it is set aside like a note whose source is gone.
 
         Args:
             part_ids: The parts' ids. One that is gone already is passed over.
             folder: The folder of its note, where parts are filed too.
-            whole: What the note said before the edit.
+            before: What the note was before the edit.
         """
         for part_id in part_ids:
-            self._drop_part(part_id, folder, whole)
+            # A header someone edited can name the note as a part of its part.
+            if part_id != before.id:
+                self._drop_part(part_id, folder, before)
 
-    def _drop_part(self, part_id: str, folder: Path, whole: str) -> None:
+    def _drop_part(self, part_id: str, folder: Path, before: _Before) -> None:
         """Remove one part and the parts below it, or set it aside."""
+        below: list[str] | None = None
         with vault_lock(self._index_lock_path(folder)), self._lock:
             located = self._find_existing_locked(part_id, folder)
-            if located is None:
-                return
-            post = load_post_or_raise(located)
-            copied = post.content.strip() in whole
-            if copied:
-                located.unlink()
-                index_fragment_removed(located)
-        if copied:
-            self._drop_parts(_parts(post), folder, whole)
-        else:
+            if located is not None:
+                post = load_post_or_raise(located)
+                if before.made(post):
+                    located.unlink()
+                    index_fragment_removed(located)
+                    below = _parts(post)
+        if below is None:
             self.tomb_fragment(part_id)
+        else:
+            self._drop_parts(below, folder, before)
 
     @staticmethod
     def _fragment_search_dirs(fragments_root: Path) -> list[Path]:

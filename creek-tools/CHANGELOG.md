@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **An edited source keeps the mark you gave a part.** When the source of a note that
+  `--reatomize` had cut was edited, its parts went, and an `intimate` mark on one of them
+  went too. The new text could then go to a cloud model with the same words in it. Now the
+  note takes over the strictest mark of its parts. A part that you tagged, commented on
+  or moved is set aside in `10-Liminal/Orphaned`, like one you wrote in. A part whose
+  header can't be read stops the edit until you mend it (#2627).
 - **Marking a note covers its parts.** A note that `--reatomize` had cut could be marked
   `intimate` afterwards, and its parts, which hold the same words in files of their own,
   stayed `personal`. The next forced pass sent them to a cloud model. Every reader now
