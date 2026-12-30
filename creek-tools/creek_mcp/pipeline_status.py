@@ -4,9 +4,10 @@ Three questions, three sources, nothing inferred:
 
 * **Which folders hold something?** A walk of every scaffolded ontology folder
   (:data:`creek.vault.folder_writers.ONTOLOGY_FOLDERS`), with the writer or the
-  reason it has none. Each note counts toward the deepest scaffolded folder
-  holding it. Hidden (``.``) and scaffold (``_``) entries are not notes, and
-  symlinks are never followed.
+  reason it has none, and why when only the command line reaches that writer. Each
+  note counts toward the deepest scaffolded folder holding it. Hidden
+  (``.``) and scaffold (``_``) entries are not notes, and symlinks are never
+  followed.
 * **What happened to my uploads?** The upload receipts
   (:mod:`creek.ingest.upload_receipts`) say what landed and when; the stage log
   (:mod:`creek.audit.stage_log`) says which whole-vault passes ran after that.
@@ -68,6 +69,7 @@ from creek.vault.writer import VaultWriter
 from creek_mcp.api.models import (
     FRAGMENT_PATH_PATTERN,
     PIPELINE_STATUS_MAX_JOBS,
+    FolderCommandLineOnlyReason,
     FolderWriterlessReason,
     PipelineDocumentStatus,
     PipelineFolderStatus,
@@ -252,6 +254,11 @@ def folder_statuses(vault: Path) -> list[PipelineFolderStatus]:
                     None
                     if folder.reason is None
                     else FolderWriterlessReason(folder.reason.value)
+                ),
+                command_line_only=(
+                    None
+                    if folder.command_line_only is None
+                    else FolderCommandLineOnlyReason(folder.command_line_only.value)
                 ),
             )
         )

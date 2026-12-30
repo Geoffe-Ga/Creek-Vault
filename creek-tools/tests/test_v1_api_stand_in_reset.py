@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from creek_mcp.api.models import CAPABILITY_SINCE_MINOR, Capability
+from creek_mcp.api.models import (
+    CAPABILITY_SINCE_MINOR,
+    STAND_IN_VOICE_PROFILES_SINCE_MINOR,
+    Capability,
+)
 from tests.test_mcp_content_mutation import (
     _content_lock_held_elsewhere,
     _shorten_lock_wait,
@@ -20,6 +24,7 @@ from tests.test_stand_in_reset import (
     _keyword_praxis_page,
     _model_praxis_page,
     _rules_fragment,
+    _voice_profile,
 )
 from tests.v1_api_support import (
     CAPABILITIES_PATH,
@@ -124,6 +129,34 @@ def test_apply_clears_and_a_second_apply_finds_nothing(
     status, body = _post(owner, {"dry_run": False})
     assert status == _HTTP_OK
     assert all(cleared == 0 for cleared, _ in _counts(body).values())
+
+
+def test_keyword_voice_profiles_are_counted_and_cleared(
+    owner: TestClient, vault: Path
+) -> None:
+    """Contract 0.68 names the category, just before the names it only lists."""
+    profile = _voice_profile(vault)
+    _status, preview = _post(owner, {"dry_run": True}, minor="0.68")
+    assert STAND_IN_VOICE_PROFILES_SINCE_MINOR == "0.68"
+    assert list(_counts(preview))[-2:] == ["voice-profiles", "cluster-names"]
+    assert _counts(preview)["voice-profiles"] == (1, 0)
+    assert profile.exists()
+    _post(owner, {"dry_run": False}, minor="0.68")
+    assert not profile.exists()
+    _status, again = _post(owner, {"dry_run": False}, minor="0.68")
+    assert _counts(again)["voice-profiles"] == (0, 0)
+
+
+def test_a_caller_that_cannot_be_told_of_profiles_does_not_clear_them(
+    owner: TestClient, vault: Path
+) -> None:
+    """Below 0.68 the answer and the effect are what they always were."""
+    profile = _voice_profile(vault)
+    for dry_run in (True, False):
+        status, body = _post(owner, {"dry_run": dry_run}, minor="0.67")
+        assert status == _HTTP_OK
+        assert "voice-profiles" not in _counts(body)
+    assert profile.exists()
 
 
 def test_the_body_carries_no_path_or_id(owner: TestClient) -> None:

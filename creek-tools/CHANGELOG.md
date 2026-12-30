@@ -705,6 +705,19 @@ to locate the originating commit for any reference below.
   way the draft's index row, cached vectors and ledger rows are removed and
   read back as absent first; if one cannot be, the answer is `503` and the same
   request finishes the work. A caller below 0.62 is answered as before.
+- **Pipeline status says which folders only the command line fills (contract
+  0.68, #2611).** `10-Liminal/Compost`, `Compost/Review`,
+  `Compost/intimate-stubs` and `Orphaned` had a writer and nothing more, so on a
+  managed vault, where they can never fill, they looked about to. Their rows on
+  `GET /v1/pipeline/status` now carry `command_line_only` with the reason, read
+  from the same registry the every-folder test lane reads. A caller below 0.68 is
+  answered as before.
+- **The stand-in reset clears the old voice profiles (contract 0.68, #2607).**
+  `creek reset-stand-ins` left `07-Voice/<register>-profile.md` in place, with the
+  keyword metaphor families and the passages the old score picked, and did not
+  say so. They are cleared and counted as `voice-profiles` now. A profile that was
+  saved again after it was written is counted and kept. Below 0.68 the reset over
+  `/v1` leaves them alone, since it could not report them.
 - **Pipeline status lists voice jobs (contract 0.62, #2359).** `jobs` on `GET
   /v1/pipeline/status` left them out, so a failed voice pass showed nowhere.
   They now appear with `kind` and `method` `voice`. A caller below 0.62 is not

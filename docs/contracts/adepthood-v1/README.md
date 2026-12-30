@@ -119,6 +119,16 @@ When 100 uploads or 100 MiB are already waiting, you get the `503
 temporarily_unavailable` with `Retry-After` you got before. A caller below
 `0.59` is answered exactly as before.
 
+## Folders only the command line fills (`pipeline`, contract `0.68`)
+
+A folder row of `GET /v1/pipeline/status` that carries `command_line_only` is
+filled only by a `creek` command on the vault's own machine
+(`pipeline-status/success.json`). A managed vault has none, so show the folder as
+not filled on this vault, never as waiting. The value says why:
+`no_remote_command`, `above_remote_ceiling` or `needs_whole_source`. The key is
+absent, never `null`, on every other row, and on every row for a caller below
+`0.68`.
+
 ## What a letter is read beside (`letters`, contract `0.67`)
 
 `POST /v1/letters/{external_id}` takes your `course`, the entry's
@@ -220,7 +230,7 @@ The key is absent, never null, on every other row, and is part of the hashed
 line when present: re-serialise each row with exactly the keys it was served
 with.
 
-## Pipeline status (`pipeline`, contract `0.34`; `totals` at `0.37`)
+## Pipeline status (`pipeline`, contract `0.34`; `totals` at `0.37`, `command_line_only` at `0.68`)
 
 `GET /v1/pipeline/status?limit=` answers "what has Creek done with my
 uploads?". `folders` lists every scaffolded ontology folder, empty ones
@@ -263,7 +273,7 @@ cannot do this yet. The body names no model, path or vendor. A caller
 declaring `0.40` or earlier is served what its minor published instead:
 `failure_code: null` on the job, `503 unavailable` on the link route.
 
-## Resetting stand-in output (contract `0.51`)
+## Resetting stand-in output (contract `0.51`; `voice-profiles` at `0.68`)
 
 `POST /v1/stand-ins/reset` (capability `stand-in-reset`) clears what the
 removed keyword and rules stand-ins wrote, so the next model pass redoes it.
@@ -275,6 +285,12 @@ alone). The route answers only a vault's sole configured consumer (`403
 privacy_refused` otherwise) and is `503 temporarily_unavailable` while another
 writer holds the vault (retry). Counts only: no path, id or title crosses. A
 caller below `0.51` is neither told about nor served the route.
+
+From `0.68` the categories include `voice-profiles`: the
+`07-Voice/<register>-profile.md` files the removed keyword report wrote. One the
+owner has saved again since is `unverified` and kept. A caller below `0.68` is not
+sent the category, and its reset leaves those files alone, so a preview never
+leaves out something that applying would remove.
 
 ## Ordering a journal write after a withdrawal (contract `0.52`)
 

@@ -24,8 +24,8 @@
     "upload-bundle",
     "completion-checks"
   ],
-  "contract_minor": "0.67",
-  "contract_version": "0.67.0",
+  "contract_minor": "0.68",
+  "contract_version": "0.68.0",
   "embedding_request_key_providers": [
     "openai"
   ],
@@ -39,6 +39,7 @@
   ],
   "status": "ok",
   "supported_contract_minors": [
+    "0.68",
     "0.67",
     "0.66",
     "0.65",

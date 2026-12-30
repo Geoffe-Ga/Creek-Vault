@@ -646,7 +646,9 @@ available for local workflows.
 #### Checking that every folder fills
 
 `GET /v1/pipeline/status` lists every scaffolded folder with its note count and
-the writer that fills it, or the reason nothing does. The hermetic e2e lane
+the writer that fills it, or the reason nothing does. Four folders are marked
+`command_line_only`: a managed vault never fills them, and
+[api.md](api.md#folders-only-the-command-line-fills-contract-068) says why. The hermetic e2e lane
 `tests/e2e/test_ontology_population_e2e.py` (#2125) proves that registry: it
 uploads the dummy corpus in `tests/fixtures/ontology_corpus/` (rendered by
 `tests/e2e/ontology_corpus.py`, which dates it relative to today), runs every

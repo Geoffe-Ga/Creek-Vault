@@ -20,6 +20,7 @@ from creek.vault.folder_writers import (
     ONTOLOGY_FOLDERS,
     PRAXIS_WRITER,
     WRITER_PATTERN,
+    CommandLineOnlyReason,
     WriterlessReason,
 )
 from tests.helpers import write_fragment_file
@@ -102,6 +103,30 @@ def test_the_writerless_reason_vocabulary_is_pinned() -> None:
         "indexed_at_parent",
         "template_example",
     ]
+
+
+def test_the_folders_only_the_command_line_fills_say_why() -> None:
+    """Four folders have a writer no managed vault can reach (#2611)."""
+    marked = {
+        folder.path: folder.command_line_only
+        for folder in ONTOLOGY_FOLDERS
+        if folder.command_line_only is not None
+    }
+
+    assert marked == {
+        "10-Liminal/Compost": CommandLineOnlyReason.NO_REMOTE_COMMAND,
+        "10-Liminal/Compost/Review": CommandLineOnlyReason.NO_REMOTE_COMMAND,
+        "10-Liminal/Compost/intimate-stubs": (
+            CommandLineOnlyReason.ABOVE_REMOTE_CEILING
+        ),
+        "10-Liminal/Orphaned": CommandLineOnlyReason.NEEDS_WHOLE_SOURCE,
+    }
+
+
+def test_only_a_written_folder_is_marked_command_line_only() -> None:
+    """The mark says how a writer is reached, so there must be a writer."""
+    for folder in ONTOLOGY_FOLDERS:
+        assert folder.command_line_only is None or folder.writer, folder.path
 
 
 def test_every_folder_the_praxis_writer_fills_is_registered_to_it(

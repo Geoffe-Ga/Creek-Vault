@@ -129,32 +129,18 @@ Each entry is a real defect, recorded rather than hidden: the lane still checks
 the folder, and fails the moment it fills, so the entry cannot outlive the fix.
 """
 
-_NO_MANAGED_COMPOST: Final[str] = (
-    "only `creek compost scan` runs the compost scan; no /v1 route or MCP tool "
-    "does, so a managed vault never fills it. Exposing it is a new MCP tool or "
-    "/v1 route, which is a contract change, and its dormant-thread and "
-    "silent-project candidates are filed by rule, not by a model (#2241)"
-)
-
 _CLI_ONLY: Final[dict[str, str]] = {
-    "10-Liminal/Compost": _NO_MANAGED_COMPOST,
-    "10-Liminal/Compost/Review": _NO_MANAGED_COMPOST,
-    "10-Liminal/Compost/intimate-stubs": (
-        "the save divert of an intimate body runs only at a ceiling above "
-        "personal, which no remote /v1 or /mcp caller may declare"
-    ),
-    "10-Liminal/Orphaned": (
-        "only a directory re-ingest (`creek ingest`) tombs a unit it no longer "
-        "sees; a managed vault receives no whole pass to diff and withdraws a "
-        "unit by erasing it, so tombing stays off the managed surface by "
-        "decision (docs/architecture/ADR/0020)"
-    ),
+    folder.path: folder.command_line_only.value
+    for folder in ONTOLOGY_FOLDERS
+    if folder.command_line_only is not None
 }
 """Folders only a CLI stage fills today, each with why (#2185, #2241).
 
-An exact set: a CLI stage filling a folder not listed here fails the lane, and
-a listed folder filling through ``/v1`` or ``/mcp`` fails it too, until its
-entry is removed. Printed on every run.
+Read from the registry (#2611), so what this lane proves is what
+``GET /v1/pipeline/status`` tells a caller. An exact set: a CLI stage
+filling a folder not listed here fails the lane, and a listed folder
+filling through ``/v1`` or ``/mcp`` fails it too, until its mark is removed.
+Printed on every run.
 """
 
 

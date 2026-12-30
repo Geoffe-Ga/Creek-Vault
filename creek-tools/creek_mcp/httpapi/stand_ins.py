@@ -11,6 +11,9 @@ is how its owner clears what the removed keyword and rules stand-ins wrote.
   ``true`` and applies with ``false``.
 * **Busy is transient.** The reset holds the content-mutation lock; meeting
   another writer is ``temporarily_unavailable``, nothing changed, retry.
+* **Voice profiles from 0.68 (#2607).** A caller whose minor predates the
+  ``voice-profiles`` category cannot be told of it, so its reset neither counts
+  nor clears one: a preview never leaves out what applying would remove.
 * **Counts only.** The body is one ``{category, cleared, unverified}`` per
   category. The audit records ``dry_run`` and nothing else.
 """
@@ -25,6 +28,7 @@ from creek.vault.mutations import ContentMutationBusyError
 from creek.vault.stand_in_reset import StandInReport, reset_stand_ins
 from creek_mcp.api.models import (
     OK_STATUS,
+    STAND_IN_VOICE_PROFILES_SINCE_MINOR,
     ErrorCode,
     StandInCategoryCount,
     StandInCategoryName,
@@ -35,6 +39,7 @@ from creek_mcp.audit import MCPAuditLog
 from creek_mcp.httpapi.context import context_of
 from creek_mcp.httpapi.deadline import write_off_loop
 from creek_mcp.httpapi.errors import HTTP_OK, error_response, json_response
+from creek_mcp.httpapi.generation import declared_minor_at_least
 from creek_mcp.httpapi.vault import configured_vault
 from creek_mcp.tools.handshake import vault_available
 
@@ -75,7 +80,7 @@ def _response(report: StandInReport) -> StandInResetResponse:
 
 
 def _reset(
-    vault: Path, context: RequestContext, dry_run: bool
+    vault: Path, context: RequestContext, dry_run: bool, voice_profiles: bool
 ) -> StandInResetResponse | ErrorCode:
     """Audit, then run the reset in a worker thread.
 
@@ -83,6 +88,7 @@ def _reset(
         vault: The vault, already probed.
         context: The request's context.
         dry_run: Count only when ``True``.
+        voice_profiles: Whether the caller's minor names that category.
 
     Returns:
         The response, or the error code to answer with.
@@ -94,7 +100,7 @@ def _reset(
         consumer=context.consumer,
     )
     try:
-        report = reset_stand_ins(vault, dry_run=dry_run)
+        report = reset_stand_ins(vault, dry_run=dry_run, voice_profiles=voice_profiles)
     except ContentMutationBusyError:
         return ErrorCode.TEMPORARILY_UNAVAILABLE
     except (OSError, ValueError):
@@ -114,7 +120,13 @@ async def handle_stand_in_reset(request: Request) -> Response:
     vault = configured_vault(request)
     if vault is None or not vault_available(vault):
         return error_response(ErrorCode.UNAVAILABLE, context)
-    result = await write_off_loop(_reset, vault, context, parsed.dry_run)
+    result = await write_off_loop(
+        _reset,
+        vault,
+        context,
+        parsed.dry_run,
+        declared_minor_at_least(request, STAND_IN_VOICE_PROFILES_SINCE_MINOR),
+    )
     if isinstance(result, ErrorCode):
         return error_response(result, context)
     return json_response(result.model_dump(mode="json"), HTTP_OK)

@@ -113,6 +113,7 @@ granularity: a patch bump is invisible to the consumer, a minor bump is not.
 
 SUPPORTED_CONTRACT_MINORS: Final[tuple[str, ...]] = (
     CONTRACT_MINOR,
+    "0.67",
     "0.66",
     "0.65",
     "0.64",
@@ -3631,6 +3632,15 @@ class PraxisPageResponse(_WireModel):
     markdown: str = Field(description="The page body without frontmatter.")
 
 
+STAND_IN_VOICE_PROFILES_SINCE_MINOR: Final[str] = "0.68"
+"""First minor whose stand-in reset covers ``voice-profiles`` (#2607).
+
+A caller declaring an earlier minor vendored a closed category list without it,
+so its reset leaves the old voice profiles alone and reports the categories it
+always did. It is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
+
 class StandInResetRequest(_WireModel):
     """``POST /v1/stand-ins/reset``: preview or apply the reset (#2163).
 
@@ -3647,7 +3657,11 @@ class StandInResetRequest(_WireModel):
 
 
 class StandInCategoryName(StrEnum):
-    """The categories a stand-in reset reports on, in its fixed order (#2163)."""
+    """The categories a stand-in reset reports on, in its fixed order (#2163).
+
+    ``voice-profiles`` is served from
+    :data:`STAND_IN_VOICE_PROFILES_SINCE_MINOR`.
+    """
 
     CLASSIFICATIONS = "classifications"
     PRAXIS_PAGES = "praxis-pages"
@@ -3656,6 +3670,7 @@ class StandInCategoryName(StrEnum):
     VOICE_LEXICON = "voice-lexicon"
     RHETORICAL_PATTERNS = "rhetorical-patterns"
     REGISTER_SAMPLES = "register-samples"
+    VOICE_PROFILES = "voice-profiles"
     CLUSTER_NAMES = "cluster-names"
 
 
@@ -5123,6 +5138,14 @@ one, so its voice jobs are left out of ``jobs`` before the list is capped. It is
 a literal for the reason :data:`_UPLOAD_MINOR` is.
 """
 
+PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR: Final[str] = "0.68"
+"""First minor whose folder rows may carry ``command_line_only`` (#2611).
+
+A caller declaring an earlier minor vendored a closed ``PipelineFolderStatus``
+without the key, so it is served the rows its minor published, byte for byte. It
+is a literal for the reason :data:`_UPLOAD_MINOR` is.
+"""
+
 PIPELINE_STATUS_DEFAULT_LIMIT: Final[int] = 50
 """How many documents ``GET /v1/pipeline/status`` returns when ``limit`` is absent."""
 
@@ -5211,6 +5234,23 @@ class FolderWriterlessReason(StrEnum):
     TEMPLATE_EXAMPLE = "template_example"
 
 
+class FolderCommandLineOnlyReason(StrEnum):
+    """Why only a ``creek`` command on the vault's machine fills a folder (#2611).
+
+    Attributes:
+        NO_REMOTE_COMMAND: Its writer is a command with no ``/v1`` route and no
+            MCP tool.
+        ABOVE_REMOTE_CEILING: It takes only what is saved above ``personal``,
+            and no remote caller may declare a ceiling that high.
+        NEEDS_WHOLE_SOURCE: It fills when Creek reads a whole folder again and
+            finds a file gone; a managed vault is sent one document at a time.
+    """
+
+    NO_REMOTE_COMMAND = "no_remote_command"
+    ABOVE_REMOTE_CEILING = "above_remote_ceiling"
+    NEEDS_WHOLE_SOURCE = "needs_whole_source"
+
+
 class PipelineStatusQuery(_WireModel):
     """The query string ``GET /v1/pipeline/status`` accepts, and nothing else.
 
@@ -5242,6 +5282,11 @@ class PipelineFolderStatus(_WireModel):
         writer: The subsystem that writes here, or ``None``.
         writer_reason: Why nothing writes here, or ``None`` when ``writer``
             is set. Exactly one of the two is non-null.
+        command_line_only: Why only a ``creek`` command makes ``writer`` fill
+            this folder. A managed vault has no command line, so there the
+            folder stays empty. Absent, never ``null``, on every other row, and
+            on every row for a caller declaring a minor below
+            :data:`PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR`.
     """
 
     path: str = Field(
@@ -5259,6 +5304,14 @@ class PipelineFolderStatus(_WireModel):
     )
     writer_reason: FolderWriterlessReason | None = Field(
         description="Why nothing writes here; null when writer is set.",
+    )
+    command_line_only: FolderCommandLineOnlyReason | None = Field(
+        default=None,
+        description=(
+            "Why only a creek command fills this folder, so a managed vault never "
+            "does; absent when /v1 or MCP can fill it too, or nothing does. "
+            "Since 0.68."
+        ),
     )
 
 
