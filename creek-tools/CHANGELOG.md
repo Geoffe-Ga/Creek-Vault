@@ -1711,6 +1711,17 @@ to locate the originating commit for any reference below.
     Pages and frontmatter the deleted code wrote are left on disk for the
     owner-triggered reset (#2163).
 
+- **A Markdown note's words no longer decide what kind of note it is (#2606, epic
+  #2155).** Two regex hits used to make a note a journal entry, an essay or a
+  technical page, which picked its folder and weighed it 0.1 to 2.0 in the voice
+  fingerprint. Those patterns are deleted. A note's `source.platform` now comes
+  from its front matter or from a folder named `daily`, `journal`, `diary`,
+  `essay...` or `writing`; every other note is a plain `markdown` note, at full
+  weight, and the model's `audience` raises or lowers it. A file's own name no
+  longer counts as a folder. **Notes already filed stay put:** importing a file
+  again updates its note where it is and keeps the platform it was given. A note
+  is now found by its id in any `01-Fragments` folder, so a changed platform no
+  longer files a second copy.
 - **Classification is model-only (contract 0.42, #2156, breaking).** "I'd
   rather fail than pass on keywords and rules" (epic #2155). An `llm` pass
   sends every eligible fragment to the model: the rule classifier's keyword

@@ -298,12 +298,12 @@ def test_markdown_stamps_exactly_the_platforms_the_doc_credits_it_with(
 ) -> None:
     """Run the markdown ingestor and compare its platforms to the doc.
 
-    The folder-derived ``journal`` / ``essay`` / ``code`` stamping is
-    invisible from ``INGESTOR_REGISTRY`` -- it lives in path patterns
-    and a body heuristic -- so this executes the ingestor rather than
-    reading a table. It is the check that catches a rename of
-    ``_JOURNAL_PATH_PATTERNS`` or a change of default platform, neither
-    of which touches any name the other tests inspect.
+    The folder-derived ``journal`` / ``essay`` stamping is invisible from
+    ``INGESTOR_REGISTRY`` -- it lives in path patterns -- so this executes
+    the ingestor rather than reading a table. It is the check that catches a
+    rename of ``_JOURNAL_PATH_PATTERNS`` or a change of default platform,
+    neither of which touches any name the other tests inspect. The technical
+    page is here because its words used to make it ``code`` (#2606).
 
     Args:
         tmp_path: Pytest's per-test temporary directory.
