@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from itertools import pairwise
+from itertools import groupby, pairwise
+from operator import itemgetter
 from typing import TYPE_CHECKING, Final
 
 import httpx
@@ -53,6 +54,13 @@ to be asked about alone.
 
 MAX_PASSAGE_CHARS: Final[int] = 7_500
 """How much of a note one question holds, under the prompt's own limit."""
+
+OPEN: Final[Phase] = Phase.UNCLASSIFIED
+
+_GOING_DOWN: Final[frozenset[Phase]] = frozenset(
+    {Phase.WITHDRAWAL, Phase.DIMINISHING, Phase.BOTTOMING_OUT}
+)
+"""The half of the cycle in which energy ebbs. In the other it builds or is full."""
 
 _NONE: Final[str] = "none"
 
@@ -106,7 +114,7 @@ def passages(body: str) -> list[str]:
     return [*found[:-1], found[-1] + held] if found else [held]
 
 
-def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[str]:
+def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[tuple[Phase, str]]:
     """Return the text of *read*, cut where the writer's phase changes.
 
     Args:
@@ -115,18 +123,42 @@ def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[str]:
             before it, or after it at the start of the note.
 
     Returns:
-        One text for each stretch in one phase. A single text when the note
+        The phase and the text of each stretch. A single one when the note
         never changes.
     """
-    stretches: list[str] = []
-    current = Phase.UNCLASSIFIED
+    stretches: list[tuple[Phase, str]] = []
     for passage, phase in zip(read, phases, strict=True):
-        turned = phase not in (Phase.UNCLASSIFIED, current)
-        if not stretches or (turned and current != Phase.UNCLASSIFIED):
-            stretches.append("")
-        stretches[-1] += passage
-        current = phase if turned else current
-    return [stretch.strip() for stretch in stretches]
+        current, text = stretches[-1] if stretches else (phase, "")
+        if phase in (OPEN, current) or current == OPEN:
+            stretches[-1:] = [(current if phase == OPEN else phase, text + passage)]
+        else:
+            stretches.append((phase, passage))
+    return [(phase, text.strip()) for phase, text in stretches]
+
+
+def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[Phase]:
+    """Return the phase of each part, open where two looks at it disagree.
+
+    The model named a phase for every passage, and then for each part by itself.
+    ``qwen3:8b`` often takes a phase for its neighbour, such as ``withdrawal``
+    for ``diminishing``. When it sees the energy going down in the one look and
+    up in the other, it can't tell, and nothing should be cut there.
+
+    Args:
+        turned: The phase each part had among the passages.
+        own: The phase each part got when it was sorted.
+
+    Returns:
+        *own*, with ``unclassified`` for a stretch where no part's two phases go
+        the same way.
+    """
+    labels: list[Phase] = []
+    for phase, members in groupby(zip(own, turned, strict=True), key=itemgetter(0)):
+        first_looks = [first for _own, first in members]
+        down = phase in _GOING_DOWN
+        sure = any((first in _GOING_DOWN) == down for first in first_looks)
+        labels += [phase if sure else OPEN] * len(first_looks)
+    return labels
 
 
 def questions(read: Sequence[str]) -> list[list[str]]:
@@ -147,7 +179,8 @@ def turn_finder(llm: LLMClassifier) -> FindTurns:
         llm: The classifier that may read the note.
 
     Returns:
-        A function that gives a note's parts, or nothing when it stays in one
+        A function that gives a note's parts, each in the phase that its turn
+        showed, or nothing when it stays in one
         phase, is too short to change, or the model gave no answer.
     """
 
@@ -166,10 +199,23 @@ def turn_finder(llm: LLMClassifier) -> FindTurns:
                 type(exc).__name__,
             )
             return []
-        pieces = parts(read, phases)
-        return cut(note, pieces) if len(pieces) > 1 else []
+        stretches = parts(read, phases)
+        if len(stretches) < 2:
+            return []
+        pieces = cut(note, [text for _phase, text in stretches])
+        return [
+            _in_phase(piece, phase)
+            for piece, (phase, _text) in zip(pieces, stretches, strict=True)
+        ]
 
     return _find
+
+
+def _in_phase(note: IngestedFragment, phase: Phase) -> IngestedFragment:
+    """Return *note* in *phase*."""
+    wavelength = note.fragment.wavelength.model_copy(update={"phase": phase.value})
+    fragment = note.fragment.model_copy(update={"wavelength": wavelength})
+    return note.model_copy(update={"fragment": fragment})
 
 
 def _ask(llm: LLMClassifier, read: Sequence[str]) -> list[Phase]:
@@ -196,7 +242,7 @@ def build_turns_prompt(read: Sequence[str]) -> ShapedPrompt:
                             "type": "string",
                             "enum": [
                                 _NONE,
-                                *(p.value for p in Phase if p != Phase.UNCLASSIFIED),
+                                *(p.value for p in Phase if p != OPEN),
                             ],
                         },
                     }
@@ -223,7 +269,7 @@ def parse_turns(response: str, read: Sequence[str]) -> list[Phase]:
         or its words are not in that passage. All of them when the answer cannot
         be read.
     """
-    phases = [Phase.UNCLASSIFIED] * len(read)
+    phases = [OPEN] * len(read)
     start, end = response.find("{"), response.rfind("}")
     try:
         answer = json.loads(response[start : end + 1])
@@ -249,4 +295,4 @@ def _phase(value: object) -> Phase:
     try:
         return Phase(str(value))
     except ValueError:
-        return Phase.UNCLASSIFIED
+        return OPEN
