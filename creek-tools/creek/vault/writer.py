@@ -1495,6 +1495,10 @@ class VaultWriter:
         trivial edit (ratio at/above the threshold) preserves classifications.
         The default ``0.0`` never flags — every edit preserves.
 
+        A note that was split is the exception: its phase stands in its parts,
+        which hold the old words, so any edit lets go of them and has the note
+        sorted again, whatever the threshold (#2589).
+
         A material change never moves ``privacy_tier``: the tier is the
         owner's (:func:`_settle_tier_after_rewrite`), so only a missing one is
         filled in.
