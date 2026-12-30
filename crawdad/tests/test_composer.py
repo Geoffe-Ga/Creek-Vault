@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -10,12 +11,29 @@ from crawdad.composer import (
     ComposerFailureError,
     SonnetComposer,
     build_composer_prompt,
+    reports_paradox,
 )
 from crawdad.dispatcher import ToolResult
 from crawdad.history import ConversationHistory
 from crawdad.llm.base import Completion
 from crawdad.skill_loader import VoiceSkill, VoiceSkillStack
 from crawdad.state import SessionState
+
+
+def _lint(paradoxes: int) -> str:
+    """A ``creek.lint`` answer whose paradox check counts *paradoxes*."""
+    checks = [
+        {"name": "paradox", "summary": "paradoxes", "finding_count": paradoxes},
+        {"name": "orphans", "summary": "ok", "finding_count": 1},
+    ]
+    return json.dumps({"status": "ok", "checks": checks})
+
+
+def _report(report_type: str, paths: list[str]) -> str:
+    """A ``creek.report`` answer that wrote *paths*."""
+    return json.dumps(
+        {"status": "ok", "report_type": report_type, "report_paths": paths}
+    )
 
 
 @pytest.fixture
@@ -131,11 +149,8 @@ def test_build_composer_prompt_includes_paradox_guidance_when_present(
     session_state: SessionState,
     skills: VoiceSkillStack,
 ) -> None:
-    """Tool results mentioning paradox surface the paradox-tolerance rule."""
-    result = ToolResult(
-        intent_type="creek.lint",
-        body="paradox detected in 03-Eddies/eddy-clarity",
-    )
+    """A result that reports a paradox brings in the paradox-tolerance rule."""
+    result = ToolResult(intent_type="creek.lint", body=_lint(2))
 
     prompt = build_composer_prompt(
         user_message="anything?",
@@ -145,8 +160,58 @@ def test_build_composer_prompt_includes_paradox_guidance_when_present(
         skills=skills,
     )
 
-    assert "paradox" in prompt.lower()
-    assert "resolution" in prompt.lower() or "name" in prompt.lower()
+    assert "Paradox rule: " in prompt
+
+
+def test_build_composer_prompt_leaves_paradox_guidance_out_of_a_clean_lint(
+    session_state: SessionState,
+    skills: VoiceSkillStack,
+) -> None:
+    """A lint that found no paradox names the check, not a paradox (#1043)."""
+    prompt = build_composer_prompt(
+        user_message="anything?",
+        tool_results=[ToolResult(intent_type="creek.lint", body=_lint(0))],
+        history=ConversationHistory(),
+        state=session_state,
+        skills=skills,
+    )
+
+    assert "Paradox rule: " not in prompt
+
+
+@pytest.mark.parametrize(
+    ("intent_type", "body", "expected"),
+    [
+        ("creek.lint", _lint(2), True),
+        ("creek.lint", _lint(0), False),
+        ("creek.report", _report("paradox", ["10-Liminal/Paradoxes/a.md"]), True),
+        ("creek.report", _report("paradox", []), False),
+        ("creek.report", _report("voice", ["07-Voice/paradox.md"]), False),
+        ("creek.state.read", _lint(2), False),
+        ("creek.lint", "a paradox in eddy-x", False),
+        ("creek.state.read", "Zeno's paradox is a maths puzzle.", False),
+        ("creek.lint", "I must stay. I must leave. Both are true.", False),
+        ("creek.lint", "", False),
+        ("creek.lint", '["paradox"]', False),
+        ("creek.lint", '{"status": "refused"}', False),
+        ("creek.lint", '{"checks": {"paradox": 2}}', False),
+        ("creek.lint", '{"checks": ["paradox"]}', False),
+        ("creek.lint", '{"checks": [{"name": "paradox"}]}', False),
+        ("creek.lint", '{"checks": [{"name": "orphans", "finding_count": 4}]}', False),
+        (
+            "creek.lint",
+            '{"checks": [{"name": "paradox", "finding_count": "2"}]}',
+            False,
+        ),
+    ],
+)
+def test_only_counted_findings_report_a_paradox(
+    intent_type: str, body: str, expected: bool
+) -> None:
+    """The tool's own counts decide. Its words, and any prose, never do (#1043)."""
+    result = ToolResult(intent_type=intent_type, body=body)
+
+    assert reports_paradox([result]) is expected
 
 
 def test_build_composer_prompt_handles_empty_tool_results(

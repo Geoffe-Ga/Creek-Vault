@@ -42,11 +42,12 @@ shared :class:`ConversationHistory` (the source the next router pass
 consumes). On a cap-exhaustion refusal the history is cleared per
 FEAT-015 §pre-decided choice §27.
 
-Paradox routing (§31): if any tool result mentions a paradox AND the
-advertised tool set includes ``creek.save``, the loop injects a
+Paradox routing (§31): if any tool result reports a paradox, by its own count
+and never by its words (#1043: :func:`crawdad.composer.reports_paradox`), AND
+the advertised tool set includes ``creek.save``, the loop injects a
 ``creek.save`` call (target=paradox) so the surfaced contradiction is
 routed to ``10-Liminal/Paradoxes/`` before the composer sees it. The note's
-body is the text of the results that named the paradox, and it is filed at
+body is the text of the results that reported the paradox, and it is filed at
 the highest tier any result in the turn was read at (#1493). When
 ``creek.save`` is not advertised (FEAT-011 not yet merged, etc.) the
 loop still composes — the composer's prompt carries the paradox-name-
@@ -63,7 +64,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from crawdad.composer import ComposerFailureError, mentions_paradox
+from crawdad.composer import ComposerFailureError, reports_paradox
 from crawdad.config import MAX_LOOP_ROUNDS
 from crawdad.discord_text import _MCP_UNAVAILABLE_REPLY
 from crawdad.dispatcher import (
@@ -292,7 +293,7 @@ class AgentLoop:
         return self._skill_registry.activate_register
 
     async def _maybe_route_paradox(self, results: list[ToolResult]) -> list[ToolResult]:
-        """If results mention a paradox, ensure a save call to liminal land.
+        """If results report a paradox, ensure a save call to liminal land.
 
         The auto-injected ``creek.save`` inherits the highest
         ``privacy_tier_ceiling`` seen across the surfacing results so
@@ -309,7 +310,7 @@ class AgentLoop:
         a ``creek.save`` was already dispatched in this turn, no extra
         call is made.
         """
-        if not mentions_paradox(results):
+        if not reports_paradox(results):
             return results
         if _SAVE_TOOL_NAME not in self._known_tools:
             _LOGGER.debug(
@@ -322,7 +323,7 @@ class AgentLoop:
             return results
 
         ceiling = _max_ceiling_from(results)
-        surfacing = [result for result in results if mentions_paradox([result])]
+        surfacing = [result for result in results if reports_paradox([result])]
         save_intent = Intent(
             type=_SAVE_TOOL_NAME,
             privacy_tier_ceiling=ceiling,

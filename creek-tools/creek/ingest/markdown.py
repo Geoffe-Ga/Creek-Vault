@@ -9,8 +9,7 @@ Exports:
     MarkdownIngestor: Concrete ``Ingestor`` subclass for markdown files.
     _enumerate_markdown_paths: Walk a directory for ``.md`` paths, reporting
         every subtree it could not list.
-    _detect_document_type: Classify content as journal, essay, technical, or notes.
-    _infer_platform: Map document type and path to a ``SourcePlatform``.
+    _infer_platform: Read a note's ``SourcePlatform`` from its folder's name.
     _merge_frontmatter: Merge Creek defaults with existing frontmatter.
 """
 
@@ -41,139 +40,47 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# ---- Pattern Constants ----
-
-_JOURNAL_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"^\d{4}-\d{2}-\d{2}", re.MULTILINE),
-    re.compile(r"(?i)\bdear diary\b"),
-    re.compile(r"(?i)\btoday i\b"),
-    re.compile(r"(?i)\breflect(?:ed|ing)?\b"),
-]
-"""Regex patterns that indicate journal-style content."""
-
-_ESSAY_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"(?i)^#{1,2}\s+introduction", re.MULTILINE),
-    re.compile(r"(?i)^#{1,2}\s+conclusion", re.MULTILINE),
-    re.compile(r"(?i)\bthesis\b"),
-    re.compile(r"(?i)\bin this essay\b"),
-]
-"""Regex patterns that indicate essay-style content."""
-
-_TECHNICAL_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"```\w+", re.MULTILINE),
-    re.compile(r"(?i)\bapi\b"),
-    re.compile(r"(?i)\bconfiguration\b"),
-    re.compile(r"(?i)\bfunction\b"),
-]
-"""Regex patterns that indicate technical content."""
+# ---- The Owner's Folder Names ----
 
 _JOURNAL_PATH_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)/daily/"),
     re.compile(r"(?i)/journal/"),
     re.compile(r"(?i)/diary/"),
 ]
-"""Path patterns that indicate journal content."""
+"""Folder names that say the owner keeps a journal there."""
 
 _ESSAY_PATH_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)/essay"),
     re.compile(r"(?i)/writing/"),
 ]
-"""Path patterns that indicate essay content."""
-
-# ---- Score Thresholds ----
-
-_TYPE_SCORE_THRESHOLD = 2
-"""Minimum pattern match count to classify as a specific document type."""
-
+"""Folder names that say the owner keeps essays there."""
 
 # ---- Helper Functions ----
 
 
-def _detect_document_type(content: str) -> str:
-    """Classify markdown content as journal, essay, technical, or notes.
+def _infer_platform(file_path: Path) -> SourcePlatform:
+    """Return the platform the owner's own folders give a note (#2606).
 
-    Uses regex pattern matching to score content against known patterns
-    for each document type. Returns the type with the highest score
-    above the threshold, or ``'notes'`` as the default.
-
-    Args:
-        content: The markdown content body to classify.
-
-    Returns:
-        One of ``'journal'``, ``'essay'``, ``'technical'``, or ``'notes'``.
-    """
-    if not content.strip():
-        return "notes"
-
-    scores: dict[str, int] = {
-        "journal": _count_pattern_matches(content, _JOURNAL_PATTERNS),
-        "essay": _count_pattern_matches(content, _ESSAY_PATTERNS),
-        "technical": _count_pattern_matches(content, _TECHNICAL_PATTERNS),
-    }
-
-    best_type = max(scores, key=lambda k: scores[k])
-    if scores[best_type] >= _TYPE_SCORE_THRESHOLD:
-        return best_type
-
-    return "notes"
-
-
-def _count_pattern_matches(content: str, patterns: list[re.Pattern[str]]) -> int:
-    """Count how many patterns match within the content.
+    A folder named for a journal or for essays is the owner saying what is in
+    it. The note's words are never read for this: what kind of writing a text
+    is takes judgment, and the platform picks the note's folder in the vault
+    and its weight in the voice fingerprint. So a note anywhere else is a plain
+    note, whatever it says. A ``source`` the owner wrote in the front matter
+    replaces this answer; see :func:`_merge_frontmatter`.
 
     Args:
-        content: The text to search.
-        patterns: A list of compiled regex patterns.
+        file_path: The note's path. Its folders count and its own name doesn't.
 
     Returns:
-        The number of patterns that matched at least once.
+        ``JOURNAL``, ``ESSAY``, or ``MARKDOWN`` for a plain note.
     """
-    return sum(1 for p in patterns if p.search(content))
+    # Slashes at both ends, so a relative ``journal/entry.md`` matches too.
+    folders = f"/{file_path.parent.as_posix()}/"
 
-
-def _infer_platform(document_type: str, file_path: Path) -> SourcePlatform:
-    """Infer the source platform from document type and file path.
-
-    First checks the document type for a direct mapping. If the type
-    is ``'notes'``, falls back to path-based heuristics (e.g., files
-    in a ``daily/`` or ``journal/`` directory are classified as journal).
-    Generic markdown notes default to :attr:`SourcePlatform.MARKDOWN`
-    so the writer routes them to the dedicated ``Notes`` subfolder.
-
-    Args:
-        document_type: The detected document type (journal, essay, etc.).
-        file_path: The path to the source markdown file.
-
-    Returns:
-        The inferred ``SourcePlatform`` enum value.
-    """
-    type_map: dict[str, SourcePlatform] = {
-        "journal": SourcePlatform.JOURNAL,
-        "essay": SourcePlatform.ESSAY,
-        "technical": SourcePlatform.CODE,
-    }
-
-    if document_type in type_map:
-        return type_map[document_type]
-
-    return _infer_platform_from_path(file_path)
-
-
-def _infer_platform_from_path(file_path: Path) -> SourcePlatform:
-    """Infer platform from directory path patterns.
-
-    Args:
-        file_path: The path to check for known directory patterns.
-
-    Returns:
-        The inferred ``SourcePlatform`` enum value.
-    """
-    path_str = str(file_path)
-
-    if any(p.search(path_str) for p in _JOURNAL_PATH_PATTERNS):
+    if any(p.search(folders) for p in _JOURNAL_PATH_PATTERNS):
         return SourcePlatform.JOURNAL
 
-    if any(p.search(path_str) for p in _ESSAY_PATH_PATTERNS):
+    if any(p.search(folders) for p in _ESSAY_PATH_PATTERNS):
         return SourcePlatform.ESSAY
 
     return SourcePlatform.MARKDOWN
@@ -459,8 +366,8 @@ class MarkdownIngestor(Ingestor):
         """Parse a raw markdown document, extracting frontmatter and content.
 
         Uses ``python-frontmatter`` to separate YAML frontmatter from
-        the markdown body. Detects document type from content patterns
-        and extracts a timestamp from frontmatter or filesystem metadata.
+        the markdown body, and extracts a timestamp from frontmatter or
+        filesystem metadata.
 
         FEAT-031: when frontmatter carries a ``published`` / ``date`` /
         ``created`` field that parses cleanly, the resulting datetime
@@ -478,7 +385,6 @@ class MarkdownIngestor(Ingestor):
         """
         text, _encoding = normalize_encoding(raw.content)
         fm_data, content = self._parse_frontmatter(text)
-        document_type = _detect_document_type(content)
         timestamp = self._resolve_timestamp(fm_data, raw.path)
         authored_at = _extract_authored_at_from_frontmatter(fm_data)
 
@@ -487,7 +393,6 @@ class MarkdownIngestor(Ingestor):
                 content=content,
                 metadata={
                     "existing_frontmatter": fm_data,
-                    "document_type": document_type,
                     "authored_at": authored_at,
                 },
                 source_path=str(raw.path),
@@ -579,9 +484,8 @@ class MarkdownIngestor(Ingestor):
         Returns:
             A merged dict of frontmatter key-value pairs.
         """
-        document_type = fragment.metadata.get("document_type", "notes")
         existing_fm = fragment.metadata.get("existing_frontmatter", {})
-        platform = _infer_platform(document_type, Path(fragment.source_path))
+        platform = _infer_platform(Path(fragment.source_path))
         title = self._derive_title(fragment)
 
         creek_defaults: dict[str, Any] = {

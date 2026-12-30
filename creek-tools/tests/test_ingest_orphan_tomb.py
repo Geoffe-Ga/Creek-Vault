@@ -1114,20 +1114,15 @@ class TestLedgeredTombingCannotMintANestedPlatform:
     def test_only_markdown_tombs_and_markdown_routes_one_level_deep(self) -> None:
         """No platform the tombing ingestor can produce is nested."""
         assert frozenset({"markdown"}) == TOMBING_SOURCES
-        # `_detect_document_type` is documented and implemented to return
-        # exactly these four, so crossing them with the path heuristics
-        # enumerates every platform a markdown ingest can reach.
-        document_types = ("journal", "essay", "technical", "notes")
+        # The folder's name is all that picks a markdown note's platform
+        # (#2606), so one path per folder rule, and one that matches none,
+        # enumerates every platform a markdown ingest can reach by itself.
         paths = (
             Path("personal/journal/2026-01-01.md"),
             Path("writing/essays/piece.md"),
             Path("inbox/loose-note.md"),
         )
-        reachable = {
-            _infer_platform(doc_type, path)
-            for doc_type in document_types
-            for path in paths
-        }
+        reachable = {_infer_platform(path) for path in paths}
 
         assert reachable, "empty reachable set would make this vacuous"
         assert SourcePlatform.SUBSTACK not in reachable

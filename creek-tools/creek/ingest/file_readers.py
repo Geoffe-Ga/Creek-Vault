@@ -41,7 +41,8 @@ _SHARED_SUFFIXES: Final[frozenset[str]] = (
 )
 """The files those types share. Only for these are the notes themselves read,
 which takes a while in a large vault. A Markdown page is not one: its platform
-can be ``code`` because the Markdown type says so.
+can be ``code`` because its owner said so, or because a Creek from before #2606
+guessed so from its words.
 """
 
 

@@ -23,6 +23,12 @@ from crawdad.router import RouterParseError
 from crawdad.skill_loader import VoiceSkillStack
 from crawdad.state import SessionState
 
+_LINT_WITH_PARADOXES = (
+    '{"status": "ok", "checks": [{"name": "paradox", "summary": "2 recorded", '
+    '"finding_count": 2}]}'
+)
+"""A ``creek.lint`` answer that counts paradoxes a model has recorded."""
+
 
 @pytest.fixture
 def state() -> SessionState:
@@ -226,7 +232,7 @@ async def test_loop_paradox_routed_to_save_before_compose(
     )
     session = _ScriptedSession(
         replies={
-            "creek.lint": "paradox detected in 03-Eddies/eddy-x",
+            "creek.lint": _LINT_WITH_PARADOXES,
             "creek.save": "saved to 10-Liminal/Paradoxes/eddy-x.md",
         }
     )
@@ -252,6 +258,42 @@ async def test_loop_paradox_routed_to_save_before_compose(
     assert "creek.save" in types
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"checks": [{"name": "paradox", "summary": "no paradoxes", '
+        '"finding_count": 0}, {"name": "orphans", "finding_count": 3}]}',
+        "Zeno's paradox is a maths puzzle.",
+        "I must stay. I must leave. Both are true.",
+    ],
+)
+async def test_loop_files_nothing_no_model_judged(
+    state: SessionState, skills: VoiceSkillStack, body: str
+) -> None:
+    """A clean lint, and prose with or without the word, writes no note (#1043)."""
+    router = _ScriptedRouter(
+        [
+            RouterResponse(intents=[Intent(type="creek.lint")]),
+            RouterResponse(intents=[], compose=True),
+        ]
+    )
+    session = _ScriptedSession(replies={"creek.lint": body})
+    loop = AgentLoop(
+        router=router,  # type: ignore[arg-type]
+        composer=_ScriptedComposer("ack"),  # type: ignore[arg-type]
+        mcp_client=_ScriptedMCPClient(session),  # type: ignore[arg-type]
+        known_tools=("creek.lint", "creek.save"),
+        history=ConversationHistory(),
+        session_state=state,
+        skills=skills,
+    )
+
+    outcome = await loop.run("anything surfacing?")
+
+    assert outcome.kind == "composed"
+    assert [name for name, _ in session.calls] == ["creek.lint"]
+
+
 async def test_loop_paradox_save_skipped_when_save_not_advertised(
     state: SessionState, skills: VoiceSkillStack
 ) -> None:
@@ -268,7 +310,7 @@ async def test_loop_paradox_save_skipped_when_save_not_advertised(
             RouterResponse(intents=[], compose=True),
         ]
     )
-    session = _ScriptedSession(replies={"creek.lint": "paradox detected"})
+    session = _ScriptedSession(replies={"creek.lint": _LINT_WITH_PARADOXES})
     composer = _ScriptedComposer("ack")
     loop = AgentLoop(
         router=router,  # type: ignore[arg-type]
@@ -444,7 +486,7 @@ async def test_loop_paradox_save_mcp_failure_short_circuits(
         ]
     )
     session = _ScriptedSession(
-        replies={"creek.lint": "paradox detected"},
+        replies={"creek.lint": _LINT_WITH_PARADOXES},
         errors={"creek.save": MCPUnavailableError("subprocess died between calls")},
     )
     composer = _ScriptedComposer("(unused — should not be reached)")
@@ -494,7 +536,7 @@ async def test_loop_paradox_save_inherits_max_ceiling(
     )
     session = _ScriptedSession(
         replies={
-            "creek.lint": "paradox detected in 03-Eddies/eddy-x",
+            "creek.lint": _LINT_WITH_PARADOXES,
             "creek.save": "saved",
         }
     )
@@ -1205,7 +1247,7 @@ async def test_paradox_save_is_never_injected_above_the_cap(
     )
     session = _ScriptedSession(
         replies={
-            "creek.lint": "paradox detected in 03-Eddies/eddy-x",
+            "creek.lint": _LINT_WITH_PARADOXES,
             "creek.save": "saved to 10-Liminal/Paradoxes/eddy-x.md",
         }
     )
@@ -1298,7 +1340,7 @@ async def test_paradox_save_satisfies_the_real_creek_save_signature(
     refuse its absence by name, so it is required here too.
     """
     arguments = await _paradox_save_args(
-        [ToolResult(intent_type="creek.lint", body="a paradox in eddy-x")],
+        [ToolResult(intent_type="creek.lint", body=_LINT_WITH_PARADOXES)],
         state,
         skills,
     )
@@ -1317,14 +1359,14 @@ async def test_paradox_save_files_only_the_results_that_name_a_paradox(
     arguments = await _paradox_save_args(
         [
             ToolResult(intent_type="creek.state.read", body="an ordinary state body"),
-            ToolResult(intent_type="creek.lint", body="a paradox in eddy-x"),
+            ToolResult(intent_type="creek.lint", body=_LINT_WITH_PARADOXES),
         ],
         state,
         skills,
     )
 
     assert arguments["target"] == "paradox"
-    assert arguments["body"] == "creek.lint: a paradox in eddy-x"
+    assert arguments["body"] == f"creek.lint: {_LINT_WITH_PARADOXES}"
     assert arguments["title"] == "Paradox surfaced in conversation"
 
 
@@ -1348,7 +1390,7 @@ async def test_paradox_save_is_filed_at_the_tier_it_was_read_at(
     """
     arguments = await _paradox_save_args(
         [
-            ToolResult(intent_type="creek.lint", body="a paradox in eddy-x"),
+            ToolResult(intent_type="creek.lint", body=_LINT_WITH_PARADOXES),
             ToolResult(
                 intent_type="creek.state.read",
                 body="state",
