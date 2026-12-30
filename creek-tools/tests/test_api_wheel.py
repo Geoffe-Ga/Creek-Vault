@@ -3,11 +3,10 @@
 The read vertical, and the one whose whole risk is *vocabulary* rather than
 behaviour. Creek's wheel is a frequency distribution over the classified corpus:
 how many admitted fragments sit at each APTITUDE frequency, and each frequency's
-share of the classified total. Adepthood's Map validates a different ten-member
-shape — per-stage aspect *fullness* from its own 36-week curriculum. Both have
-ten members, which is a coincidence of cardinality and not a shared meaning, and
-serving one under the other's name is how a Map renders confidently wrong
-numbers.
+share of the classified total. Adepthood's Map validates a different shape —
+per-stage aspect *fullness* from its own 36-week curriculum. The ten positions
+are the same ten; the two measurements of them are not, and serving one under
+the other's name is how a Map renders confidently wrong numbers.
 
 So this module asserts the boundary as well as the numbers: the response is
 ``wheel_tool``'s tally verbatim, the ten canonical frequency names come off
@@ -381,7 +380,7 @@ def test_the_response_borrows_no_curriculum_vocabulary(
     """Creek publishes the corpus fact it owns and invents no stage/aspect words.
 
     Adepthood's ``{aspects: [{stage_number, aspect, fullness}]}`` is a different
-    concept that happens to have ten members. Its projection is owned and tested
+    measurement of the same ten positions. Its projection is owned and tested
     in Adepthood (their #1937); adopting its vocabulary here would make a
     frequency tally look like curriculum progress to every reader of the wire.
 

@@ -25,8 +25,9 @@ fragment must be classified locally — so keep it public and behaviour-stable.
 Four more fail-closed primitives sit alongside it, and together they answer
 "how sensitive is the call I am about to make?": :func:`tier_sensitivity`
 (the reader-caution rank, read off the one :data:`_TIER_RANK` table),
-:func:`fragment_tier` (a *missing* ``privacy_tier`` key — distinguishable from
-an explicit ``unclassified`` only in the raw frontmatter — is ``INTIMATE``),
+:func:`fragment_tier` (a fragment with no ``privacy_tier`` key — distinguishable
+from an explicit ``unclassified`` only in the raw frontmatter — is ``PERSONAL``,
+ADR-0021),
 :func:`source_tiers` (one vault walk surveying the fragments a call names) and
 :func:`max_source_tier` (the reduction over the tiers a call would carry,
 ``INTIMATE`` when empty).
@@ -706,8 +707,8 @@ class _AncestorEntry:
 
     Attributes:
         parent_id: The node's link up the hierarchy, or ``None`` at a root.
-        tier: The node's tier, read through :func:`fragment_tier` so a
-            *missing* ``privacy_tier`` key fails closed to ``INTIMATE``.
+        tier: The node's tier, read through :func:`fragment_tier`, so a
+            fragment with no ``privacy_tier`` key is ``PERSONAL`` (ADR-0021).
         breadcrumb_len: How many entries the node's persisted
             ``structural_path`` carries. Recorded as a *length*, not a
             presence flag, because a breadcrumb is a ``list[str]`` with no id
@@ -904,8 +905,8 @@ def build_ancestor_index(
             caller never named is precisely what this index exists to find.
 
     Returns:
-        The index, with each entry's tier read through :func:`fragment_tier`
-        so a missing ``privacy_tier`` key fails closed to ``INTIMATE``.
+        The index, with each entry's tier read through :func:`fragment_tier`,
+        so a fragment with no ``privacy_tier`` key is ``PERSONAL`` (ADR-0021).
     """
     entries: dict[str, _AncestorEntry] = {}
     for fragment, raw in records:

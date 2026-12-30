@@ -29,6 +29,16 @@ instead, which rejected the correct broad phrasing and passed the wrong
 one whenever it was capitalised; :data:`WRONG_PHRASINGS` and
 :data:`CORRECT_PHRASINGS` pin both halves of that lesson.
 
+**The ten positions are one set, and that ruling is Adepthood's record.**
+On 2026-08-21 the owner ruled that F1..F10, the APTITUDE Stages, the Aspects
+of Wholeness and the Modes are one set of ten positions under several names
+(adepthood ADR 0004). Both ADRs here had ruled the opposite. They keep that
+text as history, each passage marked with the amendment that reverses it, and
+a page that describes the present may not repeat it (#1094). The gate above
+still stands: a *position's* Mode is a stance with its orientation, such as
+Inhabit (Do), and what this repo calls the Modes is the bare stance, which has
+five classified values and so names no single position.
+
 Sibling gates: ``tests/test_taxonomy_docs_drift.py`` (INC-019 drift, but
 scoped to ``creek-tools/docs/``) and ``tests/test_redaction_docs_drift.py``
 (the established repo-root docs-drift pattern this module follows).
@@ -185,9 +195,29 @@ BE_ROW: Final[re.Pattern[str]] = re.compile(
     r"^\|\s*\*\*Be\*\*\s*\|\s*—\s*\|\s*Clear Light\s*\|", re.MULTILINE
 )
 
-#: The sibling ADR's ruling, quoted verbatim from its Accepted text. The
-#: MCP-contract ADR must carry this hedge rather than contradict it.
-SIBLING_HEDGE: Final[str] = "numeric coincidence\nis not a semantic identity"
+#: The overturned ruling as the Accepted ADR made it. Kept verbatim, so a
+#: reader can see that it was made as well as that it was reversed.
+OVERTURNED_RULING: Final[str] = "numeric coincidence\nis not a semantic identity"
+
+#: Every spelling this repo has used for the overturned ruling.
+OVERTURNED_CLAIM: Final[re.Pattern[str]] = re.compile(
+    r"coincidence of cardinality|numeric coincidence|not a semantic identity"
+    r"|happen to share a cardinality|at the naming layer only",
+    re.IGNORECASE,
+)
+
+#: How a passage that keeps the overturned ruling points at its reversal.
+REVERSAL_MARKER: Final[str] = "amended 2026-12-30"
+
+#: Pages that describe the present rather than record a decision, so they may
+#: not carry the overturned ruling even with a marker.
+LIVING_PAGES: Final[tuple[Path, ...]] = (
+    REPO_ROOT / "creek-tools" / "docs" / "api.md",
+    REPO_ROOT / "creek-tools" / "docs" / "mcp.md",
+    REPO_ROOT / "creek-tools" / "creek_mcp" / "httpapi" / "wheel.py",
+    CONTRACT_MODULE,
+    API_MODELS_MODULE,
+)
 
 #: How this repo marks a cross-repo assertion it cannot substantiate.
 UNVERIFIED_MARKER: Final[str] = "Unverified from this repo"
@@ -201,9 +231,14 @@ def _canonical_mode_names() -> set[str]:
     return {mode.value.title() for mode in Mode if mode is not Mode.UNCLASSIFIED}
 
 
+def _folded(text: str) -> str:
+    """Return *text* with newlines, and block-quote marks after them, folded."""
+    return re.sub(r"\s+", " ", re.sub(r"(?m)^>", "", text))
+
+
 def _normalised(path: Path) -> str:
     """Read ``path`` with newlines folded, so claims can span lines."""
-    return re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
+    return _folded(path.read_text(encoding="utf-8"))
 
 
 def _section(text: str, heading: str) -> str:
@@ -266,11 +301,12 @@ def test_the_phrasing_corpora_are_not_empty() -> None:
 def test_shared_vocabulary_claim_equates_no_wavelength_axis(filename: str) -> None:
     """No ADR equates a Wavelength axis with the shared vocabulary.
 
-    The shared axis has ten colour-keyed members. The Modes (five) and
-    the phases (six) are different axes with different cardinalities, so
-    equating either one with it is a category error — the one these ADRs
-    have now made twice, once per axis. Naming them alongside it as
-    separate axes is fine and is not what this asserts.
+    The shared axis has ten colour-keyed members. The bare Modes this repo
+    classifies (five) and the phases (six) are different axes, so equating
+    either one with it is a category error — the one these ADRs have now made
+    twice, once per axis. The ratified identity is with a Mode *and its
+    orientation*, which the amendment spells out. Naming the axes side by side
+    is fine and is not what this asserts.
     """
     text = _normalised(DECISIONS_DIR / filename)
     claims = SHARED_VOCABULARY_CLAIM.findall(text)
@@ -375,38 +411,72 @@ def test_contract_module_bump_trigger_covers_both_axes() -> None:
     assert "Wavelength" in constant_doc
 
 
-def test_mcp_contract_adr_carries_the_sibling_adrs_hedge() -> None:
-    """The draft ADR does not contradict the Accepted one about identity.
+def _blocks(path: Path) -> list[str]:
+    """Return *path* split into the units one claim is made in, newlines folded.
 
-    ``2026-07-31-adepthood-http-application-api.md`` is **Accepted** and
-    rules that the ten-frequency / ten-stage correspondence "is not a
-    semantic identity". The MCP-contract ADR states the same
-    correspondence, so it must carry that hedge rather than assert an
-    unqualified equation — and must not argue the equation from shared
-    cardinality, which is the inference the sibling refuses.
+    A paragraph or a whole block quote, except that a table row is a record of
+    its own: a marker on one row must not vouch for its neighbour.
     """
-    sibling = (DECISIONS_DIR / HTTP_API_ADR).read_text(encoding="utf-8")
-    assert SIBLING_HEDGE in sibling, "the Accepted ADR's ruling has moved; re-anchor"
+    units: list[str] = []
+    for paragraph in re.split(r"\n\s*\n", path.read_text(encoding="utf-8")):
+        is_table = paragraph.lstrip().startswith("|")
+        units.extend(paragraph.splitlines() if is_table else [paragraph])
+    return [_folded(unit) for unit in units]
 
-    adr = _normalised(DECISIONS_DIR / MCP_CONTRACT_ADR)
-    ontology_section = _section(adr, "## Ontology version")
-    assert "not a semantic identity" in ontology_section, (
-        "the MCP-contract ADR states the frequency/Aspect/Stage correspondence "
-        "without the Accepted sibling ADR's hedge"
-    )
-    no_cardinality_argument = "shared cardinality is not evidence of identity"
-    assert no_cardinality_argument in ontology_section.lower(), (
-        "the ADR must say outright that matching member counts do not "
-        "establish identity; arguing the identity from ten-ness is the "
-        "reasoning error this gate exists to keep out"
-    )
+
+def _overturned_blocks(path: Path) -> list[str]:
+    """Return the blocks of *path* that state the overturned ruling."""
+    return [block for block in _blocks(path) if OVERTURNED_CLAIM.search(block)]
+
+
+@pytest.mark.parametrize("filename", IDENTITY_DOCS)
+def test_the_adrs_record_the_ratified_identity(filename: str) -> None:
+    """Each ADR says the ten positions are one set, and whose ruling that is."""
+    text = _normalised(DECISIONS_DIR / filename)
+    assert "one set of ten developmental positions" in text
+    assert "The owner ruled on 2026-08-21" in text
+    assert "adepthood/blob/main/docs/adr/0004-" in text
+
+
+@pytest.mark.parametrize("filename", IDENTITY_DOCS)
+def test_the_overturned_ruling_is_kept_and_marked(filename: str) -> None:
+    """An ADR keeps what it once ruled, and never without its reversal."""
+    kept = _overturned_blocks(DECISIONS_DIR / filename)
+    assert kept, f"{filename} no longer shows what was overturned"
+    unmarked = [block for block in kept if REVERSAL_MARKER not in block.lower()]
+    assert not unmarked, f"{filename} states an overturned ruling as current"
+
+
+def test_the_accepted_adr_keeps_its_ruling_verbatim() -> None:
+    """The correction is an amendment, so the original wording survives."""
+    sibling = (DECISIONS_DIR / HTTP_API_ADR).read_text(encoding="utf-8")
+    assert OVERTURNED_RULING in sibling
+
+
+@pytest.mark.parametrize("page", LIVING_PAGES, ids=lambda page: page.name)
+def test_no_living_page_repeats_the_overturned_ruling(page: Path) -> None:
+    """A page about the present teaches the present ruling."""
+    assert not _overturned_blocks(page)
+
+
+@pytest.mark.parametrize("filename", IDENTITY_DOCS)
+def test_the_amendment_keeps_the_two_measurements_apart(filename: str) -> None:
+    """One set of positions is not one number.
+
+    ``share`` stays a fraction of the classified corpus, and what is shown for
+    a position, and under which name, stays Adepthood's.
+    """
+    text = _normalised(DECISIONS_DIR / filename)
+    amendment = text[text.index("The owner ruled on 2026-08-21") :][:2600]
+    assert "fraction of the classified corpus" in amendment
+    assert "Adepthood owns the projection" in amendment
 
 
 def test_adepthood_side_claims_are_marked_unverified() -> None:
     """Cross-repo assertions this repo cannot substantiate are labelled.
 
     Nothing in this repository records Adepthood's Aspect or Stage
-    definitions. Stating the correspondence is fine; stating it as though
+    definitions. Stating the ratified identity is fine; stating it as though
     Creek's sources showed it is not.
     """
     adr = _normalised(DECISIONS_DIR / MCP_CONTRACT_ADR)
@@ -440,43 +510,29 @@ def test_identity_paragraph_cites_only_the_frequency_section() -> None:
     )
 
 
-def test_colour_join_guidance_is_an_open_question_with_its_limits() -> None:
-    """Colour-join advice sits in Open questions, sourced and bounded.
+def test_the_join_key_question_is_settled_as_colour() -> None:
+    """Open question 7 is answered, and says how a colour join works.
 
-    Joining on the colour designation is only sound advice if the key
-    exists. It is on neither side's wire, and this repo records only
-    Creek's half of the map, so the ADR carries it as an open question
-    with both limits stated and §6.1 — the sole in-repo colour source —
-    cited, rather than as normative interop guidance.
+    The key was left open because colour is on neither side's wire and only
+    Creek's half of the map was recorded. The ruling names colour as the key,
+    and the F-code carries it: each side holds its own code-to-colour map. The
+    entry must keep saying that colour is not on the wire, so nobody looks for
+    a field that is not there.
     """
     adr = _normalised(DECISIONS_DIR / MCP_CONTRACT_ADR)
     open_questions = _section(adr, "## Open questions (resolve before `Accepted`)")
-    assert "colour" in open_questions.lower(), (
-        "the colour join key is stated as guidance somewhere other than Open "
-        "questions, or has been dropped entirely"
-    )
-    assert "§6.1" in open_questions, (
-        "the colour-join entry does not cite §6.1, the only in-repo source for "
-        "the colour designations"
-    )
-    for limit in ("on neither side's wire", "not recorded\nanywhere in this repo"):
-        assert re.sub(r"\s+", " ", limit) in open_questions, (
-            f"the colour-join entry omits the limit {limit!r}"
-        )
-
-    identity_section = _section(adr, "## Ontology version")
-    assert "join on the colour" not in identity_section.lower(), (
-        "normative colour-join guidance is back in the identity section"
-    )
+    assert "~~**Join key: colour or name?**~~ — **resolved: colour**" in open_questions
+    entry = open_questions[open_questions.index("~~**Join key") :]
+    for fact in ("§6.1", "on neither side's wire", "FREQUENCY_COLORS"):
+        assert fact in entry, f"the settled join-key entry omits {fact!r}"
 
 
 def test_no_wire_surface_publishes_a_frequency_colour() -> None:
-    """Positive control for the ADR's "colour is on neither wire" limit.
+    """Positive control for the ADR's "colour is on neither wire" sentence.
 
     If a colour designation ever *is* published — as a ``/v1`` field or in
-    a vendored schema — the open question above becomes answerable and its
-    stated limit becomes false, so this fails and forces the ADR to be
-    revisited in the same change.
+    a vendored schema — that sentence becomes false, so this fails and forces
+    the ADR to be revisited in the same change.
     """
     assert not COLOUR_FIELD.search(API_MODELS_MODULE.read_text(encoding="utf-8"))
 
@@ -485,6 +541,6 @@ def test_no_wire_surface_publishes_a_frequency_colour() -> None:
     for schema in schemas:
         payload = json.loads(schema.read_text(encoding="utf-8"))
         assert not COLOUR_FIELD.search(json.dumps(payload)), (
-            f"{schema.name} publishes a colour designation; the colour-join "
-            f"open question in {MCP_CONTRACT_ADR} says it is on neither wire"
+            f"{schema.name} publishes a colour designation; the join-key entry "
+            f"in {MCP_CONTRACT_ADR} says it is on neither wire"
         )
