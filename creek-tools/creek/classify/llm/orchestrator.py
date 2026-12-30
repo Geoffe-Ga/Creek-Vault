@@ -194,13 +194,20 @@ class LLMClassifier:
             return False
         return provider.available
 
-    def _invoke_llm(self, prompt: str, schema: JSONSchema | None = None) -> str:
+    def _invoke_llm(
+        self,
+        prompt: str,
+        schema: JSONSchema | None = None,
+        *,
+        max_tokens: int | None = None,
+    ) -> str:
         """Dispatch a prompt to the configured provider.
 
         Args:
             prompt: The fully-formatted prompt, which may carry its answer's
                 shape (:class:`~creek.classify.structured.ShapedPrompt`).
             schema: The shape to hold the answer to, where the provider can.
+            max_tokens: Room for the answer. ``None`` keeps the provider's own.
 
         Returns:
             Raw response text from the provider.
@@ -208,10 +215,12 @@ class LLMClassifier:
         provider = self._provider()
         self.asked = True
         if schema is None:
-            return complete_prompt(provider, prompt).text
-        return complete_json(provider, prompt, schema=schema).text
+            return complete_prompt(provider, prompt, max_tokens=max_tokens).text
+        return complete_json(
+            provider, prompt, schema=schema, max_tokens=max_tokens
+        ).text
 
-    def invoke_prompt(self, prompt: str) -> str:
+    def invoke_prompt(self, prompt: str, *, max_tokens: int | None = None) -> str:
         """Public dispatch helper for callers outside classification.
 
         Wraps :meth:`_invoke_llm` so consumers (e.g. the draft generator)
@@ -220,11 +229,12 @@ class LLMClassifier:
 
         Args:
             prompt: The fully-formatted prompt.
+            max_tokens: Room for the answer. ``None`` keeps the provider's own.
 
         Returns:
             Raw response text from the provider.
         """
-        return self._invoke_llm(prompt)
+        return self._invoke_llm(prompt, max_tokens=max_tokens)
 
     def invoke_prompt_with_metadata(
         self,

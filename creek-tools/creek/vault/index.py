@@ -1471,6 +1471,17 @@ class VaultIndex:
             found[str(fragment_id)] = as_private_as(held, tier) or held
         return found
 
+    def parents(self) -> dict[str, str]:
+        """Return the note above each part, by the part's id.
+
+        Returns:
+            What the rows say, so call :meth:`refresh` first.
+        """
+        rows = self._connection.execute(
+            "SELECT id, parent_id FROM fragments WHERE parent_id IS NOT NULL"
+        )
+        return {str(part): str(note) for part, note in rows}
+
 
 def _walk_corpus(vault_path: Path) -> Iterator[str]:
     """Yield the vault-relative path of every walkable ``.md`` in the corpus.
