@@ -148,6 +148,8 @@ A note gets one phase. An essay that starts in a burnout and ends in recovery ha
 
 A note in one phase, or with none, stays whole. So does a chat message, and a note that was cut before. A note the model gave no answer or no frequency is split at its headings and paragraphs instead, down to sentences when that doesn't help.
 
+The parts follow their note. `creek purge` erases them with it, and an edit to the source removes them, so the next run sorts the note again as it now reads. A part you wrote in yourself is set aside in `10-Liminal/Orphaned` instead.
+
 It is off by default. Every note costs one more call to the model, and a cut one a call for each part.
 
 ## The review queue
