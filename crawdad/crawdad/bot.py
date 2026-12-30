@@ -368,9 +368,10 @@ def _capture_allowed(
 
     The extra condition is the channel's privacy tier, which the command
     path deliberately does not consult (the bot still *talks* in an
-    ``intimate`` channel): a capture record carries no tier of its own,
-    so only tiers in :data:`~crawdad.config.CAPTURE_ADMITTED_TIERS` may
-    be written. :func:`_channel_tier` fails closed to ``personal`` for a
+    channel declared ``all``): the record carries the channel's tier into
+    the vault (#1262), so only tiers a note can be filed at, those in
+    :data:`~crawdad.config.CAPTURE_ADMITTED_TIERS`, may be written.
+    :func:`_channel_tier` fails closed to ``personal`` for a
     channel with no override, so an operator who never wrote a
     ``channel_privacy_tiers`` block keeps capture.
 
@@ -1002,9 +1003,10 @@ def _channel_tier(*, channel: _ChannelLike, config: CrawDadConfig) -> str:
     monotonically:
 
     * :func:`_capture_allowed` admits only
-      :data:`~crawdad.config.CAPTURE_ADMITTED_TIERS`, which is exactly
-      the two lowest ranks — so raising the tier can only ever refuse a
-      capture that used to be written, never admit a new one.
+      :data:`~crawdad.config.CAPTURE_ADMITTED_TIERS`, which is every rank
+      but the highest, and :meth:`CrawDadClient._capture_message` writes the
+      tier on the record (#1262) — so raising the tier files the note as more
+      private or refuses the capture, never the reverse.
     * :func:`_record_pending_batch` stamps the value on the staged
       batch, so a raised tier marks the ingested material as more
       private downstream (``privacy_tier`` is a one-way ratchet).
@@ -1200,8 +1202,8 @@ class CrawDadClient(discord.Client):
         admits the message — capture answers to the command path's own gate
         (self-suppression, the ``author.bot`` filter, both allowlists) plus the
         channel-tier gate, so it can no longer log what the bot would refuse to
-        answer or record a channel whose ceiling the capture file cannot carry
-        (#1052).
+        answer (#1052). The tier that was gated on is written on the record, so
+        the note is filed as private as the operator declared (#1262).
 
         The gate is evaluated *inside* the ``try`` on purpose: a gate that raises
         (a malformed message, a Discord object that errors on attribute access)
@@ -1212,13 +1214,13 @@ class CrawDadClient(discord.Client):
         if self._message_capture is None:
             return
         try:
-            if not _capture_allowed(
-                cast("_MessageLike", message),
-                config=self._config,
-                bot_user_id=bot_user_id,
-            ):
+            seen = cast("_MessageLike", message)
+            if not _capture_allowed(seen, config=self._config, bot_user_id=bot_user_id):
                 return
-            await self._message_capture.on_message(message)
+            await self._message_capture.on_message(
+                message,
+                privacy_tier=_channel_tier(channel=seen.channel, config=self._config),
+            )
         except Exception:
             # Best-effort capture: any failure (bad message shape, disk error,
             # or a gate that raised) is logged and swallowed so it can never

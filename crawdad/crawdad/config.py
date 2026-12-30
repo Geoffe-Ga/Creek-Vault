@@ -219,27 +219,23 @@ _VALID_CHANNEL_TIERS: Final[frozenset[str]] = frozenset(
 )
 
 # The only channel tiers whose messages bot-capture may write to the vault
-# (#1052).
+# (#1052, widened by #1262).
 #
-# A capture record carries no tier field (``capture.py::_record_for``), and the
-# creek-tools side that reads the capture dir
-# (``stage_capture_as_data_package``) drops channel metadata, so a captured
-# message lands downstream as ``unclassified`` — which ranks WITH ``personal``
-# (``creek_mcp/tier_ceiling.py``, #961). Capture may therefore carry only
-# content whose ceiling the record can represent: ``open`` (narrower than
-# ``personal`` once landed) and ``personal`` (exact). ``intimate`` must be
-# refused, and so must ``all``, which admits intimate content by definition.
+# These are the three tiers a note can be filed at. A capture record carries the
+# channel's tier (``capture.py::_record_for``) and creek-tools files the note at
+# it (``creek/ingest/discord.py``), so each of them arrives as declared. Until
+# #1262 the record had no such field and ``intimate`` had to be refused.
 #
-# Written out explicitly rather than derived as
-# ``_VALID_CHANNEL_TIERS - {"intimate", "all"}``: a subtraction would silently
-# auto-admit any tier added to the vocabulary later, when the safe default for
-# an unreviewed tier is refusal.
+# ``all`` stays refused. It is a reader's ceiling ("may see everything"), not a
+# level a note can have, so a channel declared ``all`` has not said how private
+# its messages are and capture does not guess.
 #
-# The value coincides with ``workflows.WORKFLOW_ADMITTED_CEILINGS`` but is
-# deliberately NOT derived from it, and neither is canonical for the other:
-# that set draws its line at the cloud composer, this one at what a capture
-# record can represent. The reasoning above stands on its own if the workflow
-# set ever changes.
+# Written out explicitly rather than derived as ``_VALID_CHANNEL_TIERS -
+# {"all"}``: a subtraction would silently auto-admit any tier added to the
+# vocabulary later, when the safe default for an unreviewed tier is refusal.
+#
+# Not to be confused with ``workflows.WORKFLOW_ADMITTED_CEILINGS``, which draws
+# its line at the cloud composer. Capture writes to the vault and sends nothing.
 #
 # Membership (``in``), never a rank comparison: ``crawdad.intents`` owns the
 # single tier-ordering table (``CEILING_RANK``, moved there from
@@ -251,7 +247,9 @@ _VALID_CHANNEL_TIERS: Final[frozenset[str]] = frozenset(
 # ``crawdad.intents``. (A ``StrEnum`` member would in fact match a plain string
 # here — ``str.__hash__`` precedes ``Enum.__hash__`` in the MRO — so this is a
 # layering choice, not a correctness workaround.)
-CAPTURE_ADMITTED_TIERS: Final[frozenset[str]] = frozenset({"open", "personal"})
+CAPTURE_ADMITTED_TIERS: Final[frozenset[str]] = frozenset(
+    {"open", "personal", "intimate"}
+)
 
 # The ceiling assumed for a channel with no ``channel_privacy_tiers`` entry.
 # Ingest writes are personal by default per FEAT-011, so a missing entry never

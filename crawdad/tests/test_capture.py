@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+import pytest
+
 from crawdad.capture import MessageCapture
 
 if TYPE_CHECKING:
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 class _FakeAuthor:
     name: str
     display_name: str = ""
+    id: int = 7
+    bot: bool = False
 
 
 @dataclass
@@ -108,7 +112,8 @@ class TestOnMessage:
         """A captured message carries id/timestamp/content/author."""
         capture = MessageCapture(capture_dir=tmp_path / "discord-capture")
         await capture.on_message(
-            _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00")
+            _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00"),
+            privacy_tier="personal",
         )
 
         path = tmp_path / "discord-capture" / "general" / "2026-06-26.jsonl"
@@ -116,14 +121,43 @@ class TestOnMessage:
         assert len(records) == 1
         assert records[0]["id"] == "100"
         assert records[0]["content"] == "hi"
-        assert records[0]["author"] == {"name": "Ada"}
+        assert records[0]["author"] == {"id": "7", "name": "Ada", "isBot": False}
         assert records[0]["timestamp"].startswith("2026-06-26T10:00:00")
+
+    @pytest.mark.parametrize("tier", ["open", "personal", "intimate"])
+    async def test_record_carries_the_declared_tier_and_the_ids(
+        self, tmp_path: Path, tier: str
+    ) -> None:
+        """#1262: the record says how private it is, where it was said and by whom.
+
+        The folder is named after the channel, and a name says nothing about
+        which channel it was, so the ids go in the record. The keys are the ones
+        ``creek.ingest.discord`` reads back.
+        """
+        capture = MessageCapture(capture_dir=tmp_path / "cap")
+        msg = _FakeMessage(
+            id=1,
+            content="a note worth keeping in the vault",
+            created_at=datetime.fromisoformat("2026-06-26T10:00:00").replace(
+                tzinfo=UTC
+            ),
+            author=_FakeAuthor(name="helper", id=4242, bot=True),
+            channel=_FakeChannel(name="journal", id=555),
+        )
+
+        await capture.on_message(msg, privacy_tier=tier)
+
+        record = _read_jsonl(tmp_path / "cap" / "journal" / "2026-06-26.jsonl")[0]
+        assert record["privacy_tier"] == tier
+        assert record["channelId"] == "555"
+        assert record["author"] == {"id": "4242", "name": "helper", "isBot": True}
 
     async def test_reply_records_reference(self, tmp_path: Path) -> None:
         """A reply captures the replied-to message id for the parser."""
         capture = MessageCapture(capture_dir=tmp_path / "cap")
         await capture.on_message(
-            _message(msg_id=101, content="re", ts="2026-06-26T10:01:00", reference=100)
+            _message(msg_id=101, content="re", ts="2026-06-26T10:01:00", reference=100),
+            privacy_tier="personal",
         )
         record = _read_jsonl(tmp_path / "cap" / "general" / "2026-06-26.jsonl")[0]
         assert record["reference"] == {"messageId": "100"}
@@ -132,8 +166,8 @@ class TestOnMessage:
         """The same message id twice writes only one line (idempotent)."""
         capture = MessageCapture(capture_dir=tmp_path / "cap")
         msg = _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00")
-        await capture.on_message(msg)
-        await capture.on_message(msg)
+        await capture.on_message(msg, privacy_tier="personal")
+        await capture.on_message(msg, privacy_tier="personal")
         records = _read_jsonl(tmp_path / "cap" / "general" / "2026-06-26.jsonl")
         assert len(records) == 1
 
@@ -149,15 +183,15 @@ class TestOnMessage:
             author=_FakeAuthor(name="ada#1", display_name="Ada Lovelace"),
             channel=_FakeChannel(name="general"),
         )
-        await capture.on_message(msg)
+        await capture.on_message(msg, privacy_tier="personal")
         record = _read_jsonl(tmp_path / "cap" / "general" / "2026-06-26.jsonl")[0]
-        assert record["author"] == {"name": "Ada Lovelace"}
+        assert record["author"]["name"] == "Ada Lovelace"
 
     async def test_channel_name_with_separator_sanitised(self, tmp_path: Path) -> None:
         """A path separator in a channel name cannot escape the capture root."""
         capture = MessageCapture(capture_dir=tmp_path / "cap")
         msg = _message(msg_id=1, content="hi", ts="2026-06-26T10:00:00", channel="a/b")
-        await capture.on_message(msg)
+        await capture.on_message(msg, privacy_tier="personal")
         assert (tmp_path / "cap" / "a_b" / "2026-06-26.jsonl").is_file()
 
     async def test_parent_traversal_channel_name_falls_back_to_id(
@@ -174,7 +208,7 @@ class TestOnMessage:
             author=_FakeAuthor(name="Ada"),
             channel=_FakeChannel(name="..", id=4242),
         )
-        await capture.on_message(msg)
+        await capture.on_message(msg, privacy_tier="personal")
         # Written under the id folder inside the root — not the escaped parent.
         assert (tmp_path / "cap" / "root" / "4242" / "2026-06-26.jsonl").is_file()
         assert not (tmp_path / "cap" / "2026-06-26.jsonl").exists()
@@ -183,12 +217,28 @@ class TestOnMessage:
 class TestBackfill:
     """Backfill replays channel history and overlaps dedupe by message id."""
 
+    async def test_backfilled_records_carry_the_tier(self, tmp_path: Path) -> None:
+        """#1262: a replayed message is as private as a live one."""
+        capture = MessageCapture(capture_dir=tmp_path / "cap")
+        channel = _FakeHistoryChannel(
+            name="general",
+            history_messages=[
+                _message(msg_id=98, content="earlier", ts="2026-06-26T09:58:00")
+            ],
+        )
+
+        await capture.backfill(channel, privacy_tier="intimate")
+
+        record = _read_jsonl(tmp_path / "cap" / "general" / "2026-06-26.jsonl")[0]
+        assert record["privacy_tier"] == "intimate"
+
     async def test_fills_gap_and_overlap_is_idempotent(self, tmp_path: Path) -> None:
         """Backfill appends the earlier message; the live dup is a no-op."""
         capture = MessageCapture(capture_dir=tmp_path / "cap")
         # Live stream already captured id 100.
         await capture.on_message(
-            _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00")
+            _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00"),
+            privacy_tier="personal",
         )
         channel = _FakeHistoryChannel(
             name="general",
@@ -198,7 +248,7 @@ class TestBackfill:
             ],
         )
 
-        await capture.backfill(channel)
+        await capture.backfill(channel, privacy_tier="personal")
 
         records = _read_jsonl(tmp_path / "cap" / "general" / "2026-06-26.jsonl")
         ids = sorted(str(r["id"]) for r in records)
@@ -210,14 +260,16 @@ class TestBackfill:
         """Backfill bounds the history pull at the newest captured timestamp."""
         capture = MessageCapture(capture_dir=tmp_path / "cap")
         await capture.on_message(
-            _message(msg_id=10, content="older", ts="2026-06-26T09:00:00")
+            _message(msg_id=10, content="older", ts="2026-06-26T09:00:00"),
+            privacy_tier="personal",
         )
         await capture.on_message(
-            _message(msg_id=11, content="newer", ts="2026-06-26T10:30:00")
+            _message(msg_id=11, content="newer", ts="2026-06-26T10:30:00"),
+            privacy_tier="personal",
         )
         channel = _FakeHistoryChannel(name="general", history_messages=[])
 
-        await capture.backfill(channel)
+        await capture.backfill(channel, privacy_tier="personal")
 
         assert channel.received_after == datetime.fromisoformat(
             "2026-06-26T10:30:00"
@@ -230,7 +282,7 @@ class TestBackfill:
         capture = MessageCapture(capture_dir=tmp_path / "cap")
         channel = _FakeHistoryChannel(name="general", history_messages=[])
 
-        await capture.backfill(channel)
+        await capture.backfill(channel, privacy_tier="personal")
 
         assert channel.received_after is None
 
@@ -265,7 +317,7 @@ class TestBackfill:
                 _message(msg_id=4, content="new note", ts="2026-06-26T11:00:00"),
             ],
         )
-        await capture.backfill(channel)
+        await capture.backfill(channel, privacy_tier="personal")
 
         text = (channel_dir / "2026-06-26.jsonl").read_text(encoding="utf-8")
         assert text.count('"id": "3"') == 1  # already captured -> not re-appended
@@ -276,7 +328,8 @@ class TestBackfill:
         cap_dir = tmp_path / "cap"
         first = MessageCapture(capture_dir=cap_dir)
         await first.on_message(
-            _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00")
+            _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00"),
+            privacy_tier="personal",
         )
 
         # A brand-new instance must see id 100 as already captured.
@@ -287,7 +340,7 @@ class TestBackfill:
                 _message(msg_id=100, content="hi", ts="2026-06-26T10:00:00"),
             ],
         )
-        await second.backfill(channel)
+        await second.backfill(channel, privacy_tier="personal")
 
         records = _read_jsonl(cap_dir / "general" / "2026-06-26.jsonl")
         assert len(records) == 1  # no duplicate from the second instance

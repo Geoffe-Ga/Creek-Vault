@@ -236,19 +236,17 @@ def test_attachment_config_accepts_all_four_tier_values() -> None:
     assert config.channel_privacy_tiers[2] == "personal"
 
 
-def test_capture_admitted_tiers_excludes_intimate_and_all() -> None:
-    """#1052: only ``open`` and ``personal`` channels may be bot-captured.
+def test_capture_admits_every_tier_a_note_can_have_and_not_all() -> None:
+    """#1262: ``intimate`` channels may be captured; ``all`` still may not.
 
-    A capture record has no tier field, so a captured message arrives
-    downstream as ``unclassified``, which ranks with ``personal``
-    (``creek_mcp.tier_ceiling``, #961). Capturing an ``intimate`` channel
-    would therefore be a silent privacy de-escalation, and ``all`` admits
-    intimate content by definition. The equality (not a membership check) is
-    deliberate: adding a tier to this set must be an explicit, reviewed edit.
+    The record carries the tier now, so the three tiers a note can be filed at
+    are admitted. ``all`` is a reader's ceiling and names none of them. The
+    equality (not a membership check) is deliberate: adding a tier to this set
+    must be an explicit, reviewed edit.
     """
     from crawdad.config import CAPTURE_ADMITTED_TIERS
 
-    assert frozenset({"open", "personal"}) == CAPTURE_ADMITTED_TIERS
+    assert frozenset({"open", "personal", "intimate"}) == CAPTURE_ADMITTED_TIERS
 
 
 def test_capture_admitted_tiers_is_a_strict_subset_of_valid_tiers() -> None:
@@ -270,9 +268,7 @@ def test_capture_admitted_tiers_is_a_strict_subset_of_valid_tiers() -> None:
     )
 
     assert CAPTURE_ADMITTED_TIERS < _VALID_CHANNEL_TIERS
-    assert (
-        frozenset({"intimate", "all"}) == _VALID_CHANNEL_TIERS - CAPTURE_ADMITTED_TIERS
-    )
+    assert frozenset({"all"}) == _VALID_CHANNEL_TIERS - CAPTURE_ADMITTED_TIERS
     for tier in sorted(_VALID_CHANNEL_TIERS):
         parsed = AttachmentConfig(channel_privacy_tiers={1: tier})
         assert parsed.channel_privacy_tiers[1] == tier
