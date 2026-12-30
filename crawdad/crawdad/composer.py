@@ -16,8 +16,9 @@ FEAT-015 §pre-decided choices honoured here:
   the *result* of a draft tool call; it never asks Sonnet to draft an
   essay. Voice fidelity for drafts is owned by ``creek-tools``'s own
   LLM (FEAT-005) with its own skill-stack assembly.
-* **Paradox-tolerant.** When a tool result mentions a paradox the
-  prompt includes the "name it, never propose resolution" rule.
+* **Paradox-tolerant.** When a tool result reports a paradox (its own
+  count says so: :func:`reports_paradox`) the prompt includes the "name
+  it, never propose resolution" rule.
 * **Phase-aware.** Wavelength snapshot lands in the prompt unchanged
   so Sonnet can read the current phase/dosage.
 * **Voice-faithful.** The :class:`VoiceSkillStack` is concatenated
@@ -30,6 +31,7 @@ documented soft reply rather than crashing ``on_message``.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING
 
@@ -42,7 +44,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger("crawdad.composer")
 
-PARADOX_KEYWORDS = ("paradox", "paradoxes")
+_PARADOX = "paradox"
+"""What Creek calls its paradox lint check, and its paradox report."""
+
 _PARADOX_RULE = (
     "Paradox rule: if any tool result names a paradox, NAME the paradox "
     "in your reply but do NOT propose resolution. Paradoxes are evidence "
@@ -92,7 +96,7 @@ def build_composer_prompt(
     sections = [
         _ROLE_PREAMBLE,
         _DEFAULT_BEHAVIOR,
-        _PARADOX_RULE if _mentions_paradox(tool_results) else "",
+        _PARADOX_RULE if reports_paradox(tool_results) else "",
         f"## Voice-skill stack\n{_skills_block(skills)}",
         f"## {_wavelength_block(state)}",
         f"## {_history_block(history)}",
@@ -138,23 +142,43 @@ def _results_block(tool_results: list[ToolResult]) -> str:
     return "Tool results:\n" + "\n".join(lines)
 
 
-def _mentions_paradox(results: list[ToolResult]) -> bool:
-    """Return True when any tool result body or intent mentions a paradox.
+def reports_paradox(results: list[ToolResult]) -> bool:
+    """Return whether any tool counts a paradox among its findings (#1043).
 
-    Exported (without leading underscore via the module-level
-    :data:`PARADOX_KEYWORDS`) so :mod:`crawdad.loop` can reuse the same
-    detection rule for paradox routing. Keeping the implementation
-    here — the composer is the conceptual owner of paradox-tolerance.
+    Whether a text holds a paradox is a model's judgment. Creek makes it in the
+    paradox report and records each pair, and two answers carry the outcome as
+    data: ``creek.lint`` counts the recorded pairs, and ``creek.report`` lists
+    the paradox notes it wrote. Only those fields are read. The word "paradox"
+    in a result says nothing, since a clean lint has it too, so prose is never
+    a yes. The router's model reads the prose and can ask for the save itself.
     """
-    for result in results:
-        haystack = f"{result.intent_type} {result.body}".lower()
-        if any(kw in haystack for kw in PARADOX_KEYWORDS):
-            return True
-    return False
+    return any(_counts_a_paradox(result) for result in results)
 
 
-# Public re-export for sibling modules that need the same detection rule.
-mentions_paradox = _mentions_paradox
+def _counts_a_paradox(result: ToolResult) -> bool:
+    """Return whether *result*'s own fields count at least one paradox."""
+    try:
+        answer = json.loads(result.body)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(answer, dict):
+        return False
+    if result.intent_type == "creek.report":
+        return answer.get("report_type") == _PARADOX and bool(
+            answer.get("report_paths")
+        )
+    if result.intent_type != "creek.lint":
+        return False
+    checks = answer.get("checks")
+    return isinstance(checks, list) and any(map(_found_a_paradox, checks))
+
+
+def _found_a_paradox(check: object) -> bool:
+    """Return whether *check* is the paradox lint check and it found one."""
+    if not isinstance(check, dict) or check.get("name") != _PARADOX:
+        return False
+    count = check.get("finding_count")
+    return isinstance(count, int) and count > 0
 
 
 class SonnetComposer:

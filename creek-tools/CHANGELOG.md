@@ -679,6 +679,11 @@ to locate the originating commit for any reference below.
 - **crawdad files the paradoxes it finds (#1493).** Its automatic `creek.save`
   sent no body and no tier, so every one was refused. It now sends the text that
   named the paradox, at the strictest tier read in that turn.
+- **crawdad no longer files a paradox because it read the word (#1043, epic
+  #2155).** Any tool result with "paradox" in it filed a note in
+  `10-Liminal/Paradoxes`, a clean lint included. It now files one only when a
+  tool's own result counts one: a `creek.lint` paradox check that found some, or
+  a paradox `creek.report` that wrote some. Prose alone files nothing.
 - **Two upload behaviors are settled and written down (#2324, #2325).** After a
   whole-vault purge a staged upload's job is unknown, because an erased account
   keeps no record of it; a one-document purge still answers `purged`. Over MCP,
