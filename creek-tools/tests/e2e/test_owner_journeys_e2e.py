@@ -162,9 +162,11 @@ class _Owner:
         return result.output
 
     def write(self, name: str, title: str, day: str, body: str) -> None:
-        """Put one dated markdown note in the import folder."""
+        """Put one dated markdown note in the import folder, at the path *name*."""
         text = f"---\ndate: {day}\n---\n# {title}\n\n{body}\n"
-        (self.source / name).write_text(text, encoding="utf-8")
+        page = self.source / name
+        page.parent.mkdir(exist_ok=True)
+        page.write_text(text, encoding="utf-8")
 
     def write_topic(self) -> None:
         """Write the plain notes on the topic, and one note about nothing else."""
@@ -394,12 +396,9 @@ def test_withdraw_leaves_no_words_anywhere(owner: _Owner) -> None:
     copied to places the others are not.
     """
     owner.write_topic()
+    # An essay, because of its folder: a synchronicity takes two kinds of source.
     owner.write(
-        "essay.md",
-        "Strategy essay",
-        "2019-03-01",
-        "## Introduction\n\nIn this essay my thesis is simple: a plan is a "
-        "current.\n\n## Conclusion\n\nThe thesis holds.",
+        "essay/strategy.md", "Strategy essay", "2019-03-01", "A plan is a current."
     )
     owner.write(
         "own.md",
