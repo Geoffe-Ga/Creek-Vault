@@ -2141,6 +2141,7 @@ def _register_pipeline_tools(
             period=period,
             privacy_tier_ceiling=privacy_tier_ceiling,
             consumer=_effective_consumer(consumer),
+            request_key=bound_request_key(),
         )
 
     @server.tool(name="creek.skills.refresh")

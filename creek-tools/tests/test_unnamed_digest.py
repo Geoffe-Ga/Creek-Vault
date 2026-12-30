@@ -279,6 +279,29 @@ class TestDetectUnnamedClusters:
         assert len(clusters) == 1
         assert {f.id for f in clusters[0]} == {frag_a.id, frag_b.id}
 
+    def test_two_notes_sharing_an_id_do_not_shift_the_rest(
+        self, linker: EmbeddingLinker
+    ) -> None:
+        """Vectors are keyed by id, so a repeated one must not move the indices."""
+        gen = UnnamedDigestGenerator(embedding_linker=linker, similarity_threshold=0.99)
+        source = FragmentSource(platform=SourcePlatform.JOURNAL)
+        notes = [
+            Fragment(id=fragment_id, title=title, source=source)
+            for fragment_id, title in (
+                ("frag-copy", "alpha"),
+                ("frag-copy", "alpha"),
+                ("frag-bravo", "bravo"),
+                ("frag-first", "recurring-dream"),
+                ("frag-second", "recurring-dream"),
+            )
+        ]
+
+        clusters = gen.detect_unnamed_clusters(notes)
+
+        assert [[f.id for f in cluster] for cluster in clusters] == [
+            ["frag-first", "frag-second"]
+        ]
+
     def test_threshold_gates_cluster_membership(self, linker: EmbeddingLinker) -> None:
         """An impossibly high threshold collapses all clusters to singletons."""
         gen = UnnamedDigestGenerator(embedding_linker=linker, similarity_threshold=1.01)

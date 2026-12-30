@@ -25,6 +25,7 @@ The desk is a `Conductor` that orchestrates four kinds of collaborator:
   wrote and surfaces paradoxes a model found: the vault's `classification`
   route reads the closest cached-vector pairs (at most twelve per run) under
   the paradox report's routes, per-tier admission and strict-JSON verdicts.
+  On a hosted vault it reads the vectors that vault's link pass saved (#2633).
   With no cached vectors, no model, or an unusable answer it finds none and
   records why (`paradox_refusal`); no phase or confidence label stands in
   (#2235).

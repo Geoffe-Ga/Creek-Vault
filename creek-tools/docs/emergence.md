@@ -23,7 +23,7 @@ The audit below maps each §10 criterion to its code path and test, so a future 
 | Criterion | Implementation |
 |---|---|
 | **Weekly cadence** | Digest filename is `<iso-year>-W<week>`; runs are de-duplicated by week. |
-| **Embedding similarity within Unnamed** | Cosine similarity over sentence-transformer embeddings. Threshold defaults to **0.7** (deliberately loose so faint clusters surface). |
+| **Embedding similarity within Unnamed** | Cosine similarity over embeddings of the notes' titles, made by the local model or, on a hosted vault asked through `creek.report`, on the route its link pass uses ([#2633](https://github.com/Geoffe-Ga/Creek-Vault/issues/2633)). An intimate title is never sent to a hosted route, and the digest says how many notes were left out. Threshold defaults to **0.7** (deliberately loose so faint clusters surface). |
 | **Surface clusters** | Fragments are grouped by similarity; the digest renders one section per cluster with excerpts. |
 | **Reflection prompt** | A non-prescriptive prompt asks what the clustered fragments share that the current ontology cannot express. |
 
@@ -59,7 +59,7 @@ Re-running is idempotent (#1320) — a fragment pair already captured by an exis
 
 §10.3's fourth criterion, "not obviously about the same project", was approximated by a regex status-phrase and proper-noun filter; #2160 deleted it rather than guess meaning from keywords, which left cosine as the only filter. Since #2238 the vault's `classification` model answers it: `LiminalJudge.coincidences` in [`creek/generate/liminal_judge.py`](../creek/generate/liminal_judge.py), on the paradox report's routes, per-tier admission (a fragment with no `privacy_tier` counts as `personal`) and strict-JSON verdicts, with the model pin as the admission test over MCP. With no model, no admitting route, or an unusable answer the report refuses and writes nothing (`creek report` exits 1; `creek fill` reports the step failed and carries on); it never falls back to the threshold alone, and the regex filter does not come back. A pair the model declines is not recorded and is asked again next run. The pinned values live in [`creek/generate/synchronicity.py`](../creek/generate/synchronicity.py); the regression tests in [`tests/test_synchronicity.py`](../tests/test_synchronicity.py) cover each criterion. A regression PR that loosens any threshold without updating both tests and this doc fails the build.
 
-Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score, the time gap in days, the model's one-sentence `meaning` and `judged_by`, and a reflection prompt. CLI: `creek report --type synchronicity`.
+Output: `10-Liminal/Synchronicities/<id>.md` linking the pair, the cosine score, the time gap in days, the model's one-sentence `meaning` and `judged_by`, and a reflection prompt. CLI: `creek report --type synchronicity`. With two or more fragments and no cached vectors it exits 1 (`no embeddings cached`), since nothing was compared.
 
 ---
 

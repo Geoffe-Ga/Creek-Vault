@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
     from creek.config import EmbeddingsConfig
     from creek.generate.liminal_judge import LiminalJudge, Verdict
+    from creek.link.embeddings import TextEmbedder
     from creek.models import Fragment, FragmentLevel
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,20 @@ def _normalise_resonance(
         type(resonance).__name__,
     )
     return None
+
+
+SYNCHRONICITY_EMBEDDINGS_UNAVAILABLE_REASON: str = (
+    "no embeddings cached; run `creek link --method embeddings` first"
+)
+"""Why a synchronicity report refused for want of vectors. Fixed text."""
+
+
+class SynchronicityEmbeddingsUnavailableError(RuntimeError):
+    """No fragment has a cached embedding, so no pair was compared (#2633)."""
+
+    def __init__(self) -> None:
+        """Carry the fixed reason."""
+        super().__init__(SYNCHRONICITY_EMBEDDINGS_UNAVAILABLE_REASON)
 
 
 class SynchronicityDetector:
@@ -427,6 +442,7 @@ def generate_synchronicities(
     *,
     judge: LiminalJudge | None = None,
     override: PrivacyTierOverride = PrivacyTierOverride.ALL,
+    embedder: TextEmbedder | None = None,
 ) -> list[Path]:
     """Write a note for each close cross-source pair a model calls a coincidence.
 
@@ -447,8 +463,7 @@ def generate_synchronicities(
     neither sent again nor rewritten — necessary because
     :attr:`Synchronicity.id` is a fresh ``uuid`` per record, so the filename
     alone is not stable across runs. A pair the model declined is not
-    recorded, so a later run asks again. An empty embeddings cache yields no
-    resonances, no question and no notes.
+    recorded, so a later run asks again.
 
     Args:
         vault_path: Root of the Obsidian vault.
@@ -460,11 +475,17 @@ def generate_synchronicities(
             admits its raw front matter, and only an admitted fragment's
             cached vector is paired, so an above-ceiling fragment is never
             shown to *judge* nor recorded in a note.
+        embedder: The route whose cached vectors are read (#2633), or ``None``
+            for the local model's. It names a vector space here; nothing is
+            embedded on it.
 
     Returns:
         Paths of the synchronicity notes written this run (empty when none).
 
     Raises:
+        SynchronicityEmbeddingsUnavailableError: When there are two or more
+            fragments and none has a cached vector: nothing was compared, and
+            an empty result would read as "no coincidence".
         LiminalJudgmentRefusedError: When candidates await judgment and there
             is no model, no route may see one, or a call failed or came back
             unusable. Nothing is written.
@@ -473,13 +494,15 @@ def generate_synchronicities(
 
     passages = _admitted_passages(vault_path, override)
     fragments = {fid: passage.fragment for fid, passage in passages.items()}
-    linker = EmbeddingLinker(embeddings_config)
+    linker = EmbeddingLinker(embeddings_config, embedder=embedder)
     cache = linker.load_cache(embeddings_cache_path(vault_path))
     # Only an admitted fragment's vector is paired (#2241).
     embeddings = {
         fid: cached.vector for fid, cached in cache.items() if fid in fragments
     }
-    resonances = linker.find_resonances(embeddings, fragments) if embeddings else []
+    if len(fragments) >= _PAIR_SIZE and not embeddings:
+        raise SynchronicityEmbeddingsUnavailableError
+    resonances = linker.find_resonances(embeddings, fragments)
     detector = SynchronicityDetector()
     already = _existing_synchronicity_pairs(vault_path)
     candidates = [

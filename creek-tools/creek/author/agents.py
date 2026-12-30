@@ -260,7 +260,7 @@ class DeskRoute:
     """Where one desk run's texts are embedded (#2626).
 
     The route is chosen by the caller, from the vault's configuration, and
-    the two retrieval agents share it. Each text's own tier still meets the
+    the desk's agents share it. Each text's own tier still meets the
     route's gate, so choosing one admits nothing.
 
     Attributes:
@@ -1470,7 +1470,9 @@ def _load_passages(vault: Path, override: PrivacyTierOverride | None) -> list[Pa
     ]
 
 
-def _cached_vectors(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
+def _cached_vectors(
+    vault: Path, config: CreekConfig, embedder: TextEmbedder | None = None
+) -> EmbeddingMatrix:
     """Return the vault's cached fragment vectors as one float32 matrix.
 
     Read through :meth:`EmbeddingLinker.load_cache_vectors` (#2190): the same
@@ -1488,6 +1490,8 @@ def _cached_vectors(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
     Args:
         vault: The vault whose embeddings cache is read.
         config: The vault's configuration.
+        embedder: The route whose vectors are read, or ``None`` for the local
+            model's (#2633). Nothing is embedded on it.
 
     Returns:
         Fragment id to vector; empty with no cache.
@@ -1497,9 +1501,9 @@ def _cached_vectors(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
             cache (the ``[embeddings]`` extra is not installed).
     """
     try:
-        cache = EmbeddingLinker(config.embeddings).load_cache_vectors(
-            embeddings_cache_path(vault)
-        )
+        cache = EmbeddingLinker(
+            config.embeddings, embedder=embedder
+        ).load_cache_vectors(embeddings_cache_path(vault))
     except ImportError as exc:
         raise ParadoxEmbeddingsUnavailableError(
             PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
@@ -1549,8 +1553,14 @@ class _SharedVectors:
     ``list[float]`` per fragment (~8x that).
     """
 
-    def __init__(self) -> None:
-        """Start empty."""
+    def __init__(self, embedder: TextEmbedder | None = None) -> None:
+        """Start empty.
+
+        Args:
+            embedder: The route whose vectors are read, or ``None`` for the
+                local model's. Fixed here, so the memo holds one vector space.
+        """
+        self._embedder = embedder
         self._lock = threading.Lock()
         self._key: tuple[Path, EmbeddingsConfig, _CacheSignature] | None = None
         self._vectors: EmbeddingMatrix | None = None
@@ -1573,7 +1583,7 @@ class _SharedVectors:
         key = (vault, config.embeddings, signature)
         with self._lock:
             if self._vectors is None or self._key != key:
-                self._vectors = _cached_vectors(vault, config)
+                self._vectors = _cached_vectors(vault, config, self._embedder)
                 self._key = key
             return self._vectors
 
@@ -1680,14 +1690,21 @@ class OntologySpecialist:
 
     name = "ontology"
 
-    def __init__(self, *, admit: Callable[[LLMProvider], bool] | None = None) -> None:
-        """Record the provider admission test.
+    def __init__(
+        self,
+        *,
+        admit: Callable[[LLMProvider], bool] | None = None,
+        embedder: TextEmbedder | None = None,
+    ) -> None:
+        """Record the provider admission test and the vectors' route.
 
         Args:
             admit: An extra test a configured provider must pass, or ``None``.
+            embedder: The route whose cached vectors are compared (#2633), or
+                ``None`` for the local model's. Nothing is embedded on it.
         """
         self.admit = admit
-        self._vectors = _SharedVectors()
+        self._vectors = _SharedVectors(embedder)
 
     def gather(
         self,
@@ -1742,7 +1759,8 @@ def default_specialists(
     Args:
         paradox_admit: The ontology agent's provider admission test (a pinned
             surface's model pin), or ``None``.
-        route: Where the graph and retrieval agents embed (#2626).
+        route: Where the graph and retrieval agents embed (#2626), and whose
+            saved vectors the ontology agent compares (#2633).
 
     Returns:
         The three specialists, in order.
@@ -1753,5 +1771,5 @@ def default_specialists(
     return [
         GraphSpecialist(retrieval=retrieval),
         retrieval,
-        OntologySpecialist(admit=paradox_admit),
+        OntologySpecialist(admit=paradox_admit, embedder=route.embedder),
     ]

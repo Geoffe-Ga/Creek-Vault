@@ -39,6 +39,9 @@ import pytest
 
 from creek.config import CreekConfig, EmbeddingsConfig
 from creek.generate.paradox import PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
+from creek.generate.synchronicity import (
+    SYNCHRONICITY_EMBEDDINGS_UNAVAILABLE_REASON,
+)
 from creek.link import embeddings as embeddings_module
 from creek.link.embeddings import (
     EMBEDDING_MODEL_UNAVAILABLE_REASON,
@@ -336,10 +339,9 @@ def test_cache_only_reports_never_load_the_embedding_model(setup: _Setup) -> Non
     """``paradox`` and ``synchronicity`` read the parquet cache and nothing else.
 
     With a loader that would fail, the loader is never asked for a model.
-    ``synchronicity`` succeeds on an empty cache; since #2160 ``paradox``
-    refuses it by its own fixed reason, because with no cached vector there is
-    no candidate pair for a model to judge — not because a model failed to
-    load.
+    Each refuses an empty cache by its own fixed reason (#2160, #2633),
+    because with no cached vector there is no candidate pair for a model to
+    judge — not because a model failed to load.
     """
     synchronicity = report_tool(
         vault_path=setup.vault,
@@ -352,7 +354,8 @@ def test_cache_only_reports_never_load_the_embedding_model(setup: _Setup) -> Non
         privacy_tier_ceiling=TierCeiling.ALL,
     )
 
-    assert synchronicity["status"] == "ok"
+    assert synchronicity["status"] == "refused"
+    assert synchronicity["reason"] == SYNCHRONICITY_EMBEDDINGS_UNAVAILABLE_REASON
     assert paradox["status"] == "refused"
     assert paradox["reason"] == PARADOX_EMBEDDINGS_UNAVAILABLE_REASON
     assert setup.loads == []
