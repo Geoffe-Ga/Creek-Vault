@@ -31,6 +31,7 @@ from creek_mcp.access_log import (
     alert_on_tampering,
     bound_request,
     canonical_line,
+    mark_log_end,
     read_head,
     read_rows,
     returns_content,
@@ -483,6 +484,122 @@ def test_an_unreadable_log_is_its_own_alert(
     assert [record.getMessage() for record in caplog.records] == [
         "access log integrity alert type=unreadable count=1"
     ]
+
+
+def _drop_the_first_row(vault: Path) -> None:
+    """Rewrite the log without its first row."""
+    kept = _lines(vault)[1:]
+    (vault / ACCESS_LOG_RELPATH).write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
+def _drop_the_last_row(vault: Path) -> None:
+    """Truncate the log by one row, leaving the anchor."""
+    kept = _lines(vault)[:-1]
+    (vault / ACCESS_LOG_RELPATH).write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
+def _edit_the_last_row(vault: Path) -> None:
+    """Change one field of the last row, leaving the anchor."""
+    lines = _lines(vault)
+    lines[-1] = canonical_line(json.loads(lines[-1]) | {"consumer": "someone-else"})
+    (vault / ACCESS_LOG_RELPATH).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _delete_the_log(vault: Path) -> None:
+    """Remove the log, leaving the anchor."""
+    (vault / ACCESS_LOG_RELPATH).unlink()
+
+
+def _delete_the_anchor(vault: Path) -> None:
+    """Remove the anchor, leaving the log."""
+    (vault / ACCESS_HEAD_RELPATH).unlink()
+
+
+@pytest.mark.parametrize(
+    ("tamper", "expected"),
+    [
+        (
+            _drop_the_first_row,
+            {IntegrityProblem.OUT_OF_ORDER: 1, IntegrityProblem.BROKEN_LINK: 1},
+        ),
+        (_drop_the_last_row, {IntegrityProblem.HEAD_MISMATCH: 1}),
+        (_edit_the_last_row, {IntegrityProblem.HEAD_MISMATCH: 1}),
+        (_delete_the_log, {IntegrityProblem.HEAD_MISMATCH: 1}),
+        (_delete_the_anchor, {IntegrityProblem.HEAD_MISSING: 1}),
+    ],
+)
+def test_rows_written_after_the_mark_do_not_change_what_is_found(
+    tmp_path: Path,
+    tamper: Callable[[Path], None],
+    expected: dict[IntegrityProblem, int],
+) -> None:
+    """A check made after the first answers finds what one before them would.
+
+    The next append writes a new anchor, so without the mark a missing anchor
+    would be repaired, unreported, by the first request of the process.
+    """
+    for _ in range(3):
+        _append(tmp_path)
+    tamper(tmp_path)
+    assert verify_access_log(tmp_path).problems == expected
+
+    mark = mark_log_end(tmp_path)
+    for _ in range(2):
+        _append(tmp_path)
+
+    assert verify_access_log(tmp_path, mark).problems == expected
+
+
+@pytest.mark.parametrize("rows", [0, 3])
+def test_a_row_half_written_during_the_check_is_not_a_problem(
+    tmp_path: Path, rows: int
+) -> None:
+    """A row whose anchor is not written yet lies after the mark, so is not read."""
+    for _ in range(rows):
+        _append(tmp_path)
+    mark = mark_log_end(tmp_path)
+    (tmp_path / ACCESS_LOG_RELPATH).parent.mkdir(parents=True, exist_ok=True)
+    with (tmp_path / ACCESS_LOG_RELPATH).open("a", encoding="utf-8") as handle:
+        handle.write('{"seq": ')
+
+    assert verify_access_log(tmp_path, mark).problems == {}
+
+
+def test_a_log_cut_after_the_mark_is_still_found(tmp_path: Path) -> None:
+    for _ in range(3):
+        _append(tmp_path)
+    mark = mark_log_end(tmp_path)
+    _drop_the_last_row(tmp_path)
+
+    assert verify_access_log(tmp_path, mark).problems == {
+        IntegrityProblem.HEAD_MISMATCH: 1
+    }
+
+
+@pytest.mark.parametrize("rows_since", [0, 1])
+def test_a_vault_purge_after_the_mark_is_not_tampering(
+    tmp_path: Path, rows_since: int
+) -> None:
+    """A purge removes the log and its anchor, and its own row starts a new one."""
+    for _ in range(3):
+        _append(tmp_path)
+    mark = mark_log_end(tmp_path)
+    _delete_the_log(tmp_path)
+    _delete_the_anchor(tmp_path)
+    for _ in range(rows_since):
+        _append(tmp_path)
+
+    assert verify_access_log(tmp_path, mark).problems == {}
+
+
+def test_a_marked_log_that_cannot_be_read_is_its_own_problem(tmp_path: Path) -> None:
+    path = tmp_path / ACCESS_LOG_RELPATH
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xfe\n")
+
+    assert verify_access_log(tmp_path, mark_log_end(tmp_path)).problems == {
+        IntegrityProblem.UNREADABLE: 1
+    }
 
 
 # --------------------------------------------------------------------------- #

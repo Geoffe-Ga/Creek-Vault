@@ -445,6 +445,12 @@ to locate the originating commit for any reference below.
     standard library, the dependencies and Creek again. The image now holds it.
   - The background index check started while the reflection that asked for it
     was still being answered. It now starts once no reflection is waiting.
+- **A woken vault answers before it checks its access log (#2389).** Every start
+  read and hashed the whole log before the vault could answer anything. The
+  check still runs once per start, with the same alerts, but a minute later on a
+  worker thread, or when the vault stops if that comes first. It covers the log
+  as it stood at the start, so rows written meanwhile cannot hide damage or be
+  mistaken for it.
 - **A link planted in the vault cannot carry outside text out of it (#1797).**
   The voice samples, profiles and style fingerprint, the tag garden, the
   compost and unnamed notes, cluster names, the review queue, the pages a
