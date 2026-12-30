@@ -37,7 +37,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
-from creek.atomize.split import SentenceTokenizer, default_sentence_tokenizer, split
+from creek.atomize.split import (
+    SentenceTokenizer,
+    cut,
+    default_sentence_tokenizer,
+    split,
+)
+from creek.classify.turns import parts
 from creek.ingest.base import IngestedFragment
 from creek.models import (
     Dosage,
@@ -413,6 +419,35 @@ def without_own_phase(fragment: Fragment) -> Fragment:
     return fragment.model_copy(update={"wavelength": wavelength})
 
 
+def _joined(
+    note: IngestedFragment,
+    sorted_parts: list[tuple[IngestedFragment, bool]],
+    classifier: Classifier,
+) -> list[tuple[IngestedFragment, bool]]:
+    """Return *sorted_parts* with neighbours in the same phase made one part.
+
+    The model can see a turn between two passages, and give the same phase to
+    the parts on both sides of it. A part that shows no phase goes with the one
+    before it. Only a joined part is sorted again.
+    """
+    texts = [part.body for part, _verdict in sorted_parts]
+    phases = [Phase(part.fragment.wavelength.phase) for part, _verdict in sorted_parts]
+    joined = parts([f"{text}\n\n" for text in texts], phases)
+    if len(joined) in (1, len(texts)):
+        return sorted_parts
+    known = {part.body: (part, verdict) for part, verdict in sorted_parts}
+    result: list[tuple[IngestedFragment, bool]] = []
+    for piece in cut(note, joined):
+        if piece.body not in known:
+            result.append(classifier(_with_open_phase(piece)))
+            continue
+        part, verdict = known[piece.body]
+        named = {"id": piece.fragment.id, "title": piece.fragment.title}
+        fragment = part.fragment.model_copy(update=named)
+        result.append((IngestedFragment(fragment=fragment, body=piece.body), verdict))
+    return result
+
+
 def _cut_at_turns(
     note: IngestedFragment,
     classifier: Classifier,
@@ -438,7 +473,8 @@ def _cut_at_turns(
     ):
         return None
     sorted_parts = [classifier(_with_open_phase(part)) for part in find_turns(note)]
-    phases = {part.fragment.wavelength.phase for part, verdict in sorted_parts}
+    sorted_parts = _joined(note, sorted_parts, classifier)
+    phases = {part.fragment.wavelength.phase for part, _verdict in sorted_parts}
     if len(phases - {Phase.UNCLASSIFIED.value}) < 2:
         return None
     return ClassificationTree(

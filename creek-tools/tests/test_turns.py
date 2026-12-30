@@ -300,6 +300,29 @@ def test_a_turn_the_parts_do_not_show_cuts_nothing(tmp_path: Path) -> None:
     assert only["child_ids"] == []
 
 
+def test_neighbours_in_one_phase_become_one_part(tmp_path: Path) -> None:
+    """A turn that isn't one between two parts, beside one that is."""
+    body = f"{LOW}\n\n{UP}\n\n{HOW_TO}"
+    vault = _Vault(tmp_path, body, SourcePlatform.MARKDOWN)
+    sorts = {
+        LOW[:30]: Phase.BOTTOMING_OUT,
+        UP[:30]: Phase.RESTORATION,
+        HOW_TO[:30]: Phase.RESTORATION,
+    }
+    turns = _answer(
+        ("I have nothing left", "bottoming_out"),
+        ("A little strength", "restoration"),
+        ("Set the hive on level", "rising"),
+    )
+    assert vault.sort(sorts, turns) == 6  # the note, turns, three parts, one joined
+    notes = vault.notes()
+    assert sorted(notes) == ["The year", "The year (1 of 2)", "The year (2 of 2)"]
+    first, second = notes["The year (1 of 2)"], notes["The year (2 of 2)"]
+    assert (first.content, second.content) == (LOW, f"{UP}\n\n{HOW_TO}")
+    assert second["wavelength"]["phase"] == "restoration"
+    assert notes["The year"]["child_ids"] == [first["id"], second["id"]]
+
+
 def test_a_note_that_shows_no_phase_stays_whole(tmp_path: Path) -> None:
     """An open phase is an answer, and no reason to ask every sentence (#2587)."""
     body = "\n\n".join([HOW_TO] * 4)
