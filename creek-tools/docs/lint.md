@@ -127,6 +127,21 @@ Deterministic (always run by default):
   text was kept out of them, counted per folder and with the command that
   replaces them (#1280). No file is named, because a thread or eddy skill's
   filename is its title.
+- `privacy-level` — notes with a lower privacy level than their original
+  Markdown file names, listed by path with both levels. Before #1406, one slip
+  in a file's header, such as a second colon in the title, lost its
+  `privacy_tier: intimate` and the note was filed as `personal`. A new import
+  does not change the level of a note already filed, so this finds them (#2632).
+  Nothing in the vault says who set a level, so a note you lowered yourself is
+  listed too. That is not an error, and the list goes quiet once the original
+  says the same. To correct a note, change `privacy_tier` in the note; Creek
+  never changes it for you. A header that can't be read counts as `intimate`,
+  as it does on import. The check looks for originals where the note says they
+  are and, outside the vault, under the source folders in `creek_config.yaml`.
+  When one is gone, the note can still show a header Creek kept in its text;
+  otherwise the summary counts the note as one it can't check. It also counts
+  notes and folders it didn't look in, because they are links out of the vault
+  or can't be opened.
 
 Semantic (run when `--since` or an explicit `--check` is passed):
 

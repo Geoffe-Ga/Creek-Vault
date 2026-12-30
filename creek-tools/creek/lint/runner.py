@@ -19,6 +19,7 @@ from creek.lint.checks import (
     decision_source,
     duplicate_source,
     orphan_compiled,
+    privacy_level,
     root_hygiene,
     skill_size_budget,
     stale_skills,
@@ -107,6 +108,7 @@ DETERMINISTIC_CHECKS: tuple[str, ...] = (
     "decision-source",
     "duplicate-source",
     "stale-skills",
+    "privacy-level",
 )
 """Cheap checks that always run by default (link graph + frontmatter only)."""
 
@@ -137,6 +139,7 @@ _REGISTRY: dict[str, _CheckCallable] = {
     "decision-source": decision_source.run,
     "duplicate-source": duplicate_source.run,
     "stale-skills": stale_skills.run,
+    "privacy-level": privacy_level.run,
 }
 
 _INDEX_AWARE: dict[str, _IndexAwareCheck] = {
