@@ -121,13 +121,13 @@ def derived_link_tiers(
     (``INTIMATE``) is the right answer for a target no fragment names: nobody
     has vouched for it.
 
-    **The caller supplies the source tiers, and the two callers disagree on
-    purpose.** :mod:`creek.generate.state` reads them with
-    :func:`~creek.classify.privacy_filter.raw_privacy_tier`, where a *missing*
-    ``privacy_tier`` key fails closed to ``INTIMATE``.
-    :mod:`creek.generate.skills` reads them with
-    :func:`~creek.classify.privacy_filter.tier_of`, where a missing key is the
-    model's ``UNCLASSIFIED`` default and so ranks with ``PERSONAL`` (#876).
+    **The caller supplies the source tiers, and the two callers read them
+    differently.** :mod:`creek.generate.state` uses
+    :func:`~creek.classify.privacy_filter.raw_privacy_tier`, where a fragment
+    with no ``privacy_tier`` key is ``PERSONAL`` (ADR-0021).
+    :mod:`creek.generate.skills` uses
+    :func:`~creek.classify.privacy_filter.tier_of`, where the same fragment has
+    the model's ``UNCLASSIFIED`` default, which ranks with ``PERSONAL`` (#876).
     Neither is this function's business: it groups whatever evidence it is
     handed, and each generator owns the same reader for a thread's members that
     it already owns for the thread's fragments — a generator that ranked a

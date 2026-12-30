@@ -2526,6 +2526,14 @@ to locate the originating commit for any reference below.
   (`retry-policy.json`, the `ErrorEnvelope` schema, the manifest), the OpenAPI
   golden, both contract ADRs, ADR-0015 and `docs/api.md` move with it.
 
+- Docs: three records say what is true now. Both Adepthood contract ADRs record
+  the owner's ruling of 2026-08-21 that `F1..F10`, the APTITUDE Stages, the
+  Aspects of Wholeness and the Modes are one set of ten positions, joined on
+  colour, and keep the old ruling as marked history (#1094). ADR-0016 and
+  `docs/pool-measurement-pin.md` say that the shared-pool decision has been in
+  force since 2026-10-21 (#1903). The pages that still said a fragment with no
+  `privacy_tier` counts as `intimate` say `personal` (#2618). No behaviour
+  changes.
 - Docs: the fleet-alert receiver is described as it is now. The
   `pool_admin_key` module docstring and `docs/pool-measurement-pin.md` said
   adepthood's receiver "admits six kinds and not even `pool_credential_orphan`"

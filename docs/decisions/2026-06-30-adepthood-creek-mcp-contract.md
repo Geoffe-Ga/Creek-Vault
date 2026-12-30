@@ -161,9 +161,20 @@ every managed vault: it selects the vault realm for the `/mcp` subtree and the
 two metadata paths below (`creek_mcp/provisioning/pilot_control.py`), and the
 replay router replays `/mcp` to the owner's Machine — by the per-allocation
 routing credential, or, given `--oauth-authorization-server`, by an agent
-token's verified `sub` (`creek_mcp/httpapi/routing.py`). The resource URL of a
-managed vault is therefore the edge's, `https://<pilot-app>.fly.dev/mcp`, shared
-by all of them; the Machine pins `sub` to its own consumer identity so it
+token's verified `sub` (`creek_mcp/httpapi/routing.py`).
+
+**Each managed vault can have a resource URL of its own (#2002, #2003,
+#2004).** With `--per-allocation-mcp-resource`, a new allocation is given
+`https://<pilot-app>.fly.dev/a/<slug>/mcp`
+(`creek_mcp/provisioning/models.py::allocation_mcp_resource_url`), and the edge
+routes that exact path and its RFC 9728 metadata path. A token minted for one
+vault's address is then refused at every other vault, at the edge and at the
+Machine. The switch is off by default. An allocation made without it, or not yet
+rolled to its own address, uses the edge's `https://<pilot-app>.fly.dev/mcp`,
+which such allocations share, until the operator adds
+`--refuse-shared-mcp-audience`. The order to do that in is in
+[`creek-tools/docs/provisioning-control-plane.md`](../../creek-tools/docs/provisioning-control-plane.md#rolling-every-allocation-off-the-shared-audience-2004).
+Under either address the Machine pins `sub` to its own consumer identity, so it
 accepts no one else's token.
 
 **Provisioning writes the settings (#1974, closed by #1983).** The Machine
@@ -173,9 +184,10 @@ environment. Given `--oauth-authorization-server`
 `creek_mcp/provisioning/pilot_cli.py`), the control plane stores both per
 activation in its encrypted bundle and writes them into every vault Machine it
 provisions from then on (`creek_mcp/provisioning/worker_cli.py::mcp_oauth_settings`,
-`creek_mcp/provisioning/fly.py`). The resource is the handed-off `/v1` vault
-URL with `/v1` replaced by `/mcp`, the same derivation Adepthood applies
-(`creek_mcp/provisioning/models.py::mcp_resource_url`); the issuer is stored
+`creek_mcp/provisioning/fly.py`). The shared resource is the handed-off `/v1`
+vault URL with `/v1` replaced by `/mcp`
+(`creek_mcp/provisioning/models.py::mcp_resource_url`), and a per-allocation one
+adds that vault's slug, as above; the issuer is stored
 verbatim. Provisioning does not write `CREEK_MCP_JWKS_URL`, which stays an
 optional override (`creek_mcp/oauth_resource.py::JWKS_URL_ENV`). Machine
 verification stays exact per activation, so an allocation provisioned before
@@ -512,11 +524,13 @@ Refusals carry the canonical four keys and one of three reasons, no others:
 `entry_ref must not be blank` (a malformed call, refused before any vault read
 and without an audit append), `entry_ref not found`, and the generic
 above-ceiling reason. The gate compares the fragment's **current persisted**
-tier — read through the shared source-tier walk, never a caller-declared tier —
-and fails closed to `intimate` both for a fragment whose `privacy_tier` key is
-missing entirely and for an id that resolves to nothing. Note that an explicit
-`unclassified` tier ranks with `personal` (#961), so it is admitted at
-`privacy_tier_ceiling=personal` and refused at `open`.
+tier — read through the shared source-tier walk, never a caller-declared tier.
+A fragment with no `privacy_tier` at all is `personal`
+([ADR-0021](../../creek-tools/docs/architecture/ADR/0021-the-owner-sets-the-privacy-level.md)),
+and an explicit `unclassified` ranks with `personal` (#961), so both are
+admitted at `privacy_tier_ceiling=personal` and refused at `open`. An id that
+resolves to nothing, which includes a fragment whose level nobody can read,
+fails closed to `intimate`.
 
 There is **no per-fragment classify-and-write**, and that is a decision rather
 than an omission: it would be a new mutation surface sitting awkwardly beside
@@ -716,7 +730,8 @@ canonically in
 `…/models.py`. Adepthood addresses its counterpart axis as **Aspects** and its
 curriculum axis as **Stages**, so the three names are expected to line up
 member-for-member — but **that alignment is at the naming layer only; it is
-not a semantic identity.** That hedge is not optional here: it is the ruling
+not a semantic identity.** *(Overturned: amended 2026-12-30, below.)* That hedge
+is not optional here: it is the ruling
 of the Accepted sibling ADR
 [`2026-07-31-adepthood-http-application-api.md`](./2026-07-31-adepthood-http-application-api.md)
 (*"the F1–F10 ↔ ten-stage numeric coincidence is not a semantic identity"*),
@@ -725,12 +740,29 @@ Adepthood per-stage `fullness` are different quantities under matching names,
 and nothing may be projected from one onto the other on the strength of the
 name alone.
 
+> **Amended 2026-12-30 (#1094): the ten positions are one set.** The owner
+> ruled on 2026-08-21 that `F1..F10`, the APTITUDE Stages, the Aspects of
+> Wholeness and the Modes are **one set of ten developmental positions under
+> several names**. F1 *is* Stage 1. The ruling is recorded in adepthood's
+> [ADR 0004](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/adr/0004-creek-vault-http-application-boundary.md),
+> in its note of 2026-08-21, and restated in its
+> [contract document](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/creek-vault-mcp-contract.md).
+> The paragraph above is kept as the record of what this draft said before.
+>
+> *Still standing:* Creek's `share` is a fraction of the classified corpus, and
+> the `fullness` Adepthood works out from a person's own habits, practice and
+> course is a different measurement of the same ten positions. Adepthood owns
+> the projection and the rendering; Creek publishes its own count and share and
+> names no stage or aspect. A projection rests on the ruling and is joined on
+> colour ([open question 7](#open-questions-resolve-before-accepted)), never on
+> a name.
+
 > **Unverified from this repo.** Nothing in this repository records
 > Adepthood's Aspect or Stage definitions, names, or ordering. The
-> member-for-member alignment above is asserted by the Adepthood side
-> (`adepthood#950`) and mirrored here; it is not something Creek's own
-> sources can show. Only the Creek half — the frequency axis of §6.1 and its
-> implementation — is verifiable in-tree.
+> member-for-member alignment above is Adepthood's record (`adepthood#950`,
+> and the ruling the amendment cites), mirrored here; it is not something
+> Creek's own sources can show. Only the Creek half — the frequency axis of
+> §6.1 and its implementation — is verifiable in-tree.
 
 `ONTOLOGY_VERSION` **is** a code constant:
 `creek_mcp/contract.py` holds `ONTOLOGY_VERSION: Final[str] =
@@ -779,9 +811,9 @@ frequency vocabulary is classified *along*, not other names for it:
 
 - **Modes** — the five functional stances §7.2 names (Inhabit, Express,
   Collaborate, Integrate, Absorb), each paired with a Do/Feel orientation.
-  §7.2 scopes itself to the nine frequencies Beige through Ultraviolet and
-  assigns Clear Light (F10) no Mode at all; `creek.models.Mode` implements the
-  same five (plus `unclassified`). A Mode *groups* frequencies — Beige and
+  §7.2 gives Clear Light (F10) a sixth, Be, which has no orientation and which
+  the classifier does not record; `creek.models.Mode` implements the
+  same five (plus `unclassified`). A bare Mode *groups* frequencies — Beige and
   Purple are both Inhabit — so it cannot be one of them.
 - **Phases** — the six-part rise-and-fall cycle above. A phase is where in that
   cycle an entry sits, not which frequency it is.
@@ -794,7 +826,18 @@ is not evidence of identity.** That is the reasoning error that put the wrong
 axis into these ADRs in the first place, and it is the same error the sibling
 ADR names when it refuses to read the F1–F10 ↔ ten-stage coincidence as a
 semantic identity — which is why the frequency/Aspect/Stage alignment above
-stays a naming-layer claim rather than being argued from ten-ness.
+stays a naming-layer claim rather than being argued from ten-ness. *(Amended
+2026-12-30: the rule that a matching count proves nothing stands. The alignment
+is no longer a naming-layer claim, because the owner ruled on it and not because
+both lists have ten members.)*
+
+**Where the Modes stand in that ruling.** The Mode that names one of the ten
+positions is a stance together with its orientation: Inhabit (Do) is Beige,
+Inhabit (Feel) is Purple, and so on up to Absorb for Ultraviolet and Be for
+Clear Light. §7.2 gives each frequency exactly one. Creek's
+`wavelength.mode` field holds the bare stance, and the model reads it from the
+text apart from the frequency, so the field is never a key for a position. The
+phases are outside the ruling altogether.
 
 ## Open questions (resolve before `Accepted`)
 
@@ -885,9 +928,16 @@ listing it explicitly is the point — none of it is resolved by omission.
    behaviour and the argument for keeping the probe are in that ADR's state
    table and in `creek_mcp/httpapi/capabilities.py`.
 
-7. **Join key: colour or name?** — unresolved, and stated as a question rather
-   than as guidance because neither answer is currently implementable. The
-   *case* for colour is in-repo: this repo's own frequency labels drifted from
+7. ~~**Join key: colour or name?**~~ — **resolved: colour**, by the ruling of
+   2026-08-21 in adepthood's
+   [ADR 0004](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/adr/0004-creek-vault-http-application-boundary.md)
+   ("Colour is the primary key, not the name"). The F-code is what crosses the
+   wire. Each side turns it into a colour with a map of its own: Creek's
+   `FREQUENCY_COLORS` below, and Adepthood's `FREQUENCY_COLORS` in
+   `backend/src/domain/frequencies.py`. Read side by side on 2026-12-30, the two
+   agree on all ten. A name is for display and never a join key: Adepthood's
+   names for F5 to F8 differ from Creek's. The
+   *case* for colour is also in-repo: this repo's own frequency labels drifted from
    the canon once already
    ([`2026-05-23-frequency-naming.md`](./2026-05-23-frequency-naming.md),
    ONTOLOGY-001 — canonical names won and the drifted artefacts were
@@ -899,18 +949,16 @@ listing it explicitly is the point — none of it is resolved by omission.
    colour column of §6.1 and again in §7.2, and which the repo's two derived
    maps track: `_ALTITUDE_COLORS` in `creek/generate/ontology_glossary.py` and
    `_FREQUENCY_TO_COLOR` in `creek/classify/weighted.py`, the latter pinned
-   against `FREQUENCY_COLORS` by `tests/test_weighted.py`). Two limits keep
-   this an open question:
+   against `FREQUENCY_COLORS` by `tests/test_weighted.py`). Two limits kept
+   this an open question, and neither does now:
    - **Colour is on neither side's wire.** No `/v1` response model and no
      schema under `docs/contracts/adepthood-v1/schemas/` publishes a colour
      field; `FREQUENCY_COLORS` is an internal map that renders vault indexes
-     and classifier prompts. Adopting a colour join therefore means publishing
-     the designation on both surfaces first — a coordinated contract change,
-     not a documentation preference.
-   - **Only Creek's half of the map is knowable here.** Whether Adepthood
-     designates its Aspects or Stages by the same colours is **not recorded
-     anywhere in this repo** and is unverified from it. Until it is, "join on
-     the colour" is advice about a key one side may not have.
+     and classifier prompts. That is still true, and it is not needed: the
+     F-code is on the wire, and it maps to one colour on each side.
+   - **Only Creek's half of the map is knowable here.** Adepthood's half is
+     recorded in adepthood, at the path above. Nothing in this repository
+     re-checks it, so a change to either map has to be made in both.
 
 ### Scope of the 2026-08-21 truth-up (#875 / #1094)
 
@@ -932,9 +980,9 @@ the authority on each is the adepthood repository itself.
 | #1094 item | Where it lives | Status (this repo's evidence) |
 |---|---|---|
 | 1. Update the Creek copy to the shipped surface | this document | **Done** — pinned by `tests/test_mcp_contract_adr_shipped_surface.py` |
-| 2. Mark adepthood's Decisions (b)/(c) as blocked, not guaranteed | `adepthood` | Not closeable here. Observed 2026-08-21: `docs/creek-vault-mcp-contract.md` now points at ADR 0004 Decision 6 and records the ciphertext/attested transit topology as "entirely unshipped", with journal entries and document uploads both skip-only |
-| 3. Remove adepthood's "one vocabulary under three names" / "same shape as `WheelBalanceResponse`" | `adepthood` | Not closeable here. Observed 2026-08-21: that document's Wheel section now calls the shared cardinality "a numeric coincidence, **not a semantic identity**" |
-| 4. Delete client-side `CONSUMER_ID = "CREEK_MCP_CONSUMER"` | `adepthood` | Not closeable here. Observed 2026-08-21: `CONSUMER_ID` is absent from `backend/src/domain/creek_vault.py`, and adepthood's ADR 0004 records it as no longer existing in that codebase, resolved by `adepthood#2047` |
+| 2. Mark adepthood's Decisions (b)/(c) as blocked, not guaranteed | `adepthood` | **Done there.** Observed 2026-08-21 and again 2026-12-30: `docs/creek-vault-mcp-contract.md` now points at ADR 0004 Decision 6 and records the ciphertext/attested transit topology as "entirely unshipped", with journal entries and document uploads both skip-only |
+| 3. Remove adepthood's "one vocabulary under three names" / "same shape as `WheelBalanceResponse`" | `adepthood`, and both ADRs here | **Settled the other way** (amended 2026-12-30). Observed 2026-08-21: that document's Wheel section called the shared cardinality "a numeric coincidence, **not a semantic identity**". The owner ruled the opposite that same day, and observed 2026-12-30 the section reads "**a semantic identity, not an accident of size**". Neither quoted phrase is in it. The split #1072 made still holds: Creek owns the count and share, Adepthood the projection |
+| 4. Delete client-side `CONSUMER_ID = "CREEK_MCP_CONSUMER"` | `adepthood` | **Done there.** Observed 2026-08-21 and again 2026-12-30: `CONSUMER_ID` is absent from `backend/src/domain/creek_vault.py`, and adepthood's ADR 0004 records it as no longer existing in that codebase, resolved by `adepthood#2047` |
 
 The consumer-side work landed under `adepthood#2044` (ADR 0004, which moved the
 application boundary to HTTP/JSON) and the `/v1` cutover `adepthood#2047`,
@@ -944,10 +992,12 @@ the boundary those issues ratify is the **`/v1` HTTP adapter**, described in the
 remains the record for the MCP *agent* adapter, which Adepthood no longer
 speaks.
 
-Creek's side of item 3 is already ruled: the naming-layer hedge under
-[Ontology version](#ontology-version) is the Accepted sibling ADR's ruling,
-`tests/test_ontology_vocabulary_docs_drift.py` pins it, and this truth-up does
-not upgrade it to a semantic identity.
+Creek's side of item 3 was ruled here as a naming-layer hedge, not a semantic
+identity. *(Amended 2026-12-30: that ruling is overturned. Both ADRs now record
+the ten positions as one set, under [Ontology version](#ontology-version) and in
+the sibling's [Wheel](./2026-07-31-adepthood-http-application-api.md#wheel)
+section, and `tests/test_ontology_vocabulary_docs_drift.py` pins that. With it,
+all four items of #1094 are settled.)*
 
 ## Change log
 
