@@ -161,7 +161,9 @@ def turn_finder(llm: LLMClassifier) -> FindTurns:
             raise
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
             logger.warning(
-                "Could not ask where '%s' changes phase: %s", note.fragment.id, exc
+                "Could not ask where '%s' changes phase (%s)",
+                note.fragment.id,
+                type(exc).__name__,
             )
             return []
         pieces = parts(read, phases)
