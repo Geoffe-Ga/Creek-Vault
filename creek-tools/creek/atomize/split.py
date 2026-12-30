@@ -128,6 +128,33 @@ def split(
     return handler(parent, fragment.body, sentence_tokenizer)
 
 
+def cut(fragment: IngestedFragment, pieces: list[str]) -> list[IngestedFragment]:
+    """Make a child of each of *pieces*, where the caller chose the places to cut.
+
+    :func:`split` cuts at headings and blank lines. This is for a cut that
+    follows the meaning (:mod:`creek.classify.turns`), so its parts are numbered
+    after the note they come from and not named after their first line.
+
+    Args:
+        fragment: The note that is cut.
+        pieces: Its text, in order.
+
+    Returns:
+        One ``section`` for each piece.
+    """
+    parent = fragment.fragment
+    children = _build_children(parent, [(None, piece) for piece in pieces], "section")
+    return [
+        IngestedFragment(
+            fragment=child.fragment.model_copy(
+                update={"title": f"{parent.title} ({number} of {len(children)})"}
+            ),
+            body=child.body,
+        )
+        for number, child in enumerate(children, start=1)
+    ]
+
+
 # ---- Per-level handlers -----------------------------------------------------
 
 

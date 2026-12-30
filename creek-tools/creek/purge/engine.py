@@ -1401,6 +1401,8 @@ class PurgeEngine:
             result.deleted_files.append(str(frag_file))
             result.affected_fragment_ids.append(fragment_id)
             result.fragments_affected = 1
+            for part_file, part in self._parts_of([(frag_file, post)]):
+                self._purge_single(part_file, part, result)
             # Before the scrub, which takes this fragment's id out of a letter.
             self._purge_letters(fragment_id, result)
             # Strictly before the scrub: the lexicon's only link back to
@@ -2049,6 +2051,7 @@ class PurgeEngine:
             matches: Each fragment file with its parsed frontmatter.
             result: Result object being accumulated.
         """
+        matches = [*matches, *self._parts_of(matches)]
         if len(matches) > 1:
             ids = [post.get("id") for _file, post in matches]
             self._references = PageReferences(
@@ -2099,6 +2102,40 @@ class PurgeEngine:
         if isinstance(frag_id, str):
             self._purge_letters(frag_id, result)
         self._purge_page(frag_file, post, result)
+
+    def _parts_of(
+        self, matches: list[tuple[Path, frontmatter.Post]]
+    ) -> list[tuple[Path, frontmatter.Post]]:
+        """Return the notes that *matches* were split into (#2589).
+
+        A part holds some of its note's own words, so it goes when the note
+        does. It is found by the note it names, since a note that an older
+        Creek split never listed its parts, and a part can have parts.
+
+        Args:
+            matches: Each fragment to purge with its parsed frontmatter.
+
+        Returns:
+            Every part not in *matches* itself.
+        """
+        files = [
+            (path, post)
+            for path in self._list_fragment_files()
+            if (post := self._load_frontmatter_for_match(path)) is not None
+            and post.get("parent_id")
+        ]
+        gone = {post.get("id") for _path, post in matches}
+        known = {path for path, _post in matches}
+        parts: list[tuple[Path, frontmatter.Post]] = []
+        while found := [
+            (path, post)
+            for path, post in files
+            if path not in known and post.get("parent_id") in gone
+        ]:
+            parts.extend(found)
+            known.update(path for path, _post in found)
+            gone.update(post.get("id") for _path, post in found)
+        return parts
 
     def _purge_letters(self, fragment_id: str, result: PurgeResult) -> None:
         """Erase the vault-written letters that were shown *fragment_id* (#2530).

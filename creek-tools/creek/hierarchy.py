@@ -30,10 +30,15 @@ LevelPolicy = Literal["leaves", "documents", "all"]
   partial slice and still get the right answer without re-scanning
   the vault.
 - ``"documents"``: keep fragments at ``document`` / ``session`` level —
-  the granularity at which whole-source phase reads make sense.
+  the granularity at which whole-source phase reads make sense. A document
+  that was cut because its phase changes has none of its own, and its parts
+  stand in for it (#2588).
 - ``"all"``: pre-FEAT-025 passthrough — used for regression tests and
   by callers that have already filtered upstream.
 """
+
+_NO_PHASE: str = "unclassified"
+"""``Phase.UNCLASSIFIED``; :mod:`creek.models` can only be imported for its types."""
 
 _DOCUMENT_LEVELS: frozenset[str] = frozenset({"document", "session"})
 """Structural levels treated as "whole-source"-grained.
@@ -74,12 +79,32 @@ def select_by_policy(
     if policy == "all":
         return fragments.copy()
     if policy == "documents":
-        return [f for f in fragments if str(f.level) in _DOCUMENT_LEVELS]
+        return _documents(fragments)
     ids_in_set = {f.id for f in fragments}
     return [
         f
         for f in fragments
         if not any(child_id in ids_in_set for child_id in f.child_ids)
+    ]
+
+
+def _documents(fragments: list[Fragment]) -> list[Fragment]:
+    """Return the whole documents, with the parts of each one that has no phase."""
+    present = {f.id for f in fragments}
+    stand_ins = {
+        child_id
+        for f in fragments
+        if str(f.level) in _DOCUMENT_LEVELS and f.wavelength.phase == _NO_PHASE
+        for child_id in f.child_ids
+    }
+    return [
+        f
+        for f in fragments
+        if f.id in stand_ins
+        or (
+            str(f.level) in _DOCUMENT_LEVELS
+            and not (stand_ins & present).intersection(f.child_ids)
+        )
     ]
 
 

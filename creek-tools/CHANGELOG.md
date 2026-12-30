@@ -9,6 +9,21 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A note that moves through several phases can be cut where it turns.** An essay
+  that starts in a burnout and ends in recovery got one phase, wrong for half of it.
+  With `creek classify --reatomize`, which stays off by default, Creek asks the model
+  how the writer is in each passage, cuts the note where that changes, and sorts each
+  part. The phase reports count the parts and not the note as well (#2588).
+- **Splitting leaves a note without a phase whole.** `--reatomize` took an open phase
+  for a doubt, so a how-to of 180 words became 17 more notes, one for every paragraph
+  and sentence, and every later run sorted all of them again. An open phase is an
+  answer now, the parts of a note say that they are sorted, and the note lists them
+  (#2587).
+- **The parts of a note go where the note goes.** Erasing a note that `--reatomize` had
+  split left its parts, and the words in them, in the vault. `creek purge` erases them
+  with it now. An edited source removes the parts, which hold the old words, and the
+  note is sorted again; a part you wrote in yourself is set aside instead. When a source
+  goes or comes back, its parts go and come back too (#2589).
 - **Ideas start from your notes.** `creek mine` could fill its list with ten
   near-copies of one corner you had never written from ("Unexplored: rising x
   Beige x …"), above the ideas your own notes held, and `creek draft` takes the

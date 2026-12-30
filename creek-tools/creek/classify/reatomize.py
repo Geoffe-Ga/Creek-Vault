@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Literal
 from creek.atomize.split import SentenceTokenizer, default_sentence_tokenizer, split
 from creek.ingest.base import IngestedFragment
 from creek.models import (
+    Dosage,
     Fragment,
     FragmentLevel,
     Frequency,
@@ -60,6 +61,7 @@ __all__ = [
     "choose_direction",
     "choose_intelligent_unit",
     "classify_reatomize",
+    "without_own_phase",
 ]
 
 Direction = Literal["split", "none"]
@@ -73,6 +75,7 @@ StopReason = Literal[
     "no_decomposition",
     "no_operator",
     "split",
+    "turned",
 ]
 """Why the orchestrator stopped recursing on a given subtree.
 
@@ -85,8 +88,7 @@ zoom-out outcomes whose only emitters were themselves uncalled; issue
 
 Leaf reasons (``children`` is empty):
 
-``accepted``: the model returned a verdict classifying both required
-dimensions.
+``accepted``: the model returned a verdict that names a frequency.
 ``terminal``: at a level the splitter refuses to decompose
 (sentence / session).
 ``max_depth``: hit :attr:`ReatomizeConfig.max_depth`.
@@ -102,6 +104,7 @@ two names move together or not at all.
 Internal reasons (``children`` is non-empty):
 
 ``split``: parent was decomposed by the FEAT-021 zoom-in splitter.
+``turned``: the parent was cut where its writer's phase changes (#2588).
 """
 
 Classifier = Callable[[IngestedFragment], tuple[IngestedFragment, bool]]
@@ -113,6 +116,12 @@ classification and ``True``, or the fragment unchanged and ``False`` when the
 call produced nothing. The shape stays simple so tests can mock it with a
 closure and production code adapts the
 :class:`~creek.classify.llm.LLMClassifier` through a thin wrapper.
+"""
+
+FindTurns = Callable[[IngestedFragment], list[IngestedFragment]]
+"""Returns a note's parts, cut where its writer's phase changes (#2588).
+
+An empty or a single-item list says that it never does.
 """
 
 _CHAT_PLATFORMS: frozenset[SourcePlatform] = frozenset(
@@ -217,6 +226,8 @@ def classify_reatomize(
     classifier: Classifier,
     *,
     config: ReatomizeConfig,
+    find_turns: FindTurns | None = None,
+    judged: bool | None = None,
     _depth: int = 0,
 ) -> ClassificationTree:
     """Classify ``fragment`` and recursively re-atomize when uncertain.
@@ -224,8 +235,11 @@ def classify_reatomize(
     Implements the FEAT-023 algorithm:
 
     1. Classify the fragment.
-    2. If accepted (the model gave a verdict AND no required dimension
-       is ``unclassified``), return a leaf.
+    2. If accepted (the model gave a verdict that names a frequency), cut it
+       where its writer's phase changes (#2588), or return a leaf when it
+       doesn't. An open phase says that nothing in the text shows how its
+       writer is. That is an answer, and splitting would only ask it again of
+       every sentence (#2587).
     3. Otherwise ask :func:`choose_direction` whether the splitter
        applies (``split``) or no operator does (``none``); on ``split``,
        decompose and recurse on the children.
@@ -241,17 +255,25 @@ def classify_reatomize(
         fragment: Root fragment to classify.
         classifier: Callable returning ``(classified, verdict)``.
         config: Per-run knobs.
+        find_turns: Asks the model where the note's phase changes. ``None``
+            accepts a note as one piece.
+        judged: Whether the model gave ``fragment`` a verdict, when it was
+            already asked. ``None`` asks it.
         _depth: Internal recursion counter; callers should not pass.
 
     Returns:
         A :class:`ClassificationTree` rooted at ``fragment``.
     """
-    classified, verdict = classifier(fragment)
+    if judged is None:
+        classified, verdict = classifier(fragment)
+    else:
+        classified, verdict = fragment, judged
 
     if not config.enabled:
         return _leaf(classified, "disabled", _depth, verdict=verdict)
     if _is_accepted(classified.fragment, verdict=verdict):
-        return _leaf(classified, "accepted", _depth, verdict=verdict)
+        turned = _cut_at_turns(classified, classifier, config, find_turns)
+        return turned or _leaf(classified, "accepted", _depth, verdict=verdict)
     if classified.fragment.level in _TERMINAL_LEVELS:
         return _leaf(classified, "terminal", _depth, verdict=verdict)
     if _depth >= config.max_depth:
@@ -339,9 +361,10 @@ def _leaf(
 def _is_accepted(fragment: Fragment, *, verdict: bool) -> bool:
     """Return ``True`` when ``fragment`` clears the FEAT-023 accept bar.
 
-    A fragment is accepted iff the model gave it a verdict AND every required
-    dimension is classified (frequency primary + wavelength phase — the two
-    dimensions the pipeline downstream depends on most). Other dimensions
+    A fragment is accepted iff the model gave it a verdict that names its
+    primary frequency, which every text has. A phase is left open on purpose
+    when the text shows nothing of its writer (#2582), so an open one is no
+    doubt to resolve (#2587). The other dimensions
     (mode, orientation, dosage) may remain ``unclassified``; they are governed
     by the LLM's own per-dimension floor (see
     :attr:`creek.config.LLMConfig.unclassified_threshold`), and forcing them
@@ -353,8 +376,8 @@ def _is_accepted(fragment: Fragment, *, verdict: bool) -> bool:
 
     **An inherited dimension still counts when the model did answer (issue
     #1422).** A split child is a ``parent.model_copy`` overriding only
-    identity and structure (``creek/atomize/split.py``), so both required
-    dimensions usually arrive already populated, from the parent. The model's
+    identity and structure (``creek/atomize/split.py``), so its frequency
+    may arrive already populated, from the parent. The model's
     verdict for the child merges over them; a dimension it is silent about
     keeps the parent's value, which describes the register the passage was
     written in. Requiring a derived value would keep splitting until the
@@ -368,11 +391,65 @@ def _is_accepted(fragment: Fragment, *, verdict: bool) -> bool:
     Returns:
         Whether recursion stops here as ``accepted``.
     """
-    if not verdict:
-        return False
-    if fragment.frequency.primary == Frequency.UNCLASSIFIED.value:
-        return False
-    return fragment.wavelength.phase != Phase.UNCLASSIFIED.value
+    return verdict and fragment.frequency.primary != Frequency.UNCLASSIFIED.value
+
+
+def _with_open_phase(note: IngestedFragment) -> IngestedFragment:
+    """Return *note* with no phase or dosage of its own."""
+    return IngestedFragment(fragment=without_own_phase(note.fragment), body=note.body)
+
+
+def without_own_phase(fragment: Fragment) -> Fragment:
+    """Return *fragment* with its phase and dosage open.
+
+    A note that was cut has none of its own: its parts carry them (#2588).
+    """
+    wavelength = fragment.wavelength.model_copy(
+        update={
+            "phase": Phase.UNCLASSIFIED.value,
+            "dosage": Dosage.UNCLASSIFIED.value,
+        }
+    )
+    return fragment.model_copy(update={"wavelength": wavelength})
+
+
+def _cut_at_turns(
+    note: IngestedFragment,
+    classifier: Classifier,
+    config: ReatomizeConfig,
+    find_turns: FindTurns | None,
+) -> ClassificationTree | None:
+    """Return *note* cut where its phase changes, or ``None`` to leave it whole.
+
+    Two looks have to agree. The model first says how the writer is in each
+    passage, and then each part is sorted by itself. When the parts don't come
+    out with different phases, the turn was not there, and nothing is cut.
+
+    A cut note keeps its frequency and has no phase or dosage of its own: its
+    parts carry them. A note that is itself a part, or was cut before, is left
+    as it is, and so is one that :func:`choose_direction` would not split.
+    """
+    fragment = note.fragment
+    if (
+        find_turns is None
+        or fragment.parent_id is not None
+        or fragment.child_ids
+        or choose_direction(fragment, config.direction) == "none"
+    ):
+        return None
+    sorted_parts = [classifier(_with_open_phase(part)) for part in find_turns(note)]
+    phases = {part.fragment.wavelength.phase for part, verdict in sorted_parts}
+    if len(phases - {Phase.UNCLASSIFIED.value}) < 2:
+        return None
+    return ClassificationTree(
+        fragment=_with_open_phase(note),
+        verdict=True,
+        stop_reason="turned",
+        children=tuple(
+            _leaf(part, "accepted" if verdict else "terminal", 1, verdict=verdict)
+            for part, verdict in sorted_parts
+        ),
+    )
 
 
 def _zoom_in(

@@ -1143,6 +1143,12 @@ def _likeness(old_body: str, new_body: str) -> float:
     return max(by_letter, by_word)
 
 
+def _parts(post: frontmatter.Post) -> list[str]:
+    """Return the ids of the notes *post* was split into (#2588)."""
+    listed = post.get("child_ids")
+    return [str(part) for part in listed] if isinstance(listed, list) else []
+
+
 def _clear_classification(post: frontmatter.Post) -> None:
     """Drop classification frontmatter so OPS-001 re-classifies on next pass."""
     # Deferred import: `creek.classify.classify_engine` imports `VaultWriter`
@@ -1531,11 +1537,19 @@ class VaultWriter:
             # operator's vault as a side effect of finding nothing —
             # the same trap #1332 closed for the empty-index memo.
             return None
+        outdated: list[str] = []
         with vault_lock(self._index_lock_path(target_dir)), self._lock:
             existing = self._find_existing_locked(fragment.id, target_dir)
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
+            before = post.content
+            if before.strip() != body.strip():
+                # Its parts hold the old words, and its phase was theirs (#2589).
+                outdated = _parts(post)
+            if outdated:
+                post["child_ids"] = []
+                _clear_classification(post)
             if _is_material_change(post.content, body, reclassify_threshold):
                 _clear_classification(post)
                 _settle_tier_after_rewrite(post, fragment)
@@ -1552,7 +1566,36 @@ class VaultWriter:
             # Record the in-place edit in the provenance log too, so the audit
             # trail captures subsequent rewrites — not just the original write.
             self._log_provenance_locked(fragment.id, fragment.type, existing)
+        for part in outdated:
+            self._drop_part(part, target_dir, before)
         return existing
+
+    def _drop_part(self, part_id: str, folder: Path, whole: str) -> None:
+        """Take a part of a note out of the vault, once the note was edited (#2589).
+
+        A part is a copy of some of the note's words. One that still says only
+        what the note said is removed with them. One the owner has written in is
+        theirs, so it is set aside like a note whose source is gone.
+
+        Args:
+            part_id: The part's id. Nothing happens when it is gone already.
+            folder: The folder of its note, where parts are filed too.
+            whole: What the note said before the edit.
+        """
+        with vault_lock(self._index_lock_path(folder)), self._lock:
+            located = self._find_existing_locked(part_id, folder)
+            if located is None:
+                return
+            post = load_post_or_raise(located)
+            copied = post.content.strip() in whole
+            if copied:
+                located.unlink()
+                index_fragment_removed(located)
+        if not copied:
+            self.tomb_fragment(part_id)
+            return
+        for part in _parts(post):
+            self._drop_part(part, folder, whole)
 
     @staticmethod
     def _fragment_search_dirs(fragments_root: Path) -> list[Path]:
@@ -2026,13 +2069,17 @@ class VaultWriter:
             post["orphaned_at"] = datetime.now(UTC).isoformat()
             # Create-before-unlink and the #1120 in-memory-before-append
             # ordering both live in the helper; see its docstring.
-            return self._relocate_fragment_locked(
+            tombed = self._relocate_fragment_locked(
                 existing,
                 orphan_dir,
                 frontmatter.dumps(post),
                 fragment_id,
                 "fragment",
             )
+        # Outside the locks, which each part takes for itself (#2589).
+        for part in _parts(post):
+            self.tomb_fragment(part)
+        return tombed
 
     def restore_fragment(self, fragment: Fragment) -> Path | None:
         """Un-tomb a fragment: move it back from ``10-Liminal/Orphaned/`` (#674).
@@ -2078,11 +2125,14 @@ class VaultWriter:
         KeyError)`` — so the exhaustion ``RuntimeError`` aborts the ingest
         run, deliberately, for the reason given there (#1325).
         """
+        return self._restore_to(fragment.id, self._fragment_target_dir(fragment))
+
+    def _restore_to(self, fragment_id: str, target_dir: Path) -> Path | None:
+        """Un-tomb *fragment_id* into *target_dir*, and its parts with it (#2589)."""
         orphan_dir = self.vault_path.joinpath(*_ORPHANED_RELPARTS)
-        target_dir = self._fragment_target_dir(fragment)
         # Same shape as ``tomb_fragment``: probe unlocked so a miss creates no
         # lock file and no directory, then take both keys and re-resolve (#1611).
-        if self._find_existing_unlocked(fragment.id, orphan_dir) is None:
+        if self._find_existing_unlocked(fragment_id, orphan_dir) is None:
             return None
         with (
             _index_locks(
@@ -2091,7 +2141,7 @@ class VaultWriter:
             ),
             self._lock,
         ):
-            existing = self._find_existing_locked(fragment.id, orphan_dir)
+            existing = self._find_existing_locked(fragment_id, orphan_dir)
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
@@ -2099,13 +2149,16 @@ class VaultWriter:
             post.metadata.pop("orphaned_at", None)
             # Same helper, same ordering guarantees as ``tomb_fragment``
             # (create-before-unlink; #1120 in-memory-before-append).
-            return self._relocate_fragment_locked(
+            restored = self._relocate_fragment_locked(
                 existing,
                 target_dir,
                 frontmatter.dumps(post),
-                fragment.id,
-                fragment.type,
+                fragment_id,
+                "fragment",
             )
+        for part in _parts(post):
+            self._restore_to(part, target_dir)
+        return restored
 
     def archive_page(self, page: Path, page_id: str, page_type: str) -> Path | None:
         """Move an unedited thread or eddy page into the archive (#1381).

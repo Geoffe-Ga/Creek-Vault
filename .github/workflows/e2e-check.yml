@@ -3,11 +3,11 @@
 name: End-to-end check
 on:
   push:
-    branches: [claude/e2e-check-8]
+    branches: [claude/e2e-check-9]
 permissions:
   contents: read
 concurrency:
-  group: e2e-check-15
+  group: e2e-check-16
   cancel-in-progress: false
 jobs:
   compile:
@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         model: ["qwen3:8b"]
-        what: ["mixed 0 10", "mixed 1 10", "mixed 2 10", "mixed 3 10", "mixed 4 10", "mixed 5 10", "mixed 6 10", "mixed 7 10", "mixed 8 10", "mixed 9 10", "essays 0 4", "essays 1 4", "essays 2 4", "essays 3 4"]
+        what: ["mixed.yaml m01", "mixed.yaml m02", "mixed.yaml m03", "mixed.yaml m04", "mixed.yaml m05", "mixed.yaml m06", "mixed.yaml m07 m08", "mixed.yaml m09", "mixed.yaml m10", "essays.yaml e10", "essays.yaml e12"]
     env:
       MODEL: ${{ matrix.model }}
       LLAMA_ARG_CACHE_RAM: "0"
@@ -37,7 +37,7 @@ jobs:
       - name: Score the prompt
         run: |
           PY="$HOME/.local/share/uv/tools/creek-tools/bin/python"
-          "$PY" e2e-check/turns_check.py ${{ matrix.what }}
+          "$PY" e2e-check/split_check.py "$HOME/.local/bin/creek" ${{ matrix.what }}
       - name: What the model server said
         if: always()
         run: |

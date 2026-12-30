@@ -3326,9 +3326,10 @@ def classify(
         "--reatomize",
         help=(
             "Enable re-atomization for this run regardless of the YAML "
-            "default. A fragment the model gave no verdict, or left "
-            "unclassified, is split and its children classified by the model "
-            "until one is accepted or a terminal level is reached."
+            "default. A fragment whose writer moves through several phases is "
+            "cut where the phase changes, and each part is classified. A "
+            "fragment the model gave no verdict or no frequency is split at its "
+            "headings and paragraphs instead."
         ),
     ),
     reatomize_direction: str = typer.Option(

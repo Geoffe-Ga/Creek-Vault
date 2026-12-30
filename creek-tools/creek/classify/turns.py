@@ -1,4 +1,4 @@
-"""Where in a long note the writer's energy turns (#TURNS).
+"""Where in a long note the writer's energy turns (#2588).
 
 A note gets one phase. An essay that starts in a burnout and ends in a garden
 has two, and either one alone is wrong for half of it. Here the model reads the
@@ -13,12 +13,18 @@ in that passage is left open, and an answer that cannot be read finds no turn.
 from __future__ import annotations
 
 import json
+import logging
 import re
+from itertools import pairwise
 from typing import TYPE_CHECKING, Final
 
+import httpx
+
+from creek.atomize.split import cut
 from creek.classify.llm import _sanitise_for_prompt
 from creek.classify.llm.answer_schema import SHOWN_KEY
 from creek.classify.llm.calibration import _shows_the_writer
+from creek.classify.llm.providers import RequestKeyRejectedError
 from creek.classify.structured import (
     JSONSchema,
     ShapedPrompt,
@@ -29,6 +35,12 @@ from creek.models import Phase
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from creek.classify.llm import LLMClassifier
+    from creek.classify.reatomize import FindTurns
+    from creek.ingest.base import IngestedFragment
+
+logger = logging.getLogger(__name__)
 
 _BLANK_LINE: Final[re.Pattern[str]] = re.compile(r"\n[ \t]*\n+")
 
@@ -78,25 +90,43 @@ def passages(body: str) -> list[str]:
         body: A note's text.
 
     Returns:
-        The paragraphs in order, a short one joined to the next. Together they
-        are the whole text.
+        The paragraphs in order, a short one with the next. Joined as they are,
+        they are the whole text again.
     """
+    starts = [0, *(blank.end() for blank in _BLANK_LINE.finditer(body)), len(body)]
     found: list[str] = []
-    held: list[str] = []
-    for paragraph in (part.strip() for part in _BLANK_LINE.split(body)):
-        if not paragraph:
-            continue
-        held.append(paragraph)
-        if sum(len(part.split()) for part in held) >= MIN_PASSAGE_WORDS:
-            found.append("\n\n".join(held))
-            held = []
-    if held:
-        rest = "\n\n".join(held)
-        if found:
-            found[-1] = f"{found[-1]}\n\n{rest}"
-        else:
-            found.append(rest)
-    return found
+    held = ""
+    for start, end in pairwise(starts):
+        held += body[start:end]
+        if len(held.split()) >= MIN_PASSAGE_WORDS:
+            found.append(held)
+            held = ""
+    if not held.strip():
+        return found
+    return [*found[:-1], found[-1] + held] if found else [held]
+
+
+def parts(read: Sequence[str], phases: Sequence[Phase]) -> list[str]:
+    """Return the text of *read*, cut where the writer's phase changes.
+
+    Args:
+        read: A note's passages.
+        phases: The phase each one shows. An open one goes with what stands
+            before it, or after it at the start of the note.
+
+    Returns:
+        One text for each stretch in one phase. A single text when the note
+        never changes.
+    """
+    stretches: list[str] = []
+    current = Phase.UNCLASSIFIED
+    for passage, phase in zip(read, phases, strict=True):
+        turned = phase not in (Phase.UNCLASSIFIED, current)
+        if not stretches or (turned and current != Phase.UNCLASSIFIED):
+            stretches.append("")
+        stretches[-1] += passage
+        current = phase if turned else current
+    return [stretch.strip() for stretch in stretches]
 
 
 def questions(read: Sequence[str]) -> list[list[str]]:
@@ -108,6 +138,44 @@ def questions(read: Sequence[str]) -> list[list[str]]:
             groups.append([])
         groups[-1].append(passage)
     return [group for group in groups if group]
+
+
+def turn_finder(llm: LLMClassifier) -> FindTurns:
+    """Return a function that cuts a note where *llm* sees its phase change.
+
+    Args:
+        llm: The classifier that may read the note.
+
+    Returns:
+        A function that gives a note's parts, or nothing when it stays in one
+        phase, is too short to change, or the model gave no answer.
+    """
+
+    def _find(note: IngestedFragment) -> list[IngestedFragment]:
+        read = passages(note.body)
+        if len(read) < 2:
+            return []
+        try:
+            phases = [phase for group in questions(read) for phase in _ask(llm, group)]
+        except RequestKeyRejectedError:
+            raise
+        except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+            logger.warning(
+                "Could not ask where '%s' changes phase (%s)",
+                note.fragment.id,
+                type(exc).__name__,
+            )
+            return []
+        pieces = parts(read, phases)
+        return cut(note, pieces) if len(pieces) > 1 else []
+
+    return _find
+
+
+def _ask(llm: LLMClassifier, read: Sequence[str]) -> list[Phase]:
+    """Return the phase *llm* sees in each passage of *read*."""
+    prompt = build_turns_prompt(read)
+    return parse_turns(llm.invoke_prompt(prompt), read)
 
 
 def build_turns_prompt(read: Sequence[str]) -> ShapedPrompt:
