@@ -920,6 +920,11 @@ def _pipeline_folders(filled: dict[str, int]) -> list[dict[str, Any]]:
             ),
             "writer": folder.writer,
             "writer_reason": None if folder.reason is None else folder.reason.value,
+            **(
+                {}
+                if folder.command_line_only is None
+                else {"command_line_only": folder.command_line_only.value}
+            ),
         }
         for folder in ONTOLOGY_FOLDERS
     ]
@@ -1123,6 +1128,7 @@ _STAND_IN_CATEGORIES: Final[tuple[str, ...]] = (
     "voice-lexicon",
     "rhetorical-patterns",
     "register-samples",
+    "voice-profiles",
     "cluster-names",
 )
 """The reset's categories, in its fixed order (#2163)."""
@@ -1132,6 +1138,7 @@ _STAND_IN_PREVIEW: Final[dict[str, tuple[int, int]]] = {
     "praxis-pages": (9, 1),
     "decisions": (6, 2),
     "paradoxes": (3, 0),
+    "voice-profiles": (4, 1),
     "cluster-names": (0, 14),
 }
 """A dry run over a vault the keyword classifier once touched."""

@@ -30,7 +30,7 @@
       "type": "object"
     },
     "StandInCategoryName": {
-      "description": "The categories a stand-in reset reports on, in its fixed order (#2163).",
+      "description": "The categories a stand-in reset reports on, in its fixed order (#2163).\n\n``voice-profiles`` is served from\n:data:`STAND_IN_VOICE_PROFILES_SINCE_MINOR`.",
       "enum": [
         "classifications",
         "praxis-pages",
@@ -39,6 +39,7 @@
         "voice-lexicon",
         "rhetorical-patterns",
         "register-samples",
+        "voice-profiles",
         "cluster-names"
       ],
       "title": "StandInCategoryName",

@@ -118,9 +118,13 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 SCHEMA_DIR: Final[Path] = REPO_ROOT / "docs" / "contracts" / "adepthood-v1" / "schemas"
 
 OPENAPI_GOLDEN: Final[Path] = (
-    Path(__file__).resolve().parent / "fixtures" / "openapi-0.67.0.json"
+    Path(__file__).resolve().parent / "fixtures" / "openapi-0.68.0.json"
 )
-"""The published document at contract 0.67.0.
+"""The published document at contract 0.68.0.
+
+0.68.0 (#2611, #2607) adds the optional ``command_line_only`` to
+``PipelineFolderStatus``, with its enum, and ``voice-profiles`` to
+``StandInCategoryName``.
 
 0.67.0 (#2531) adds ``course``, ``journal_external_id`` and ``care`` to
 ``LetterRequest`` and ``past_notes`` to ``LetterResponse``, with the models they use.

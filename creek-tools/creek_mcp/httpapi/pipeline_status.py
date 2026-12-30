@@ -21,6 +21,11 @@ caller declaring :data:`~creek_mcp.api.models.PIPELINE_VOICE_JOBS_SINCE_MINOR`
 or later. An earlier minor's closed ``kind`` cannot name one, so its voice jobs
 are left out before the list is capped, never relabelled.
 
+**The command-line mark is a 0.68 key (#2611).** A folder only a ``creek``
+command fills carries ``command_line_only``, for a caller declaring
+:data:`~creek_mcp.api.models.PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR` or later.
+An earlier minor's folder rows keep the keys they always had.
+
 **A job's ``failure_code`` follows the caller's minor (#2152).** A ``jobs``
 row is served a code only when the caller's declared minor published it; an
 earlier minor's closed vocabulary lacks ``inference_unavailable``, so it reads
@@ -39,6 +44,7 @@ from pydantic import ValidationError
 
 from creek_mcp import pipeline_status
 from creek_mcp.api.models import (
+    PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR,
     PIPELINE_STATUS_MAX_LIMIT,
     PIPELINE_TOTALS_SINCE_MINOR,
     PIPELINE_VOICE_JOBS_SINCE_MINOR,
@@ -153,8 +159,10 @@ def _read(
 def _dumped(body: PipelineStatusResponse, request: Request) -> dict[str, Any]:
     """Serialise the body for this caller's minor.
 
-    Drops ``totals`` when it was withheld, and serves each job's
-    ``failure_code`` only when the caller's minor published that code.
+    Drops ``totals`` when it was withheld and ``command_line_only`` from every
+    folder row without one, or from all of them when the caller's minor predates
+    the key. Serves each job's ``failure_code`` only when the caller's minor
+    published that code.
 
     ``totals`` is ``None`` exactly when the caller's minor predates it. That
     caller's closed schema has no such key, so the key is removed rather than
@@ -172,6 +180,10 @@ def _dumped(body: PipelineStatusResponse, request: Request) -> dict[str, Any]:
     data = body.model_dump(mode="json")
     if data["totals"] is None:
         del data["totals"]
+    marks = declared_minor_at_least(request, PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR)
+    for folder in data["folders"]:
+        if not marks or folder["command_line_only"] is None:
+            del folder["command_line_only"]
     for job in data["jobs"]:
         stored = job["failure_code"]
         served = served_job_failure_code(

@@ -31,16 +31,18 @@ import pytest
 from starlette.responses import JSONResponse
 
 from creek.audit.stage_log import PassStage, StageOutcome, record_stage_run
-from creek.vault.folder_writers import ONTOLOGY_FOLDERS
+from creek.vault.folder_writers import ONTOLOGY_FOLDERS, CommandLineOnlyReason
 from creek.vault.writer import VaultWriter
 from creek_mcp import pipeline_status
 from creek_mcp.api.models import (
+    PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR,
     PIPELINE_STATUS_MAX_JOBS,
     PIPELINE_STATUS_MAX_LIMIT,
     PIPELINE_STATUS_SINCE_MINOR,
     PIPELINE_TOTALS_SINCE_MINOR,
     PIPELINE_VOICE_JOBS_SINCE_MINOR,
     Capability,
+    FolderCommandLineOnlyReason,
     FolderWriterlessReason,
     JobFailureCode,
     JobState,
@@ -184,6 +186,9 @@ def test_the_wire_vocabularies_mirror_the_recorders() -> None:
     assert {reason.value for reason in FolderWriterlessReason} == {
         folder.reason.value for folder in ONTOLOGY_FOLDERS if folder.reason
     }
+    assert [reason.value for reason in FolderCommandLineOnlyReason] == [
+        reason.value for reason in CommandLineOnlyReason
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -207,6 +212,45 @@ def test_every_scaffolded_folder_is_listed_with_its_writer(vault: Path) -> None:
     assert body["documents"] == []
     assert body["jobs"] == []
     assert body["documents_withheld"] == 0
+
+
+_BEFORE_COMMAND_LINE_ONLY: Final[str] = "0.67"
+"""The last minor whose folder rows cannot say "command line only" (#2611)."""
+
+
+def _folder_keys(vault: Path, minor: str) -> dict[str, list[str]]:
+    """Return each folder row's keys, in order, as a caller at *minor* gets them."""
+    with client(vault_path=vault) as test_client:
+        response = test_client.get(
+            PIPELINE_STATUS_PATH, headers=headers(ceiling="personal", minor=minor)
+        )
+    assert response.status_code == _OK, response.text
+    return {row["path"]: list(row) for row in envelope(response)["folders"]}
+
+
+def test_a_folder_only_the_command_line_fills_says_so(vault: Path) -> None:
+    """The mark is on the marked rows alone: absent, never null, elsewhere."""
+    with client(vault_path=vault) as test_client:
+        body = _status(test_client)
+
+    assert PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR == "0.68"
+    assert {
+        row["path"]: row["command_line_only"]
+        for row in body["folders"]
+        if "command_line_only" in row
+    } == {
+        "10-Liminal/Compost": "no_remote_command",
+        "10-Liminal/Compost/Review": "no_remote_command",
+        "10-Liminal/Compost/intimate-stubs": "above_remote_ceiling",
+        "10-Liminal/Orphaned": "needs_whole_source",
+    }
+
+
+def test_a_prior_minor_is_not_sent_the_command_line_mark(vault: Path) -> None:
+    """Its schema is closed, so every folder row keeps the keys it always had."""
+    assert set(map(tuple, _folder_keys(vault, _BEFORE_COMMAND_LINE_ONLY).values())) == {
+        ("path", "count", "last_written_at", "writer", "writer_reason")
+    }
 
 
 def test_a_note_counts_toward_its_deepest_scaffolded_folder(vault: Path) -> None:
@@ -774,6 +818,8 @@ def test_an_earlier_minor_gets_the_body_it_always_got(vault: Path, minor: str) -
     body = envelope(earlier)
     assert list(body) == _PRE_TOTALS_KEYS
     without = {k: v for k, v in envelope(current).items() if k != "totals"}
+    for row in without["folders"]:
+        row.pop("command_line_only", None)
     assert earlier.content == JSONResponse(without).body
     assert list(envelope(current)) == [*_PRE_TOTALS_KEYS, "totals"]
 

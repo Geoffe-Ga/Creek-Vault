@@ -13,13 +13,18 @@ them (``generate.*``, ``save``) are reached from the ``creek`` CLI or MCP rather
 than from a ``/v1`` route, so on a managed vault such a folder can stay empty
 until that subsystem is run. The name says which one to run.
 
+**Some writers a managed vault cannot reach at all.** Those folders carry a
+:class:`CommandLineOnlyReason` (#2611): only a ``creek`` command on the vault's
+own machine fills them, and a managed vault has none, so there they stay empty.
+
 **Proven, not asserted.** ``tests/e2e/test_ontology_population_e2e.py``
 (#2125) runs every writer named here over a dummy corpus and fails unless each
 folder gains a note during its own writer's stage. Since #2185 it reaches each
 writer only through a surface a managed vault has (``/v1`` or the ``/mcp``
-mount, on a canned model), and lists by name the folders only the CLI fills
-today, so "the CLI could fill it" is never counted as filled. That proof corrected two
-entries: ``10-Liminal/Unnamed`` is filled by ``creek save --target unnamed``
+mount, on a canned model), and holds the ``command_line_only`` marks here to be
+the exact set of folders only the CLI fills, so "the CLI could fill it" is never
+counted as filled. That proof corrected two entries:
+``10-Liminal/Unnamed`` is filled by ``creek save --target unnamed``
 (the ``generate.unnamed`` digest only reads it, and writes ``Digests``), and
 ``11-Other-Authors/<slug>`` by ingest, from a note whose frontmatter names its
 ``source.author_slug``. The three praxis cadences are written by the classify
@@ -62,6 +67,27 @@ class WriterlessReason(StrEnum):
     TEMPLATE_EXAMPLE = "template_example"
 
 
+class CommandLineOnlyReason(StrEnum):
+    """Why only a ``creek`` command fills a folder, never ``/v1`` or MCP (#2611).
+
+    Attributes:
+        NO_REMOTE_COMMAND: Its writer is a command with no ``/v1`` route and no
+            MCP tool. ``creek compost scan`` is the one today: it files quiet
+            threads and tags by rule, not by a model, so it is not offered to
+            a managed vault (#2241).
+        ABOVE_REMOTE_CEILING: It takes only what is saved above ``personal``,
+            and no remote caller may declare a ceiling that high.
+        NEEDS_WHOLE_SOURCE: It fills when Creek reads a whole folder again and
+            finds a file gone. A managed vault is sent one document at a time,
+            so it never sees that
+            (``docs/architecture/ADR/0020-orphan-tombing-stays-off-the-managed-surface.md``).
+    """
+
+    NO_REMOTE_COMMAND = "no_remote_command"
+    ABOVE_REMOTE_CEILING = "above_remote_ceiling"
+    NEEDS_WHOLE_SOURCE = "needs_whole_source"
+
+
 @dataclass(frozen=True)
 class OntologyFolder:
     """One scaffolded folder and what fills it.
@@ -70,11 +96,14 @@ class OntologyFolder:
         path: Vault-relative POSIX path.
         writer: The subsystem that writes into it, or ``None``.
         reason: Why nothing writes into it, or ``None`` when ``writer`` is set.
+        command_line_only: Why only a ``creek`` command makes ``writer`` fill
+            it, or ``None`` when ``/v1`` or MCP can too, or nothing writes it.
     """
 
     path: str
     writer: str | None = None
     reason: WriterlessReason | None = None
+    command_line_only: CommandLineOnlyReason | None = None
 
 
 PRAXIS_WRITER: Final[str] = "classify.praxis"
@@ -131,6 +160,13 @@ def _written(path: str, writer: str) -> OntologyFolder:
     return OntologyFolder(path=path, writer=writer)
 
 
+def _command_line_only(
+    path: str, writer: str, why: CommandLineOnlyReason
+) -> OntologyFolder:
+    """Return a folder *writer* fills only from the command line, with why."""
+    return OntologyFolder(path=path, writer=writer, command_line_only=why)
+
+
 def _writerless(path: str, reason: WriterlessReason) -> OntologyFolder:
     """Return a folder nothing fills, with why."""
     return OntologyFolder(path=path, reason=reason)
@@ -172,10 +208,20 @@ ONTOLOGY_FOLDERS: Final[tuple[OntologyFolder, ...]] = (
     _writerless("09-Reference/External-Sources", WriterlessReason.OWNER_CURATED),
     _writerless("09-Reference/Published-Essays", WriterlessReason.OWNER_CURATED),
     _container("10-Liminal"),
-    _written("10-Liminal/Compost", _COMPOST),
-    _written("10-Liminal/Compost/Review", _COMPOST),
-    _written("10-Liminal/Compost/intimate-stubs", _SAVE),
-    _written("10-Liminal/Orphaned", _INGEST),
+    _command_line_only(
+        "10-Liminal/Compost", _COMPOST, CommandLineOnlyReason.NO_REMOTE_COMMAND
+    ),
+    _command_line_only(
+        "10-Liminal/Compost/Review", _COMPOST, CommandLineOnlyReason.NO_REMOTE_COMMAND
+    ),
+    _command_line_only(
+        "10-Liminal/Compost/intimate-stubs",
+        _SAVE,
+        CommandLineOnlyReason.ABOVE_REMOTE_CEILING,
+    ),
+    _command_line_only(
+        "10-Liminal/Orphaned", _INGEST, CommandLineOnlyReason.NEEDS_WHOLE_SOURCE
+    ),
     _written("10-Liminal/Paradoxes", "generate.paradox"),
     _written("10-Liminal/Synchronicities", "generate.synchronicity"),
     _written("10-Liminal/Unnamed", _SAVE),

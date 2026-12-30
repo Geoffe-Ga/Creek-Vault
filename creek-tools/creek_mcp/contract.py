@@ -20,8 +20,17 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.67.0"
+CONTRACT_VERSION: Final[str] = "0.68.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.68.0 (#2611, #2607), additive: two answers stop leaving something out. A folder
+row on ``GET /v1/pipeline/status`` may carry ``command_line_only``
+(``no_remote_command``, ``above_remote_ceiling`` or ``needs_whole_source``): only
+a ``creek`` command on the vault's own machine fills that folder, so on a managed
+vault it stays empty. ``POST /v1/stand-ins/reset`` gains the category
+``voice-profiles``: the keyword voice profiles in ``07-Voice``. A caller below
+``0.68`` is sent neither, and its reset leaves those profiles where they are.
+``0.67`` stays served.
 
 0.67.0 (#2531, #2530), additive: a letter is read beside the owner's past notes
 and the caller's course. ``LetterRequest`` takes ``course`` (at most 80 pieces,

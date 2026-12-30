@@ -47,4 +47,7 @@ with this record as its reason.
   folder sync that re-lists a folder, would reopen this record. It would need
   its own ledger scope so a pass can tomb only what that source previously
   delivered.
-- The lane's `_CLI_ONLY` entry for `Orphaned` names this record.
+- The lane's `_CLI_ONLY` entry for `Orphaned` names this record. Since contract
+  `0.68` (#2611) that entry is the folder's mark in
+  `creek/vault/folder_writers.py`, and `GET /v1/pipeline/status` serves it as
+  `command_line_only: needs_whole_source`.

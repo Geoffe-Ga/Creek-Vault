@@ -8008,8 +8008,8 @@ def reset_stand_ins_command(
     """Clear what the removed rules and keyword stand-ins wrote (#2163).
 
     Resets ``classification_method: rules`` fragments to unclassified and
-    removes the keyword-derived praxis pages, decisions, paradoxes and voice
-    notes, so the next model pass redoes them. Model output and your own
+    removes the keyword-derived praxis pages, decisions, paradoxes, voice notes
+    and voice profiles, so the next model pass redoes them. Model output and your own
     notes are kept; anything whose origin cannot be shown is only counted.
     Without ``--dry-run`` it previews first and asks before applying.
     """

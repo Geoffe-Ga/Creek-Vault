@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import hashlib
 import os
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 
-from creek.generate.voice import _sample_digest
+from creek.generate.voice import (
+    _PROFILE_FILENAME_SUFFIX,
+    VOICE_REGISTERS,
+    _sample_digest,
+)
 from creek.vault.mutations import ContentMutationBusyError
 from creek.vault.stand_in_reset import (
     RESET_METHOD,
@@ -152,6 +157,35 @@ def _register_samples(vault: Path, *, stamped: bool) -> tuple[Path, Path, Path]:
     copy = _note(folder / "frag-sample.md", {"type": "fragment", "id": "frag-sample"})
     mine = _note(folder / "my-favourite.md", {"type": "fragment", "id": "mine"})
     return summary, copy, mine
+
+
+_PROFILE_WRITTEN = datetime(2026, 10, 4, 9, 30, 15, 250000, tzinfo=UTC)
+"""When every fixture profile says it was written."""
+
+
+def _voice_profile(
+    vault: Path,
+    register: str = "analytical",
+    *,
+    saved_after: timedelta = timedelta(0),
+    **meta: object,
+) -> Path:
+    """A profile as the deleted keyword report left it, last saved *saved_after*."""
+    path = _note(
+        vault / "07-Voice" / f"{register}-profile.md",
+        {
+            "exemplar_count": 1,
+            "generated_date": _PROFILE_WRITTEN.isoformat(),
+            "register": register,
+            "tags": ["voice", "voice-profile", register],
+            "type": "voice_profile",
+            **meta,
+        },
+        "\n\n### Metaphor Families\n\n- **water**: current, flood, wave\n",
+    )
+    saved = (_PROFILE_WRITTEN + saved_after).timestamp()
+    os.utime(path, (saved, saved))
+    return path
 
 
 def _counts(vault: Path, *, dry_run: bool) -> dict[str, tuple[int, int]]:
@@ -401,6 +435,86 @@ class TestVoice:
         assert _sample_digest("frag-x") == hashlib.sha256(b"frag-x").hexdigest()
 
 
+class TestVoiceProfiles:
+    """A profile no model could have judged goes unless the owner saved it."""
+
+    @pytest.mark.parametrize("register", VOICE_REGISTERS)
+    def test_a_keyword_profile_is_removed(self, vault: Path, register: str) -> None:
+        profile = _voice_profile(vault, register)
+        assert profile.name == f"{register}{_PROFILE_FILENAME_SUFFIX}"
+        assert _counts(vault, dry_run=True)["voice-profiles"] == (1, 0)
+        assert profile.exists()
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (1, 0)
+        assert not profile.exists()
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 0)
+
+    @pytest.mark.parametrize("judged", [True, False])
+    def test_a_profile_that_says_whether_it_was_judged_stays(
+        self, vault: Path, judged: bool
+    ) -> None:
+        """``judged: false`` is today's measurements-only profile, not a stand-in's."""
+        profile = _voice_profile(vault, judged=judged)
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 0)
+        assert profile.exists()
+
+    def test_an_owners_own_note_stays(self, vault: Path) -> None:
+        named = _voice_profile(vault, type="my-notes")
+        beside = _voice_profile(vault, "how-i-write")
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 0)
+        assert named.exists()
+        assert beside.exists()
+
+    @pytest.mark.parametrize(
+        "saved_after", [timedelta(minutes=1), timedelta(days=30), timedelta(days=-1)]
+    )
+    def test_a_profile_saved_at_another_time_is_listed_not_removed(
+        self, vault: Path, saved_after: timedelta
+    ) -> None:
+        profile = _voice_profile(vault, saved_after=saved_after)
+        before = profile.read_bytes()
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 1)
+        assert profile.read_bytes() == before
+
+    @pytest.mark.parametrize(
+        "written",
+        [None, "in the autumn", "2026-10-04T09:30:15", 20261004, _PROFILE_WRITTEN],
+        ids=["missing", "prose", "no-zone", "number", "retyped-as-a-date"],
+    )
+    def test_a_profile_without_the_writers_own_date_is_listed(
+        self, vault: Path, written: object
+    ) -> None:
+        profile = _voice_profile(vault, generated_date=written)
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 1)
+        assert profile.exists()
+
+    def test_an_unreadable_profile_is_listed(self, vault: Path) -> None:
+        path = vault / "07-Voice" / "raw-profile.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"---\n: [\n---\n")
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 1)
+        assert path.exists()
+
+    def test_a_linked_profile_is_never_followed(
+        self, vault: Path, tmp_path: Path
+    ) -> None:
+        outside = _voice_profile(tmp_path / "elsewhere")
+        (vault / "07-Voice").mkdir()
+        os.symlink(outside, vault / "07-Voice" / "analytical-profile.md")
+        assert _counts(vault, dry_run=False)["voice-profiles"] == (0, 0)
+        assert outside.exists()
+
+    def test_a_caller_that_cannot_be_told_leaves_them_alone(self, vault: Path) -> None:
+        """Nothing is removed that the report could not name (contract 0.68)."""
+        profile = _voice_profile(vault)
+        report = reset_stand_ins(vault, dry_run=False, voice_profiles=False)
+        assert list(report.counts) == [
+            category
+            for category in StandInCategory
+            if category is not StandInCategory.VOICE_PROFILES
+        ]
+        assert profile.exists()
+
+
 class TestClusterNames:
     """Thread and eddy names are listed, never changed."""
 
@@ -432,6 +546,8 @@ def _mixed_vault(vault: Path) -> dict[str, Path]:
         "owner_decision": _decision(vault, "o.md"),
         "rule_paradox": _paradox(vault, "r.md"),
         "model_paradox": _paradox(vault, "m.md", detection_method="model"),
+        "keyword_profile": _voice_profile(vault),
+        "model_profile": _voice_profile(vault, "raw", judged=True),
         "owner_note": _note(vault / "Inbox" / "thoughts.md", {"title": "mine"}),
         "sync": _note(
             vault / "10-Liminal" / "Synchronicities" / "s.md",
@@ -451,6 +567,7 @@ class TestMixedVault:
         assert counts["praxis-pages"] == (1, 0)
         assert counts["decisions"] == (1, 0)
         assert counts["paradoxes"] == (1, 0)
+        assert counts["voice-profiles"] == (1, 0)
         assert _snapshot(vault) == before
 
     def test_apply_matches_the_dry_run_and_spares_model_and_owner(
@@ -463,13 +580,19 @@ class TestMixedVault:
             "model_decision",
             "owner_decision",
             "model_paradox",
+            "model_profile",
             "owner_note",
             "sync",
         )
         before = {name: paths[name].read_bytes() for name in kept}
         dry = _counts(vault, dry_run=True)
         assert _counts(vault, dry_run=False) == dry
-        for name in ("keyword_praxis", "keyword_decision", "rule_paradox"):
+        for name in (
+            "keyword_praxis",
+            "keyword_decision",
+            "rule_paradox",
+            "keyword_profile",
+        ):
             assert not paths[name].exists()
         assert {name: paths[name].read_bytes() for name in kept} == before
 

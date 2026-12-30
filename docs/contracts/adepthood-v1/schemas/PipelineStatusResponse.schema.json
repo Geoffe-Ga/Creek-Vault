@@ -8,6 +8,16 @@
       "title": "ClassificationMethod",
       "type": "string"
     },
+    "FolderCommandLineOnlyReason": {
+      "description": "Why only a ``creek`` command on the vault's machine fills a folder (#2611).\n\nAttributes:\n    NO_REMOTE_COMMAND: Its writer is a command with no ``/v1`` route and no\n        MCP tool.\n    ABOVE_REMOTE_CEILING: It takes only what is saved above ``personal``,\n        and no remote caller may declare a ceiling that high.\n    NEEDS_WHOLE_SOURCE: It fills when Creek reads a whole folder again and\n        finds a file gone; a managed vault is sent one document at a time.",
+      "enum": [
+        "no_remote_command",
+        "above_remote_ceiling",
+        "needs_whole_source"
+      ],
+      "title": "FolderCommandLineOnlyReason",
+      "type": "string"
+    },
     "FolderWriterlessReason": {
       "description": "Why a scaffolded folder has no writer, so an empty one says why.\n\nAttributes:\n    CONTAINER: A grouping folder; notes are filed into its subfolders.\n    OWNER_CURATED: Material the owner places by hand; no stage writes it.\n    INDEXED_AT_PARENT: The stage covering this topic files one index in\n        the parent folder instead.\n    TEMPLATE_EXAMPLE: A scaffold example of a layout, never filled.",
       "enum": [
@@ -117,8 +127,20 @@
     },
     "PipelineFolderStatus": {
       "additionalProperties": false,
-      "description": "One scaffolded ontology folder: how much it holds, and what fills it.\n\nAttributes:\n    path: The vault-relative folder path.\n    count: Notes attributed to this folder, every tier counted. A note\n        counts toward the deepest scaffolded folder holding it, so a nested\n        scaffolded folder is never counted twice.\n    last_written_at: The newest such note's modification time, or ``None``\n        when the folder holds none.\n    writer: The subsystem that writes here, or ``None``.\n    writer_reason: Why nothing writes here, or ``None`` when ``writer``\n        is set. Exactly one of the two is non-null.",
+      "description": "One scaffolded ontology folder: how much it holds, and what fills it.\n\nAttributes:\n    path: The vault-relative folder path.\n    count: Notes attributed to this folder, every tier counted. A note\n        counts toward the deepest scaffolded folder holding it, so a nested\n        scaffolded folder is never counted twice.\n    last_written_at: The newest such note's modification time, or ``None``\n        when the folder holds none.\n    writer: The subsystem that writes here, or ``None``.\n    writer_reason: Why nothing writes here, or ``None`` when ``writer``\n        is set. Exactly one of the two is non-null.\n    command_line_only: Why only a ``creek`` command makes ``writer`` fill\n        this folder. A managed vault has no command line, so there the\n        folder stays empty. Absent, never ``null``, on every other row, and\n        on every row for a caller declaring a minor below\n        :data:`PIPELINE_COMMAND_LINE_ONLY_SINCE_MINOR`.",
       "properties": {
+        "command_line_only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderCommandLineOnlyReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why only a creek command fills this folder, so a managed vault never does; absent when /v1 or MCP can fill it too, or nothing does. Since 0.68."
+        },
         "count": {
           "description": "Notes held, every tier counted.",
           "minimum": 0,

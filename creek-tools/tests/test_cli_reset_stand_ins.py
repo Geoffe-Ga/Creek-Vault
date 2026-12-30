@@ -11,7 +11,11 @@ from tests.test_mcp_content_mutation import (
     _content_lock_held_elsewhere,
     _shorten_lock_wait,
 )
-from tests.test_stand_in_reset import _keyword_praxis_page, _rules_fragment
+from tests.test_stand_in_reset import (
+    _keyword_praxis_page,
+    _rules_fragment,
+    _voice_profile,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -29,6 +33,7 @@ def _vault(tmp_path: Path) -> Path:
     marker.write_text("vault_path: .\n", encoding="utf-8")
     _rules_fragment(root)
     _keyword_praxis_page(root)
+    _voice_profile(root)
     return root
 
 
@@ -47,6 +52,7 @@ def test_dry_run_counts_and_changes_nothing(tmp_path: Path) -> None:
     assert code == 0
     assert "classifications: would clear 1, left unverified 0" in out
     assert "praxis-pages: would clear 1" in out
+    assert "voice-profiles: would clear 1, left unverified 0" in out
     assert page.exists()
     assert "frag-rules" not in out
 
@@ -66,6 +72,7 @@ def test_yes_applies_after_the_preview(tmp_path: Path) -> None:
     assert "praxis-pages: would clear 1" in out
     assert "praxis-pages: cleared 1" in out
     assert not (vault / "04-Praxis" / "Daily" / "morning.md").exists()
+    assert not (vault / "07-Voice" / "analytical-profile.md").exists()
     code, out = _invoke(vault, "--yes")
     assert code == 0
     assert "praxis-pages: cleared 0" in out

@@ -367,6 +367,7 @@
       "writer_reason": "container"
     },
     {
+      "command_line_only": "no_remote_command",
       "count": 0,
       "last_written_at": null,
       "path": "10-Liminal/Compost",
@@ -374,6 +375,7 @@
       "writer_reason": null
     },
     {
+      "command_line_only": "no_remote_command",
       "count": 0,
       "last_written_at": null,
       "path": "10-Liminal/Compost/Review",
@@ -381,6 +383,7 @@
       "writer_reason": null
     },
     {
+      "command_line_only": "above_remote_ceiling",
       "count": 0,
       "last_written_at": null,
       "path": "10-Liminal/Compost/intimate-stubs",
@@ -388,6 +391,7 @@
       "writer_reason": null
     },
     {
+      "command_line_only": "needs_whole_source",
       "count": 0,
       "last_written_at": null,
       "path": "10-Liminal/Orphaned",

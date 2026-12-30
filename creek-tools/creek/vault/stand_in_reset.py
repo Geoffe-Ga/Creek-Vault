@@ -34,6 +34,12 @@ reading the prose:
 * ``register-samples`` — a ``07-Voice/Register-Samples/<register>`` summary
   without ``derived_by: model``, and the sample copies its manifest records
   (hand-placed files in that folder are not in the manifest and stay).
+* ``voice-profiles`` — a ``07-Voice/<register>-profile.md`` of ``type:
+  voice_profile`` without ``judged``, the key every profile has carried since a
+  model does the judging (#2607). It holds the keyword metaphor families and
+  the passages the old score picked. The old writer dated the note and saved it
+  in the same moment, so one last saved at any other time (edited, or copied
+  without its times), or with no such date, is listed.
 * ``cluster-names`` — ``02-Threads`` and ``03-Eddies`` pages. The TF-IDF
   namer left no stamp that tells its titles from a model's, so these are only
   ever **listed**: a named page not tagged ``needs-name`` is counted as
@@ -45,8 +51,8 @@ Unreadable notes
 A note that cannot be read or parsed (no frontmatter fence, malformed YAML, a
 header that is not a mapping, or bytes that are not UTF-8) is counted as
 ``unverified`` and never touched in ``praxis-pages``, ``decisions``,
-``paradoxes``, ``voice-lexicon``, ``rhetorical-patterns`` and
-``register-samples`` (its ``_Summary.md``): those folders are narrowly scoped
+``paradoxes``, ``voice-lexicon``, ``rhetorical-patterns``, ``voice-profiles``
+and ``register-samples`` (its ``_Summary.md``): those folders are narrowly scoped
 to what the stand-ins wrote, so a file there that cannot be checked is worth
 telling the owner about. ``classifications`` is the exception: an unreadable
 fragment is skipped uncounted, because ``01-Fragments`` is the whole corpus,
@@ -86,6 +92,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
@@ -115,6 +122,7 @@ class StandInCategory(StrEnum):
     VOICE_LEXICON = "voice-lexicon"
     RHETORICAL_PATTERNS = "rhetorical-patterns"
     REGISTER_SAMPLES = "register-samples"
+    VOICE_PROFILES = "voice-profiles"
     CLUSTER_NAMES = "cluster-names"
 
 
@@ -166,6 +174,20 @@ _SUMMARY_FILENAME: Final[str] = "_Summary.md"
 _MANIFEST_KEY: Final[str] = "exemplar_digests"
 """The summary key recording which sample copies the collector wrote."""
 
+_PROFILE_SUFFIX: Final[str] = "-profile.md"
+"""What follows the register in a voice profile's file name."""
+
+_JUDGED_KEY: Final[str] = "judged"
+"""Whether a model judged a profile; no keyword profile has it (#2161)."""
+
+_WRITE_WINDOW: Final[timedelta] = timedelta(seconds=5)
+"""The longest an untouched profile's last save may be from its own date.
+
+The old writer took the date and saved the note with nothing in between, so this
+only allows for a slow disk and a file system that rounds times. A person cannot
+open, edit and save a note inside it.
+"""
+
 _NEEDS_NAME_TAG: Final[str] = "needs-name"
 """A cluster page still waiting for a model's name (#2159)."""
 
@@ -205,7 +227,7 @@ class StandInReport:
 
     Attributes:
         dry_run: Whether the vault was left untouched.
-        counts: One tally per :class:`StandInCategory`, in its order.
+        counts: One tally per :class:`StandInCategory` looked at, in its order.
     """
 
     dry_run: bool
@@ -448,6 +470,23 @@ class _Pass:
                 self._remove(category, path)
         self._remove(category, summary)
 
+    def voice_profiles(self) -> None:
+        """Remove keyword voice profiles nobody has saved since; list the rest."""
+        category = StandInCategory.VOICE_PROFILES
+        for register in VoiceRegister:
+            path = self.vault / "07-Voice" / f"{register.value}{_PROFILE_SUFFIX}"
+            if not _contained_file(path, self.resolved):
+                continue
+            note = _read(path)
+            if note is None:
+                self._count(category).unverified += 1
+            elif note.meta.get("type") != "voice_profile" or _JUDGED_KEY in note.meta:
+                continue
+            elif _saved_when_generated(path, note.meta):
+                self._remove(category, path)
+            else:
+                self._count(category).unverified += 1
+
     def cluster_names(self) -> None:
         """List named thread and eddy pages; their provenance is unknowable."""
         tally = self._count(StandInCategory.CLUSTER_NAMES)
@@ -487,6 +526,32 @@ def _is_untouched_generated_praxis(meta: dict[object, object]) -> bool:
     )
 
 
+def _saved_when_generated(path: Path, meta: dict[object, object]) -> bool:
+    """Return whether *path* was last saved at its own ``generated_date``.
+
+    Anything that saves the note again moves the first and not the second.
+
+    Args:
+        path: The profile.
+        meta: Its frontmatter.
+
+    Returns:
+        ``False`` too when there is no date the old writer could have written:
+        text, in ISO form, with a time zone.
+    """
+    stamp = meta.get("generated_date")
+    if not isinstance(stamp, str):
+        return False
+    try:
+        generated = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if generated.tzinfo is None:
+        return False
+    saved = datetime.fromtimestamp(path.stat().st_mtime, tz=generated.tzinfo)
+    return abs(saved - generated) <= _WRITE_WINDOW
+
+
 def _manifest(meta: dict[object, object]) -> frozenset[str]:
     """Return the sample digests a summary records, or nothing."""
     recorded = meta.get(_MANIFEST_KEY)
@@ -511,17 +576,23 @@ _STEPS: Final[tuple[Callable[[_Pass], None], ...]] = (
     _Pass.paradoxes,
     _Pass.voice_notes,
     _Pass.register_samples,
+    _Pass.voice_profiles,
     _Pass.cluster_names,
 )
 """The categories' passes, in report order."""
 
 
-def reset_stand_ins(vault_path: Path, *, dry_run: bool) -> StandInReport:
+def reset_stand_ins(
+    vault_path: Path, *, dry_run: bool, voice_profiles: bool = True
+) -> StandInReport:
     """Clear (or, with *dry_run*, count) what the removed stand-ins wrote.
 
     Args:
         vault_path: The vault root.
         dry_run: Count only; write and delete nothing.
+        voice_profiles: Whether to clear and report ``voice-profiles``.
+            ``False`` for a caller that cannot be told of the category, so that
+            nothing is removed that the report leaves out.
 
     Returns:
         The content-free report.
@@ -534,9 +605,13 @@ def reset_stand_ins(vault_path: Path, *, dry_run: bool) -> StandInReport:
     """
     require_vault_marker(vault_path)
     report = StandInReport(dry_run=dry_run)
+    steps = list(_STEPS)
+    if not voice_profiles:
+        steps.remove(_Pass.voice_profiles)
+        del report.counts[StandInCategory.VOICE_PROFILES]
     with hold_content_mutation(vault_path):
         state = _Pass(vault=vault_path, resolved=vault_path.resolve(), report=report)
-        for step in _STEPS:
+        for step in steps:
             step(state)
     logger.info(
         "Stand-in reset (%s): %s",
