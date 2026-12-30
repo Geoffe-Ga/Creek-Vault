@@ -15,10 +15,10 @@ draft's fragment id is derived from its external id, so the same call works afte
 the note is gone: a delete that failed part-way is finished by repeating it.
 
 :class:`~creek.purge.engine.PurgeEngine` is not used because it looks for a
-fragment under ``01-Fragments`` only. Notes that *cite* a draft are the owner's
-own and are left alone. No provenance withdrawal event is written either: that
-event stops a link pass restoring a vector it loaded earlier, and a link pass
-never loads this folder.
+fragment under ``01-Fragments`` and ``10-Liminal/Unnamed`` only. Notes that
+*cite* a draft are the owner's own and are left alone. No provenance withdrawal
+event is written either: that event stops a link pass restoring a vector it
+loaded earlier, and a link pass never loads this folder.
 """
 
 from __future__ import annotations

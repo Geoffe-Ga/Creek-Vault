@@ -145,6 +145,12 @@ A page is moved only when all of this holds:
 
 10. **Erases the letters that were shown the fragment** ([#2530](https://github.com/Geoffe-Ga/Creek-Vault/issues/2530)). A letter the vault wrote for `POST /v1/letters` may speak of a past note in words no scrub can find. It keeps the id of every past note it was shown, quoted or not, and goes when one of them does. A letter is a fragment of its own, so it is counted in the fragments affected and listed among the deleted files. A note you filed yourself with `creek save --target ai-as-user` gets only the ordinary scrub.
 
+11. **Reaches notes you moved to `10-Liminal/Unnamed/`, and the digests that quote them** ([#2369](https://github.com/Geoffe-Ga/Creek-Vault/issues/2369)). Every scoped purge looks for fragment notes there as well as under `01-Fragments/`. Each file that holds the purged fragment's id goes, so a copy goes with the original, even if you edited the copy's date or source. Each file counts in the fragments affected, and the fragment's id is listed once. A page you filed with `creek save --target unnamed` is your own and stays.
+
+    A weekly digest (`10-Liminal/Unnamed/Digests/`) holds the title and first words of each note it lists. A digest that lists the purged fragment is deleted and named among the deleted files, in a dry run too. So is one an earlier purge left with the link gone and the words still there. `creek report --type unnamed` writes this week's digest again without the note. It has no way to write an earlier week's, so a deleted older digest does not come back. Anything you wrote in the digest file goes with it.
+
+    A digest keeps the id of each note it lists, as a comment Obsidian does not show, and that is how a purge finds it. One written before digests kept ids is found by the note's file name, title or first words. If all three have changed since that digest was written, the purge cannot tell that it lists the note.
+
 ### Concurrent writers
 
 Every purge — each `creek purge` command and each `creek.purge.*` MCP tool — runs its engine call inside the vault content-mutation lock (`00-Creek-Meta/locks/content-mutations.lock`), the lock `creek ingest`, `creek classify`, `creek link`, `creek compile` and the remote journal and upload paths take ([#2086](https://github.com/Geoffe-Ga/Creek-Vault/issues/2086)). Without it a purge could delete a fragment between a classify pass's load and its write, and the pass would then write the fragment straight back.
@@ -163,7 +169,7 @@ Delete a single fragment by ID:
 creek purge fragment frag-9c1f3a2b8e02 --vault ~/Obsidian/Creek-Vault
 ```
 
-Use this when you've already identified the unwanted fragment (e.g. via `creek clean orphans`).
+Use this when you've already identified the unwanted fragment (e.g. via `creek clean orphans`). It deletes every note under `01-Fragments/` and `10-Liminal/Unnamed/` that holds the ID, not only the first one it finds.
 
 ### `creek purge source`
 
