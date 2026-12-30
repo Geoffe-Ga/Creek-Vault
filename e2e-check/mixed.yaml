@@ -1,0 +1,75 @@
+# Made-up essays. Each paragraph carries the phase it shows, or open.
+- id: m01
+  title: The year the workshop went quiet
+  paragraphs:
+    - [withdrawal, "In February I started finding reasons not to go down to the workshop. I would stand at the top of the stairs with my coffee and remember an email I had to send. The commissions were still coming, and I still said yes to them, but something had cracked. I doubted every joint I cut, and I caught myself checking my phone between two strokes of the plane."]
+    - [withdrawal, "My wife noticed before I did. She asked why I had stopped talking about the work at dinner. I said I was tired, which was not quite it. I was tense and turned inward, and I had begun to wonder whether I had ever been any good at this."]
+    - [bottoming_out, "By June I had nothing. I lay on the workshop floor one afternoon because standing up seemed pointless, and I cried until the light went. I owed three people furniture that I could not make. I could not see a way that any of it would ever start again. It was the emptiest I have ever been."]
+    - [bottoming_out, "For weeks after that I barely left the house. I slept, I stared at the wall, and I let the phone ring. There was no lesson in it. It was a hole and I was at the bottom of it."]
+    - [restoration, "Then in September my neighbour's girl asked me to mend a stool. It took an hour. I noticed on the way back upstairs that I was humming. The next morning I went down and swept the floor, nothing more, and it felt like waking up slowly after a long fever."]
+    - [restoration, "I am not back to where I was, and I am not hurrying. I do a small thing each day and then I stop. A little strength comes back each week. I sleep through the night again, and yesterday I sharpened two chisels just because I wanted to."]
+- id: m02
+  title: A choir in a car park
+  paragraphs:
+    - [rising, "It began as a joke on the stairs of our building. What if we sang down there, where the echo is? By the evening I had a list of nine names and a head full of songs. I could hardly sleep. I kept getting up to write down one more idea."]
+    - [rising, "The week after that I printed flyers and borrowed a keyboard. Every person I asked had a cousin who sang. I could feel it gathering, the way you feel weather coming, and I was making plans faster than I could keep up with them."]
+    - [rising, "We set a first date. I had no idea whether anyone would come, and I did not care, because I was so eager to begin that I had already arranged four parts for a song nobody had agreed to."]
+    - [peaking, "Now it is the fourth month and we are forty people. On Thursday nights the whole car park rings. I stand in front of them and I am completely inside it, there is no gap between my hands and the sound, and two hours go by like a breath."]
+    - [peaking, "I have never belonged to anything like this. I wrote three new arrangements this week and every one of them worked the first time. I walk home through the cold with my coat open, full to the brim, and I am in love with every one of them."]
+- id: m03
+  title: What the book took
+  paragraphs:
+    - [peaking, "All through the autumn I wrote as if someone were dictating. I woke at five without a clock, and by noon I had two thousand good words. I forgot to eat. The characters argued in my head on the bus and I laughed out loud. I was in full flow and I knew it, and I gloried in it."]
+    - [peaking, "I finished the first draft in nine weeks. Friends said I glowed. I felt like a bell that had been struck exactly right, and everything I touched rang."]
+    - [withdrawal, "It is January now and I notice that I circle the desk. I read a page I loved in October and I can see the glue. I get up for water, I look out of the window, I answer messages that could wait. There is a tightness in my chest when I open the file."]
+    - [withdrawal, "I have started to say no to people who ask how the book is going. I am not sure any more that it is a book. I keep the door closed and I would rather nobody asked me anything for a while."]
+- id: m04
+  title: How I learned to keep bees, and how you can
+  paragraphs:
+    - [rising, "I picked up my first hive last Saturday and I am buzzing more than the bees are. I have read four books in ten days. I have drawn the garden twice on the back of envelopes, and I have already picked the spot for a second hive. I feel twenty again."]
+    - [open, "To start with bees you need a hive, a smoker, a veil and a hive tool. Buy the hive new, because old wood can carry disease. Everything else can be second-hand. Set the hive on level ground with its entrance facing south-east, out of the wind, and leave two metres clear in front of it."]
+    - [open, "Order a nucleus colony in winter for delivery in late spring. A nucleus is five frames of bees with a laying queen. Move the frames across in the same order in which they came, and close the hive for a week."]
+    - [open, "Inspect every seven to ten days between April and July. Look for eggs, for food and for queen cells. If you see eggs, the queen was there within three days, and you do not need to find her. Keep each inspection under fifteen minutes, and write down what you saw before you take off the veil."]
+- id: m05
+  title: Against the open-plan office
+  paragraphs:
+    - [open, "The open-plan office was sold as a machine for collaboration. The studies that have since been done say otherwise. When walls come down, people talk to each other less face to face and send more messages. They put on headphones, which are walls that fit in a pocket."]
+    - [open, "The case for it was always about rent. A desk in a row takes a third of the space of a desk in a room. That is a fair reason, but it should be argued as what it is, and the cost to attention should be written on the other side of the page."]
+    - [bottoming_out, "I should say where I am writing this from. I am on sick leave. Six weeks ago I sat down under my desk in the middle of the afternoon and could not get up. I have nothing left. I look at my work bag in the hall and I feel sick, and most days I do not see the point of getting dressed."]
+    - [bottoming_out, "I am ashamed to write that. I do not know who I am without the job, and I do not know how to go back to it. I sit in the kitchen and it is completely dark in me."]
+    - [open, "There are better plans. Give each team a room with a door. Put the shared tables where people walk past them, not where people work. Measure how long someone can go without being interrupted, and treat that number as seriously as the rent."]
+- id: m06
+  title: Leaving the parish council
+  paragraphs:
+    - [diminishing, "I have been letting go of the council for about a year. I used to read every paper before the meeting. Now I skim them in the car. The arguments that once kept me awake go past me like traffic, and I sit at the end of the table and feel that I am already somewhere else."]
+    - [diminishing, "It is not anger. The interest has simply drained out of me. I miss the odd meeting, and I notice that I do not mind, and that nobody rings to ask."]
+    - [open, "A parish council in England can own land, run a hall, and set a small tax called the precept. It has between five and twenty or so members, elected every four years. Most seats are never contested, which means that whoever turns up decides."]
+    - [open, "That has an effect on who serves. People with small children or shift work rarely stand, because the meetings are on weekday evenings. Moving them, or paying for a sitter, would change more than any campaign about democracy."]
+    - [restoration, "I handed in my letter on Monday. On Tuesday I slept until nine. I can feel something small and green coming back, as if a window had been opened in a stuffy room. I planted garlic. I rang my brother. I am resting, and it is starting to work."]
+- id: m07
+  title: Forty kilometres on a borrowed bike
+  paragraphs:
+    - [peaking, "I am writing this at the kitchen table with my helmet still on. I rode forty kilometres today on Tom's old bike, and I was made for it. My legs did whatever I asked. I did not think one thought for two hours. I was the road and the wind and the ticking of the wheel."]
+    - [peaking, "At the top of the hill there were six of us, strangers at breakfast, passing round a bag of dates and laughing at nothing. I looked round at their faces and I thought, these are my people, this is exactly where I belong."]
+    - [peaking, "On the way down I sang. I did not know I still knew the words. I have written four pages since I got in and the pen cannot keep up with me. Everything is lit from the inside tonight."]
+    - [peaking, "I know that tomorrow I will be sore. I do not care. I am so full of this day that it is running over the sides, and I want to ring every person I love and tell them."]
+- id: m08
+  title: The second week of the new job
+  paragraphs:
+    - [withdrawal, "The first cracks are showing and it is only the second week. I said yes with my whole heart, and now I sit in the meetings and hear myself doubting. I look at the clock. I wonder whether I read the place wrong."]
+    - [withdrawal, "Today my manager asked what I thought and I had drifted off. I gave some answer. My shoulders have been up around my ears since Wednesday, and I eat my lunch in the car so that I do not have to talk to anyone."]
+    - [withdrawal, "I am pulling back a little further each day. I answer in short sentences. In the evening I go over everything I said and pick at it. I have not told anyone that I am uneasy, because I told everyone that I was happy."]
+- id: m09
+  title: Why small bakeries close at noon
+  paragraphs:
+    - [open, "A small bakery makes most of its money before ten in the morning. The bread was mixed the evening before and baked from three, so the wages for the night are already spent when the door opens. Each hour after noon adds rent, light and a pair of hands, and sells a handful of rolls."]
+    - [open, "Bread also loses its price quickly. A loaf that is worth five at eight is worth two at four, and nothing the next day. A supermarket can hide that loss among ten thousand other goods. A bakery has forty."]
+    - [open, "Some shops have tried to fill the afternoon with coffee and sandwiches. It works where people pass by on foot, and it turns the bakery into a café with an oven. The owners who tried it say that they sold more and slept less."]
+    - [open, "So the early closing is no sign of laziness, and no nostalgia. It is what the sums say. A town that wants its bakery open at five should ask what else would have to be true, and who would pay for it."]
+- id: m10
+  title: Notes from a slow spring
+  paragraphs:
+    - [restoration, "## March\n\nThe doctor said six weeks and I have taken ten. This month I walked to the gate, and then to the bridge, and then to the shop. I am sleeping deeply. Food tastes of something again. I feel like a field under snow that is starting to drip."]
+    - [restoration, "I read a page or two in the afternoon and then I close my eyes. Nobody wants anything from me. The strength comes back in teaspoons, and I have stopped counting them."]
+    - [rising, "## April\n\nI woke up on the first with an idea for a stall at the summer market, and by lunch it had a name. I have been on the phone all week. I have bought paint. Something is building in me and I keep laughing out loud in the kitchen."]
+    - [rising, "The plan has got bigger every day. Two friends want to join, and I have drawn the stall in three colours. I can feel my energy climbing like sap, and I cannot wait to get started in May."]
