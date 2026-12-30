@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import numpy as np
+    import pyarrow as pa
+    import pyarrow.parquet as pq
     from numpy.typing import NDArray
 
 _EMBEDDING_COLUMN: Final[str] = "embedding"
@@ -297,6 +299,25 @@ a multi-row-group file exactly as it reads a single-group one.
 """
 
 
+def _streaming_reader(path: Path) -> pq.ParquetFile:
+    """Open *path* for a read that holds one row group at a time.
+
+    ``pre_buffer=False`` is spelled out because pyarrow 25 turned it on by
+    default: with it, Arrow fetches the chosen columns of every row group
+    before the first batch, so a streamed read held the whole ``embedding``
+    column at once, four times the memory on an 85 MB cache (#1594).
+
+    Args:
+        path: An existing cache parquet.
+
+    Returns:
+        The open file.
+    """
+    import pyarrow.parquet as pq  # lazy: pyarrow lives in [embeddings-cache]
+
+    return pq.ParquetFile(path, pre_buffer=False)
+
+
 def read_cache_meta(path: Path) -> Iterator[dict[str, Any]]:
     """Yield every row's metadata columns, leaving ``embedding`` on disk.
 
@@ -312,9 +333,7 @@ def read_cache_meta(path: Path) -> Iterator[dict[str, Any]]:
         One plain row per cache row, in file order; columns a legacy parquet
         lacks are simply absent from its rows.
     """
-    import pyarrow.parquet as pq  # lazy: pyarrow lives in [embeddings-cache]
-
-    parquet = pq.ParquetFile(path)
+    parquet = _streaming_reader(path)
     names = [n for n in parquet.schema_arrow.names if n != _EMBEDDING_COLUMN]
     # The direct reader, single-threaded: the dataset reader behind
     # ``read_table`` and per-thread decode buffers both cost far more than
@@ -353,20 +372,21 @@ def iter_cache_vectors(path: Path) -> Iterator[tuple[int, NDArray[np.float32]]]:
         of the decoded batch, valid until the next block.
 
     Raises:
-        ValueError: When a row has no vector, or rows differ in length — a
-            malformed cache the caller treats as unreadable and recomputes.
+        ValueError: When a row has no vector (the column is not a list column,
+            or the row is null), or rows differ in length — a malformed cache
+            the caller treats as unreadable and recomputes.
     """
     import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
-    import pyarrow.parquet as pq
+    import pyarrow as pa
 
     first = 0
     dimensions: int | None = None
-    parquet = pq.ParquetFile(path)
+    parquet = _streaming_reader(path)
     for batch in parquet.iter_batches(
         batch_size=CACHE_ROW_GROUP_ROWS, columns=[_EMBEDDING_COLUMN], use_threads=False
     ):
         column = batch.column(0)
-        if column.null_count:
+        if not isinstance(column, pa.ListArray) or column.null_count:
             raise ValueError(_NULL_VECTOR)
         lengths = np.diff(column.offsets.to_numpy())
         if dimensions is None and len(lengths):
@@ -379,7 +399,7 @@ def iter_cache_vectors(path: Path) -> Iterator[tuple[int, NDArray[np.float32]]]:
         first += rows
 
 
-def cache_table(metas: Sequence[CacheRowMeta], matrix: NDArray[np.float32]) -> Any:
+def cache_table(metas: Sequence[CacheRowMeta], matrix: NDArray[np.float32]) -> pa.Table:
     """Build the cache parquet table for *metas* and their *matrix* rows.
 
     The schema is exactly the one :meth:`EmbeddingLinker.save_cache` writes,
@@ -393,7 +413,7 @@ def cache_table(metas: Sequence[CacheRowMeta], matrix: NDArray[np.float32]) -> A
         matrix: ``(len(metas), d)`` float32 vectors.
 
     Returns:
-        A ``pyarrow.Table``.
+        The table, ready for ``pyarrow.parquet.write_table``.
     """
     import numpy as np  # lazy: numpy lives in the [embeddings-cache] extra
     import pyarrow as pa

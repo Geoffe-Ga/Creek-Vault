@@ -172,12 +172,11 @@ rewrites it after filtering, and ``delete_embeddings_cache`` reads the
 row count from its footer. At ``>=17.0.0`` a relock was free to cross
 a parquet major against caches written under the old one.
 
-Bounding pyarrow is also what made 25.0.1 get *read* rather than merely
-resolved, and reading it found the reason not to take it yet: 25.0.1
-ships no ``py.typed`` marker where 24.0.0 does, which under mypy strict
-turns every ``pa.`` and ``pq.`` call in the cache writer into ``Any``.
-So the band holds at ``>=24.0.0,<25.0.0`` — the release the lock
-resolves and has always run — and #1594 owns the adoption.
+pyarrow ships no types of its own from 25.0.1 on, and 24.0.0's
+``py.typed`` was no loss: beside it sat a placeholder ``__init__.pyi``
+that answered ``Any`` for every name. The types come from
+``pyarrow-stubs`` in ``[dev]``, whose version line names the pyarrow it
+describes, so the two are held to one major together (#1594).
 
 ``numpy`` (issue #1000): the fourth band, and the only one here whose
 reason is the *interpreter matrix* rather than a major. numpy 2.5
@@ -503,15 +502,15 @@ _BOUNDED_EXTRAS: tuple[_BoundedExtra, ...] = (
     _BoundedExtra(
         extra="embeddings-cache",
         distribution="pyarrow",
-        locked_floor=Version("24.0.0"),
-        pre_bound_floor=Version("17.0.0"),
-        unvetted_major=Version("25.0.0"),
+        locked_floor=Version("26.0.1"),
+        pre_bound_floor=Version("24.0.0"),
+        unvetted_major=Version("27.0.0"),
         rationale=(
             "pyarrow reads and writes the embeddings cache, the only "
             "on-disk file this project keeps in a third-party binary "
             "format, so a parquet major crosses persisted data — and "
-            "25.0.1 also ships no py.typed marker, which would make "
-            "that writer untyped under mypy strict (#1594)"
+            "pyarrow-stubs, which types that writer under mypy strict, "
+            "describes pyarrow 26 (#1594)"
         ),
     ),
     _BoundedExtra(
@@ -1306,6 +1305,23 @@ def test_every_unbounded_major_the_relock_crossed_is_bounded() -> None:
         "numpy, whose open floor split the lock across the supported "
         "interpreter range. Removing an entry retires its guard silently"
     )
+
+
+def test_pyarrow_stubs_describe_the_pyarrow_the_lock_installs() -> None:
+    """``pyarrow-stubs`` and ``pyarrow`` stay on one major, declared and locked.
+
+    pyarrow ships no types from 25.0.1 on, so mypy reads the stubs alone.
+    Stubs for another major would pass a call the installed pyarrow does
+    not have, or refuse one it does (#1594).
+    """
+    pyarrow_band = next(b for b in _BOUNDED_EXTRAS if b.distribution == "pyarrow")
+    locked = _locked_distribution_version("pyarrow-stubs")
+    specifier = _extra_specifier("dev", "pyarrow-stubs")
+
+    assert locked.major == _locked_distribution_version("pyarrow").major
+    assert str(locked) in specifier
+    assert str(pyarrow_band.unvetted_major) not in specifier
+    assert str(pyarrow_band.pre_bound_floor) not in specifier
 
 
 def test_pyasn1_floor_rejects_last_vulnerable_release() -> None:
