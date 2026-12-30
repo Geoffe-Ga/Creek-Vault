@@ -2118,23 +2118,20 @@ class PurgeEngine:
         Returns:
             Every part not in *matches* itself.
         """
-        files = [
-            (path, post)
-            for path in self._list_fragment_files()
-            if (post := self._load_frontmatter_for_match(path)) is not None
-            and post.get("parent_id")
-        ]
-        gone = {post.get("id") for _path, post in matches}
-        known = {path for path, _post in matches}
+        below: dict[object, list[tuple[Path, frontmatter.Post]]] = {}
+        for path in self._list_fragment_files():
+            post = self._load_frontmatter_for_match(path)
+            if post is not None:
+                below.setdefault(post.get("parent_id"), []).append((path, post))
+        seen = {path for path, _post in matches}
         parts: list[tuple[Path, frontmatter.Post]] = []
-        while found := [
-            (path, post)
-            for path, post in files
-            if path not in known and post.get("parent_id") in gone
-        ]:
-            parts.extend(found)
-            known.update(path for path, _post in found)
-            gone.update(post.get("id") for _path, post in found)
+        waiting = [post.get("id") for _path, post in matches]
+        while waiting:
+            for path, post in below.pop(waiting.pop() or "", []):
+                waiting.append(post.get("id"))
+                if path not in seen:
+                    seen.add(path)
+                    parts.append((path, post))
         return parts
 
     def _purge_letters(self, fragment_id: str, result: PurgeResult) -> None:

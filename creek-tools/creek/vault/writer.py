@@ -1149,6 +1149,20 @@ def _parts(post: frontmatter.Post) -> list[str]:
     return [str(part) for part in listed] if isinstance(listed, list) else []
 
 
+def _let_go_of_parts(post: frontmatter.Post, body: str) -> list[str]:
+    """Return the parts that an edit to *body* leaves behind, no longer *post*'s.
+
+    They hold the old words, and the note's phase was theirs, so the note is to
+    be sorted again (#2589). A rewrite that says the same leaves nothing behind.
+    """
+    parts = _parts(post)
+    if not parts or post.content.strip() == body.strip():
+        return []
+    post["child_ids"] = []
+    _clear_classification(post)
+    return parts
+
+
 def _clear_classification(post: frontmatter.Post) -> None:
     """Drop classification frontmatter so OPS-001 re-classifies on next pass."""
     # Deferred import: `creek.classify.classify_engine` imports `VaultWriter`
@@ -1537,19 +1551,13 @@ class VaultWriter:
             # operator's vault as a side effect of finding nothing —
             # the same trap #1332 closed for the empty-index memo.
             return None
-        outdated: list[str] = []
         with vault_lock(self._index_lock_path(target_dir)), self._lock:
             existing = self._find_existing_locked(fragment.id, target_dir)
             if existing is None:
                 return None
             post = load_post_or_raise(existing)
             before = post.content
-            if before.strip() != body.strip():
-                # Its parts hold the old words, and its phase was theirs (#2589).
-                outdated = _parts(post)
-            if outdated:
-                post["child_ids"] = []
-                _clear_classification(post)
+            outdated = _let_go_of_parts(post, body)
             if _is_material_change(post.content, body, reclassify_threshold):
                 _clear_classification(post)
                 _settle_tier_after_rewrite(post, fragment)
@@ -1566,22 +1574,26 @@ class VaultWriter:
             # Record the in-place edit in the provenance log too, so the audit
             # trail captures subsequent rewrites — not just the original write.
             self._log_provenance_locked(fragment.id, fragment.type, existing)
-        for part in outdated:
-            self._drop_part(part, target_dir, before)
+        self._drop_parts(outdated, target_dir, before)
         return existing
 
-    def _drop_part(self, part_id: str, folder: Path, whole: str) -> None:
-        """Take a part of a note out of the vault, once the note was edited (#2589).
+    def _drop_parts(self, part_ids: list[str], folder: Path, whole: str) -> None:
+        """Take the parts of an edited note out of the vault (#2589).
 
         A part is a copy of some of the note's words. One that still says only
         what the note said is removed with them. One the owner has written in is
         theirs, so it is set aside like a note whose source is gone.
 
         Args:
-            part_id: The part's id. Nothing happens when it is gone already.
+            part_ids: The parts' ids. One that is gone already is passed over.
             folder: The folder of its note, where parts are filed too.
             whole: What the note said before the edit.
         """
+        for part_id in part_ids:
+            self._drop_part(part_id, folder, whole)
+
+    def _drop_part(self, part_id: str, folder: Path, whole: str) -> None:
+        """Remove one part and the parts below it, or set it aside."""
         with vault_lock(self._index_lock_path(folder)), self._lock:
             located = self._find_existing_locked(part_id, folder)
             if located is None:
@@ -1591,11 +1603,10 @@ class VaultWriter:
             if copied:
                 located.unlink()
                 index_fragment_removed(located)
-        if not copied:
+        if copied:
+            self._drop_parts(_parts(post), folder, whole)
+        else:
             self.tomb_fragment(part_id)
-            return
-        for part in _parts(post):
-            self._drop_part(part, folder, whole)
 
     @staticmethod
     def _fragment_search_dirs(fragments_root: Path) -> list[Path]:
@@ -1997,7 +2008,8 @@ class VaultWriter:
         Relocates the live fragment file for *fragment_id* into the orphaned
         directory and stamps ``lifecycle: orphaned`` + ``orphaned_at`` into its
         frontmatter, so a deleted source unit is reflected without hard-deleting
-        the fragment. Returns the tombed path, or ``None`` when no live fragment
+        the fragment. The parts it was split into go with it (#2589). Returns
+        the tombed path, or ``None`` when no live fragment
         maps to the id (already moved/removed).
 
         ``10-Liminal/Orphaned/`` is a single flat sink fed by every
@@ -2087,7 +2099,8 @@ class VaultWriter:
         Relocates the tombed file for ``fragment.id`` back to its routing
         directory and clears the ``lifecycle``/``orphaned_at`` marker, so a
         re-appeared source unit becomes a live fragment again under its
-        preserved id. Returns the restored path, or ``None`` when no tombed
+        preserved id, and so do the parts it was split into (#2589).
+        Returns the restored path, or ``None`` when no tombed
         file maps to the id.
 
         The tomb freed the origin filename, so an uncontended restore lands
