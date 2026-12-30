@@ -60,7 +60,7 @@ OPEN: Final[Phase] = Phase.UNCLASSIFIED
 _GOING_DOWN: Final[frozenset[Phase]] = frozenset(
     {Phase.WITHDRAWAL, Phase.DIMINISHING, Phase.BOTTOMING_OUT}
 )
-"""The half of the cycle in which energy ebbs. In the other it builds or is full."""
+"""The phases in which energy ebbs. A model often takes one for its neighbour."""
 
 _NONE: Final[str] = "none"
 
@@ -156,23 +156,23 @@ def agreed(turned: Sequence[Phase], own: Sequence[Phase]) -> list[Phase]:
     """Return the phase of each part, open where two looks at it disagree.
 
     The model named a phase for every passage, and then for each part by itself.
-    ``qwen3:8b`` often takes a phase for its neighbour, such as ``withdrawal``
-    for ``diminishing``. When it sees the energy going down in the one look and
-    up in the other, it can't tell, and nothing should be cut there.
+    A part is sure when both name the same one. ``qwen3:8b`` often takes
+    ``withdrawal`` for ``diminishing``, so any two phases of going down will do.
+    ``peaking`` for ``restoration`` will not: that is how an essay about getting
+    better was cut in two (#2596).
 
     Args:
         turned: The phase each part had among the passages.
         own: The phase each part got when it was sorted.
 
     Returns:
-        *own*, with ``unclassified`` for a stretch where no part's two phases go
-        the same way.
+        *own*, with ``unclassified`` for a stretch where no part is sure.
     """
     labels: list[Phase] = []
     for phase, members in groupby(zip(own, turned, strict=True), key=itemgetter(0)):
         first_looks = [first for _own, first in members]
-        down = phase in _GOING_DOWN
-        sure = any((first in _GOING_DOWN) == down for first in first_looks)
+        same = _GOING_DOWN if phase in _GOING_DOWN else {phase}
+        sure = not same.isdisjoint(first_looks)
         labels += [phase if sure else OPEN] * len(first_looks)
     return labels
 

@@ -18,6 +18,11 @@ to locate the originating commit for any reference below.
   joined, and Creek sorted the joined text once more, which now and then gave another
   answer and left the note whole. The joined part keeps what its members agreed on, for
   one model call less (#2594).
+- **An essay in one phase is not cut.** Two looks at a part had only to go the same way,
+  so one that read as restoration and as peaking passed, and an essay about getting
+  better became two notes. They have to name the same phase now. Only withdrawal,
+  diminishing and bottoming out, which a small model mixes up, stand in for each other
+  (#2596).
 - **Splitting leaves a note without a phase whole.** `--reatomize` took an open phase
   for a doubt, so a how-to of 180 words became 17 more notes, one for every paragraph
   and sentence, and every later run sorted all of them again. An open phase is an
@@ -28,6 +33,10 @@ to locate the originating commit for any reference below.
   with it now. An edited source removes the parts, which hold the old words, and the
   note is sorted again; a part you wrote in yourself is set aside instead. When a source
   goes or comes back, its parts go and come back too (#2589).
+- **A note that was set aside can be erased.** When a source goes, Creek sets its notes
+  aside in `10-Liminal/Orphaned` with their words in them. `creek purge` looked in
+  `01-Fragments` alone, so it reported nothing to erase and the words stayed. Every
+  kind of purge finds them now, and a dry run counts them (#2592).
 - **Ideas start from your notes.** `creek mine` could fill its list with ten
   near-copies of one corner you had never written from ("Unexplored: rising x
   Beige x …"), above the ideas your own notes held, and `creek draft` takes the

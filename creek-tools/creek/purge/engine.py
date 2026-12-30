@@ -109,6 +109,9 @@ _VAULT_CONTENT_FOLDERS: tuple[str, ...] = (
 )
 """Top-level vault folders whose contents can be purged by ``purge_vault``."""
 
+_NOTE_HOMES: tuple[str, ...] = ("01-Fragments", "10-Liminal/Orphaned")
+"""Where a note lives: with the others, or set aside when its source went (#674)."""
+
 VAULT_PURGE_CONFIRMATION = "I understand this is irreversible"
 """Exact phrase required to confirm a full-vault purge."""
 
@@ -1132,7 +1135,7 @@ class _VaultFragmentCensus:
     certifying an erasure that never happened.
 
     Attributes:
-        file_count: Every ``.md`` file under ``01-Fragments/``, including
+        file_count: Every ``.md`` file in ``_NOTE_HOMES``, including
             those carrying no usable id.
         fragment_ids: The subset of those files that declared a string
             ``id`` in frontmatter.
@@ -1746,8 +1749,8 @@ class PurgeEngine:
 
         The count and the id list are deliberately asymmetric, mirroring
         :meth:`_purge_single`'s existing contract exactly:
-        ``file_count`` counts **every** ``.md`` file under
-        ``01-Fragments/`` — including one with no ``id`` and one whose
+        ``file_count`` counts **every** ``.md`` file in
+        ``_NOTE_HOMES`` — including one with no ``id`` and one whose
         YAML will not parse, because the wipe destroys those too and an
         erasure record that under-counts destruction is the worse error —
         while ``fragment_ids`` gains only the subset carrying a real
@@ -3174,20 +3177,27 @@ class PurgeEngine:
         return matches
 
     def _list_fragment_files(self) -> list[Path]:
-        """Return every contained ``.md`` file under ``01-Fragments``.
+        """Return every contained note, wherever Creek keeps one.
 
         Feeds all five operations — fragment, source, source-path,
         daterange and the vault census — so the containment guard in
         :func:`_contained_md_files` covers them at once.
 
+        A note whose source is gone is set aside, not deleted, and it still
+        holds every word it did, so it is found here too (#2592).
+
         Returns:
             Sorted list of fragment markdown paths, with anything linking
             out of the vault refused (#1454).
         """
-        fragments_dir = self.vault_path / "01-Fragments"
-        if not fragments_dir.is_dir():
-            return []
-        return _contained_md_files(fragments_dir, vault_path=self.vault_path)
+        return sorted(
+            path
+            for home in _NOTE_HOMES
+            if (self.vault_path / home).is_dir()
+            for path in _contained_md_files(
+                self.vault_path / home, vault_path=self.vault_path
+            )
+        )
 
     def _list_vault_md_files(self) -> list[Path]:
         """Return every contained ``.md`` file anywhere in the vault.

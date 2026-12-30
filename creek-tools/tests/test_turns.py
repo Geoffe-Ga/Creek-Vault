@@ -22,6 +22,7 @@ from creek.classify.turns import (
     parts,
     passages,
     questions,
+    stretches,
     turn_finder,
 )
 from creek.config import CreekConfig, LLMConfig
@@ -120,13 +121,23 @@ class TestParts:
 
 
 class TestAgreed:
-    """The two looks at a part have to go the same way."""
+    """The two looks at a part have to name the same phase."""
 
-    def test_a_neighbouring_phase_will_do(self) -> None:
+    def test_two_phases_of_going_down_will_do(self) -> None:
         """Energy ebbs in both, and the part keeps the phase it was sorted in."""
         assert agreed(
-            [Phase.DIMINISHING, Phase.RESTORATION], [Phase.WITHDRAWAL, Phase.RISING]
-        ) == [Phase.WITHDRAWAL, Phase.RISING]
+            [Phase.DIMINISHING, Phase.RESTORATION],
+            [Phase.WITHDRAWAL, Phase.RESTORATION],
+        ) == [Phase.WITHDRAWAL, Phase.RESTORATION]
+
+    def test_an_essay_about_getting_better_is_one_part(self) -> None:
+        """The answers ``qwen3:8b`` gave for one that never changes (#2596)."""
+        looks = agreed(
+            [Phase.RESTORATION, Phase.WITHDRAWAL, Phase.RESTORATION],
+            [Phase.PEAKING, Phase.RISING, Phase.RESTORATION],
+        )
+        assert looks == [OPEN, OPEN, Phase.RESTORATION]
+        assert len(stretches(looks)) == 1
 
     def test_down_in_one_and_up_in_the_other_is_no_phase(self) -> None:
         """The model can't tell, so its word doesn't cut the note."""

@@ -446,7 +446,7 @@ def _joined(
     own = [_phase_of(part) for part, _verdict in judged]
     found = stretches(agreed([_phase_of(part) for part in turned], own))
     with open("/tmp/looks.log", "a") as f:
-        print("LOOKS", note.fragment.title, [(str(_phase_of(p)), str(o), len(p.body.split())) for p, o in zip(turned, own)], found, file=f)
+        print("LOOKS", note.fragment.title, [(str(_phase_of(p)), str(o), len(p.body.split())) for p, o in zip(turned, own)], [(str(p), h) for p, h in found], file=f)
     texts = ["\n\n".join(turned[place].body for place in held) for _, held in found]
     result: list[tuple[IngestedFragment, bool]] = []
     for piece, (phase, held) in zip(cut(note, texts), found, strict=True):
