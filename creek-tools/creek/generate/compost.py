@@ -1138,7 +1138,7 @@ class CompostTracker:
                 continue
             if post.get("type") != "compost":
                 continue
-            title = str(post.get("title") or md_file.stem)
+            title = link_safe_name(str(post.get("title") or "")) or md_file.stem
             notes.append((title, md_file.stem))
         return notes
 

@@ -137,7 +137,7 @@ def test_wavelength_explicit_iso_week_period(tmp_path: Path) -> None:
     page = vault / "05-Wavelength" / "Phase-Maps" / "2026-W26-wavelength.md"
     assert page.is_file()
     # The in-window fragments make the report non-trivial, not an empty shell.
-    assert "Wave note" in page.read_text(encoding="utf-8")
+    assert "- frag-wave" in page.read_text(encoding="utf-8")
 
 
 def test_wavelength_explicit_month_period(tmp_path: Path) -> None:
@@ -163,7 +163,7 @@ def test_wavelength_explicit_month_period(tmp_path: Path) -> None:
     assert "non-prescriptive" in result.output.lower()
     page = vault / "05-Wavelength" / "Phase-Maps" / "2026-06-wavelength.md"
     assert page.is_file()
-    assert "Wave note" in page.read_text(encoding="utf-8")
+    assert "- frag-wave" in page.read_text(encoding="utf-8")
 
 
 def test_wavelength_unpopulated_dimension_is_informative(tmp_path: Path) -> None:

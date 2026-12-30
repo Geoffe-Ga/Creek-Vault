@@ -64,6 +64,7 @@ from creek.ingest.staged_uploads import (
     staged_record_path,
 )
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
+from creek.purge.derived_pages import NOT_WALKED, without_the_erased
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.letters import LETTER_RELDIR, letter_was_shown
 from creek.purge.meta import (
@@ -1169,9 +1170,10 @@ class PurgeResult(BaseModel):
             contributes no entry at all while still being removed from
             disk. A deletion record for a right-to-be-forgotten request
             has to name the content that was destroyed, and a directory
-            path names none of it (#1340). A scoped purge lists the weekly
-            Unnamed digests it deleted here too (#2369): their names hold
-            only a week, and there is no other count of them.
+            path names none of it (#1340). A scoped purge lists here too the
+            pages Creek wrote from an erased note that have no count of their
+            own: weekly Unnamed digests (#2369), and decisions, compost notes
+            and compiled pages (#2614).
         fragments_affected: Number of fragments directly affected.
         wikilinks_removed: Number of wiki-link references scrubbed.
         markdown_links_removed: Number of ``[text](target)`` markdown
@@ -1247,9 +1249,10 @@ class PurgeResult(BaseModel):
             Rows erased from the vault writer's own records count too
             (#2131): ``.id-index.jsonl`` and
             ``Processing-Log/provenance.jsonl``, which spell the purged
-            page's title-derived filename. Set by the scoped purges
-            only — a whole-vault purge destroys the ledger files
-            outright, where they are counted as files on
+            page's title-derived filename. So do those of a compile's
+            ``paradoxes-during-compile.jsonl``, a model's words (#2614).
+            Set by the scoped purges only — a whole-vault purge
+            destroys the ledger files outright, where they are counted as files on
             :attr:`meta_artifacts_removed` instead of being counted
             twice.
         meta_artifacts_removed: Number of **files** destroyed by the
@@ -2020,7 +2023,8 @@ class PurgeEngine:
         files: defaultdict[str, set[Path]] = defaultdict(set)
         for frag_file, post in matches:
             files[_note_id(post)].add(frag_file)
-        if len(matches) > 1:
+        derived = self._clean_derived_pages(frozenset(files) - {""})
+        if len(matches) + len(derived) > 1:
             self._references = PageReferences(
                 self._list_vault_md_files(),
                 ids=[note_id for note_id in files if note_id],
@@ -2029,6 +2033,8 @@ class PurgeEngine:
                 names_of=page_names,
             )
         try:
+            for page in derived:
+                self._delete_derived_page(page, result)
             for frag_file, post in matches:
                 note_id = _note_id(post)
                 copies = files[note_id] - {frag_file} if note_id else ()
@@ -2036,6 +2042,59 @@ class PurgeEngine:
         finally:
             self._references = None
             self._counted_pages.clear()
+
+    def _clean_derived_pages(self, erased: frozenset[str]) -> list[Path]:
+        """Take some notes' words out of the pages Creek wrote from them (#2614).
+
+        Run once, before the first note is deleted, so a purge stopped here can
+        be run again. What is done to each page is decided by
+        :func:`~creek.purge.derived_pages.without_the_erased`.
+
+        Args:
+            erased: The ids of the notes about to be erased.
+
+        Returns:
+            The pages that have to go whole, still on disk.
+        """
+        doomed: list[Path] = []
+        if not erased:
+            return doomed
+        for folder in sorted(self.vault_path.iterdir()):
+            if folder.name in NOT_WALKED or not folder.is_dir():
+                continue
+            for page in _contained_md_files(folder, vault_path=self.vault_path):
+                data = self._scrub_input_bytes(page)
+                if data is None:
+                    continue
+                kept = without_the_erased(data, erased)
+                if kept is None:
+                    doomed.append(page)
+                elif kept != data:
+                    self._persist_scrub(page, restamp(data, kept))
+        return doomed
+
+    def _delete_derived_page(self, page: Path, result: PurgeResult) -> None:
+        """Delete a page written from an erased note, and every link to it.
+
+        The page is named after the note, so a link to it holds the note's
+        title as well.
+
+        Args:
+            page: The page.
+            result: Accumulator; ``deleted_files`` names the page.
+        """
+        title = str(read_header_meta(page).get("title") or page.stem)
+        wiki_count, md_count, _ids = self._scrub_references(
+            title=title, fragment_id="", exclude=page
+        )
+        result.wikilinks_removed += wiki_count
+        result.markdown_links_removed += md_count
+        result.deleted_files.append(str(page))
+        self._erased.add(self.vault_path, page)
+        if self.dry_run:
+            self._ledger.mark_removed(page)
+        else:
+            page.unlink(missing_ok=True)
 
     def _pages_mentioning(self, root: Path, fragment_id: str) -> list[Path]:
         """Return the pages under *root* that may hold a fragment's id.
@@ -4383,6 +4442,9 @@ def _build_provenance_pattern(fragment_id: str) -> re.Pattern[bytes]:
     "is this the prefix of a longer ID" question the lookarounds exist to
     ask is unchanged.
 
+    In a link by the id, ``[[frag-01|Its title]]``, the title is matched with
+    it: replacing the id alone left the words (#2614).
+
     A plain ``\\b`` word boundary treats the hyphen as a word/non-word
     boundary, so ``\\bfrag-01\\b`` would match the ``frag-01`` prefix
     inside ``frag-01-extended``. The lookarounds below treat both
@@ -4396,7 +4458,8 @@ def _build_provenance_pattern(fragment_id: str) -> re.Pattern[bytes]:
         A compiled regex pattern.
     """
     escaped = re.escape(fragment_id.encode())
-    return re.compile(rb"(?<![\w-])" + escaped + rb"(?![\w-])")
+    shown = rb"(?:(?<=\[\[" + escaped + rb")\|(?:[^\[\]]*|.*?)(?=\]\]))?"
+    return re.compile(rb"(?<![\w-])" + escaped + rb"(?![\w-])" + shown)
 
 
 def _coerce_date(value: object) -> date | None:

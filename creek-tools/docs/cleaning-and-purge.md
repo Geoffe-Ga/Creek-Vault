@@ -125,7 +125,7 @@ A page is moved only when all of this holds:
 
    **Re-run the reports afterwards.** These are *shared* derived notes: the profile or glossary deleted because it quoted the purged fragment also held every other fragment's legitimately-retained content, and that content stays gone until `creek report --type voice` and `creek report --type lexicon` regenerate it from the corpus that remains. The CLI prints the same reminder whenever `voice_artifacts_removed` is non-zero.
 
-   Three boundaries are deliberate. `07-Voice/Rhetorical-Patterns/<register>.md` is **not** swept: it holds move *counts* only, so nothing attributable to a fragment lands there and deleting it would be destruction without a leak to justify it. `07-Voice/Drafts/` is **not** swept either: those are the operator's own essays, handled by the provenance scrub, and a fragment purge has no mandate to delete them. `07-Voice/Register-Samples/_Summary.md` is likewise left alone — it is #879's manifest, which the next prune needs in order to remove stale copies, and it normally carries counts rather than body text. That last claim is *not* unconditional: `_is_safe_sample_stem` in `creek/generate/voice.py` documents a crash window (#879 territory) in which a fragment body can land in `_Summary.md` instead. Closing that race is out of scope for this sweep.
+   Three boundaries are deliberate. `07-Voice/Rhetorical-Patterns/<register>.md` is **not** swept: it holds move *counts* only, so nothing attributable to a fragment lands there and deleting it would be destruction without a leak to justify it. `07-Voice/Drafts/` is **not** swept either: those are the operator's own essays, and a fragment purge has no mandate to delete them. It does take out the prompt an older draft kept (step 12). `07-Voice/Register-Samples/<register>/_Summary.md` stays too: it is #879's manifest, which the next prune needs in order to remove stale copies. It lists each sample by id and title, and both go from the line of a purged fragment. It holds no body text. That last claim is *not* unconditional: `_is_safe_sample_stem` in `creek/generate/voice.py` documents a crash window (#879 territory) in which a fragment body can land in `_Summary.md` instead. Closing that race is out of scope for this sweep.
 
    One design gap is recorded rather than papered over: a register profile stores exemplar **bodies and no fragment ids at all**, so there is no recorded provenance to key its sweep on. That pass therefore matches on the purged fragment's own body text — exact, since the generator emits each passage verbatim, and still reached from the id the caller holds (id → fragment file → body) — but it is a content match standing in for a link the format never wrote down. Recording exemplar ids in profile frontmatter would make it a real one.
 
@@ -150,6 +150,27 @@ A page is moved only when all of this holds:
     A weekly digest (`10-Liminal/Unnamed/Digests/`) holds the title and first words of each note it lists. A digest that lists the purged fragment is deleted and named among the deleted files, in a dry run too. So is one an earlier purge left with the link gone and the words still there. `creek report --type unnamed` writes this week's digest again without the note. It has no way to write an earlier week's, so a deleted older digest does not come back. Anything you wrote in the digest file goes with it.
 
     A digest keeps the id of each note it lists, as a comment Obsidian does not show, and that is how a purge finds it. One written before digests kept ids is found by the note's file name, title or first words. If all three have changed since that digest was written, the purge cannot tell that it lists the note.
+
+12. **Takes the fragment's words out of the pages Creek wrote from it** ([#2614](https://github.com/Geoffe-Ga/Creek-Vault/issues/2614)). The reference scrub removes ids and links, and these pages also hold a title, a passage, or a model's sentence:
+
+    | Page | What a scoped purge does |
+    |---|---|
+    | `07-Voice/Drafts/*.md` | Removes `prompt:` from the front matter of every draft Creek wrote. It held the whole text of each source note. Nothing else in the draft changes. New drafts keep `prompt_sha256`, a hash. |
+    | `creek-skills/**/*.SKILL.md` | Removes the passages quoted from the fragment. The rest stays. |
+    | `08-Decisions/**/*.md` | Deletes the decision Creek found in the fragment. One you wrote yourself gets the ordinary scrub. |
+    | `10-Liminal/Compost/**/*.md` | Deletes the note about the fragment. A note about a thread or a project loses the fragment, and goes with its last one. |
+    | Pages from `creek compile` | Removes each claim that cites the fragment, a claim made from several notes included. A page with no other claim is deleted. |
+    | `05-Wavelength/Phase-Maps/*.md` | Removes a title that stands without a link. Only an intimate note's did, and nothing says whose it was. Phase maps no longer name one ([#2615](https://github.com/Geoffe-Ga/Creek-Vault/issues/2615)). |
+
+    What `creek compile` logged about the fragment in `Processing-Log/paradoxes-during-compile.jsonl` goes as well, counted in `ledger_rows_removed`.
+
+    **A deleted page takes your edits with it.** That includes the options and criteria you filled in on a decision. Every deleted page is named among the deleted files, and `--dry-run` lists them first. Links to it are removed from the rest of the vault.
+
+    The pages come back without the fragment when their command next runs: `creek skills generate`, `creek compile`, `creek report --type wavelength`. A page an earlier purge left with `[purged]` where the id was, and the words still there, is cleaned by the next scoped purge.
+
+    **Not covered.** Reports that `creek lint` and `creek state` wrote before the purge can still name the note: `Processing-Log/lint-<date>.md` and `State/*.md` under `00-Creek-Meta/`. Delete the old ones by hand, and run `creek state` again for a new `latest.md`.
+
+    A draft you started from a mined idea can carry a note's title as its own title and file name, and the essay may tell what the note said. Creek leaves both, because the draft is yours. To erase them, delete or rename the draft.
 
 ### Concurrent writers
 

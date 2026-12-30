@@ -871,7 +871,9 @@ class TestSaveDraft:
             "frequencies/F6.SKILL.md",
             "registers/confessional.SKILL.md",
         ]
-        assert meta["prompt"] == "full prompt"
+        # The prompt holds every source note's text, so only its hash is kept.
+        assert meta["prompt_sha256"] == hashlib.sha256(b"full prompt").hexdigest()
+        assert "full prompt" not in path.read_text(encoding="utf-8")
         assert str(meta["generated_date"]).startswith("2026-04-20")
 
     def test_body_is_written_as_markdown(

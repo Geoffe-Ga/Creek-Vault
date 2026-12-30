@@ -557,6 +557,16 @@ to locate the originating commit for any reference below.
   stayed in the digest. Every file that holds the purged id is now deleted, with
   every digest that lists it, and all are named in the deleted files. Digests now
   keep each note's id in a hidden comment so that a purge can find them.
+- **A scoped purge takes a note's words out of the pages Creek wrote from it
+  (#2614).** Purge removed the id and the links, and left the note's whole text in
+  the `prompt:` of a draft, its passages in voice skills, and its title or a
+  model's sentence in decisions, compost notes, compiled pages, phase maps and
+  register summaries. A page made from that note alone is now deleted and named
+  among the deleted files. One made from several loses what came from the note. A
+  draft is never deleted: it loses its prompt, and new drafts keep only a hash of
+  it, `prompt_sha256`. The next purge also cleans what an earlier one left.
+- **A phase map never names an intimate note (#2615).** It left out the link and
+  still wrote the title. The note is now counted and shown by its id.
 - **A scoped purge cleans a provenance log that was never migrated (#2351).**
   An older vault holds the log as one array, `provenance.json`, which only the
   next write migrates. A purge that ran first, or a vault with both files, kept

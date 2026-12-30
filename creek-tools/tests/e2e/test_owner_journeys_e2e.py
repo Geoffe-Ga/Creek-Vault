@@ -3,8 +3,7 @@
 * **First run**: import notes, classify them, link them.
 * **Write**: author and draft from what the vault holds.
 * **Maintain**: scan for lost and abandoned notes, and write the reports.
-* **Withdraw**: erase notes, then read every byte left for their words. They may
-  stand only where :data:`_LEFT_BEHIND` says a purge misses them today.
+* **Withdraw**: erase notes, then read every byte left for their words.
 
 Every step is a real ``creek`` command, and every assertion reads the vault it
 left. The other lanes prove single stages; these prove the hand-over between
@@ -24,6 +23,7 @@ uploads (``tests/test_staged_upload_purge.py``) and letters
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -114,7 +114,8 @@ class _Model(CannedProvider):
 
         Returns:
             Verdict YAML for a classification, a "given up" verdict for the
-            compost check, and :data:`_DRAFT_TEXT` for everything else.
+            compost check, one claim and one contradiction about the note for
+            a compile, and :data:`_DRAFT_TEXT` for everything else.
         """
         if "Fragment title: " in prompt:
             return super().complete(prompt, **kwargs)
@@ -124,6 +125,14 @@ class _Model(CannedProvider):
             return Completion(
                 text=f'{{"plan": "the {about}", "happened": "the {about} stopped", '
                 '"finished": "no", "going_back": "no", "dropped": "yes"}'
+            )
+        if "You are compiling" in prompt:
+            about = _MODEL_WORD if _private(prompt) else "plan"
+            cited = {"fragment_ids": re.findall(r"- id: (\S+)", prompt)}
+            claim = {"id": "c1", "text": f"It is a {about}.", **cited}
+            paradox = {"description": f"The {about} is and is not.", **cited}
+            return Completion(
+                text=json.dumps({"claims": [claim], "paradoxes": [paradox]})
             )
         return Completion(text=_DRAFT_TEXT)
 
@@ -249,44 +258,24 @@ _ERASED: Final[tuple[str, ...]] = (
     "01-Fragments/Images/Originals/*.png",
     "01-Fragments/Notes/.id-index.jsonl",
     "00-Creek-Meta/index.sqlite3",
+    "00-Creek-Meta/Processing-Log/paradoxes-during-compile.jsonl",
     "00-Creek-Meta/Processing-Log/provenance.jsonl",
     "04-Praxis/Daily/*.md",
     "05-Wavelength/Phase-Maps/2022-W09-*.md",
+    "06-Frequencies/F3.md",
     "07-Voice/analytical-profile.md",
+    "07-Voice/Register-Samples/analytical/_Summary.md",
     "07-Voice/Register-Samples/analytical/frag-*.md",
     "07-Voice/Lexicon/glossary.md",
     "07-Voice/Lexicon/Metaphors/*.md",
+    "08-Decisions/Active/*.md",
+    "10-Liminal/Compost/*.md",
     "10-Liminal/Paradoxes/*.md",
     "10-Liminal/Synchronicities/*.md",
     "10-Liminal/Compost/intimate-stubs/*.md",
+    "creek-skills/*/*.md",
 )
 """Where the withdrawn words stand before the purge, and must not after it."""
-
-_LEFT_BEHIND: Final[dict[str, str]] = {
-    "05-Wavelength/Phase-Maps/2022-W10-*.md": (
-        "an intimate note's title is written in plain words, with no link or id "
-        "for a purge to find"
-    ),
-    "07-Voice/Drafts/*.md": (
-        "a draft's `prompt:` keeps the whole text of every note it was written from"
-    ),
-    "07-Voice/Register-Samples/analytical/_Summary.md": (
-        "the list of samples keeps the title after its link is scrubbed"
-    ),
-    "08-Decisions/Active/*.md": (
-        "a decision keeps its note's title and the model's sentence about it"
-    ),
-    "10-Liminal/Compost/*.md": (
-        "a compost note keeps its note's title and the model's sentence about it"
-    ),
-    "creek-skills/*/*.md": "a voice skill keeps the passage it quotes",
-}
-"""Where a purge leaves withdrawn words today (#1029), each with why.
-
-Every entry is a real defect, recorded rather than hidden. The set is exact:
-words left anywhere else fail the journey, and so does an entry that is no
-longer true, so none outlives its fix.
-"""
 
 _MAY_NAME_THE_ERASED: Final[tuple[str, ...]] = (
     "00-Creek-Meta/audit/*.jsonl",
@@ -398,7 +387,7 @@ def test_maintain_finds_lost_notes_and_files_the_reports(owner: _Owner) -> None:
     assert re.search(r"Broken links\D+0\b", owner.creek("clean", "report"))
 
 
-def test_withdraw_leaves_no_words_outside_the_known_gaps(owner: _Owner) -> None:
+def test_withdraw_leaves_no_words_anywhere(owner: _Owner) -> None:
     """Purge three notes from a full vault, then read every byte that is left.
 
     One note is personal, one intimate and one a picture, because each is
@@ -442,18 +431,25 @@ def test_withdraw_leaves_no_words_outside_the_known_gaps(owner: _Owner) -> None:
 
     withdrawn = [i for title, i in owner.note_ids().items() if _private(title)]
     assert len(withdrawn) == 3
+    page = ("--target-kind", "frequency_index", "--target-id", "F3")
+    personal = owner.note_ids()[f"{_TITLE_WORD} strategy"]
+    owner.creek("compile", personal, *page, "--target-title", "F3")
     assert set(withdrawn) & _embedded_ids(owner.vault)
-    _, never_written = _unmatched(
-        _holding(owner.vault, _PRIVATE_WORDS), (*_ERASED, *_LEFT_BEHIND)
-    )
+    _, never_written = _unmatched(_holding(owner.vault, _PRIVATE_WORDS), _ERASED)
     assert not never_written, f"no stage put the words in {never_written}"
+    drafts = [*(owner.vault / "07-Voice/Drafts").glob("*.md")]
+    assert drafts
+    assert not any(_private(draft.read_text("utf-8")) for draft in drafts)
+    phase_map = owner.vault / "05-Wavelength/Phase-Maps/2022-W10-wavelength.md"
+    assert "Fragments observed: 1" in phase_map.read_text("utf-8")
+    assert not _private(phase_map.read_text("utf-8")), "it names an intimate note"
 
     for fragment_id in withdrawn:
         owner.creek("purge", "fragment", fragment_id, "--yes")
 
-    left, fixed = _unmatched(_holding(owner.vault, _PRIVATE_WORDS), _LEFT_BEHIND)
+    left = _holding(owner.vault, _PRIVATE_WORDS)
     assert not left, f"the withdrawn words are still in {sorted(map(str, left))}"
-    assert not fixed, f"now erased; remove from _LEFT_BEHIND: {fixed}"
+    assert all(draft.is_file() for draft in drafts), "a draft is the owner's"
     assert not set(withdrawn) & _embedded_ids(owner.vault)
     named, _ = _unmatched(_holding(owner.vault, withdrawn), _MAY_NAME_THE_ERASED)
     assert not named, f"an erased note's id is still in {sorted(map(str, named))}"
