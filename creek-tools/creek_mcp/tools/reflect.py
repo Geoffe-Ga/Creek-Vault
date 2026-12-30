@@ -118,6 +118,8 @@ from creek.reply_voice import HIGHER_SELF_STYLE, ReplyStyle, ReplyVoice
 from creek.vault.past_notes import Position, Relation
 from creek.vault.reader import (
     CORPUS_SUBDIRS,
+    FRONTMATTER_LOAD_ERRORS,
+    PARSER_FAULTS,
     at_tier,
     tiers_from_above,
     try_validate_fragment,
@@ -319,7 +321,7 @@ def _read_document(path: Path, root: Path) -> _CorpusDocument | None:
         return None
     try:
         post = frontmatter.load(path)
-    except Exception as exc:
+    except (*FRONTMATTER_LOAD_ERRORS, *PARSER_FAULTS) as exc:
         logger.debug("Skipping unreadable fragment %s (%s)", path, type(exc).__name__)
         return None
     return _CorpusDocument(post.metadata.copy(), post.content)
@@ -1805,7 +1807,9 @@ def _related(
             return lookup(seeds, vault_path, ceiling)
         return related_compiled(seeds, vault_path, ceiling)
     except Exception as exc:
-        logger.debug("Related compiled layer degraded to none (%s)", type(exc).__name__)
+        logger.warning(
+            "Related compiled layer degraded to none (%s)", type(exc).__name__
+        )
         return RelatedCompiled([], [], [])
 
 
@@ -2060,5 +2064,8 @@ def _default_retrieve(
         # source snippet, so the message text would write tier-unknown vault
         # content into a log that carries no tier and is not covered by the
         # ceiling.
-        logger.debug("Grounding degraded to none (%s)", type(exc).__name__)
+        #
+        # At warning, because the server logs from INFO up: at debug, the line
+        # that was to make the next failure findable was never written (#1406).
+        logger.warning("Grounding degraded to none (%s)", type(exc).__name__)
         return _Grounding([], [], [])

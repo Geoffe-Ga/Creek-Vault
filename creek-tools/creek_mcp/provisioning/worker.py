@@ -96,7 +96,15 @@ class ProvisioningWorker:
                 "provisioning result discarded after lease loss job_id=%s",
                 claimed.job.job_id,
             )
-        except Exception:
+        except Exception as exc:
+            # The record says only ``internal_error``, so without the type name
+            # a fault of Creek's own can't be told from any other. The message
+            # stays out: a provider's may quote a credential (#1406).
+            _LOGGER.error(
+                "provisioning job hit an unexpected %s job_id=%s",
+                type(exc).__name__,
+                claimed.job.job_id,
+            )
             self._record_failure(
                 claimed.job.job_id,
                 claimed.lease_token,

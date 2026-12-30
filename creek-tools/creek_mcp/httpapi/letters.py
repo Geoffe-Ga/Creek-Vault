@@ -427,7 +427,7 @@ def _related(
     try:
         return lookup(vault, content, ceiling, tier)
     except Exception as exc:
-        _LOGGER.debug(
+        _LOGGER.warning(
             "Letter related surfaces degraded to none (%s)", type(exc).__name__
         )
         return _NO_RELATED

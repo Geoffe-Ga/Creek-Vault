@@ -136,6 +136,43 @@ def test_provider_failures_expose_only_stable_reasons(
     assert private_canary not in str(driver.last_failure)
 
 
+def test_a_fault_of_creeks_own_is_named_in_the_log(
+    store: ProvisioningStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``internal_error`` alone told an operator nothing (#1406).
+
+    The type name is logged and the message is not: it may quote a credential.
+    """
+    private_canary = "provider-token-that-must-never-be-logged"
+
+    class BrokenHandoff(FakeOneTimeHandoff):
+        """Fail with an error no part of the worker expects."""
+
+        def deliver(
+            self,
+            job_id: str,
+            consumer_identity: str,
+            vault_url: str,
+            consumer_credential: str,
+        ) -> None:
+            raise ZeroDivisionError(private_canary)
+
+    job = store.submit("activation-fault", "adepthood", now=_NOW)
+    worker = ProvisioningWorker(store, FakeProviderDriver(), BrokenHandoff())
+
+    with caplog.at_level(logging.INFO):
+        assert worker.run_once(now=_NOW) is True
+    result = store.get(job.job_id, "adepthood")
+
+    assert result is not None
+    assert result.failure_reason is FailureReason.INTERNAL_ERROR
+    assert result.retryable is True
+    assert "ZeroDivisionError" in caplog.text
+    assert job.job_id in caplog.text
+    assert private_canary not in caplog.text
+
+
 def test_provider_result_secrets_never_reach_the_durable_database(
     tmp_path: Path,
 ) -> None:

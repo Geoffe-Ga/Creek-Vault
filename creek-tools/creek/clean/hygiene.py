@@ -31,6 +31,7 @@ from creek.vault.links import (
     live_pages,
 )
 from creek.vault.markdown_code import finditer_outside_code
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, PARSER_FAULTS
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,18 @@ def _parse_datetime(value: object) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+def _load_note(path: Path) -> frontmatter.Post | None:
+    """Parse the note at *path*, or return ``None`` when it cannot be parsed.
+
+    One broken file must not stop a scan of the whole vault.
+    """
+    try:
+        return frontmatter.load(str(path))
+    except (*FRONTMATTER_LOAD_ERRORS, *PARSER_FAULTS) as exc:
+        logger.debug("Skipping unreadable note %s (%s)", path, type(exc).__name__)
+        return None
 
 
 _RELATIVE_LINK_PATTERN: re.Pattern[str] = re.compile(
@@ -417,15 +430,10 @@ class OrphanScanner:
         Returns:
             True if the fragment is older than ``age_days``.
         """
-        try:
-            post = frontmatter.load(str(frag_file))
-            created = post.get("created")
-            created_dt = _parse_datetime(created)
-            if created_dt is not None:
-                age = (now - ensure_aware(created_dt)).days
-                return age >= self.age_days
-        except Exception:
-            logger.debug("Failed to read frontmatter from %s", frag_file)
+        post = _load_note(frag_file)
+        created_dt = None if post is None else _parse_datetime(post.get("created"))
+        if created_dt is not None:
+            return (now - ensure_aware(created_dt)).days >= self.age_days
 
         stat = frag_file.stat()
         mtime = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
@@ -749,10 +757,8 @@ class DuplicateScanner:
             Tuple of (content, source, timestamp). Content is None if
             the file cannot be read or has no content.
         """
-        try:
-            post = frontmatter.load(str(frag_file))
-        except Exception:
-            logger.debug("Failed to read fragment %s", frag_file)
+        post = _load_note(frag_file)
+        if post is None:
             return None, "", datetime.now(tz=UTC)
 
         content = post.content.strip() if post.content else ""

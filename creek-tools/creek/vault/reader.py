@@ -110,6 +110,27 @@ Note that widening a guard converts a crash into a silent skip. #926 tracks
 surfacing those skips to the operator, and must land after this.
 """
 
+PARSER_FAULTS: Final[tuple[type[Exception], ...]] = (
+    AttributeError,
+    LookupError,
+    MemoryError,
+    RecursionError,
+)
+"""What PyYAML raises on a header beyond :data:`FRONTMATTER_LOAD_ERRORS` (#1406).
+
+Its constructors index into the scalar they were handed, so
+``draft: !!bool maybe`` is a ``KeyError``, ``n: !!int ''`` an ``IndexError`` and
+``at: !!timestamp soon`` an ``AttributeError``. A header nested past the stack is
+a ``RecursionError``, and one that expands its aliases without end a
+``MemoryError``.
+
+For a reader that must answer for *any* file, which used to say so with
+``except Exception``: an import reading an export, or a whole-vault scan that
+promises not to stop. Write
+``except (*FRONTMATTER_LOAD_ERRORS, *PARSER_FAULTS)``. The rule above holds here
+too, and matters more: **wrap the load, nothing else**.
+"""
+
 CORPUS_SUBDIRS: Final[tuple[str, ...]] = (
     "01-Fragments",
     "09-Reference",
