@@ -591,11 +591,6 @@ to locate the originating commit for any reference below.
   without the line is, and `creek classify` writes the level in. A compiled page with an
   empty level still reads as `intimate`. A word that is no level, such as a typo, still
   keeps its file out of the import, which lists the file under its errors.
-- **`creek lint` lists notes with a lower privacy level than their original file
-  names (#2632).** The new `privacy-level` check finds the notes that lost their mark
-  before #1406 and were filed as `personal`. It gives each note's path and both levels,
-  and changes nothing: a level you lowered yourself is listed too, and is no error. The
-  summary counts the notes whose original can't be found or opened, which it can't check.
 - **A reflection that cannot be grounded no longer reads the whole vault.**
   The managed vault image has no local embedding model, and a reflection paid
   by the writer's own key takes the local route. Every such reflection, and
@@ -993,20 +988,9 @@ to locate the originating commit for any reference below.
   `intimate` or `all` ceiling. With no route at all the draft still carries the
   warning.
 
-- **On a hosted vault the reports that compare notes can compare them (#2633).**
-  `creek.report`'s `unnamed` embedded titles on a local model only, so it refused
-  there. `paradox`, `synchronicity` and the Writing Desk's paradox check read only the
-  vectors a local model had saved, so they missed every one the vault had. All four now
-  use the route the vault's link pass uses, and an intimate title is never sent to it;
-  the Unnamed digest says how many notes it left out. `creek.report` is not handed a
-  writer's own key, so with no shared pool its three still refuse, and say so.
-  `synchronicity` now refuses when no note has a saved vector, on the command line too,
-  where it used to say it had found nothing. The grounding check in `creek.draft` is
-  unchanged: it would send whole notes, which a hosted route may not see yet (#2314).
-
 - **The pool no longer turns away the reports' judge, the voice judge and the model that
-  names threads and eddies for want of a privacy level (#2644).** The shared pool refuses a call that doesn't
-  say how private its text is, and these three never said. Each call now names the
+  names threads and eddies for want of a privacy level (#2644).** The shared pool
+  refuses a call that doesn't say how private its text is, and these three never said. Each call now names the
   strictest level of the notes in it, where a note without a level counts as `personal`.
   An intimate note is in no call to the pool. A judgment made inside another request no
   longer leaves its own level behind for what that request sends next. A call that is too
