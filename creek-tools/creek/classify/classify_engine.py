@@ -214,8 +214,10 @@ from creek.classify.reatomize import (
     ReatomizeConfig,
     bubble_up_weighted,
     classify_reatomize,
+    without_own_phase,
 )
 from creek.classify.tags_pass import TAGS_KEY, apply_tags
+from creek.classify.turns import turn_finder
 from creek.classify.weighted import classify_weighted
 from creek.ingest.base import IngestedFragment
 from creek.models import Fragment, PraxisPotential, PrivacyTier
@@ -1420,6 +1422,7 @@ class _Verdict:
         outcome: How the model call went.
         reasoning: The routed reasoning trace.
         tags_before: The fragment's tags before the hashtag merge.
+        tree: The fragment and its parts, when it is to be split.
     """
 
     staged: _Staged
@@ -1427,6 +1430,7 @@ class _Verdict:
     outcome: ClassifyOutcome
     reasoning: str
     tags_before: list[str]
+    tree: ClassificationTree | None = None
 
 
 def _paced(
@@ -1888,17 +1892,43 @@ def _judge(staged: _Staged, context: _PassContext) -> _Verdict:
             weighted_classification=context.classification_config.weighted_classification,
         )
     tags_before = new_fragment.tags.copy()
+    tree: ClassificationTree | None = None
     if outcome is not ClassifyOutcome.LLM_FAILED:
         # #878: extract the body's hashtags into ``tags``; a union, so it is
         # order-independent with respect to everything around it.
         new_fragment = apply_tags(new_fragment, prepared.body)
+        if new_fragment.child_ids:
+            new_fragment = without_own_phase(new_fragment)
+        tree = _split_when_asked(new_fragment, prepared, context)
     return _Verdict(
         staged=staged,
         new_fragment=new_fragment,
         outcome=outcome,
         reasoning=reasoning,
         tags_before=tags_before,
+        tree=tree,
     )
+
+
+def _split_when_asked(
+    fragment: Fragment, prepared: _PreparedFragment, context: _PassContext
+) -> ClassificationTree | None:
+    """Return *fragment* as it splits, when this pass splits notes at all."""
+    if context.vault_writer is None:
+        return None
+    with (
+        _classify_permit(context.throttle, prepared.llm),
+        declared_pool_request(prepared.pool_tier),
+    ):
+        return _reatomize(
+            root_fragment=fragment,
+            body=prepared.body,
+            # #1877: resolved from the tier being written, never assumed.
+            llm=_reatomize_classifier_for(
+                context.tier_classifiers, fragment, recorded=not prepared.owns_tier
+            ),
+            classification_config=context.classification_config,
+        )
 
 
 def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
@@ -1929,25 +1959,18 @@ def _commit_verdict(verdict: _Verdict, context: _PassContext) -> None:
         PraxisPotential(prepared.fragment.praxis_potential), new_fragment, counts
     )
     _record_tags(verdict.tags_before, new_fragment, counts)
-    # FEAT-023 wire-up (issue #318): when ``classification.reatomize`` is True
-    # the orchestrator runs on the root fragment and any newly-derived child
-    # fragments are persisted; the root's frontmatter still flows through the
-    # write below so the provenance stamps stay consistent. (Re-atomization
-    # runs with one worker, and commits run on the batch thread alone, so the
-    # shared VaultWriter is never touched concurrently.)
-    if context.vault_writer is not None:
-        _maybe_reatomize_and_persist(
-            root_fragment=new_fragment,
-            body=prepared.body,
-            # #1877: resolved from the tier being written, never assumed.
-            llm=_reatomize_classifier_for(
-                context.tier_classifiers, new_fragment, recorded=not prepared.owns_tier
-            ),
-            classification_config=context.classification_config,
+    llm = prepared.llm
+    # FEAT-023 wire-up (issue #318): the parts are persisted first, so the
+    # root's own write below can name them. (Commits run on the batch thread
+    # alone, so the shared VaultWriter is never touched concurrently.)
+    if verdict.tree is not None and context.vault_writer is not None:
+        new_fragment = _persist_children(
+            verdict.tree,
+            root_tier=tier_of(new_fragment),
+            provider=llm.config.provider if llm is not None else "",
             vault_writer=context.vault_writer,
             counts=counts,
         )
-    llm = prepared.llm
     _finalise_fragment_write(
         md_file=staged.md_file,
         new_fragment=new_fragment,
@@ -2565,7 +2588,9 @@ def _classify_one_weighted(
     return updated, ClassifyOutcome.CLASSIFIED, weighted.reasoning
 
 
-def _build_reatomize_classifier(llm: LLMClassifier) -> Classifier:
+def _build_reatomize_classifier(
+    llm: LLMClassifier, *, weighted: bool = False
+) -> Classifier:
     """Build a :class:`Classifier` closure for :func:`classify_reatomize`.
 
     Each call reuses the model dispatch of the single-pass path
@@ -2576,6 +2601,7 @@ def _build_reatomize_classifier(llm: LLMClassifier) -> Classifier:
 
     Args:
         llm: The :class:`LLMClassifier` for the root fragment's final tier.
+        weighted: Whether the run keeps a weighted profile of each fragment.
 
     Returns:
         A callable matching the FEAT-023 :data:`Classifier` protocol.
@@ -2588,6 +2614,7 @@ def _build_reatomize_classifier(llm: LLMClassifier) -> Classifier:
             fragment=ingested.fragment,
             body=ingested.body,
             llm=llm,
+            weighted_classification=weighted,
         )
         return (
             IngestedFragment(fragment=classified, body=ingested.body),
@@ -2597,29 +2624,23 @@ def _build_reatomize_classifier(llm: LLMClassifier) -> Classifier:
     return _classify
 
 
-def _maybe_reatomize_and_persist(
+def _reatomize(
     *,
     root_fragment: Fragment,
     body: str,
     llm: LLMClassifier | None,
     classification_config: ClassificationConfig,
-    vault_writer: VaultWriter,
-    counts: _RunCounts,
-) -> None:
-    """Run FEAT-023 orchestrator on ``root_fragment`` and persist new children.
+) -> ClassificationTree | None:
+    """Return *root_fragment* as it splits, or ``None`` when it stays whole.
 
-    Only invoked when ``classification.reatomize`` is True. The root
-    file itself is rewritten by the surrounding caller via the normal
-    write path; this helper's responsibility is the recursive children
-    only — they are net-new files that need a fresh on-disk identity
-    via the platform-routing :class:`VaultWriter`.
-
-    Persistence errors are appended to :attr:`_RunCounts.errors` so
-    a single failed child does not abort the run.
+    Only invoked when ``classification.reatomize`` is True, on a fragment the
+    model just gave a verdict, so the fragment itself is not asked about again
+    (#2587). Writes nothing: like every other model call it runs with the
+    content lock let go, and :func:`_persist_children` writes the parts.
 
     Re-atomizing needs a model: every child is classified by it or left
     unclassified (#2157). With no classifier for the fragment's final tier,
-    nothing is split and no child is written.
+    nothing is split.
 
     Args:
         root_fragment: The already-classified root fragment.
@@ -2628,69 +2649,76 @@ def _maybe_reatomize_and_persist(
             ``None`` when no route may serve it.
         classification_config: Drives the FEAT-023 knobs (max-depth,
             direction).
-        vault_writer: Reusable writer for child fragment files.
-        counts: Mutable per-run counters; child write failures are
-            recorded as errors here.
+
+    Returns:
+        The tree, when the root has children in it.
     """
     if llm is None:
-        return
-    reatomize_config = ReatomizeConfig.from_classification_config(
-        classification_config,
-    )
-    classifier = _build_reatomize_classifier(llm)
+        return None
+    weighted = classification_config.weighted_classification
     tree = classify_reatomize(
         IngestedFragment(fragment=root_fragment, body=body),
-        classifier,
-        config=reatomize_config,
+        _build_reatomize_classifier(llm, weighted=weighted),
+        config=ReatomizeConfig.from_classification_config(classification_config),
+        find_turns=turn_finder(llm),
+        judged=True,
     )
-    # Legacy single-pick fields on each fragment are untouched here;
-    # only ``Fragment.weighted`` is rolled up via the holonic combiner.
-    if classification_config.weighted_classification:
-        tree = bubble_up_weighted(tree)
-    _persist_reatomized_children(
-        tree=tree,
-        root_id=root_fragment.id,
-        root_tier=tier_of(root_fragment),
-        vault_writer=vault_writer,
-        counts=counts,
-    )
+    if not tree.children:
+        return None
+    # Only ``Fragment.weighted`` is rolled up via the holonic combiner; the
+    # legacy single-pick fields on each fragment are untouched here.
+    return bubble_up_weighted(tree) if weighted else tree
 
 
-def _persist_reatomized_children(
-    *,
+def _persist_children(
     tree: ClassificationTree,
-    root_id: str,
+    *,
     root_tier: PrivacyTier,
+    provider: str,
     vault_writer: VaultWriter,
     counts: _RunCounts,
-) -> None:
-    """Walk *tree* and write every descendant fragment to the vault.
+) -> Fragment:
+    """Write every descendant of *tree* to the vault, and return its root.
 
-    The root node (``fragment.id == root_id``) is **not** written here —
-    the surrounding engine already rewrites the source file in place.
-    Every other node is a child produced by the FEAT-021 splitter (or
-    FEAT-022 aggregator) and needs its own file under the appropriate
-    ``01-Fragments/<subfolder>/`` directory.
+    The root is **not** written here: the surrounding engine rewrites the source
+    file in place. Every other node is a part of it, and needs its own file
+    under the appropriate ``01-Fragments/<subfolder>/`` directory. Each part
+    the model sorted says so, or the next pass would sort it all over (#2587).
 
     Args:
-        tree: Output of :func:`classify_reatomize`.
-        root_id: ID of the fragment whose file the engine already owns.
+        tree: Output of :func:`classify_reatomize`, or a part of it.
         root_tier: The root's privacy tier, inherited fail-closed by any
             child that arrives untiered (issue #876).
+        provider: The provider that sorted the parts.
         vault_writer: Shared :class:`VaultWriter` instance.
         counts: Mutable per-run counters; write failures are recorded
-            on :attr:`_RunCounts.errors`.
+            on :attr:`_RunCounts.errors`, so one does not end the run.
+
+    Returns:
+        The root's fragment, naming the parts that were written.
     """
-    for node in _walk_tree(tree):
-        if node.fragment.fragment.id == root_id:
-            continue
-        child_fragment = _child_with_concrete_tier(node.fragment.fragment, root_tier)
+    written: list[str] = []
+    for node in tree.children:
+        child = _child_with_concrete_tier(
+            _persist_children(
+                node,
+                root_tier=root_tier,
+                provider=provider,
+                vault_writer=vault_writer,
+                counts=counts,
+            ),
+            root_tier,
+        )
+        stamp = _stamp(LLM_METHOD, provider, "") if node.verdict else None
         try:
-            vault_writer.write_fragment(child_fragment, body=node.fragment.body)
-        except (OSError, KeyError) as exc:
-            counts.errors.append(
-                f"failed to write reatomized child {child_fragment.id}: {exc}",
+            vault_writer.write_fragment(
+                child, body=node.fragment.body, extra_frontmatter=stamp
             )
+        except (OSError, KeyError) as exc:
+            counts.errors.append(f"failed to write reatomized child {child.id}: {exc}")
+        else:
+            written.append(child.id)
+    return tree.fragment.fragment.model_copy(update={"child_ids": written})
 
 
 def _child_with_concrete_tier(child: Fragment, root_tier: PrivacyTier) -> Fragment:
@@ -2717,21 +2745,6 @@ def _child_with_concrete_tier(child: Fragment, root_tier: PrivacyTier) -> Fragme
     if tier_of(child) is not PrivacyTier.UNCLASSIFIED:
         return child
     return child.model_copy(update={"privacy_tier": root_tier})
-
-
-def _walk_tree(
-    tree: ClassificationTree,
-) -> Iterator[ClassificationTree]:
-    """Yield every node of ``tree`` in depth-first pre-order.
-
-    Pulled out so the persistence loop reads as a flat ``for`` over
-    nodes rather than a hand-rolled recursive walker — the latter would
-    have to share state with persistence and would push the function
-    over the cyclomatic-complexity ceiling.
-    """
-    yield tree
-    for child in tree.children:
-        yield from _walk_tree(child)
 
 
 def _route_reasoning(

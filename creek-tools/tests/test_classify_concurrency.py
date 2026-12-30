@@ -294,7 +294,7 @@ def test_reatomize_forces_serial_even_with_high_max_concurrent(
 ) -> None:
     """Re-atomization keeps the loop serial (shared VaultWriter) despite mc>1."""
     # Stub the re-atomization tail so only the pool-width invariant is exercised.
-    monkeypatch.setattr(engine, "_maybe_reatomize_and_persist", lambda **_: None)
+    monkeypatch.setattr(engine, "_reatomize", lambda **_: None)
     vault = tmp_path / "vault"
     _write_fragments(vault, 3)
     _ProbingClassifier.probes["anthropic"] = _Probe()  # sleep probe
