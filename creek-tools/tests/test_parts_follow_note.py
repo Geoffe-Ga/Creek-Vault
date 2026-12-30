@@ -83,6 +83,23 @@ def test_erasing_a_part_leaves_its_note(vault: Path) -> None:
     assert sorted(_live(vault)) == ["low", "other", "year"]
 
 
+def test_a_note_and_its_parts_are_each_erased_once(vault: Path) -> None:
+    """A purge by source finds the parts itself, and doesn't count them twice."""
+    result = PurgeEngine(vault).purge_source("markdown")
+    assert _live(vault) == {}
+    assert result.fragments_affected == 5
+
+
+def test_notes_that_name_each_other_end_the_search(vault: Path) -> None:
+    """A header someone edited into a ring is no trouble."""
+    for path in (vault / "01-Fragments").rglob("*.md"):
+        text = path.read_text(encoding="utf-8")
+        if "id: frag-year\n" in text and "parent_id: null" in text:
+            path.write_text(text.replace("parent_id: null", "parent_id: frag-word"))
+    PurgeEngine(vault).purge_fragment("frag-year")
+    assert list(_live(vault)) == ["other"]
+
+
 def test_an_edit_removes_the_parts_and_asks_for_a_new_sort(vault: Path) -> None:
     """The old words are gone, and the note gets a phase of its own again."""
     writer = VaultWriter(vault_path=vault)

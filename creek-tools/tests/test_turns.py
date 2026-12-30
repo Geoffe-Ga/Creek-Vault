@@ -342,13 +342,32 @@ def test_neighbours_in_one_phase_become_one_part(tmp_path: Path) -> None:
         ("A little strength", "restoration"),
         ("Set the hive on level", "rising"),
     )
-    assert vault.sort(sorts, turns) == 6  # the note, turns, three parts, one joined
+    assert vault.sort(sorts, turns) == 5  # the note, its turns and three parts
     notes = vault.notes()
     assert sorted(notes) == ["The year", "The year (1 of 2)", "The year (2 of 2)"]
     first, second = notes["The year (1 of 2)"], notes["The year (2 of 2)"]
     assert (first.content, second.content) == (LOW, f"{UP}\n\n{HOW_TO}")
     assert second["wavelength"]["phase"] == "restoration"
     assert notes["The year"]["child_ids"] == [first["id"], second["id"]]
+
+
+def test_a_look_at_the_joined_text_cannot_undo_the_cut(tmp_path: Path) -> None:
+    """Both looks agreed on each part, so the longer text isn't asked again (#2594)."""
+    vault = _Vault(tmp_path, f"{UP}\n\n{LOW}\n\n{HOW_TO}", SourcePlatform.MARKDOWN)
+    sorts = {
+        f"{LOW}\n\n{HOW_TO}": Phase.RESTORATION,
+        UP[:30]: Phase.RESTORATION,
+        LOW[:30]: Phase.WITHDRAWAL,
+        HOW_TO[:30]: Phase.WITHDRAWAL,
+    }
+    turns = _answer(
+        ("A little strength", "restoration"),
+        ("I have nothing left", "bottoming_out"),
+        ("Set the hive on level", "withdrawal"),
+    )
+    vault.sort(sorts, turns)
+    notes = vault.notes()
+    assert notes["The year (2 of 2)"]["wavelength"]["phase"] == "withdrawal"
 
 
 def test_a_doubtful_part_in_the_middle_cuts_nothing(tmp_path: Path) -> None:
