@@ -129,10 +129,10 @@ class TestTheMemoIsMatrixLevelPerFragment:
         real = agents_module._cached_vectors
         process_wide: list[bytearray] = []
 
-        def _read(vault: Path, config: CreekConfig) -> EmbeddingMatrix:
+        def _read(vault: Path, config: CreekConfig, route: None) -> EmbeddingMatrix:
             if vault.name.endswith(str(self._LARGE)):
                 process_wide.append(bytearray(8_000_000))
-            return real(vault, config)
+            return real(vault, config, route)
 
         monkeypatch.setattr(agents_module, "_cached_vectors", _read)
         self.test_the_shared_memo(tmp_path)

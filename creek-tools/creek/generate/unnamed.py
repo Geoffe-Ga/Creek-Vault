@@ -9,9 +9,11 @@ The :class:`UnnamedDigestGenerator`:
 
 - Collects fragments created within a seven-day window under
   ``10-Liminal/Unnamed/`` (skipping the ``Digests/`` subfolder).
-- Clusters them via cosine similarity over sentence-transformer
-  embeddings, using a deliberately loose threshold (default ``0.7``)
-  so that even faint patterns surface.
+- Clusters them via cosine similarity over embeddings of their titles,
+  using a deliberately loose threshold (default ``0.7``) so that even
+  faint patterns surface. The titles are embedded on the route of the
+  linker it is given (#2633), each at its note's own tier; a note that
+  route may not see is left out of the clusters, and the digest says so.
 - Writes a markdown digest at
   ``10-Liminal/Unnamed/Digests/<iso-year>-W<week>.md`` containing a
   fragment list with excerpts, cluster sections when similarity emerges,
@@ -39,8 +41,13 @@ import frontmatter
 from pydantic import ValidationError
 
 from creek._containment import vault_markdown
-from creek.classify.privacy_filter import PrivacyTierOverride, within_ceiling
+from creek.classify.privacy_filter import (
+    PrivacyTierOverride,
+    raw_privacy_tier,
+    within_ceiling,
+)
 from creek.generate.note_links import open_note_links
+from creek.link.embeddings import EmbeddingRefusedError
 from creek.models import Fragment
 from creek.time import effective_authored_at, effective_authored_date
 from creek.vault.links import link_safe_name
@@ -64,6 +71,8 @@ _HISTORY_SUBPATH = ("00-Creek-Meta", "Processing-Log", "unnamed-history.json")
 _DEFAULT_SIMILARITY_THRESHOLD = 0.7
 _EXCERPT_MAX_CHARS = 200
 _WEEK_LENGTH_DAYS = 7
+_NOTES_UNANSWERED = "the embedding route did not answer for every note of the week"
+"""Why a digest was not written: part of the week could not be compared."""
 _REFLECTION_PROMPT = "What do these share that none of the names you have yet can hold?"
 
 
@@ -201,6 +210,10 @@ class UnnamedDigestGenerator:
 
         Returns:
             Path to the generated digest markdown file.
+
+        Raises:
+            EmbeddingModelUnavailableError: When the week's notes cannot be
+                compared. Nothing is written.
         """
         all_unnamed, excerpts = _load_unnamed_with_excerpts(
             vault_path, override=self.override
@@ -214,6 +227,7 @@ class UnnamedDigestGenerator:
             week_start,
             previous=previous,
             excerpts=excerpts,
+            uncompared=sum(map(self.embedding_linker.refuses, this_week)),
         )
         digest_path = self._write_digest(vault_path, week_start, body)
         self._append_history(
@@ -300,18 +314,29 @@ class UnnamedDigestGenerator:
             preserves input order. Outer list is sorted by descending
             cluster size, then by the first member's ID for stability.
 
+        Raises:
+            EmbeddingModelUnavailableError: When the linker's route cannot
+                embed, or (:class:`~creek.link.embeddings.EmbeddingRefusedError`)
+                left out a note it may see.
+
         Embeds each fragment's title, the ``TITLE`` recipe, whatever its
         route's recipe (#2312): it has no body in hand and writes no cache,
         so no row of its could ever be judged against the link pass's.
+
+        A fragment the route may not see is in no cluster, and with fewer
+        than two it may see nothing is sent (#2633).
         """
-        if len(fragments) < 2:
+        comparable = self._comparable(fragments)
+        if len(comparable) < 2:
             return []
 
-        embeddings = self.embedding_linker.generate_embeddings(fragments)
+        embeddings = self.embedding_linker.generate_embeddings(comparable)
+        if len(embeddings) < len(comparable):
+            raise EmbeddingRefusedError(_NOTES_UNANSWERED)
         resonant_pairs = self._resonant_pairs(embeddings)
-        components = _connected_components(len(fragments), resonant_pairs)
+        components = _connected_components(len(comparable), resonant_pairs)
         clusters = [
-            [fragments[idx] for idx in sorted(component)]
+            [comparable[idx] for idx in sorted(component)]
             for component in components
             if len(component) > 1
         ]
@@ -319,6 +344,24 @@ class UnnamedDigestGenerator:
         return clusters
 
     # ---- Private helpers ----
+
+    def _comparable(self, fragments: list[Fragment]) -> list[Fragment]:
+        """Return the fragments the linker's route may see, one per id.
+
+        Vectors come back keyed by id, so the first of two fragments sharing
+        one stands for both; a second would shift every later index.
+
+        Args:
+            fragments: The week's fragments.
+
+        Returns:
+            Those to embed, in input order.
+        """
+        by_id: dict[str, Fragment] = {}
+        for fragment in fragments:
+            if not self.embedding_linker.refuses(fragment):
+                by_id.setdefault(fragment.id, fragment)
+        return list(by_id.values())
 
     def _resonant_pairs(
         self,
@@ -362,6 +405,7 @@ class UnnamedDigestGenerator:
         *,
         previous: _HistoryEntry | None,
         excerpts: dict[str, str],
+        uncompared: int,
     ) -> str:
         """Render the complete markdown body for the digest.
 
@@ -376,6 +420,8 @@ class UnnamedDigestGenerator:
                 pass over the Unnamed tree. It covers every unnamed
                 fragment, not just *fragments*; the extra entries are
                 simply never looked up.
+            uncompared: How many of *fragments* the embedding route may not
+                see.
 
         Returns:
             The markdown body (without frontmatter).
@@ -384,7 +430,7 @@ class UnnamedDigestGenerator:
         sections = [
             f"# Unnamed Digest — {week_start.isoformat()} to {week_end.isoformat()}\n",
             _render_fragments_section(fragments, excerpts),
-            _render_clusters_section(clusters),
+            _render_clusters_section(clusters, uncompared),
             _render_prompt_section(),
             _render_growth_section(len(fragments), previous),
         ]
@@ -611,7 +657,9 @@ def _load_fragment(
 
     Returns:
         ``(fragment, body)`` when the file is a valid fragment record the
-        ceiling admits, or ``None`` when it is not.
+        ceiling admits, or ``None`` when it is not. The fragment carries the
+        tier the ceiling was asked about, because its title may be sent to a
+        hosted embedding route at that tier (#2633).
     """
     try:
         post = frontmatter.load(str(md_file))
@@ -622,10 +670,12 @@ def _load_fragment(
     if metadata.get("type") != "fragment" or not within_ceiling(metadata, override):
         return None
     try:  # noqa: TRY101  # Separate failure modes: file IO vs schema validation each return None with distinct debug logs.
-        return Fragment.model_validate(metadata), post.content
+        fragment = Fragment.model_validate(metadata)
     except ValidationError:
         logger.debug("Skipping invalid fragment frontmatter: %s", md_file)
         return None
+    tiered = fragment.model_copy(update={"privacy_tier": raw_privacy_tier(metadata)})
+    return tiered, post.content
 
 
 def _connected_components(
@@ -822,16 +872,32 @@ def _render_fragments_section(
     return "\n".join(lines) + "\n"
 
 
-def _render_clusters_section(clusters: list[list[Fragment]]) -> str:
+def _uncompared_line(count: int) -> str:
+    """Return the sentence that says *count* notes are in no cluster, and why.
+
+    Only intimate notes are ever refused: every other tier a note can carry
+    is one a hosted route may see.
+    """
+    were = "was" if count == 1 else "were"
+    return (
+        "Only a model on the vault's own machine may compare intimate notes, "
+        f"and this run used none, so {count} {were} left out.\n"
+    )
+
+
+def _render_clusters_section(clusters: list[list[Fragment]], uncompared: int) -> str:
     """Render the Similarity Clusters section.
 
     Args:
         clusters: Detected clusters.
+        uncompared: How many of the week's notes no route could compare.
 
     Returns:
         Markdown string for the Similarity Clusters section.
     """
     lines = ["## Similarity Clusters\n"]
+    if uncompared:
+        lines.append(_uncompared_line(uncompared))
     if not clusters:
         lines.append("No similarity clusters emerged this week.\n")
         return "\n".join(lines) + "\n"

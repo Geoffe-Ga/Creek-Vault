@@ -2049,6 +2049,22 @@ def test_report_decisions_with_no_model_exits_1(tmp_path: Path) -> None:
     assert "configure a reachable model" in result.output
 
 
+def test_report_synchronicity_with_no_cached_vectors_exits_1(tmp_path: Path) -> None:
+    """Nothing was compared, so the command does not say it found nothing (#2633)."""
+    from tests.helpers import write_raw_fragment_file
+
+    vault = _report_vault(tmp_path)
+    for name in ("one", "two"):
+        write_raw_fragment_file(vault, "01-Fragments/Notes", f"frag-{name}", name)
+
+    result = runner.invoke(
+        app, ["report", "--type", "synchronicity", "--vault", str(vault)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "no embeddings cached" in result.output
+
+
 def test_report_synchronicity_writes_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

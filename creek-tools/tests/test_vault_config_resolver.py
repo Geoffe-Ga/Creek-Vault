@@ -443,12 +443,14 @@ def test_report_unnamed_builds_its_linker_from_the_named_vaults_embeddings(
     class _Linker:
         """An ``EmbeddingLinker`` stand-in recording the config it was built from."""
 
-        def __init__(self, *, config: Any) -> None:
+        def __init__(self, config: Any, *, embedder: object) -> None:
             """Record *config*'s model name.
 
             Args:
                 config: The ``EmbeddingsConfig`` the tool resolved.
+                embedder: The hosted route; none on this vault (#2633).
             """
+            assert embedder is None
             seen.append(config.model)
 
     class _Generator:

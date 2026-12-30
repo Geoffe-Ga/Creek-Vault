@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 
     from creek.config import EmbeddingsConfig
     from creek.generate.liminal_judge import LiminalJudge
+    from creek.link.embeddings import TextEmbedder
     from creek.models import Fragment
 
 logger = logging.getLogger(__name__)
@@ -657,6 +658,7 @@ def generate_paradoxes(
     cross_level: bool = False,
     on_warning: Callable[[str], None] | None = None,
     override: PrivacyTierOverride = PrivacyTierOverride.ALL,
+    embedder: TextEmbedder | None = None,
 ) -> list[Path]:
     """Have a model judge close fragment pairs and write paradox notes (#711).
 
@@ -696,6 +698,9 @@ def generate_paradoxes(
             admits its raw front matter, so an above-ceiling body is never
             shown to *judge* nor recorded in a note. ``ALL``, the default, is
             what ``creek report`` without ``--include-tier`` runs under.
+        embedder: The route whose cached vectors are read (#2633), or ``None``
+            for the local model's. It names a vector space here; nothing is
+            embedded on it.
 
     Returns:
         Paths of the paradox notes written this run. Empty when no pair was
@@ -718,7 +723,7 @@ def generate_paradoxes(
         )
         if within_ceiling(raw, override) and is_owners_own(fragment)
     ]
-    cache = EmbeddingLinker(embeddings_config).load_cache(
+    cache = EmbeddingLinker(embeddings_config, embedder=embedder).load_cache(
         embeddings_cache_path(vault_path),
     )
     embeddings = {fid: cached.vector for fid, cached in cache.items()}

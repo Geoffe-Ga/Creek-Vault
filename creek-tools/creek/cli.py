@@ -5150,7 +5150,7 @@ def _report_synchronicity(vault_path: Path, override: PrivacyTierOverride) -> No
     >30-day pairs as candidates, asks the vault's ``classification`` model
     which are meaningful coincidences (#2238), and writes one note per
     coincidence into ``10-Liminal/Synchronicities/``. Idempotent. With no
-    model the command says so and exits 1, writing nothing.
+    cached vectors or no model the command says so and exits 1, writing nothing.
 
     Args:
         vault_path: Vault root.
@@ -5161,7 +5161,10 @@ def _report_synchronicity(vault_path: Path, override: PrivacyTierOverride) -> No
         LiminalJudgmentRefusedError,
         liminal_judge_from_config,
     )
-    from creek.generate.synchronicity import generate_synchronicities
+    from creek.generate.synchronicity import (
+        SynchronicityEmbeddingsUnavailableError,
+        generate_synchronicities,
+    )
 
     config = _load_config_for_vault(vault_path)
     try:
@@ -5171,6 +5174,9 @@ def _report_synchronicity(vault_path: Path, override: PrivacyTierOverride) -> No
             judge=liminal_judge_from_config(config),
             override=override,
         )
+    except SynchronicityEmbeddingsUnavailableError as exc:
+        console.print(f"[red]No synchronicity notes generated: {exc}.[/red]")
+        raise typer.Exit(code=1) from None
     except LiminalJudgmentRefusedError as refusal:
         _refuse_liminal_judgment("Synchronicity", refusal)
     if not written:

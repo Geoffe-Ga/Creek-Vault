@@ -982,6 +982,17 @@ to locate the originating commit for any reference below.
   `intimate` or `all` ceiling. With no route at all the draft still carries the
   warning.
 
+- **On a hosted vault the reports that compare notes can compare them (#2633).**
+  `creek.report`'s `unnamed` embedded titles on a local model only, so it refused
+  there. `paradox`, `synchronicity` and the Writing Desk's paradox check read only the
+  vectors a local model had saved, so they missed every one the vault had. All four now
+  use the route the vault's link pass uses, and an intimate title is never sent to it;
+  the Unnamed digest says how many notes it left out. `creek.report` is not handed a
+  writer's own key, so with no shared pool its three still refuse, and say so.
+  `synchronicity` now refuses when no note has a saved vector, on the command line too,
+  where it used to say it had found nothing. The grounding check in `creek.draft` is
+  unchanged: it would send whole notes, which a hosted route may not see yet (#2314).
+
 - **The unused thread-merge suggestion is gone (#2610, epic #2155).**
   `ThreadDetector.suggest_merges` paired threads that shared title words. Nothing
   called it, so no output changes.

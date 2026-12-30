@@ -73,6 +73,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
+from creek.classify.llm.providers import (
+    REQUEST_KEY_REJECTED_REASON,
+    RequestKeyRejectedError,
+)
 from creek.classify.privacy_filter import recorded_override
 from creek.config import CONFIG_LOAD_FAILURES, CreekConfig, load_vault_config
 from creek.generate.ai_style.fingerprint import build_fingerprint, save_fingerprint
@@ -88,7 +92,11 @@ from creek.generate.paradox import (
     ParadoxEmbeddingsUnavailableError,
     generate_paradoxes,
 )
-from creek.generate.synchronicity import generate_synchronicities
+from creek.generate.synchronicity import (
+    SYNCHRONICITY_EMBEDDINGS_UNAVAILABLE_REASON,
+    SynchronicityEmbeddingsUnavailableError,
+    generate_synchronicities,
+)
 from creek.generate.tags import TagGardenGenerator
 from creek.generate.unnamed import UnnamedDigestGenerator
 from creek.generate.voice import VoiceProfileGenerator
@@ -107,6 +115,7 @@ from creek.link.embeddings import (
 from creek.surface_modes import REPORT_TYPES, nothing_written
 from creek_mcp.audit import MCPAuditLog
 from creek_mcp.config_refusal import config_unavailable_refusal
+from creek_mcp.grounding_route import link_embedder
 from creek_mcp.tier_ceiling import TierCeiling, refusal_response, to_privacy_override
 from creek_mcp.tools.link import admitted_by_pin
 from creek_mcp.tools.voice_profiles import voice_judge_for
@@ -115,7 +124,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from creek.classify.llm.request_key import RequestKey
     from creek.classify.privacy_filter import PrivacyTierOverride
+    from creek.link.embeddings import TextEmbedder
 
 TOOL_NAME = "creek.report"
 
@@ -123,6 +134,16 @@ logger = logging.getLogger(__name__)
 
 _CONFIG_UNAVAILABLE_PREFIX: Final[str] = "report unavailable: "
 """How a refusal for an unloadable vault config opens; a type name follows (#2096)."""
+
+
+_FIXED_REFUSALS: Final[dict[type[Exception], str]] = {
+    ParadoxEmbeddingsUnavailableError: PARADOX_EMBEDDINGS_UNAVAILABLE_REASON,
+    SynchronicityEmbeddingsUnavailableError: (
+        SYNCHRONICITY_EMBEDDINGS_UNAVAILABLE_REASON
+    ),
+    RequestKeyRejectedError: REQUEST_KEY_REJECTED_REASON,
+}
+"""Failures a report answers with one fixed reason, and that reason."""
 
 
 class _ConfigUnavailableError(Exception):
@@ -160,11 +181,14 @@ class _ReportRequest:
         vault_path: Vault root.
         override: The caller's ceiling, already converted.
         period: The raw ``period`` argument; meaningful only to ``wavelength``.
+        request_key: The writer's request-scoped key, or ``None``. It only
+            picks the embedding route (:func:`_vector_route`).
     """
 
     vault_path: Path
     override: PrivacyTierOverride
     period: str | None
+    request_key: RequestKey | None = None
 
 
 @dataclass(frozen=True)
@@ -224,6 +248,24 @@ def _vault_config(request: _ReportRequest) -> CreekConfig:
         return load_vault_config(request.vault_path)
     except CONFIG_LOAD_FAILURES as exc:
         raise _ConfigUnavailableError(exc) from exc
+
+
+def _vector_route(request: _ReportRequest, config: CreekConfig) -> TextEmbedder | None:
+    """Return the route the vault's saved vectors were written on (#2633).
+
+    The bulk link pass's, as for ``creek.author`` and ``creek.mission``
+    (:func:`~creek_mcp.grounding_route.link_embedder`). A hosted vault has no
+    local model, so on the local route ``unnamed`` could embed nothing and
+    ``paradox`` and ``synchronicity`` passed over every vector it had saved.
+
+    Args:
+        request: The resolved report request.
+        config: The vault's configuration.
+
+    Returns:
+        The pool's or the writer-keyed embedder, or ``None`` for local.
+    """
+    return link_embedder(config.model_router, request.request_key)
 
 
 def _liminal_judge(request: _ReportRequest) -> LiminalJudge:
@@ -435,7 +477,9 @@ def _generate_unnamed(request: _ReportRequest) -> list[Path]:
     """
     config = _vault_config(request)
     generator = UnnamedDigestGenerator(
-        embedding_linker=EmbeddingLinker(config=config.embeddings),
+        embedding_linker=EmbeddingLinker(
+            config.embeddings, embedder=_vector_route(request, config)
+        ),
         override=request.override,
     )
     today = date.today()
@@ -481,6 +525,7 @@ def _generate_paradox(request: _ReportRequest) -> list[Path]:
         judge=liminal_judge_from_config(config, admit=admitted_by_pin),
         cross_level=config.lint.paradox_cross_level,
         override=request.override,
+        embedder=_vector_route(request, config),
     )
 
 
@@ -502,6 +547,7 @@ def _generate_synchronicity(request: _ReportRequest) -> list[Path]:
         config.embeddings,
         judge=liminal_judge_from_config(config, admit=admitted_by_pin),
         override=request.override,
+        embedder=_vector_route(request, config),
     )
 
 
@@ -571,6 +617,7 @@ def report_tool(
     period: str | None = None,
     privacy_tier_ceiling: TierCeiling = TierCeiling.OPEN,
     consumer: str = "unknown",
+    request_key: RequestKey | None = None,
 ) -> dict[str, Any]:
     """Generate the requested report and return its written path(s).
 
@@ -582,13 +629,17 @@ def report_tool(
     call writes nothing at all, not even an audit entry.
 
     A third comes after the vault is read and before anything is written:
-    ``unnamed`` embeds the week's fragments before it writes its digest or
-    history record, so a local model that cannot load answers the fixed
+    ``unnamed`` embeds the week's titles before it writes its digest or
+    history record, on the vault's own route (:func:`_vector_route`), so a
+    local model that cannot load, or a hosted route that did not answer for
+    every note it may see, answers the fixed
     :data:`~creek.link.embeddings.EMBEDDING_MODEL_UNAVAILABLE_REASON` rather
     than letting the exception's message — model name, cache directory, the
     loader's own error — reach the client through FastMCP (#2065). It, too,
-    writes no audit entry. ``paradox`` and ``synchronicity`` read only the
-    parquet cache and never load the model, so they cannot reach it.
+    writes no audit entry. A writer's key its vendor refused answers
+    :data:`~creek.classify.llm.providers.REQUEST_KEY_REJECTED_REASON` there.
+    ``paradox`` and ``synchronicity`` read only the parquet cache, in the same
+    route's vector space, and embed nothing, so they cannot reach either.
 
     A fourth sits in the same place: the eight types that read the vault config
     (``voice``, ``lexicon``, ``rhetorical-patterns``, ``decisions``,
@@ -603,7 +654,8 @@ def report_tool(
     run with candidates and no model refuses with the judge's fixed reason;
     ``paradox`` with no cached embeddings refuses with
     :data:`~creek.generate.paradox.PARADOX_EMBEDDINGS_UNAVAILABLE_REASON`.
-    Neither writes anything first.
+    Neither writes anything first. ``synchronicity`` refuses the same two ways
+    (#2238, #2633).
 
     A fifth is the voice judgment (#2161): ``voice``, ``lexicon`` and
     ``rhetorical-patterns`` are judged by a model (the vault's
@@ -623,6 +675,10 @@ def report_tool(
             (``YYYY-MM``).
         privacy_tier_ceiling: The caller's ceiling (#968).
         consumer: Audit-trail attribution.
+        request_key: The writer's request-scoped key, or ``None``. It only
+            picks the embedding route, as it does for ``creek.mission``. The
+            server hands a key to neither tool today
+            (:data:`~creek_mcp.httpapi.mcp_request_key.REQUEST_KEY_TOOLS`).
 
     Returns:
         The ``"ok"`` envelope with ``report_paths``, or a structured refusal.
@@ -662,7 +718,10 @@ def report_tool(
             written_paths, extra_fields = _written(
                 _MCP_REPORTS[report_type](
                     _ReportRequest(
-                        vault_path=vault_path, override=override, period=period
+                        vault_path=vault_path,
+                        override=override,
+                        period=period,
+                        request_key=request_key,
                     ),
                 )
             )
@@ -684,11 +743,11 @@ def report_tool(
             ceiling=privacy_tier_ceiling,
             reason=exc.reason,
         )
-    except ParadoxEmbeddingsUnavailableError:
+    except tuple(_FIXED_REFUSALS) as exc:
         return refusal_response(
             tool=TOOL_NAME,
             ceiling=privacy_tier_ceiling,
-            reason=PARADOX_EMBEDDINGS_UNAVAILABLE_REASON,
+            reason=_FIXED_REFUSALS[type(exc)],
         )
     except _ConfigUnavailableError as exc:
         # Every config-reading generator reads before it writes, so a refusal
