@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
 import frontmatter
@@ -27,6 +27,7 @@ import creek.link.embeddings as embeddings_module
 from creek._fslock import vault_lock
 from creek.classify.classify_engine import run_classify
 from creek.config import CreekConfig, EmbeddingsConfig
+from creek.generate.unnamed import UnnamedDigestGenerator
 from creek.link.embeddings import (
     CachedEmbedding,
     EmbeddingLinker,
@@ -248,6 +249,33 @@ def test_withdrawal_removes_source_fragment_ledger_and_references(
     assert wheel.status_code == _OK
     assert envelope(wheel)["total_classified"] == 0
     assert all(item["count"] == 0 for item in envelope(wheel)["wheel"].values())
+
+
+def test_withdrawal_reaches_an_entry_moved_to_unnamed_and_its_digest(
+    tmp_path: Path,
+) -> None:
+    """The owner can move an entry where the weekly digest quotes it (#2369)."""
+    vault = _vault(tmp_path)
+    with client(vault_path=vault) as test_client:
+        assert _put(test_client).status_code == _OK
+        entry = _fragment(vault)
+        unnamed = vault / "10-Liminal" / "Unnamed"
+        unnamed.mkdir(parents=True, exist_ok=True)
+        entry.rename(unnamed / entry.name)
+        written = datetime.fromisoformat(_TIMESTAMP).date()
+        digest = UnnamedDigestGenerator(
+            EmbeddingLinker(config=EmbeddingsConfig())
+        ).generate_weekly_digest(vault, written - timedelta(days=written.weekday()))
+        assert _CONTENT in digest.read_text(encoding="utf-8")
+
+        withdrawn = _delete(test_client)
+
+    assert withdrawn.status_code == _OK
+    assert envelope(withdrawn) == _EXPECTED_SUCCESS
+    assert not digest.exists()
+    assert not any(
+        _CONTENT in path.read_text(encoding="utf-8") for path in _markdown_files(vault)
+    )
 
 
 def test_repeated_and_absent_withdrawals_have_the_same_stable_success(

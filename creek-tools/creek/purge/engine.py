@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import uuid
+from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -74,6 +75,13 @@ from creek.purge.meta import (
 from creek.purge.page_records import ErasedPages, forget_page_records
 from creek.purge.pair_notes import PAIR_NOTE_RELDIR, erase_from_pair_note
 from creek.purge.references import PageReferences
+from creek.purge.unnamed_notes import (
+    UNNAMED_RELDIR,
+    QuotedNote,
+    UnnamedDigest,
+    digest_reads_notes_in,
+    read_digest,
+)
 from creek.vault.index import (
     index_fragment_removed,
     index_fragment_scrubbed,
@@ -1161,7 +1169,9 @@ class PurgeResult(BaseModel):
             contributes no entry at all while still being removed from
             disk. A deletion record for a right-to-be-forgotten request
             has to name the content that was destroyed, and a directory
-            path names none of it (#1340).
+            path names none of it (#1340). A scoped purge lists the weekly
+            Unnamed digests it deleted here too (#2369): their names hold
+            only a week, and there is no other count of them.
         fragments_affected: Number of fragments directly affected.
         wikilinks_removed: Number of wiki-link references scrubbed.
         markdown_links_removed: Number of ``[text](target)`` markdown
@@ -1368,16 +1378,18 @@ class PurgeEngine:
         # Set while many notes are erased in one operation, and only then.
         self._references: PageReferences | None = None
         self._counted_pages: dict[str, dict[str, list[Path]]] = {}
+        # The Unnamed digests still standing, once this operation has read them.
+        self._digests: list[UnnamedDigest] | None = None
 
     # -- Fragment purge ---------------------------------------------------
 
     def purge_fragment(self, fragment_id: str) -> PurgeResult:
         """Delete a fragment and remove every reference to it.
 
-        Searches ``01-Fragments/`` for a markdown file whose frontmatter
-        ``id`` matches ``fragment_id``. If found, the file is deleted,
-        all wiki-links pointing at its title are scrubbed from every
-        markdown file in the vault, and the ``fragment_count`` on any
+        Searches ``_NOTE_HOMES`` and ``10-Liminal/Unnamed/`` for every
+        note whose frontmatter ``id`` matches ``fragment_id``. Each is
+        deleted, all wiki-links pointing at its title are scrubbed from
+        every markdown file in the vault, and the ``fragment_count`` on any
         thread/eddy listed in its frontmatter is decremented.
 
         Args:
@@ -1395,52 +1407,10 @@ class PurgeEngine:
 
         def body() -> None:
             """Run the per-fragment destructive ops, mutating ``result``."""
-            frag_file, post = self._find_fragment_by_id(fragment_id)
-            if frag_file is None or post is None:
+            matches = self._notes_matching(lambda post: post.get("id") == fragment_id)
+            if not matches:
                 return
-            title = str(post.get("title", frag_file.stem))
-            thread_ids = _str_list(post.get("threads"))
-            eddy_ids = _str_list(post.get("eddies"))
-            result.deleted_files.append(str(frag_file))
-            result.affected_fragment_ids.append(fragment_id)
-            result.fragments_affected = 1
-            for part_file, part in self._parts_of([(frag_file, post)]):
-                self._purge_single(part_file, part, result)
-            # Before the scrub, which takes this fragment's id out of a letter.
-            self._purge_letters(fragment_id, result)
-            # Strictly before the scrub: the lexicon's only link back to
-            # this fragment is a ``[[<id>]]`` wikilink, and the scrub
-            # rewrites it to ``[[[purged]]]``. Swept afterwards, the
-            # sweep would be blind to exactly the notes quoting the body.
-            self._purge_voice_artifacts(fragment_id, frag_file, result)
-            self._purge_praxis_pages(fragment_id, result)
-            self._purge_pair_notes(fragment_id, result)
-            # One vault walk applies both the wiki-link and provenance scrubs.
-            wiki_count, md_count, prov_count = self._scrub_references(
-                title=title,
-                fragment_id=fragment_id,
-                exclude=frag_file,
-            )
-            result.wikilinks_removed += wiki_count
-            result.markdown_links_removed += md_count
-            result.provenance_scrubbed += prov_count
-            result.threads_updated += self._decrement_counts(
-                "02-Threads",
-                thread_ids,
-            )
-            result.eddies_updated += self._decrement_counts(
-                "03-Eddies",
-                eddy_ids,
-            )
-            self._purge_intimate_stub(post, result)
-            self._purge_staged_source_entry(post, result)
-            self._purge_kept_original(frag_file, post, result)
-            self._erased.add(self.vault_path, frag_file)
-            if self.dry_run:
-                self._ledger.mark_removed(frag_file)
-            else:
-                frag_file.unlink()
-                index_fragment_removed(frag_file)
+            self._purge_each(matches, result)
             self._purge_scoped_tail(result)
 
         return self._run_audited(result, body)
@@ -1610,15 +1580,7 @@ class PurgeEngine:
 
         def body() -> None:
             """Run the date-range destructive ops, mutating ``result``."""
-            matches: list[tuple[Path, frontmatter.Post]] = []
-            for frag_file in self._list_fragment_files():
-                post = self._load_frontmatter_for_match(frag_file)
-                if post is None:
-                    continue
-                created = _coerce_date(post.get("created"))
-                if created is None or not (start <= created <= end):
-                    continue
-                matches.append((frag_file, post))
+            matches = self._notes_matching(_created_within(start, end))
             self._purge_each(matches, result)
             self._purge_scoped_tail(result)
 
@@ -2045,28 +2007,32 @@ class PurgeEngine:
         matches: list[tuple[Path, frontmatter.Post]],
         result: PurgeResult,
     ) -> None:
-        """Purge many fragments, reading the vault once for all of them (#2503).
+        """Purge every matching note, reading the vault once for many (#2503).
 
-        One fragment is purged with a walk of its own: reading what every page
+        One note is purged with a walk of its own: reading what every page
         links to costs more than the walk does.
 
         Args:
             matches: Each fragment file with its parsed frontmatter.
             result: Result object being accumulated.
         """
-        matches = [*matches, *self._parts_of(matches)]
+        matches = _links_first([*matches, *self._parts_of(matches)])
+        files: defaultdict[str, set[Path]] = defaultdict(set)
+        for frag_file, post in matches:
+            files[_note_id(post)].add(frag_file)
         if len(matches) > 1:
-            ids = [post.get("id") for _file, post in matches]
             self._references = PageReferences(
                 self._list_vault_md_files(),
-                ids=[one for one in ids if isinstance(one, str)],
+                ids=[note_id for note_id in files if note_id],
                 read=self._scrub_input_bytes,
                 links_in=_linked_names,
                 names_of=page_names,
             )
         try:
             for frag_file, post in matches:
-                self._purge_single(frag_file, post, result)
+                note_id = _note_id(post)
+                copies = files[note_id] - {frag_file} if note_id else ()
+                self._purge_single(frag_file, post, result, frozenset(copies))
         finally:
             self._references = None
             self._counted_pages.clear()
@@ -2093,6 +2059,7 @@ class PurgeEngine:
         frag_file: Path,
         post: frontmatter.Post,
         result: PurgeResult,
+        copies: frozenset[Path] = frozenset(),
     ) -> None:
         """Purge one fragment, and the letters that were shown it.
 
@@ -2100,11 +2067,11 @@ class PurgeEngine:
             frag_file: Fragment file to remove.
             post: Parsed frontmatter of ``frag_file``.
             result: Result object being accumulated.
+            copies: The fragment's other files, erased in the same operation.
         """
-        frag_id = post.get("id")
-        if isinstance(frag_id, str):
-            self._purge_letters(frag_id, result)
-        self._purge_page(frag_file, post, result)
+        # Before the scrub, which takes this fragment's id out of a letter.
+        self._purge_letters(_note_id(post), result)
+        self._purge_page(frag_file, post, result, copies)
 
     def _parts_of(
         self, matches: list[tuple[Path, frontmatter.Post]]
@@ -2122,9 +2089,9 @@ class PurgeEngine:
             Every part not in *matches* itself.
         """
         below: dict[object, list[tuple[Path, frontmatter.Post]]] = {}
-        for path in self._list_fragment_files():
+        for path in self._list_fragment_note_files():
             post = self._load_frontmatter_for_match(path)
-            if post is not None:
+            if post is not None and self._is_fragment_note(path, post):
                 below.setdefault(post.get("parent_id"), []).append((path, post))
         seen = {path for path, _post in matches}
         parts: list[tuple[Path, frontmatter.Post]] = []
@@ -2163,6 +2130,7 @@ class PurgeEngine:
         frag_file: Path,
         post: frontmatter.Post,
         result: PurgeResult,
+        copies: frozenset[Path] = frozenset(),
     ) -> None:
         """Apply a single-fragment purge to a result accumulator.
 
@@ -2170,49 +2138,41 @@ class PurgeEngine:
             frag_file: Fragment file to remove.
             post: Parsed frontmatter of ``frag_file``.
             result: Result object being accumulated.
+            copies: The fragment's other files, erased in the same operation.
+                Each counts as a file. The fragment they share is named, and
+                leaves its threads and eddies, once (#2369).
         """
         title = str(post.get("title", frag_file.stem))
         thread_ids = _str_list(post.get("threads"))
         eddy_ids = _str_list(post.get("eddies"))
 
         result.deleted_files.append(str(frag_file))
-        # ``frontmatter.Post.get`` returns ``Any``, so the id may be a
-        # non-string; only a real string is a scrubbable fragment ID.
-        frag_id = post.get("id")
-        if isinstance(frag_id, str):
+        frag_id = _note_id(post)
+        first_file = not frag_id or frag_id not in self._erased.ids
+        if frag_id and first_file:
             result.affected_fragment_ids.append(frag_id)
         result.fragments_affected += 1
-        # Before the scrub, for the reason spelled out in purge_fragment.
-        self._purge_voice_artifacts(
-            frag_id if isinstance(frag_id, str) else "",
-            frag_file,
-            result,
-        )
-        self._purge_praxis_pages(
-            frag_id if isinstance(frag_id, str) else "",
-            result,
-        )
-        self._purge_pair_notes(
-            frag_id if isinstance(frag_id, str) else "",
-            result,
-        )
+        # All strictly before the scrub: the lexicon's only link back to this
+        # fragment is a ``[[<id>]]`` wikilink, and the scrub rewrites it to
+        # ``[[[purged]]]``. Swept afterwards, each of these would be blind to
+        # exactly the notes quoting the body.
+        self._purge_voice_artifacts(frag_id, frag_file, result)
+        self._purge_praxis_pages(frag_id, result)
+        self._purge_pair_notes(frag_id, result)
+        self._purge_unnamed_digests(frag_file, title, post, result)
         # One vault walk applies both the wiki-link and provenance scrubs.
         wiki_count, md_count, prov_count = self._scrub_references(
             title=title,
-            fragment_id=frag_id if isinstance(frag_id, str) else "",
+            fragment_id=frag_id,
             exclude=frag_file,
+            copies=copies,
         )
         result.wikilinks_removed += wiki_count
         result.markdown_links_removed += md_count
         result.provenance_scrubbed += prov_count
-        result.threads_updated += self._decrement_counts(
-            "02-Threads",
-            thread_ids,
-        )
-        result.eddies_updated += self._decrement_counts(
-            "03-Eddies",
-            eddy_ids,
-        )
+        if first_file:
+            result.threads_updated += self._decrement_counts("02-Threads", thread_ids)
+            result.eddies_updated += self._decrement_counts("03-Eddies", eddy_ids)
         self._purge_intimate_stub(post, result)
         self._purge_staged_source_entry(post, result)
         self._purge_kept_original(frag_file, post, result)
@@ -2753,6 +2713,56 @@ class PurgeEngine:
             else:
                 note.unlink(missing_ok=True)
 
+    def _purge_unnamed_digests(
+        self,
+        frag_file: Path,
+        title: str,
+        post: frontmatter.Post,
+        result: PurgeResult,
+    ) -> None:
+        """Delete the weekly Unnamed digests that quote a fragment (#2369).
+
+        Run before the reference scrub, for the reason
+        :meth:`_purge_praxis_pages` is. The digests are read once for the
+        whole operation, however many fragments it erases (#2503).
+
+        Args:
+            frag_file: The fragment file being purged.
+            title: The fragment's title.
+            post: Its parsed file.
+            result: Accumulator; ``deleted_files`` names each digest deleted
+                (or that an apply run would delete).
+        """
+        if self._digests is None:
+            self._digests = self._read_unnamed_digests()
+        if not self._digests:
+            return
+        note = QuotedNote.of(_note_id(post), title, page_names(frag_file), post.content)
+        standing: list[UnnamedDigest] = []
+        for digest in self._digests:
+            if not digest.quotes(note):
+                standing.append(digest)
+                continue
+            result.deleted_files.append(str(digest.page))
+            if self.dry_run:
+                self._ledger.mark_removed(digest.page)
+            else:
+                digest.page.unlink(missing_ok=True)
+        self._digests = standing
+
+    def _read_unnamed_digests(self) -> list[UnnamedDigest]:
+        """Read every weekly digest in the vault.
+
+        Returns:
+            The digests under ``10-Liminal/Unnamed``, in path order.
+        """
+        return [
+            digest
+            for page in self._list_unnamed_files()
+            if (data := self._scrub_input_bytes(page)) is not None
+            and (digest := read_digest(page, data)) is not None
+        ]
+
     @staticmethod
     def _contained_voice_artifact(
         candidate: Path,
@@ -3105,23 +3115,80 @@ class PurgeEngine:
                 # :meth:`_purge_staged_source_entry` (#1481).
                 result.journal_staged_removed += 1
 
-    def _find_fragment_by_id(
-        self,
-        fragment_id: str,
-    ) -> tuple[Path | None, frontmatter.Post | None]:
-        """Locate a fragment markdown file by its frontmatter ID.
+    def _notes_matching(
+        self, wanted: Callable[[frontmatter.Post], bool]
+    ) -> list[tuple[Path, frontmatter.Post]]:
+        """Return every note a scoped purge has to erase (#2369).
+
+        The one place that says where a fragment note can be, so that no scope
+        looks in fewer folders than another: ``01-Fragments``, and
+        ``10-Liminal/Unnamed``, where the owner can move or copy one and the
+        weekly digest reads it.
+
+        A fragment is its id. Another file that holds the id of a wanted note
+        is a copy of what is being erased, so it is returned too, even where an
+        edit to it has taken it out of the purge's scope.
 
         Args:
-            fragment_id: The fragment ID to locate.
+            wanted: Whether a note is in the purge's scope.
 
         Returns:
-            Tuple of ``(path, post)`` or ``(None, None)`` if not found.
+            ``(path, post)`` pairs in path order, but for symlinks, which come
+            first: a link can't be read once what it points at is gone.
         """
-        for frag_file in self._list_fragment_files():
-            post = self._load_frontmatter_for_match(frag_file)
-            if post is not None and post.get("id") == fragment_id:
-                return frag_file, post
-        return None, None
+        found: list[tuple[Path, frontmatter.Post]] = []
+        others: defaultdict[str, list[Path]] = defaultdict(list)
+        for path in self._list_fragment_note_files():
+            post = self._load_frontmatter_for_match(path)
+            if post is None or not self._is_fragment_note(path, post):
+                continue
+            if wanted(post):
+                found.append((path, post))
+            elif note_id := _note_id(post):
+                others[note_id].append(path)
+        # Read again rather than kept: in a purge of a few, the rest of the
+        # vault's notes would all be held in memory for nothing.
+        for note_id in {_note_id(post) for _path, post in found}:
+            for path in others.get(note_id, ()):
+                post = self._load_frontmatter_for_match(path)
+                if post is not None:
+                    found.append((path, post))
+        return _links_first(found)
+
+    def _list_fragment_note_files(self) -> list[Path]:
+        """Return every file that may be a fragment note.
+
+        Returns:
+            The files under ``01-Fragments``, then those a digest reads. Each
+            once, also in a vault whose Unnamed folder is a link to one of
+            ``01-Fragments``' own.
+        """
+        unnamed = self.vault_path / UNNAMED_RELDIR
+        listed = self._list_fragment_files()
+        if unnamed.resolve().is_relative_to(
+            (self.vault_path / "01-Fragments").resolve()
+        ):
+            return listed
+        return listed + [
+            page
+            for page in self._list_unnamed_files()
+            if digest_reads_notes_in(page, unnamed)
+        ]
+
+    def _is_fragment_note(self, path: Path, post: frontmatter.Post) -> bool:
+        """Report whether a file is a fragment note, by where it is and its type.
+
+        Args:
+            path: A file from :meth:`_list_fragment_note_files`.
+            post: Its parsed front matter.
+
+        Returns:
+            ``False`` for the other pages ``10-Liminal/Unnamed`` holds, such as
+            one the owner filed with ``creek save --target unnamed``.
+        """
+        return post.get("type") == "fragment" or not path.is_relative_to(
+            self.vault_path / UNNAMED_RELDIR
+        )
 
     def _fragments_from_source(
         self,
@@ -3135,14 +3202,9 @@ class PurgeEngine:
         Returns:
             List of ``(path, post)`` pairs.
         """
-        matches: list[tuple[Path, frontmatter.Post]] = []
-        for frag_file in self._list_fragment_files():
-            post = self._load_frontmatter_for_match(frag_file)
-            if post is None:
-                continue
-            if _extract_source_platform(post) == source_type:
-                matches.append((frag_file, post))
-        return matches
+        return self._notes_matching(
+            lambda post: _extract_source_platform(post) == source_type
+        )
 
     def _fragments_from_source_path(
         self,
@@ -3166,21 +3228,19 @@ class PurgeEngine:
         predicate = _build_source_path_matcher(
             source_path, match=match, vault_path=self.vault_path
         )
-        matches: list[tuple[Path, frontmatter.Post]] = []
-        for frag_file in self._list_fragment_files():
-            post = self._load_frontmatter_for_match(frag_file)
-            if post is None:
-                continue
+
+        def _from_there(post: frontmatter.Post) -> bool:
+            """Whether a note names a matching original."""
             original_file = _extract_source_original_file(post)
-            if original_file is not None and predicate(original_file):
-                matches.append((frag_file, post))
-        return matches
+            return original_file is not None and predicate(original_file)
+
+        return self._notes_matching(_from_there)
 
     def _list_fragment_files(self) -> list[Path]:
         """Return every contained note, wherever Creek keeps one.
 
-        Feeds all five operations — fragment, source, source-path,
-        daterange and the vault census — so the containment guard in
+        Feeds every operation, the scoped ones through
+        :meth:`_notes_matching`, so the containment guard in
         :func:`_contained_md_files` covers them at once.
 
         A note whose source is gone is set aside, not deleted, and it still
@@ -3198,6 +3258,17 @@ class PurgeEngine:
                 self.vault_path / home, vault_path=self.vault_path
             )
         )
+
+    def _list_unnamed_files(self) -> list[Path]:
+        """Return every contained ``.md`` file under ``10-Liminal/Unnamed``.
+
+        Returns:
+            Sorted list of the notes, digests and saved pages there.
+        """
+        unnamed = self.vault_path / UNNAMED_RELDIR
+        if not unnamed.is_dir():
+            return []
+        return _contained_md_files(unnamed, vault_path=self.vault_path)
 
     def _list_vault_md_files(self) -> list[Path]:
         """Return every contained ``.md`` file anywhere in the vault.
@@ -3333,6 +3404,7 @@ class PurgeEngine:
         title: str,
         fragment_id: str,
         exclude: Path,
+        copies: frozenset[Path] = frozenset(),
     ) -> tuple[int, int, int]:
         """Scrub links and fragment-ID provenance in a single vault walk.
 
@@ -3372,6 +3444,9 @@ class PurgeEngine:
             fragment_id: The exact fragment ID to scrub (empty string
                 skips the provenance pass).
             exclude: Path to skip (the file currently being deleted).
+            copies: More files of the same fragment to skip, about to be
+                deleted too. Taking the id out of one first would leave a
+                purge stopped here with a note that no later one can find.
 
         Returns:
             A ``(wikilinks_removed, markdown_links_removed,
@@ -3396,7 +3471,9 @@ class PurgeEngine:
             # would already have deleted earlier in this operation — a
             # sibling fragment, a swept voice artifact — and which are
             # therefore still on disk only because this is a preview.
-            if md_file == exclude or self._skip_as_removed(md_file):
+            if md_file == exclude or md_file in copies:
+                continue
+            if self._skip_as_removed(md_file):
                 continue
             wiki_count, md_count, prov_count = self._scrub_one_file(
                 md_file,
@@ -3938,6 +4015,7 @@ class PurgeEngine:
         # further from the truth with every call (#1340).
         self._ledger = DryRunLedger()
         self._erased = ErasedPages()
+        self._digests = None
         self._write_intent_audit(result, operation_id)
         try:
             body()
@@ -4115,6 +4193,55 @@ def _queues_source(name: str, item: StagedUpload) -> bool:
     still that document, so only the stem must match.
     """
     return name == item.source_stem or name.startswith(f"{item.source_stem}.")
+
+
+def _note_id(post: frontmatter.Post) -> str:
+    """Return a note's id, or ``""`` when it holds none a purge can look for.
+
+    ``frontmatter.Post.get`` returns ``Any``, so the id may be a non-string;
+    only a real string is a scrubbable fragment ID.
+
+    Args:
+        post: The parsed note.
+
+    Returns:
+        The id as the note spells it.
+    """
+    note_id = post.get("id")
+    return note_id if isinstance(note_id, str) and note_id.strip() else ""
+
+
+def _links_first(
+    notes: list[tuple[Path, frontmatter.Post]],
+) -> list[tuple[Path, frontmatter.Post]]:
+    """Return *notes* in the order a purge can erase them in.
+
+    Args:
+        notes: Each note's file with its parsed front matter.
+
+    Returns:
+        The same notes in path order, but for symlinks, which come first: a
+        link can't be read once what it points at is gone.
+    """
+    return sorted(notes, key=lambda note: (not note[0].is_symlink(), note[0]))
+
+
+def _created_within(start: date, end: date) -> Callable[[frontmatter.Post], bool]:
+    """Return a test of whether a note was created between two dates.
+
+    Args:
+        start: The first date.
+        end: The last date, itself included.
+
+    Returns:
+        A predicate that is ``False`` for a note with no readable date.
+    """
+
+    def _within(post: frontmatter.Post) -> bool:
+        created = _coerce_date(post.get("created"))
+        return created is not None and start <= created <= end
+
+    return _within
 
 
 def _extract_source_platform(post: frontmatter.Post) -> str | None:
