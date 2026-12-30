@@ -11,7 +11,9 @@ imported, leaves the same trace as the slip did, and the level is theirs.
 
 **The original is asked first.** Where it is gone or can't be opened, the note
 can still answer: a header Creek couldn't read was kept whole at the top of the
-note's text. With neither, the note is counted as one that can't be checked.
+note's text. With neither, the note is counted as one that can't be checked. A
+note or folder that is a link out of the vault, or a folder that can't be opened,
+is counted too: a check for leaks may not pass over a place in silence.
 
 A finding holds the note's path and the two levels: never the mark as written,
 nor the parser's message, nor the original's path, which may be a host path.
@@ -25,7 +27,7 @@ from typing import Final
 
 import frontmatter
 
-from creek._containment import vault_markdown
+from creek._containment import escaping_child, survey_markdown
 from creek.classify.privacy_filter import raw_privacy_tier, tier_sensitivity
 from creek.config import CONFIG_LOAD_FAILURES, load_vault_config
 from creek.ingest.base import normalize_encoding
@@ -51,6 +53,29 @@ def _sources(vault_path: Path) -> SourceRoots:
     except CONFIG_LOAD_FAILURES:
         roots = []
     return SourceRoots(vault_path, roots)
+
+
+def _survey(vault_path: Path) -> tuple[list[Path], int]:
+    """Return the pages in :data:`_NOTE_HOMES`, and how many places are closed.
+
+    Args:
+        vault_path: Vault root to scan.
+
+    Returns:
+        The pages, and the number of notes and folders that were not opened.
+    """
+    resolved = vault_path.resolve(strict=False)
+    pages: list[Path] = []
+    closed = 0
+    for name in _NOTE_HOMES:
+        home = vault_path / name
+        if escaping_child(home, resolved) or escaping_child(home.parent, resolved):
+            closed += 1
+            continue
+        found = survey_markdown(home)
+        pages.extend(found.files)
+        closed += found.refused + found.closed_folders
+    return pages, closed
 
 
 def _filed_note(path: Path) -> tuple[PrivacyTier, str] | None:
@@ -124,23 +149,29 @@ def run(vault_path: Path, *, since: datetime | None = None) -> CheckResult:
     sources = _sources(vault_path)
     findings: list[str] = []
     unchecked = 0
-    for folder in _NOTE_HOMES:
-        for note in vault_markdown(vault_path, vault_path / folder):
-            filed = _filed_note(note)
-            if filed is None:
-                continue
-            tier, original = filed
-            text = _original_text(original, sources)
-            mark = _mark_kept_in(note) if text is None else privacy_mark(text)
-            if mark is None:
-                unchecked += text is None
-            elif tier_sensitivity(mark.tier) > tier_sensitivity(tier):
-                findings.append(_finding(note.relative_to(vault_path), tier, mark))
+    notes, closed = _survey(vault_path)
+    for note in notes:
+        filed = _filed_note(note)
+        if filed is None:
+            continue
+        tier, original = filed
+        text = _original_text(original, sources)
+        mark = _mark_kept_in(note) if text is None else privacy_mark(text)
+        if mark is None:
+            if text is None:
+                unchecked += 1
+        elif tier_sensitivity(mark.tier) > tier_sensitivity(tier):
+            findings.append(_finding(note.relative_to(vault_path), tier, mark))
     summary = f"{len(findings)} note(s) with a lower privacy level than their original"
     if findings:
         summary += ": right if you chose it, else change `privacy_tier` in the note"
     if unchecked:
         summary += (
             f"; can't check {unchecked} note(s) whose original can't be found or opened"
+        )
+    if closed:
+        summary += (
+            f"; didn't look in {closed} place(s) that are links out of the vault "
+            "or can't be opened"
         )
     return CheckResult(name="privacy-level", summary=summary, findings=findings)

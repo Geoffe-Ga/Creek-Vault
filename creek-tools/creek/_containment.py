@@ -269,10 +269,14 @@ class ContainedMarkdown:
         refused: Notes skipped because they are links leaving the folder. A
             caller reducing over the notes (a maximum tier, say) needs this:
             a refused note is missing evidence, not evidence of nothing.
+        closed_folders: Folders under the root that were not entered, because
+            they are links leaving it or can't be listed. How many notes they
+            hold is unknown.
     """
 
     files: list[Path]
     refused: int
+    closed_folders: int = 0
 
 
 def survey_markdown(root: Path) -> ContainedMarkdown:
@@ -304,15 +308,20 @@ def survey_markdown(root: Path) -> ContainedMarkdown:
         root: The corpus folder to walk. An absent one holds nothing.
 
     Returns:
-        The contained notes and the number refused.
+        The contained notes, the number refused and the folders not entered.
     """
     resolved_root = root.resolve(strict=False)
     files: list[Path] = []
     refused = 0
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    closed_folders = 0
+    unlisted: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=unlisted.append
+    ):
         parent = Path(dirpath)
         for name in dirnames:
             if escaping_child(parent / name, resolved_root):
+                closed_folders += 1
                 logger.warning(
                     "Skipping a folder whose symlink leaves %s: %s",
                     root,
@@ -330,7 +339,10 @@ def survey_markdown(root: Path) -> ContainedMarkdown:
                 )
                 continue
             files.append(parent / name)
-    return ContainedMarkdown(files=sorted(files), refused=refused)
+    closed_folders += sum(not isinstance(e, FileNotFoundError) for e in unlisted)
+    return ContainedMarkdown(
+        files=sorted(files), refused=refused, closed_folders=closed_folders
+    )
 
 
 def contained_markdown(root: Path) -> list[Path]:

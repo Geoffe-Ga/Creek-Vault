@@ -139,7 +139,9 @@ Deterministic (always run by default):
   as it does on import. The check looks for originals where the note says they
   are and, outside the vault, under the source folders in `creek_config.yaml`.
   When one is gone, the note can still show a header Creek kept in its text;
-  otherwise the summary counts the note as one it can't check.
+  otherwise the summary counts the note as one it can't check. It also counts
+  notes and folders it didn't look in, because they are links out of the vault
+  or can't be opened.
 
 Semantic (run when `--since` or an explicit `--check` is passed):
 

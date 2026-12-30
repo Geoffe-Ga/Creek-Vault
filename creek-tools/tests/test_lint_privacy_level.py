@@ -7,6 +7,7 @@ with that slip put back where a test needs it.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import frontmatter
@@ -239,3 +240,52 @@ def test_a_note_from_a_format_without_a_mark_is_passed_over(
     result = privacy_level.run(vault)
 
     assert (result.findings, "can't check" in result.summary) == ([], False)
+
+
+@pytest.mark.parametrize("linked", ["note", "folder", "home"])
+def test_a_place_that_links_out_of_the_vault_is_counted(
+    vault: Path, lost_mark: tuple[Path, Path], linked: str
+) -> None:
+    """The note isn't read through the link, and the summary says a place is missing."""
+    note, _original = lost_mark
+    moved = {
+        "note": note,
+        "folder": note.parent,
+        "home": vault / "01-Fragments",
+    }[linked]
+    outside = vault.parent / "elsewhere"
+    outside.mkdir()
+    target = moved.rename(outside / moved.name)
+    moved.symlink_to(target, target_is_directory=target.is_dir())
+
+    result = privacy_level.run(vault)
+
+    assert result.findings == []
+    assert "didn't look in 1 place(s)" in result.summary
+
+
+def test_a_folder_that_cannot_be_listed_is_counted(
+    vault: Path, lost_mark: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that can't be opened is not taken for an empty one."""
+    closed = lost_mark[0].parent
+    real = os.scandir
+
+    def _refuse(path: str | Path) -> object:
+        if str(path) == str(closed):
+            raise PermissionError(13, "no", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", _refuse)
+
+    result = privacy_level.run(vault)
+
+    assert result.findings == []
+    assert "didn't look in 1 place(s)" in result.summary
+
+
+def test_a_vault_with_every_place_open_says_nothing_of_it(
+    vault: Path, lost_mark: tuple[Path, Path]
+) -> None:
+    """An absent home, such as one never made, is no closed place."""
+    assert "didn't look" not in privacy_level.run(vault).summary
