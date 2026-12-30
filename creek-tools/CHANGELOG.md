@@ -24,6 +24,10 @@ to locate the originating commit for any reference below.
   with it now. An edited source removes the parts, which hold the old words, and the
   note is sorted again; a part you wrote in yourself is set aside instead. When a source
   goes or comes back, its parts go and come back too (#2589).
+- **A note that was set aside can be erased.** When a source goes, Creek sets its notes
+  aside in `10-Liminal/Orphaned` with their words in them. `creek purge` looked in
+  `01-Fragments` alone, so it reported nothing to erase and the words stayed. Every
+  kind of purge finds them now, and a dry run counts them (#2592).
 - **Ideas start from your notes.** `creek mine` could fill its list with ten
   near-copies of one corner you had never written from ("Unexplored: rising x
   Beige x …"), above the ideas your own notes held, and `creek draft` takes the
