@@ -848,19 +848,13 @@ def _admitted_decision_fragments(
        :data:`_MAX_FILENAME_ORDINALS`.)
 
     The screen reads :func:`~creek.classify.privacy_filter.raw_privacy_tier`,
-    not the model's ``fragment.privacy_tier``, for two reasons. It is the
-    reader ``within_ceiling`` itself reduces to, so the gate and the screen can
-    never end up holding two different tier opinions inside one expression. And
-    it fails closed: a note whose front matter has **no** ``privacy_tier:`` key
-    ranks ``intimate`` rather than the model's ``unclassified``, which is the
-    answer ``tests/test_mcp_report_tier_ceiling.py``'s
-    ``test_fragment_with_no_privacy_tier_key_fails_closed_to_intimate``
-    already pins for report artifacts. The model reader would leave the #1431
-    filename reproducible for exactly that fragment shape. An *explicit*
-    ``privacy_tier: unclassified`` is unaffected — it ranks with ``personal``
-    and still gets its note — and every pipeline-written fragment states the
-    key, because :meth:`creek.vault.writer.VaultWriter._write_model`
-    serialises ``model_dump(mode="json")``.
+    not the model's ``fragment.privacy_tier``, because that is the reader
+    ``within_ceiling`` itself reduces to, so the gate and the screen can never
+    end up holding two different tier opinions inside one expression. A
+    fragment with **no** ``privacy_tier:`` key reads as ``personal`` there
+    (:func:`creek.vault.tier_reading.undeclared_tier`, ADR-0021), as an
+    explicit ``unclassified`` ranks, so both are admitted. Only a note marked
+    ``intimate`` is screened out.
 
     This differs from the sibling rule in :mod:`creek.generate.compost`, and
     the difference is deliberate rather than an oversight:
@@ -959,15 +953,12 @@ def withheld_notice(withheld: int) -> str | None:
     *before* decision detection runs, so it includes withheld fragments that
     were never decision candidates at all.
 
-    Both remedies the notice names were checked against what the pipeline
-    actually does. ``creek classify`` assigns a tier outright to a keyless
-    note (``creek/classify/privacy_pass.py:165-169`` — the ratchet is reached
-    only for a tier already on disk), so re-running it genuinely readmits
-    one; but ``creek/classify/privacy.py:136-140`` tiers a self-authored
-    ``platform: journal`` fragment ``INTIMATE`` unconditionally, and that is
-    the commonest keyless shape, so the exception is stated rather than left
-    for the operator to discover. Editing ``privacy_tier:`` by hand is the
-    remedy for that case and for an already-recorded ``intimate``.
+    ``intimate`` is the one reason it names because it is the only one there
+    is: a fragment with no ``privacy_tier`` reads as ``personal``
+    (:func:`creek.vault.tier_reading.undeclared_tier`, ADR-0021) and is used.
+    Setting ``privacy_tier`` on the note is the one remedy, because the level
+    is the owner's: ``creek classify`` fills in a missing one and never changes
+    one on record.
 
     The wording carries no square bracket anywhere on purpose: the console it
     reaches is a Rich console, which would eat ``[anything]`` as a style tag
@@ -984,11 +975,10 @@ def withheld_notice(withheld: int) -> str | None:
     if withheld <= 0:
         return None
     return (
-        f"{withheld} fragment(s) withheld from the decisions report: intimate "
-        "tier, or no privacy_tier key at all (which fails closed to intimate). "
-        "Re-run `creek classify` to tier a keyless note — a self-authored "
-        "journal note is tiered intimate and stays out — or set privacy_tier "
-        "by hand. A tier already recorded as intimate is never lowered."
+        f"{withheld} fragment(s) withheld from the decisions report: marked "
+        "intimate, and this report never uses an intimate note. To let one in, "
+        "set privacy_tier to personal or open in the note's front matter and run "
+        "the report again. Creek never lowers a level for you."
     )
 
 
@@ -1044,27 +1034,15 @@ def generate_decisions(
             holds the name. So on top of the ceiling,
             :func:`_admitted_decision_fragments` applies an unconditional
             ``intimate`` screen that **no value of this argument can lift**,
-            reading the fail-closed
-            :func:`~creek.classify.privacy_filter.raw_privacy_tier`. See that
-            helper for why the reader is the fail-closed one and why this rule
-            is non-defeasible where compost's ``skip_intimate`` is a default.
+            reading :func:`~creek.classify.privacy_filter.raw_privacy_tier`. See
+            that helper for why that is the reader and why this rule is
+            non-defeasible where compost's ``skip_intimate`` is a default.
 
-            How a screened fragment gets back in is worth stating precisely,
-            because getting it wrong prints a false remedy at the operator.
-            The ``privacy_tier`` ratchet binds a tier **already recorded on
-            disk** (``creek/classify/privacy_pass.py:165-169``: ``escalate``
-            is reached only on the ``not assigning`` branch), so an explicit
-            ``intimate`` is never lowered by ``creek classify``, even with
-            ``--force``, and a hand edit of the front matter is the only way
-            back in for that fragment. A note with **no** ``privacy_tier:``
-            key is not ratcheted at all — ``needs_tier`` is ``True`` when the
-            key is absent, so ``creek classify`` assigns it a tier outright
-            and can readmit it. The caveat that decides the common case:
-            ``creek/classify/privacy.py:136-140`` classifies a self-authored
-            ``platform: journal`` fragment ``INTIMATE`` unconditionally, so
-            for the commonest keyless shape re-running ``creek classify``
-            does *not* readmit it, and a hand edit of ``privacy_tier:`` is
-            again the remedy.
+            A screened fragment gets back in one way: the owner sets
+            ``privacy_tier`` on the note to ``personal`` or ``open``. The level
+            is theirs (ADR-0021), so no classify pass, with ``--force`` or
+            without, changes one on record. A fragment with no
+            ``privacy_tier:`` key was never screened: it reads as ``personal``.
 
         judge: The model, or ``None`` for none.
 

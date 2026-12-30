@@ -1404,13 +1404,11 @@ def test_generate_decisions_admits_an_explicitly_unclassified_fragment(
 ) -> None:
     """``privacy_tier: unclassified`` written out is admitted, not screened.
 
-    The screen fails *closed on a missing key*, which is not the same rule as
-    "screen anything that isn't neatly tiered". An explicit ``unclassified`` is
-    a statement the pipeline made — ``VaultWriter._write_model`` serialises
-    ``model_dump(mode="json")``, so it is what an unclassified fragment
-    actually looks like on disk — and it ranks with ``personal``, below the
-    screen. This is the assertion that stops the fail-closed reader being
-    widened by a later edit into a blanket "untidy means intimate" rule.
+    The screen refuses ``intimate`` and nothing below it. An explicit
+    ``unclassified`` is what a fragment nobody has marked looks like on disk —
+    ``VaultWriter._write_model`` serialises ``model_dump(mode="json")`` — and
+    it ranks with ``personal``. This is the assertion that stops the screen
+    being widened by a later edit into a blanket "untidy means intimate" rule.
     """
     _seed_fragment(
         vault_path,
@@ -1636,34 +1634,28 @@ def test_generate_decisions_withheld_count_across_every_ceiling(
 # ---------------------------------------------------------------------------
 
 _EXPECTED_WITHHELD_NOTICE_ONE = (
-    "1 fragment(s) withheld from the decisions report: intimate tier, or no "
-    "privacy_tier key at all (which fails closed to intimate). Re-run `creek "
-    "classify` to tier a keyless note — a self-authored journal note is "
-    "tiered intimate and stays out — or set privacy_tier by hand. A tier "
-    "already recorded as intimate is never lowered."
+    "1 fragment(s) withheld from the decisions report: marked intimate, and "
+    "this report never uses an intimate note. To let one in, set privacy_tier "
+    "to personal or open in the note's front matter and run the report again. "
+    "Creek never lowers a level for you."
 )
-"""The exact operator-facing wording at ``withheld == 1`` (#1487).
+"""The exact operator-facing wording at ``withheld == 1`` (#1487, #2380).
 
 Pinned in full, once, here — ``tests/test_cli.py`` asserts distinctive
 substrings of it against stdout rather than restating it, so there is only one
 copy of the sentence to keep true.
 
-Every clause is load-bearing and was checked by execution before being written:
+Every clause is load-bearing, and each has a test that runs it:
 
 * "fragment(s)", never "candidate(s)" — the count is taken *before* detection
   and includes withheld fragments that are not decision candidates at all.
-* "or no privacy_tier key at all (which fails closed to intimate)" — the
-  keyless case is the common one in a hand-written or legacy vault, and it is
-  the one an operator has no other way to diagnose.
-* "Re-run `creek classify` … — a self-authored journal note is tiered intimate
-  and stays out —" is stated *with* its exception because
-  ``creek/classify/privacy_pass.py`` assigns a tier outright to a keyless note
-  (the ratchet binds only an already-concrete tier), while
-  ``creek/classify/privacy.py`` classifies a self-authored journal note
-  ``INTIMATE`` unconditionally. Promising the re-run alone would print a new
-  false statement — the same class of defect this issue exists to remove.
-* "A tier already recorded as intimate is never lowered" — the ratchet, which
-  is what makes a hand edit the remedy for that case and not the first one.
+* "marked intimate" is the whole reason. A fragment with no ``privacy_tier``
+  reads as ``personal`` since ADR-0021, so it is used and not counted
+  (``test_generate_decisions_uses_an_unmarked_fragment``).
+* "set privacy_tier … and run the report again" is the whole remedy
+  (``test_the_withheld_notice_names_a_remedy_that_works``).
+* "Creek never lowers a level for you" — ``creek classify`` fills in a missing
+  level and leaves a recorded one alone, so re-running it is no way back in.
 
 No square brackets anywhere: ``creek.cli.console`` is a Rich console and would
 eat them as markup.
@@ -1708,17 +1700,64 @@ def test_withheld_notice_states_the_exact_remedy() -> None:
     """The full wording at ``withheld == 1`` is pinned verbatim (#1487).
 
     This is the only full copy of the sentence in the suite. It is pinned by
-    equality rather than by substring because every clause was chosen against
-    an execution check of what ``creek classify`` actually does to a keyless
-    self-authored journal note — see
-    :data:`_EXPECTED_WITHHELD_NOTICE_ONE` — and a paraphrase would quietly
-    reintroduce a remedy that does not work.
+    equality rather than by substring because every clause was checked against
+    what the report does — see :data:`_EXPECTED_WITHHELD_NOTICE_ONE` — and a
+    paraphrase could name a reason or a remedy that is not true.
 
     It also holds the two substrings older tests depend on: ``"withheld"``
     (``tests/test_cli.py``'s log assertion) and ``"1 fragment"``
     (``test_generate_decisions_counts_only_screened_not_ceiling_refused_fragments``).
     """
     assert withheld_notice(1) == _EXPECTED_WITHHELD_NOTICE_ONE
+
+
+def _write_journal_note(vault: Path, tier_line: str) -> Path:
+    """Write a self-authored journal fragment whose header holds *tier_line*.
+
+    A literal header rather than a model dump, which always writes the key.
+    """
+    folder = vault / "01-Fragments" / "Journal"
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / "frag-journal.md"
+    note.write_text(
+        "---\ntype: fragment\nid: frag-journal\n"
+        f'title: "Should I learn to sail"\n{tier_line}'
+        "source:\n  platform: journal\n  author: self\n---\nbody\n",
+        encoding="utf-8",
+    )
+    return note
+
+
+def test_generate_decisions_uses_an_unmarked_fragment(vault_path: Path) -> None:
+    """No ``privacy_tier`` is not a reason a decision is held back (ADR-0021).
+
+    A self-authored journal is the shape the old notice called intimate.
+    """
+    _write_journal_note(vault_path, "")
+
+    report = generate_decisions(vault_path, judge=_judge())
+
+    assert report.withheld == 0
+    assert len(report.notes) == 1
+
+
+@pytest.mark.parametrize("level", ["personal", "open"])
+def test_the_withheld_notice_names_a_remedy_that_works(
+    vault_path: Path, level: str
+) -> None:
+    """Doing what the notice says lets the note in, at each level it names."""
+    _write_journal_note(vault_path, "privacy_tier: intimate\n")
+    refused = generate_decisions(vault_path, judge=_judge())
+    assert (refused.withheld, refused.notes) == (1, ())
+    notice = withheld_notice(refused.withheld)
+    assert notice is not None
+    assert level in notice
+
+    _write_journal_note(vault_path, f"privacy_tier: {level}\n")
+    report = generate_decisions(vault_path, judge=_judge())
+
+    assert report.withheld == 0
+    assert len(report.notes) == 1
 
 
 def test_decisions_report_is_not_iterable() -> None:
