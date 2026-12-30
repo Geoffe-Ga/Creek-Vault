@@ -117,6 +117,9 @@ _VAULT_CONTENT_FOLDERS: tuple[str, ...] = (
 )
 """Top-level vault folders whose contents can be purged by ``purge_vault``."""
 
+_NOTE_HOMES: tuple[str, ...] = ("01-Fragments", "10-Liminal/Orphaned")
+"""Where a note lives: with the others, or set aside when its source went (#674)."""
+
 VAULT_PURGE_CONFIRMATION = "I understand this is irreversible"
 """Exact phrase required to confirm a full-vault purge."""
 
@@ -1140,7 +1143,7 @@ class _VaultFragmentCensus:
     certifying an erasure that never happened.
 
     Attributes:
-        file_count: Every ``.md`` file under ``01-Fragments/``, including
+        file_count: Every ``.md`` file in ``_NOTE_HOMES``, including
             those carrying no usable id.
         fragment_ids: The subset of those files that declared a string
             ``id`` in frontmatter.
@@ -1383,7 +1386,7 @@ class PurgeEngine:
     def purge_fragment(self, fragment_id: str) -> PurgeResult:
         """Delete a fragment and remove every reference to it.
 
-        Searches ``01-Fragments/`` and ``10-Liminal/Unnamed/`` for every
+        Searches ``_NOTE_HOMES`` and ``10-Liminal/Unnamed/`` for every
         note whose frontmatter ``id`` matches ``fragment_id``. Each is
         deleted, all wiki-links pointing at its title are scrubbed from
         every markdown file in the vault, and the ``fragment_count`` on any
@@ -1708,8 +1711,8 @@ class PurgeEngine:
 
         The count and the id list are deliberately asymmetric, mirroring
         :meth:`_purge_single`'s existing contract exactly:
-        ``file_count`` counts **every** ``.md`` file under
-        ``01-Fragments/`` — including one with no ``id`` and one whose
+        ``file_count`` counts **every** ``.md`` file in
+        ``_NOTE_HOMES`` — including one with no ``id`` and one whose
         YAML will not parse, because the wipe destroys those too and an
         erasure record that under-counts destruction is the worse error —
         while ``fragment_ids`` gains only the subset carrying a real
@@ -2013,6 +2016,7 @@ class PurgeEngine:
             matches: Each fragment file with its parsed frontmatter.
             result: Result object being accumulated.
         """
+        matches = _links_first([*matches, *self._parts_of(matches)])
         files: defaultdict[str, set[Path]] = defaultdict(set)
         for frag_file, post in matches:
             files[_note_id(post)].add(frag_file)
@@ -2068,6 +2072,37 @@ class PurgeEngine:
         # Before the scrub, which takes this fragment's id out of a letter.
         self._purge_letters(_note_id(post), result)
         self._purge_page(frag_file, post, result, copies)
+
+    def _parts_of(
+        self, matches: list[tuple[Path, frontmatter.Post]]
+    ) -> list[tuple[Path, frontmatter.Post]]:
+        """Return the notes that *matches* were split into (#2589).
+
+        A part holds some of its note's own words, so it goes when the note
+        does. It is found by the note it names, since a note that an older
+        Creek split never listed its parts, and a part can have parts.
+
+        Args:
+            matches: Each fragment to purge with its parsed frontmatter.
+
+        Returns:
+            Every part not in *matches* itself.
+        """
+        below: dict[object, list[tuple[Path, frontmatter.Post]]] = {}
+        for path in self._list_fragment_note_files():
+            post = self._load_frontmatter_for_match(path)
+            if post is not None and self._is_fragment_note(path, post):
+                below.setdefault(post.get("parent_id"), []).append((path, post))
+        seen = {path for path, _post in matches}
+        parts: list[tuple[Path, frontmatter.Post]] = []
+        waiting = [post.get("id") for _path, post in matches]
+        while waiting:
+            for path, post in below.pop(waiting.pop() or "", []):
+                waiting.append(post.get("id"))
+                if path not in seen:
+                    seen.add(path)
+                    parts.append((path, post))
+        return parts
 
     def _purge_letters(self, fragment_id: str, result: PurgeResult) -> None:
         """Erase the vault-written letters that were shown *fragment_id* (#2530).
@@ -3118,7 +3153,7 @@ class PurgeEngine:
                 post = self._load_frontmatter_for_match(path)
                 if post is not None:
                     found.append((path, post))
-        return sorted(found, key=lambda note: (not note[0].is_symlink(), note[0]))
+        return _links_first(found)
 
     def _list_fragment_note_files(self) -> list[Path]:
         """Return every file that may be a fragment note.
@@ -3202,20 +3237,27 @@ class PurgeEngine:
         return self._notes_matching(_from_there)
 
     def _list_fragment_files(self) -> list[Path]:
-        """Return every contained ``.md`` file under ``01-Fragments``.
+        """Return every contained note, wherever Creek keeps one.
 
         Feeds every operation, the scoped ones through
         :meth:`_notes_matching`, so the containment guard in
         :func:`_contained_md_files` covers them at once.
 
+        A note whose source is gone is set aside, not deleted, and it still
+        holds every word it did, so it is found here too (#2592).
+
         Returns:
             Sorted list of fragment markdown paths, with anything linking
             out of the vault refused (#1454).
         """
-        fragments_dir = self.vault_path / "01-Fragments"
-        if not fragments_dir.is_dir():
-            return []
-        return _contained_md_files(fragments_dir, vault_path=self.vault_path)
+        return sorted(
+            path
+            for home in _NOTE_HOMES
+            if (self.vault_path / home).is_dir()
+            for path in _contained_md_files(
+                self.vault_path / home, vault_path=self.vault_path
+            )
+        )
 
     def _list_unnamed_files(self) -> list[Path]:
         """Return every contained ``.md`` file under ``10-Liminal/Unnamed``.
@@ -4167,6 +4209,21 @@ def _note_id(post: frontmatter.Post) -> str:
     """
     note_id = post.get("id")
     return note_id if isinstance(note_id, str) and note_id.strip() else ""
+
+
+def _links_first(
+    notes: list[tuple[Path, frontmatter.Post]],
+) -> list[tuple[Path, frontmatter.Post]]:
+    """Return *notes* in the order a purge can erase them in.
+
+    Args:
+        notes: Each note's file with its parsed front matter.
+
+    Returns:
+        The same notes in path order, but for symlinks, which come first: a
+        link can't be read once what it points at is gone.
+    """
+    return sorted(notes, key=lambda note: (not note[0].is_symlink(), note[0]))
 
 
 def _created_within(start: date, end: date) -> Callable[[frontmatter.Post], bool]:

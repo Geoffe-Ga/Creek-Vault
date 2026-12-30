@@ -246,6 +246,7 @@ Every fragment that is not from a `stream_platforms` platform lands in one share
 classification:
   auto_classify_sources: [claude, chatgpt, discord]
   human_review_sources: [journal]
+  reatomize: false   # true: cut a note where its phase changes (see classification.md)
 ```
 
 | Field                   | Default                          | Notes |

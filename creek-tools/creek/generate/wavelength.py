@@ -1442,7 +1442,9 @@ class ModeProfileGenerator:
         # enum's ``.value``s below, so the comparison stays string-to-string
         # throughout rather than mixing enum identity with string lookups.
         by_mode: dict[str, list[Fragment]] = defaultdict(list)
-        for fragment in load_fragments_from_vault(vault_path, override=override):
+        for fragment in select_by_policy(
+            load_fragments_from_vault(vault_path, override=override), "leaves"
+        ):
             mode = str(fragment.wavelength.mode)
             if mode != Mode.UNCLASSIFIED.value:
                 by_mode[mode].append(fragment)
@@ -1576,7 +1578,11 @@ def generate_phase_map(
         carries a classified wavelength phase — the dimension is unpopulated,
         and writing an empty map would misreport that as a real result.
     """
-    fragments = load_fragments_from_vault(vault_path, override=override)
+    # A note that was cut has its phases in its parts, so those are counted and
+    # it isn't (#2588).
+    fragments = select_by_policy(
+        load_fragments_from_vault(vault_path, override=override), "leaves"
+    )
     populated = any(
         fragment.wavelength.phase != Phase.UNCLASSIFIED for fragment in fragments
     )

@@ -138,6 +138,20 @@ These are starter values calibrated for the v1.0 prompt + few-shot set against S
 - **PR-time (CI):** the calibration code is exercised by `tests/test_calibration.py` against a deterministic stub so the scoring mechanism itself can never silently regress. Real-LLM calibration is operator-run because CI does not carry API keys.
 - **Operator-run (`--calibrate`):** run after every prompt edit, every fixture addition, every model swap. Compare the new per-dimension rates against the prior run committed in the fixture.
 
+## A note that changes phase
+
+A note gets one phase. An essay that starts in a burnout and ends in recovery has two, and either one alone is wrong for half of it. With `classification.reatomize: true` in the config, or `creek classify --reatomize` for one run, Creek looks for that:
+
+1. It asks the model how the writer is in each passage, with the writer's own words from that passage. Words that aren't there don't count.
+2. Where the phase changes, it cuts the note into parts and sorts each part by itself.
+3. When the parts come out with different phases, they are written as notes of their own, "Title (1 of 3)" and so on. The note itself stays as it is, lists its parts under `child_ids`, and leaves its phase and dosage to them. When they don't, nothing is written.
+
+A note in one phase, or with none, stays whole. So does a chat message, and a note that was cut before. A note the model gave no answer or no frequency is split at its headings and paragraphs instead, down to sentences when that doesn't help.
+
+The parts follow their note. `creek purge` erases them with it, and an edit to the source removes them, so the next run sorts the note again as it now reads. A part you wrote in yourself is set aside in `10-Liminal/Orphaned` instead.
+
+It is off by default. Every note costs one more call to the model, and a cut one a call for each part.
+
 ## The review queue
 
 Fragments from `human_review_sources` (and any the operator flags) are listed in the **review queue**:

@@ -713,8 +713,11 @@ class ClassificationConfig(BaseModel):
 
     When ``False`` (default) the classify pipeline behaves exactly as
     it did before FEAT-023: a single pass over each fragment, no
-    structural decomposition. When ``True``, a unit the model gave no
-    verdict, or left ``unclassified`` on a required dimension, triggers the
+    structural decomposition. When ``True``, a note whose writer moves
+    through several phases is cut where the phase changes (#2588,
+    :mod:`creek.classify.turns`), at the cost of one more model call for every
+    note and one for each part. A unit the model gave no
+    verdict, or no frequency, triggers the
     zoom-in splitter (FEAT-021), recursing until the model accepts a leaf,
     a terminal level, or :attr:`reatomize_max_depth`. Every child is
     classified by the model or left unclassified (#2157). Fragments the splitter is

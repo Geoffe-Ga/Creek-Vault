@@ -139,7 +139,7 @@ class TestReatomizeConfig:
 class TestReatomizeVocabulary:
     """The ``Direction`` / ``StopReason`` token sets are a public contract."""
 
-    def test_stop_reason_tokens_are_exactly_the_seven_live_reasons(self) -> None:
+    def test_stop_reason_tokens_are_exactly_the_live_reasons(self) -> None:
         """Every ``StopReason`` token must have a producer in the orchestrator.
 
         The vocabulary is pinned literally, not derived, because a stray
@@ -159,6 +159,7 @@ class TestReatomizeVocabulary:
             "no_decomposition",
             "no_operator",
             "split",
+            "turned",
         }
 
     def test_direction_offers_only_split_and_none(self) -> None:

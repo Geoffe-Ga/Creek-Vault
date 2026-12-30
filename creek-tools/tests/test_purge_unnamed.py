@@ -44,6 +44,8 @@ BODY = "QZVKX-BODY-2369 and the rest of the thought."
 WEEK = date(2026, 2, 9)
 """The Monday of the week both notes were written in."""
 NEXT_WEEK = WEEK + timedelta(days=7)
+LATER = WEEK + timedelta(days=70)
+"""A week outside every scope below."""
 ORIGINAL = "/exports/2369.md"
 ELEVATED = "test-elevated-secret-" + "b" * 20
 
@@ -195,6 +197,44 @@ def test_a_copy_goes_with_its_fragment_even_where_the_scope_misses_it(
     post["source"] = {"platform": "essay"}
     post["created"] = "2020-01-01"
     copy.write_text(frontmatter.dumps(post), encoding="utf-8")
+
+    SCOPES[scope](PurgeEngine(copied))
+
+    assert _holding(copied, TITLE, BODY) == []
+
+
+@every_scope
+def test_a_part_kept_there_goes_with_its_note(copied: Path, scope: str) -> None:
+    """A part of the note, moved beside the digest, holds the note's own words."""
+    part = _write(
+        copied,
+        "frag-2369a2",
+        "a part",
+        BODY,
+        platform=SourcePlatform.MARKDOWN,
+        week=LATER,
+    )
+    post = frontmatter.loads(part.read_text(encoding="utf-8"))
+    post["parent_id"] = ERASED
+    moved = _unnamed(copied) / part.name
+    moved.write_text(frontmatter.dumps(post), encoding="utf-8")
+    part.unlink()
+    _digest(copied)
+    _digest(copied, LATER)
+
+    SCOPES[scope](PurgeEngine(copied))
+
+    assert _holding(copied, TITLE, BODY) == []
+
+
+@every_scope
+def test_a_note_set_aside_goes_with_its_copy(copied: Path, scope: str) -> None:
+    """The note whose source went is erased with the copy the digest read."""
+    note = next((copied / "01-Fragments").rglob(f"*{TITLE}.md"))
+    aside = copied / "10-Liminal" / "Orphaned"
+    aside.mkdir(parents=True, exist_ok=True)
+    note.rename(aside / note.name)
+    _digest(copied)
 
     SCOPES[scope](PurgeEngine(copied))
 
@@ -431,7 +471,7 @@ def test_each_digest_is_read_once_however_many_notes_go(
     """An import of thirty thousand must not read every digest for each (#2503)."""
     for number in range(1, notes):
         _write(copied, f"frag-2369a{number}", f"Sibling {number}", "x")
-    kept = _write(copied, OTHER, "Harbour", "x", platform=SourcePlatform.ESSAY)
+    kept = _write(copied, OTHER, "Harbour", "x", platform=SourcePlatform.MARKDOWN)
     shutil.move(kept, _unnamed(copied) / "harbour.md")
     (_unnamed(copied) / "copy.md").unlink()
     _digest(copied)

@@ -9,6 +9,34 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A note that moves through several phases can be cut where it turns.** An essay
+  that starts in a burnout and ends in recovery got one phase, wrong for half of it.
+  With `creek classify --reatomize`, which stays off by default, Creek asks the model
+  how the writer is in each passage, cuts the note where that changes, and sorts each
+  part. The phase reports count the parts and not the note as well (#2588).
+- **A cut that two looks agree on stays.** Parts next to each other in one phase are
+  joined, and Creek sorted the joined text once more, which now and then gave another
+  answer and left the note whole. The joined part keeps what its members agreed on, for
+  one model call less (#2594).
+- **An essay in one phase is not cut.** Two looks at a part had only to go the same way,
+  so one that read as restoration and as peaking passed, and an essay about getting
+  better became two notes. They have to name the same phase now. Only withdrawal,
+  diminishing and bottoming out, which a small model mixes up, stand in for each other
+  (#2596).
+- **Splitting leaves a note without a phase whole.** `--reatomize` took an open phase
+  for a doubt, so a how-to of 180 words became 17 more notes, one for every paragraph
+  and sentence, and every later run sorted all of them again. An open phase is an
+  answer now, the parts of a note say that they are sorted, and the note lists them
+  (#2587).
+- **The parts of a note go where the note goes.** Erasing a note that `--reatomize` had
+  split left its parts, and the words in them, in the vault. `creek purge` erases them
+  with it now. An edited source removes the parts, which hold the old words, and the
+  note is sorted again; a part you wrote in yourself is set aside instead. When a source
+  goes or comes back, its parts go and come back too (#2589).
+- **A note that was set aside can be erased.** When a source goes, Creek sets its notes
+  aside in `10-Liminal/Orphaned` with their words in them. `creek purge` looked in
+  `01-Fragments` alone, so it reported nothing to erase and the words stayed. Every
+  kind of purge finds them now, and a dry run counts them (#2592).
 - **Ideas start from your notes.** `creek mine` could fill its list with ten
   near-copies of one corner you had never written from ("Unexplored: rising x
   Beige x …"), above the ideas your own notes held, and `creek draft` takes the
