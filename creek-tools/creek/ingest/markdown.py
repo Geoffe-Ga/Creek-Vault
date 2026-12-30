@@ -9,6 +9,7 @@ Exports:
     MarkdownIngestor: Concrete ``Ingestor`` subclass for markdown files.
     _enumerate_markdown_paths: Walk a directory for ``.md`` paths, reporting
         every subtree it could not list.
+    privacy_mark: The level a file names in its own header.
     _infer_platform: Read a note's ``SourcePlatform`` from its folder's name.
     _merge_frontmatter: Merge Creek defaults with existing frontmatter.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -35,6 +37,7 @@ from creek.ingest.base import (
 )
 from creek.models import PrivacyTier, SourcePlatform
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, PARSER_FAULTS
+from creek.vault.tier_reading import declares_tier, parse_tier
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -112,15 +115,58 @@ def _merge_frontmatter(
     return merged
 
 
-def _mark_kept_from(text: str, path: Path) -> dict[str, Any]:
-    """Return the privacy mark an unreadable header leaves standing (#1406).
+@dataclass(frozen=True)
+class PrivacyMark:
+    """The privacy level a Markdown file names in its own header.
+
+    Attributes:
+        tier: The level it counts as.
+        readable: Whether the header could be parsed. When not, *tier* is the
+            most private one, whatever the mark says.
+    """
+
+    tier: PrivacyTier
+    readable: bool
+
+
+def privacy_mark(text: str) -> PrivacyMark | None:
+    """Return the privacy mark of a Markdown file, as an import counts it.
 
     One colon too many in a title makes the whole header unreadable, and the
     ``privacy_tier`` under it used to be dropped with the rest. The note was
     then filed as ``personal``, which a cloud model may read, though its owner
-    had written ``intimate``. What the mark said can't be trusted out of a
-    header that doesn't parse, so a header that names the key at all gets the
+    had written ``intimate`` (#1406). What the mark said can't be trusted out of
+    a header that doesn't parse, so a header that names the key at all gets the
     most private tier, as an unrecognised value does everywhere else.
+
+    Args:
+        text: The file's full text.
+
+    Returns:
+        The mark, or ``None`` when the file has no header or its header has no
+        mark.
+    """
+    try:
+        post = frontmatter.loads(text)
+    except (*FRONTMATTER_LOAD_ERRORS, *PARSER_FAULTS):
+        return _mark_in_unreadable(text)
+    if not declares_tier(post.metadata):
+        return None
+    tier = parse_tier(post[_TIER_KEY]) or PrivacyTier.INTIMATE
+    return PrivacyMark(tier, readable=True)
+
+
+def _mark_in_unreadable(text: str) -> PrivacyMark | None:
+    """Return the mark in a header that failed to parse, or ``None``."""
+    stripped = text.strip()
+    handler = frontmatter.detect_format(stripped, frontmatter.handlers)
+    if handler is None or _TIER_KEY not in handler.split(stripped)[0]:
+        return None
+    return PrivacyMark(PrivacyTier.INTIMATE, readable=False)
+
+
+def _mark_kept_from(text: str, path: Path) -> dict[str, Any]:
+    """Return the front matter an unreadable header leaves standing (#1406).
 
     Args:
         text: The full text, whose front matter failed to parse.
@@ -129,16 +175,15 @@ def _mark_kept_from(text: str, path: Path) -> dict[str, Any]:
     Returns:
         ``privacy_tier: intimate``, or nothing when the header has no mark.
     """
-    stripped = text.strip()
-    handler = frontmatter.detect_format(stripped, frontmatter.handlers)
-    if handler is None or _TIER_KEY not in handler.split(stripped)[0]:
+    mark = _mark_in_unreadable(text)
+    if mark is None:
         return {}
     logger.warning(
         "%s has a privacy mark that can't be read, so its note is filed as "
         "intimate. If that is too strict, change privacy_tier in the note",
         path,
     )
-    return {_TIER_KEY: PrivacyTier.INTIMATE.value}
+    return {_TIER_KEY: mark.tier.value}
 
 
 def _extract_timestamp_from_frontmatter(fm_data: dict[str, Any]) -> str | None:

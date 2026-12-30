@@ -5363,7 +5363,7 @@ def lint(
             "synchronicity, compost, tags, broken-links, orphan-compiled, "
             "skill-size, draft-grounding, voice-fidelity, unparseable, "
             "nonstring-id, ancestry, root-hygiene, decision-source, "
-            "duplicate-source, stale-skills."
+            "duplicate-source, stale-skills, privacy-level."
         ),
     ),
     since: str | None = typer.Option(
