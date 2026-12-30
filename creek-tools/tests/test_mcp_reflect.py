@@ -52,8 +52,13 @@ import pytest
 
 from creek.author.agents import RetrievalSpecialist
 from creek.care.guardrail import CARE_SIGNAL
-from creek.classify.llm.router import IntimateRoutingError
-from creek.link.embeddings import EmbeddingLinker, EmbeddingModelUnavailableError
+from creek.classify.llm.router import IntimateRoutingError, refuses_off_device
+from creek.link.embeddings import (
+    POOL_EMBEDDING_ROUTE,
+    EmbeddingLinker,
+    EmbeddingModelUnavailableError,
+    EmbeddingSpace,
+)
 from creek.models import PrivacyTier
 from creek_mcp.audit import MCP_AUDIT_RELPATH
 from creek_mcp.compiled_pages import RelatedCompiled
@@ -66,9 +71,16 @@ from creek_mcp.tools.reflect import (
     TOOL_NAME,
     GroundingSession,
     _default_retrieve,
+    _ReflectionCorpus,
     _routing_tier,
     reflect_tool,
     related_for_content,
+)
+from tests.pool_support import (
+    PINNED_EMBED_DIMENSIONS,
+    PINNED_EMBED_MODEL,
+    PINNED_EMBED_THRESHOLD,
+    fake_vector,
 )
 
 if TYPE_CHECKING:
@@ -2685,6 +2697,37 @@ def test_a_warmed_specialist_mutates_nothing_across_calls_at_any_ceiling(
     assert after["_max_live_embeds"] == before["_max_live_embeds"]
 
 
+def _count_corpus_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Count the corpus files a reflection reads, still reading them for real.
+
+    Args:
+        monkeypatch: The builtin fixture; restores the real reader.
+
+    Returns:
+        A list that gains one path per file read.
+    """
+    reads: list[Path] = []
+    real_read = reflect_module._read_document
+
+    def _counting_read(path: Path, root: Path) -> Any:
+        """Record the corpus file, then read it for real."""
+        reads.append(path)
+        return real_read(path, root)
+
+    monkeypatch.setattr(reflect_module, "_read_document", _counting_read)
+    return reads
+
+
+def _remove_the_local_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the local embedding model fail to load, as the managed image does."""
+
+    def _no_model(_self: EmbeddingLinker) -> Any:
+        """Fail as the managed image does."""
+        raise EmbeddingModelUnavailableError("no local model in this image")
+
+    monkeypatch.setattr(EmbeddingLinker, "load_model", _no_model)
+
+
 @pytest.mark.parametrize("model_loads", [False, True])
 def test_a_route_with_no_embedding_model_reads_no_corpus_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, model_loads: bool
@@ -2701,22 +2744,9 @@ def test_a_route_with_no_embedding_model_reads_no_corpus_file(
     """
     vault = _vault(tmp_path)
     _write_tiered_corpus(vault)
-    reads: list[Path] = []
-    real_read = reflect_module._read_document
-
-    def _counting_read(path: Path, root: Path) -> Any:
-        """Record the corpus file, then read it for real."""
-        reads.append(path)
-        return real_read(path, root)
-
-    monkeypatch.setattr(reflect_module, "_read_document", _counting_read)
+    reads = _count_corpus_reads(monkeypatch)
     if not model_loads:
-
-        def _no_model(_self: EmbeddingLinker) -> Any:
-            """Fail as the managed image does."""
-            raise EmbeddingModelUnavailableError("no local model in this image")
-
-        monkeypatch.setattr(EmbeddingLinker, "load_model", _no_model)
+        _remove_the_local_model(monkeypatch)
 
     related_for_content(
         _ENTRY,
@@ -2727,6 +2757,68 @@ def test_a_route_with_no_embedding_model_reads_no_corpus_file(
     )
 
     assert bool(reads) is model_loads
+
+
+class _PoolRoute:
+    """A stand-in for the attested pool's embedding route, dialling nothing."""
+
+    @property
+    def space(self) -> EmbeddingSpace:
+        """Return the pinned vector space the pool answers in."""
+        return EmbeddingSpace(
+            route=POOL_EMBEDDING_ROUTE,
+            model=PINNED_EMBED_MODEL,
+            dimensions=PINNED_EMBED_DIMENSIONS,
+            similarity_threshold=PINNED_EMBED_THRESHOLD,
+        )
+
+    def refuses(self, tier: object) -> bool:
+        """Refuse what the real pool refuses."""
+        return refuses_off_device(tier, "pool")
+
+    def embed(self, items: Sequence[tuple[str, object]]) -> list[list[float] | None]:
+        """Return one vector per item, and ``None`` for a refused one."""
+        return [
+            None if self.refuses(tier) else fake_vector(text) for text, tier in items
+        ]
+
+
+def test_the_pool_route_grounds_a_reflection_with_no_local_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check before the corpus read lets the attested pool through (#2371).
+
+    A managed vault has no local model and embeds through the pool, so a check
+    that asked the pool route for a local model would switch grounding off
+    there. The first call is the control: same vault, same missing model, no
+    pool.
+    """
+    vault = _vault(tmp_path)
+    _write_tiered_corpus(vault)
+    reads = _count_corpus_reads(monkeypatch)
+    _remove_the_local_model(monkeypatch)
+
+    def _ground(embedder: _PoolRoute | None) -> list[str]:
+        """Ground the entry on *embedder*'s route, over a fresh session."""
+        return _default_retrieve(
+            _ENTRY,
+            vault,
+            to_privacy_override(TierCeiling.PERSONAL),
+            session=GroundingSession(),
+            corpus=_ReflectionCorpus(vault),
+            query_tier=PrivacyTier.PERSONAL,
+            embedder=embedder,
+        ).lines
+
+    assert _ground(None) == []
+    assert reads == []
+
+    grounded = "\n".join(_ground(_PoolRoute()))
+
+    assert reads
+    assert _CORPUS["open"].title in grounded
+    assert _CORPUS["personal"].title in grounded
+    assert _CORPUS["intimate"].title not in grounded
 
 
 def test_the_grounding_session_holds_one_specialist_and_evicts_on_vault_change(
