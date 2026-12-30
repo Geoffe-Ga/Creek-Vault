@@ -21,8 +21,10 @@ from creek.generate.compost import CompostCandidate, CompostTracker
 from creek.generate.decisions import DecisionCandidate, DecisionDetector
 from creek.generate.drafts import Draft, DraftGenerator
 from creek.generate.skills import SkillTreeGenerator
+from creek.generate.state import StateReportGenerator
 from creek.generate.voice import VoiceExemplarCollector
 from creek.generate.wavelength import generate_phase_map
+from creek.lint import LintRunner
 from creek.models import (
     Confidence,
     Fragment,
@@ -246,6 +248,16 @@ def _older_phase_map(vault: Path) -> Path:
     return page
 
 
+def _reports(vault: Path) -> list[Path]:
+    """Run ``creek lint`` and ``creek state`` in two different weeks."""
+    written: list[Path] = []
+    for day in (WEEK, WEEK + timedelta(days=100)):
+        runner = LintRunner(vault, today=day)
+        written.append(runner.write(runner.run()))
+        written.append(StateReportGenerator(vault, today=day).write())
+    return [*written, vault / "00-Creek-Meta/State/latest.md"]
+
+
 def _write_every_page(vault: Path) -> None:
     """Have each generator write about the note."""
     _older_draft(vault)
@@ -261,6 +273,7 @@ def _write_every_page(vault: Path) -> None:
     (vault / "09-Reference" / "mine.md").write_text(
         f"See [[{decision.stem}|this]] and [that]({decision.name}).\n", encoding="utf-8"
     )
+    _reports(vault)
 
 
 SCOPES: dict[str, Callable[[PurgeEngine], PurgeResult]] = {
@@ -560,3 +573,61 @@ def test_a_page_with_windows_line_ends_is_cleaned_too(vault: Path) -> None:
 def test_a_page_it_does_not_know_keeps_every_byte(page: bytes) -> None:
     """The reference scrub still sees to the id in it."""
     assert without_the_erased(page, frozenset({ERASED})) == page
+
+
+def test_every_earlier_report_goes_and_a_dry_run_lists_it(vault: Path) -> None:
+    """A report says which notes it names nowhere, so none of them can stay."""
+    _compost(vault, "fragment", *BOTH[:1])
+    reports = _reports(vault)
+    assert {str(path.relative_to(vault)) for path in reports} <= set(_holding(vault))
+
+    preview = PurgeEngine(vault, dry_run=True).purge_fragment(ERASED)
+    assert all(path.is_file() for path in reports)
+    applied = PurgeEngine(vault).purge_fragment(ERASED)
+
+    last = preview.deleted_files[-len(reports) :]
+    assert set(last) == {str(path) for path in reports}, "they crowd out the notes"
+    assert preview.deleted_files == applied.deleted_files
+    assert not any(path.exists() or path.is_symlink() for path in reports)
+    assert _holding(vault) == []
+
+
+def test_a_latest_report_that_is_a_copy_goes_too(vault: Path) -> None:
+    """Some file systems take no symlink, and Creek writes a copy there."""
+    latest = _reports(vault)[-1]
+    text = latest.read_bytes()
+    latest.unlink()
+    latest.write_bytes(text)
+
+    result = PurgeEngine(vault).purge_fragment(ERASED)
+
+    assert not latest.exists()
+    assert str(latest) in result.deleted_files
+
+
+def test_only_creeks_own_reports_go(vault: Path) -> None:
+    """A page of the owner's stays, and so does a link that names a week."""
+    _reports(vault)
+    mine = [
+        vault / "00-Creek-Meta/State/my-review.md",
+        vault / "00-Creek-Meta/Processing-Log/my-lint-plans.md",
+        vault / "09-Reference/2026-W07.md",
+        vault / "09-Reference/lint-2026-02-09.md",
+    ]
+    for page in mine:
+        page.write_text("My week: [[2026-W07]], [[2026-W99]].\n", encoding="utf-8")
+    before = [page.read_bytes() for page in mine]
+
+    PurgeEngine(vault).purge_fragment(ERASED)
+
+    assert [page.read_bytes() for page in mine] == before
+
+
+def test_a_purge_that_finds_no_note_leaves_the_reports(vault: Path) -> None:
+    """Nothing was erased, so nothing in them has to go."""
+    reports = _reports(vault)
+
+    result = PurgeEngine(vault).purge_fragment("frag-nosuch")
+
+    assert result.deleted_files == []
+    assert all(path.is_file() for path in reports)

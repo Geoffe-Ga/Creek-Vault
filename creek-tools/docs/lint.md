@@ -173,7 +173,9 @@ measured voice scores exactly `0.0000`.
 Each run writes a per-run report at
 `00-Creek-Meta/Processing-Log/lint-<iso-date>.md`. The processing log
 is append-only — successive runs in the same day overwrite that day's
-file but do not touch prior days.
+file but do not touch prior days. A `creek purge` that erases a note
+deletes every report written before it
+([cleaning and purge](cleaning-and-purge.md)).
 
 The next `creek state` run reads the most recent lint report and
 appends it to the audit report under the `## Housekeeping` section

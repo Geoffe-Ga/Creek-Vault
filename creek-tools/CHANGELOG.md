@@ -617,6 +617,11 @@ to locate the originating commit for any reference below.
   among the deleted files. One made from several loses what came from the note. A
   draft is never deleted: it loses its prompt, and new drafts keep only a hash of
   it, `prompt_sha256`. The next purge also cleans what an earlier one left.
+- **A scoped purge deletes the reports `creek lint` and `creek state` wrote before
+  it (#2631).** They hold titles and file names, and an erased note's stayed in
+  them until the owner deleted them by hand. No report records which notes its
+  lines came from, so all of them go, older weeks included, and each is named
+  among the deleted files, in a dry run too. Run both commands again for new ones.
 - **A phase map never names an intimate note (#2615).** It left out the link and
   still wrote the title. The note is now counted and shown by its id.
 - **An empty `privacy_tier:` counts as none (#2643).** A Markdown file with the line in

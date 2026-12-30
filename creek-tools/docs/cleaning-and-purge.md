@@ -168,7 +168,7 @@ A page is moved only when all of this holds:
 
     The pages come back without the fragment when their command next runs: `creek skills generate`, `creek compile`, `creek report --type wavelength`. A page an earlier purge left with `[purged]` where the id was, and the words still there, is cleaned by the next scoped purge.
 
-    **Not covered.** Reports that `creek lint` and `creek state` wrote before the purge can still name the note: `Processing-Log/lint-<date>.md` and `State/*.md` under `00-Creek-Meta/`. Delete the old ones by hand, and run `creek state` again for a new `latest.md`.
+    **Every report `creek lint` and `creek state` wrote before the purge is deleted** ([#2631](https://github.com/Geoffe-Ga/Creek-Vault/issues/2631)): `Processing-Log/lint-<date>.md`, `State/<week>.md` and `State/latest.md` under `00-Creek-Meta/`. A report holds titles and file names and does not record which notes they came from, so Creek cannot take out one note's and keep the rest. All of them go, older weeks included, along with anything you wrote in them. They come last among the deleted files, in a dry run too; the CLI's table shows 20 rows and says how many more there are. Run `creek lint` and `creek state` for new ones. A past week's report does not come back, so copy out any numbers you want to keep first. A copy you saved outside those two folders is yours, and Creek leaves it.
 
     A draft you started from a mined idea can carry a note's title as its own title and file name, and the essay may tell what the note said. Creek leaves both, because the draft is yours. To erase them, delete or rename the draft.
 

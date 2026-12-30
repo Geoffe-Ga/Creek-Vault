@@ -260,8 +260,11 @@ _ERASED: Final[tuple[str, ...]] = (
     "01-Fragments/Images/Originals/*.png",
     "01-Fragments/Notes/.id-index.jsonl",
     "00-Creek-Meta/index.sqlite3",
+    "00-Creek-Meta/Processing-Log/lint-*.md",
     "00-Creek-Meta/Processing-Log/paradoxes-during-compile.jsonl",
     "00-Creek-Meta/Processing-Log/provenance.jsonl",
+    "00-Creek-Meta/State/*-W*.md",
+    "00-Creek-Meta/State/latest.md",
     "04-Praxis/Daily/*.md",
     "05-Wavelength/Phase-Maps/2022-W09-*.md",
     "06-Frequencies/F3.md",
@@ -433,6 +436,8 @@ def test_withdraw_leaves_no_words_anywhere(owner: _Owner) -> None:
     page = ("--target-kind", "frequency_index", "--target-id", "F3")
     personal = owner.note_ids()[f"{_TITLE_WORD} strategy"]
     owner.creek("compile", personal, *page, "--target-title", "F3")
+    owner.creek("lint")
+    owner.creek("state")
     assert set(withdrawn) & _embedded_ids(owner.vault)
     _, never_written = _unmatched(_holding(owner.vault, _PRIVATE_WORDS), _ERASED)
     assert not never_written, f"no stage put the words in {never_written}"

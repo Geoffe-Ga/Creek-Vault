@@ -64,7 +64,12 @@ from creek.ingest.staged_uploads import (
     staged_record_path,
 )
 from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
-from creek.purge.derived_pages import NOT_WALKED, without_the_erased
+from creek.purge.derived_pages import (
+    NOT_WALKED,
+    REPORT_FOLDERS,
+    is_report,
+    without_the_erased,
+)
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.letters import LETTER_RELDIR, letter_was_shown
 from creek.purge.meta import (
@@ -1995,10 +2000,10 @@ class PurgeEngine:
         return _chain_enters_wiped_content(link, roots)
 
     def _remove_meta_artifact(self, path: Path) -> None:
-        """Destroy one swept ``00-Creek-Meta/`` file, or pretend to.
+        """Destroy one ``00-Creek-Meta/`` file, or pretend to.
 
         Args:
-            path: The file the sweep has decided against.
+            path: The file the purge has decided against.
         """
         if self.dry_run:
             self._ledger.mark_removed(path)
@@ -2020,6 +2025,7 @@ class PurgeEngine:
             result: Result object being accumulated.
         """
         matches = _links_first([*matches, *self._parts_of(matches)])
+        reports = self._delete_reports() if matches else []
         files: defaultdict[str, set[Path]] = defaultdict(set)
         for frag_file, post in matches:
             files[_note_id(post)].add(frag_file)
@@ -2039,6 +2045,8 @@ class PurgeEngine:
                 note_id = _note_id(post)
                 copies = files[note_id] - {frag_file} if note_id else ()
                 self._purge_single(frag_file, post, result, frozenset(copies))
+            # Named last: there can be one a day, and the CLI's table is short.
+            result.deleted_files.extend(map(str, reports))
         finally:
             self._references = None
             self._counted_pages.clear()
@@ -2072,6 +2080,30 @@ class PurgeEngine:
                 elif kept != data:
                     self._persist_scrub(page, restamp(data, kept))
         return doomed
+
+    def _delete_reports(self) -> list[Path]:
+        """Delete every report ``creek lint`` and ``creek state`` left (#2631).
+
+        Run before the first note is deleted, for the reason
+        :meth:`_clean_derived_pages` is. Links to a report stay: its name is a
+        date or a week, which tells nothing, and a link to a week may be to a
+        page of the owner's.
+
+        Returns:
+            The reports deleted (or that an apply run would delete).
+        """
+        # Listed before any goes: ``latest.md`` is a link to one of the others.
+        reports = [
+            page
+            for folder in REPORT_FOLDERS
+            for page in _contained_md_files(
+                self.vault_path / folder, vault_path=self.vault_path
+            )
+            if is_report(page)
+        ]
+        for report in reports:
+            self._remove_meta_artifact(report)
+        return reports
 
     def _delete_derived_page(self, page: Path, result: PurgeResult) -> None:
         """Delete a page written from an erased note, and every link to it.

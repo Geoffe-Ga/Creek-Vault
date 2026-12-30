@@ -15,7 +15,10 @@ These pages also hold the note's own words, or a model's sentence about it:
 * a weekly or monthly **phase map** saved before #2615 names an intimate note
   by its title alone, which says nothing of whose it is, so all such titles go;
 * a **register summary** loses the title beside an id already erased;
-* the **compost report** keeps its links in a form the scrub can read.
+* the **compost report** keeps its links in a form the scrub can read;
+* a ``creek lint`` or ``creek state`` **report** goes whole, whatever it names
+  (#2631). It holds titles, file names and lines a model wrote, and records
+  nowhere which notes they came from, so no line can be told from another.
 
 A page is known by its ``type:``, wherever it was moved. One that an earlier
 purge left with ``[purged]`` for an id is treated as that purge should have.
@@ -36,9 +39,23 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from pathlib import Path
 
 NOT_WALKED: Final[frozenset[str]] = frozenset({"00-Creek-Meta", "01-Fragments"})
 """Top-level folders that hold none of these pages: Creek's records, and notes."""
+
+REPORT_FOLDERS: Final[tuple[str, ...]] = (
+    "00-Creek-Meta/Processing-Log",
+    "00-Creek-Meta/State",
+)
+"""Where ``creek lint`` and ``creek state`` write their reports."""
+
+_REPORTS: Final[tuple[str, ...]] = (
+    "00-Creek-Meta/Processing-Log/lint-*.md",
+    "00-Creek-Meta/State/[0-9]*-W*.md",
+    "00-Creek-Meta/State/latest*.md",
+)
+"""What the two commands call them, with room for what a sync tool adds."""
 
 _PURGED: Final[str] = "purged"
 """``[purged]``, as :func:`_bare` returns what an earlier purge left for an id."""
@@ -100,6 +117,18 @@ _CLAIM: Final[re.Pattern[str]] = re.compile(
 """A compiled claim, with what stands before it and cites nothing."""
 
 _FOOTNOTES: Final[re.Pattern[str]] = re.compile(r"^\[\^[^\]\n]+\]:", re.MULTILINE)
+
+
+def is_report(page: Path) -> bool:
+    """Whether a page is a report of ``creek lint`` or ``creek state``.
+
+    Args:
+        page: A page in one of :data:`REPORT_FOLDERS`.
+
+    Returns:
+        Whether its name is one the two commands give.
+    """
+    return any(page.match(name) for name in _REPORTS)
 
 
 def without_the_erased(data: bytes, erased: frozenset[str]) -> bytes | None:
@@ -314,4 +343,4 @@ _CLEANERS: Final[Mapping[str, Callable[[str, frozenset[str]], str | None]]] = {
 """How a page of each ``type:`` is cleaned."""
 
 
-__all__ = ["NOT_WALKED", "without_the_erased"]
+__all__ = ["NOT_WALKED", "REPORT_FOLDERS", "is_report", "without_the_erased"]
