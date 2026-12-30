@@ -601,12 +601,15 @@ def test_an_index_from_a_real_walk_ranks_the_unnamed_ancestor(tmp_path: Path) ->
 
     tiers = _vault_chain_tiers(tmp_path, ["frag-kid"])
 
-    assert PrivacyTier.INTIMATE in tiers
-    assert PrivacyTier.OPEN in tiers
+    assert tiers == [PrivacyTier.INTIMATE, PrivacyTier.INTIMATE]
 
 
 def test_source_tiers_stays_ancestry_blind(tmp_path: Path) -> None:
     """``source_tiers`` must NOT gain the ancestry term (#931).
+
+    An ancestor that is missing is the difference: the chain survey ranks it
+    ``intimate``, and this one says what the named part declares. An ancestor
+    that is there covers its parts for every reader (#2620).
 
     ``draft`` / ``journal`` / ``upload`` reduce over it and render no
     breadcrumb, so widening it would refuse calls that leak nothing — and
@@ -615,6 +618,9 @@ def test_source_tiers_stays_ancestry_blind(tmp_path: Path) -> None:
     "de-duplication" has to argue with a test.
     """
     _write_ancestry_files(tmp_path)
+    assert source_tiers(tmp_path, ["frag-kid"]) == [PrivacyTier.INTIMATE]
+
+    (tmp_path / "01-Fragments" / "Notes" / "frag-anc.md").unlink()
 
     assert source_tiers(tmp_path, ["frag-kid"]) == [PrivacyTier.OPEN]
     assert PrivacyTier.INTIMATE in _vault_chain_tiers(tmp_path, ["frag-kid"])

@@ -262,6 +262,7 @@ from creek_mcp.tools.state import state_render_tool
 from creek_mcp.tools.state_read import state_read_tool
 from creek_mcp.tools.upload import upload_tool
 from creek_mcp.tools.wheel import wheel_tool
+from tests.helpers import MOCK_VECTOR_DIMENSIONS, save_note_vectors
 from tests.provider_reachability import prompt_channel_routes
 
 if TYPE_CHECKING:
@@ -2123,12 +2124,16 @@ class _MissionEchoFactory:
 def _probe_mission(vault: Path) -> dict[str, Any]:
     """Call ``creek.mission`` at the open ceiling with the prompt-echoing model.
 
+    Every note gets a vector, above the ceiling included, so it is admission
+    and not a missing vector that keeps those out.
+
     Args:
         vault: The seeded canary vault.
 
     Returns:
         The tool's response envelope.
     """
+    save_note_vectors(vault, {}, default=MOCK_VECTOR_DIMENSIONS)
     return mission_tool(
         vault_path=vault,
         llm_factory=_MissionEchoFactory(),
@@ -5187,6 +5192,7 @@ def _prompt_probe_mission(vault: Path) -> _PromptCapture:
         The tool's response paired with every prompt it sent.
     """
     factory = _RecordingLLMFactory(response=_MISSION_PROMPT_PROBE_ANSWER)
+    save_note_vectors(vault, {}, default=MOCK_VECTOR_DIMENSIONS)
     response = mission_tool(
         vault_path=vault,
         llm_factory=factory,
@@ -6229,6 +6235,7 @@ def _artifact_call_mission(vault: Path) -> dict[str, Any]:
     Returns:
         The tool's response envelope.
     """
+    save_note_vectors(vault, {}, default=MOCK_VECTOR_DIMENSIONS)
     return mission_tool(
         vault_path=vault,
         llm_factory=_MissionEchoFactory(),

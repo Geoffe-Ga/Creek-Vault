@@ -33,7 +33,7 @@ from creek.generate.drafts import DRAFTS_SUBDIR
 from creek.generate.lexicon import _LEXICON_SUBPATH, _METAPHORS_SUBDIR
 from creek.generate.state import _STATE_SUBPATH
 from creek.generate.synchronicity import _SYNCHRONICITY_SUBPATH
-from creek.generate.unnamed import _DIGESTS_SUBFOLDER, _UNNAMED_SUBPATH
+from creek.generate.unnamed import DIGESTS_SUBFOLDER, UNNAMED_SUBPATH
 from creek.generate.voice import _PROFILE_SUBDIR, _RHETORICAL_SUBDIR, _SAMPLES_SUBPATH
 from creek.generate.wavelength import _MODE_PROFILE_SUBPATH, _PHASE_MAP_SUBPATH
 from creek.models import ThreadStatus
@@ -143,7 +143,7 @@ def _writer_targets() -> set[str]:
 def _generator_targets() -> set[str]:
     """Return every static directory the ``creek generate`` writers emit into."""
     lexicon = "/".join(_LEXICON_SUBPATH)
-    unnamed = "/".join(_UNNAMED_SUBPATH)
+    unnamed = "/".join(UNNAMED_SUBPATH)
     return {
         DRAFTS_SUBDIR,
         CANONICAL_RELDIR,
@@ -152,7 +152,7 @@ def _generator_targets() -> set[str]:
         lexicon,
         f"{lexicon}/{_METAPHORS_SUBDIR}",
         unnamed,
-        f"{unnamed}/{_DIGESTS_SUBFOLDER}",
+        f"{unnamed}/{DIGESTS_SUBFOLDER}",
         "/".join(_PHASE_MAP_SUBPATH),
         "/".join(_MODE_PROFILE_SUBPATH),
         "/".join(_RHETORICAL_SUBDIR),

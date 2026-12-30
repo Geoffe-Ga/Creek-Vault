@@ -1284,11 +1284,10 @@ def test_report_tags_writes_audit_entry(vault: Path) -> None:
 def test_report_decisions_generates_note(vault: Path) -> None:
     """The ``decisions`` report now generates a real Decision note (#581).
 
-    The fixture states ``privacy_tier: open`` explicitly since #968. It used to
-    omit the key, and an omitted key now fails closed to ``intimate``
-    (``creek.classify.privacy_filter.raw_privacy_tier``) rather than falling
-    back to the model's ``unclassified`` default, so at ``ceiling=open`` the
-    fragment would never reach the detector. The tier is fixture bookkeeping
+    The fixture states ``privacy_tier: open`` explicitly since #968. A fragment
+    without the key reads as ``personal``
+    (``creek.classify.privacy_filter.raw_privacy_tier``), so at
+    ``ceiling=open`` it would never reach the detector. The tier is fixture bookkeeping
     here — this test is about *whether a Decision note is written*, and the
     ceiling behaviour it now depends on is pinned by
     ``tests/test_mcp_report_tier_ceiling.py``.

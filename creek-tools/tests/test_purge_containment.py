@@ -205,7 +205,7 @@ def test_a_fragment_lookup_by_id_never_matches_through_an_escaping_link(
 ) -> None:
     """``purge fragment <id>`` cannot be aimed at an out-of-vault file.
 
-    ``_find_fragment_by_id`` iterates the same census, so naming the
+    ``_notes_matching`` iterates the same census, so naming the
     planted file's own id must find nothing rather than resolve to it.
     """
     vault = _make_vault(tmp_path)

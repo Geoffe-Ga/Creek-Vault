@@ -603,7 +603,8 @@ promise an exact `1.0`.
 **Ownership split, stated explicitly.** The stage/aspect *projection* onto
 Adepthood's own curriculum model is Adepthood's to own and test — tracked on
 their side as `adepthood#1937`. **The F1–F10 ↔ ten-stage numeric coincidence
-is not a semantic identity.** Creek's `share` is a fraction of the
+is not a semantic identity.** *(Overturned: amended 2026-12-30, below.)*
+Creek's `share` is a fraction of the
 *classified* corpus that sums to `1.0` across the ten frequencies; Adepthood's
 per-stage `fullness` is curriculum completion in `[0, 1]` with no such
 summing constraint — they are genuinely different quantities that happen to
@@ -619,6 +620,35 @@ built on top of `WheelResponse` must key its interpretation on
 `ontology_version`, never on the bare integer count or share, so a future
 ontology revision cannot silently mis-project an old wheel through a new
 curriculum mapping.
+
+> **Amended 2026-12-30 (#1094): the ten positions are one set.** The owner
+> ruled on 2026-08-21 that `F1..F10`, the APTITUDE Stages, the Aspects of
+> Wholeness and the Wavelength Modes are **one set of ten developmental
+> positions under several names**. F1 *is* Stage 1. The ruling is recorded in
+> adepthood's
+> [ADR 0004](https://github.com/Geoffe-Ga/adepthood/blob/main/docs/adr/0004-creek-vault-http-application-boundary.md),
+> in its note of 2026-08-21, "the F1..F10-to-stage mapping is an identity".
+>
+> *Overturned:* the sentence above that calls the match a numeric coincidence,
+> and the one that holds it to the naming layer. Both stay as written, as the
+> record of what was decided on 2026-07-31. The claim this ADR says it
+> supersedes, that the vocabularies are one, was right about the positions.
+>
+> *Still standing:* `share` is a fraction of the classified corpus and sums to
+> `1.0`. The `fullness` Adepthood works out from a person's habits, practice
+> and course is a different measurement of the same ten positions. Creek
+> publishes only its own. Adepthood owns the projection and the rendering:
+> which measurement a position shows, and under which of its names. A
+> projection is still keyed on `ontology_version`.
+>
+> *The join key is colour, not name.* Adepthood's names for F5 to F8 differ
+> from Creek's, so a join on names goes wrong on exactly those four. See open
+> question 7 of the
+> [MCP contract ADR](./2026-06-30-adepthood-creek-mcp-contract.md#open-questions-resolve-before-accepted).
+>
+> The description above of Adepthood's own contract document is out of date
+> too. Read on 2026-12-30, it makes neither quoted claim and calls the match
+> "a semantic identity".
 
 ## Error and refusal taxonomy
 
@@ -1027,7 +1057,7 @@ resolution this ADR fixes, and states which side changes.
 | 1 | `creek.reflect`'s MCP parameters share nothing with Adepthood's local reflect request shape | `ReflectionRequest` (`content` XOR `entry_ref`, `max_notes`) is the one published request shape for `/v1` | Adepthood | Better design — Creek's shipped shape is the one with the privacy gates already wired through it end to end |
 | 2 | `creek.wheel` takes an unexpected `consumer` parameter that Adepthood populates with its own env-var *name*, not a value | `/v1` derives `consumer` from the authenticated bearer token only; no client-supplied `consumer` field is accepted anywhere on the wire | Adepthood | Better design — fixes a live bug, and removes a parameter that never should have been client-supplied |
 | 3 | Reflection result shape: anchored notes + optional ungrounded essay (Creek) vs a scalar `reflection` string (Adepthood's local model) | `ReflectionResponse` — notes + essay + `essay_grounded`, never a bare string | Adepthood | Better design — a scalar string cannot carry per-note grounding or verbatim-quote guarantees |
-| 4 | Wheel "semantics": Creek's ten-frequency classified-corpus fractions vs Adepthood's ten-stage curriculum-completion fractions treated as "one vocabulary under three names" | `WheelResponse` publishes Creek's own counts/shares verbatim; any stage/aspect projection is Adepthood's to own, keyed on `ontology_version` | Adepthood (projection layer) | Better design — the two are different quantities that happen to share a cardinality; conflating them was the bug |
+| 4 | Wheel "semantics": Creek's ten-frequency classified-corpus fractions vs Adepthood's ten-stage curriculum-completion fractions treated as "one vocabulary under three names" | `WheelResponse` publishes Creek's own counts/shares verbatim; any stage/aspect projection is Adepthood's to own, keyed on `ontology_version` | Adepthood (projection layer) | Better design — the two are different quantities that happen to share a cardinality; conflating them was the bug. *(Amended 2026-12-30: the ten positions are one set, and the two are different measurements of it. The resolution is unchanged; see [Wheel](#wheel).)* |
 | 5 | The MCP-era version gate cannot detect drift: major-only compare, and both sides are major `0` | `/v1` compares `major.minor` via `X-Creek-Contract-Version`, refusing `409` on mismatch below `1.0` | Both | Changes both — this is a new negotiation mechanism neither side had, not a migration of an existing one |
 | 6 | Audited consumer identity and the remote tier-ceiling cap are bound to MCP middleware (`_BoundedFastMCP`, `_effective_consumer`) with no HTTP equivalent | `/v1` reimplements the same two invariants (remote ceiling cap, token-derived consumer) at the HTTP boundary, sharing the token registry and length floor | Creek | Cheaper migration in one sense (no new registry), but the enforcement code itself is new — Creek builds the HTTP-side equivalent rather than exposing MCP internals |
 

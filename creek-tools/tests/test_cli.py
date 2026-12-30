@@ -2217,15 +2217,9 @@ def test_report_decisions_generates_note(tmp_path: Path) -> None:
     (vault / "00-Creek-Meta").mkdir(parents=True)
     frags = vault / "01-Fragments" / "Conversations"
     frags.mkdir(parents=True)
-    # ``privacy_tier: open`` is stated rather than omitted (#1431). The screen
-    # ``generate_decisions`` now applies reads the *raw* front matter and fails
-    # closed, so a note with no ``privacy_tier:`` key ranks intimate and is
-    # withheld. Omitting the key here was never realistic vault state:
-    # ``VaultWriter._write_model`` (creek/vault/writer.py:1385) serialises
-    # ``model.model_dump(mode="json")``, so every pipeline-written fragment
-    # carries the key explicitly. The keyless case is not swept under the rug —
-    # ``test_report_decisions_withholds_a_fragment_with_no_privacy_tier_key``
-    # below pins it.
+    # ``privacy_tier: open`` is stated because every pipeline-written fragment
+    # states it. A fragment without the key reads as ``personal`` and is used
+    # too: ``test_generate_decisions_uses_an_unmarked_fragment`` pins that.
     (frags / "frag-decide99.md").write_text(
         '---\ntype: fragment\nid: frag-decide99\ntitle: "Should I move to the coast"\n'
         "privacy_tier: open\n"
@@ -2562,7 +2556,7 @@ The ``No decision notes generated`` prefix is byte-identical to the
 is the false statement this issue exists to remove.
 """
 
-_WITHHELD_NOTICE_TAIL = "A tier already recorded as intimate is never lowered."
+_WITHHELD_NOTICE_TAIL = "Creek never lowers a level for you."
 """Closing sentence of the withheld notice (#1487).
 
 Asserted alongside the count-bearing head so that a truncated or reworded
@@ -2633,7 +2627,7 @@ def test_report_decisions_announces_the_withheld_count_on_stdout(
     )
     assert _squashed(_WITHHELD_NOTICE_TAIL) in squashed, (
         "#1487: the notice was truncated — the operator got a count with no "
-        f"remedy and no ratchet caveat. stdout={result.stdout!r}"
+        f"remedy. stdout={result.stdout!r}"
     )
     assert _squashed(_WITHHELD_HEADLINE) in squashed, (
         "#1487: the empty-branch headline must stop claiming 'no new decision "
@@ -2709,9 +2703,8 @@ def test_report_decisions_withheld_notice_states_the_real_count(
     present is satisfied by a notice printed twice, once per fragment, each
     claiming ``1``.
 
-    The two withheld fragments are deliberately different shapes — one
-    explicitly ``privacy_tier: intimate``, one hand-written —
-    because the count must span both refusal reasons the notice names.
+    One fragment is pipeline-written and one is hand-written, and both are
+    marked ``privacy_tier: intimate``, which is the one reason the notice names.
 
     Args:
         tmp_path: Pytest temporary directory.

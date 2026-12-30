@@ -91,6 +91,7 @@ from creek.models import (
 )
 from creek.vault.links import read_header_meta
 from creek.vault.mutations import file_fingerprint
+from creek.vault.notes_above import NotesAbove
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
@@ -745,7 +746,11 @@ class _Spooled:
 
 
 def _admit(
-    md_file: Path, *, override: PrivacyTierOverride, allow_intimate: bool
+    md_file: Path,
+    *,
+    override: PrivacyTierOverride,
+    allow_intimate: bool,
+    notes_above: NotesAbove,
 ) -> _Admitted | None:
     """Read *md_file* and return it if the ceiling and consent gates admit it.
 
@@ -756,6 +761,7 @@ def _admit(
         md_file: A candidate fragment file.
         override: The caller's tier ceiling (#968).
         allow_intimate: The consent gate's setting.
+        notes_above: How private the note is that a part was split from.
 
     Returns:
         The admitted fragment, or ``None``.
@@ -765,6 +771,7 @@ def _admit(
     if loaded is None:
         return None
     fragment, body, raw = loaded
+    fragment, raw = notes_above.cover(fragment), notes_above.mark(raw)
     # Ceiling gate (#968), above the consent gate: an above-ceiling
     # fragment must not reach the corpus even when the operator has
     # opted the voice proxy in to intimate content.
@@ -799,7 +806,15 @@ def _reread(
         The fragment as it now is, or ``None`` when it is gone, no longer
         admitted, or has moved to another register.
     """
-    admitted = _admit(source, override=override, allow_intimate=allow_intimate)
+    vault_path = next(
+        folder.parent for folder in source.parents if folder.name == _FRAGMENTS_SUBDIR
+    )
+    admitted = _admit(
+        source,
+        override=override,
+        allow_intimate=allow_intimate,
+        notes_above=NotesAbove(vault_path),
+    )
     if admitted is None or admitted.register != register:
         return None
     return admitted
@@ -951,6 +966,7 @@ class VoiceExemplarCollector:
             self._warn_below_minimum(buckets)
             return buckets
 
+        notes_above = NotesAbove(vault_path)
         for md_file in vault_markdown(vault_path, fragments_dir):
             # Defensive path gate (Issue #466): skip borrowed / AI-authored
             # content under ``11-Other-Authors`` before parsing, so it never
@@ -960,7 +976,10 @@ class VoiceExemplarCollector:
                 continue
             _pace(self.pacer, self.hold)
             admitted = _admit(
-                md_file, override=self.override, allow_intimate=self.allow_intimate
+                md_file,
+                override=self.override,
+                allow_intimate=self.allow_intimate,
+                notes_above=notes_above,
             )
             if admitted is None:
                 continue
@@ -998,13 +1017,17 @@ class VoiceExemplarCollector:
         exemplars: list[Exemplar] = []
         if not fragments_dir.is_dir():
             return exemplars
+        notes_above = NotesAbove(vault_path)
         for md_file in vault_markdown(vault_path, fragments_dir):
             if _is_other_authors_path(md_file):
                 continue
             # Never let go of a hold here: nothing re-reads this walk.
             _pace(self.pacer)
             admitted = _admit(
-                md_file, override=self.override, allow_intimate=self.allow_intimate
+                md_file,
+                override=self.override,
+                allow_intimate=self.allow_intimate,
+                notes_above=notes_above,
             )
             if admitted is not None:
                 exemplars.append(
@@ -2672,6 +2695,7 @@ class VoiceProfileGenerator:
         than duplicated onto the generator, so an injected collector governs
         this walk exactly as it governs the collector's own (#968).
         """
+        notes_above = NotesAbove(fragments_dir.parent)
         for md_file in vault_markdown(fragments_dir.parent, fragments_dir):
             # Defensive path gate (Issue #466): skip borrowed / AI-authored
             # content under ``11-Other-Authors`` so it never reaches the
@@ -2685,6 +2709,7 @@ class VoiceProfileGenerator:
                 md_file,
                 override=self._collector.override,
                 allow_intimate=self._collector.allow_intimate,
+                notes_above=notes_above,
             )
             if admitted is None:
                 continue

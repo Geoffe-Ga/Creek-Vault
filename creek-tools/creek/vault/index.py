@@ -82,7 +82,7 @@ from creek.vault.reader import (
     FRONTMATTER_LOAD_ERRORS,
     try_validate_fragment,
 )
-from creek.vault.tier_reading import declares_tier, undeclared_tier
+from creek.vault.tier_reading import as_private_as, declares_tier, undeclared_tier
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -105,12 +105,12 @@ STALE_MARKER_SUFFIX: Final[str] = "-stale"
 INDEX_LOCK_RELPATH: Final[str] = "locks/index.lock"
 """Lock (under :data:`META_DIRNAME`) held only while discarding a corrupt index."""
 
-SCHEMA_VERSION: Final[int] = 5
+SCHEMA_VERSION: Final[int] = 6
 """Stored as ``PRAGMA user_version``; any other value triggers a rebuild.
 
 Version 4 added ``body_text_hash`` (#2206). Version 5 added the labels a
 reflection finds past notes by (``phase`` to ``parent_id``) and
-``fragment_links``.
+``fragment_links``. Version 6 added ``fragments_by_parent`` (#2620).
 """
 
 INDEXED_SUBDIRS: Final[tuple[str, ...]] = CORPUS_SUBDIRS
@@ -215,6 +215,7 @@ CREATE TABLE fragments (
     parent_id TEXT
 );
 CREATE INDEX fragments_by_id ON fragments (id);
+CREATE INDEX fragments_by_parent ON fragments (parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX fragments_by_tier ON fragments (privacy_tier);
 CREATE INDEX fragments_by_platform ON fragments (platform);
 CREATE INDEX fragments_by_method ON fragments (classification_method);
@@ -272,6 +273,30 @@ WHERE (:tier IS NULL OR privacy_tier = :tier)
   AND path > :cursor
 ORDER BY path
 LIMIT :page"""
+
+_COVER_STEPS: Final[tuple[tuple[str, str, str], ...]] = (
+    (
+        "intimate",
+        "'open', 'personal', 'unclassified'",
+        "NOT IN ('open', 'personal', 'unclassified')",
+    ),
+    ("personal", "'open'", "IN ('personal', 'unclassified')"),
+)
+"""Each tier a note can hand down: to which weaker parts, from which notes."""
+
+# Filled in from the two constant rows above, never from a vault or a request.
+_COVER: Final[str] = """UPDATE fragments
+SET privacy_tier = :tier, declared_tier = :tier,
+    skeleton = json_set(skeleton, '$.privacy_tier', :tier)
+WHERE parent_id IS NOT NULL AND declared_tier IN ({weaker})
+  AND EXISTS (
+    SELECT 1 FROM fragments AS note
+    WHERE note.id = fragments.parent_id AND note.declared_tier {above})"""
+
+_COVER_LINKS: Final[str] = """UPDATE fragment_links
+SET declared_tier = (
+    SELECT declared_tier FROM fragments WHERE fragments.path = fragment_links.path)
+WHERE path IN (SELECT path FROM fragments WHERE parent_id IS NOT NULL)"""
 
 _SELECT_BY_ID: Final[str] = """SELECT
 path, id, mtime_ns, size, privacy_tier, platform, authored_at, ingested,
@@ -950,11 +975,32 @@ def _commit_reads(
                 continue
             _store(connection, read)
             committed += 1
+        _cover_parts(connection)
         connection.execute("COMMIT")
     except BaseException:
         connection.execute("ROLLBACK")
         raise
     return committed
+
+
+def _cover_parts(connection: sqlite3.Connection) -> None:
+    """Raise each part's row to the tier of the note above it (#2620).
+
+    Runs in the transaction that stored the rows, until nothing changes, so a
+    part of a part is covered too. Only ever raises: a row whose own file is
+    stricter keeps that.
+    """
+    raised = 0
+    for tier, weaker, above in _COVER_STEPS:
+        while True:
+            count = connection.execute(
+                _COVER.format(weaker=weaker, above=above), {"tier": tier}
+            ).rowcount
+            if count < 1:
+                break
+            raised += count
+    if raised:
+        connection.execute(_COVER_LINKS)
 
 
 def _store(connection: sqlite3.Connection, read: _Read) -> None:
@@ -1086,7 +1132,14 @@ class VaultIndex:
             return None
         read = _read_file(self.vault_path, relpath)
         _commit_reads(self._connection, self.vault_path, (read,))
-        return read.row
+        return self._stored(read.row)
+
+    def _stored(self, row: IndexedFragment | None) -> IndexedFragment | None:
+        """Return *row* as kept: a note above can make it stricter than its file."""
+        if row is None:
+            return None
+        record = self._connection.execute(_SELECT_BY_PATH, (row.path,)).fetchone()
+        return row if record is None else IndexedFragment.from_db(record)
 
     def delete(self, fragment_id: str) -> int:
         """Remove every row carrying *fragment_id*, whatever its file says.
@@ -1402,7 +1455,32 @@ class VaultIndex:
         _commit_reads(self._connection, self.vault_path, (read,))
         if read.row is None:
             _truncate_wal(self._connection)
-        return read.row
+        return self._stored(read.row)
+
+    def tiers(self) -> dict[str, str]:
+        """Return the declared tier of every fragment by id, the strictest of copies.
+
+        Returns:
+            What the rows say, so call :meth:`refresh` first.
+        """
+        found: dict[str, str] = {}
+        for fragment_id, tier in self._connection.execute(
+            "SELECT id, declared_tier FROM fragments"
+        ):
+            held = found.setdefault(str(fragment_id), str(tier))
+            found[str(fragment_id)] = as_private_as(held, tier) or held
+        return found
+
+    def parents(self) -> dict[str, str]:
+        """Return the note above each part, by the part's id.
+
+        Returns:
+            What the rows say, so call :meth:`refresh` first.
+        """
+        rows = self._connection.execute(
+            "SELECT id, parent_id FROM fragments WHERE parent_id IS NOT NULL"
+        )
+        return {str(part): str(note) for part, note in rows}
 
 
 def _walk_corpus(vault_path: Path) -> Iterator[str]:

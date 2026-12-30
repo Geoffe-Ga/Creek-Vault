@@ -33,6 +33,39 @@ intimate one.
 """
 
 
+_CAUTION: Final[dict[object, int]] = {
+    PrivacyTier.OPEN: 0,
+    PrivacyTier.UNCLASSIFIED: 1,
+    PrivacyTier.PERSONAL: 1,
+    None: 1,
+    "": 1,
+}
+"""How private each tier is, a missing one included.
+
+Anything else, ``intimate`` and a typo alike, is the most private.
+"""
+
+
+def as_private_as(tier: object, above: object) -> PrivacyTier | None:
+    """Return the tier a part takes from the note above it, if that is stricter.
+
+    A part of a note is a copy of some of its words, so a mark on the note
+    covers the part as well, whatever the part's own file still says (#2620).
+    A looser mark above changes nothing: only the owner lowers a tier.
+
+    Args:
+        tier: The part's own declared tier.
+        above: The declared tier of the note it was split from.
+
+    Returns:
+        The stricter tier, or ``None`` when the part's own stands.
+    """
+    caution = _CAUTION.get(above, 2)
+    if caution <= _CAUTION.get(tier, 2):
+        return None
+    return PrivacyTier.INTIMATE if caution == 2 else PrivacyTier.PERSONAL
+
+
 def undeclared_tier(raw: Mapping[str, object]) -> PrivacyTier:
     """Return the tier a file with no ``privacy_tier`` reads as.
 

@@ -129,7 +129,7 @@ most of their names, and they do **not** line up. Here is the whole mapping:
 |-------------------|------------|
 | `chatgpt` | `chatgpt` |
 | `claude` | `claude` |
-| `code` | `code`, `markdown` |
+| `code` | `code` |
 | `discord` | `discord` |
 | `document` | `document` |
 | `email` | *nothing — no ingestor produces it* |
@@ -157,42 +157,25 @@ library-free way to author a `.pptx` fixture). The code under test — the
 ingestor's own `generate_frontmatter` — is the real thing in both cases.
 
 Three rows in that table are worth knowing about *before* you seed, because
-each one puts a fragment somewhere you did not ask for:
+each one can put a fragment somewhere you did not expect:
 
-- **`--type markdown` decides `journal` / `essay` / `code` for you — from the
-  file's *body first*, and only then its folder.** Nothing you pass on the
-  command line overrides either.
+- **`--type markdown` files a note by its folder's name, never by its words.**
+  A note under `daily/`, `journal/` or `diary/` gets `platform: journal`. One
+  under a folder that starts with `essay`, or under `writing/`, gets
+  `platform: essay`. Every other note is a plain note, `platform: markdown`,
+  whatever it says. The file's own name doesn't count, only its folders.
 
-  The order matters and is easy to get backwards. `_infer_platform`
-  (`creek/ingest/markdown.py:134`) maps the **detected document type** first,
-  and consults the path *only* when that type comes back `notes`:
+  To say it yourself for one note, put it in the front matter. That wins over
+  the folder:
 
-  ```python
-  if document_type in type_map:      # journal / essay / technical
-      return type_map[document_type]
-  return _infer_platform_from_path(file_path)
+  ```yaml
+  ---
+  source:
+    platform: essay
+  ---
   ```
 
-  The document type comes from `_detect_document_type(content)`, which scores
-  the **body** against journal patterns (ISO dates, "dear diary", "today i",
-  "reflecting") and essay patterns ("introduction"/"conclusion" headings,
-  "thesis", "in this essay"). So a note in a completely unrelated folder whose
-  prose happens to read like a diary entry is stamped `journal` anyway.
-  Executed, all three cases:
-
-  ```console
-  $ python -c '...'   # _detect_document_type + _infer_platform, verbatim
-  neutral folder, diary-ish body   path=/vault/99-Misc   document_type=journal -> journal
-  neutral folder, plain body       path=/vault/99-Misc   document_type=notes   -> markdown
-  journal folder, plain body       path=/vault/journal   document_type=notes   -> journal
-  ```
-
-  Read that middle row carefully: the folder wins **only** when the content is
-  unremarkable. A dated line or the word "reflecting" is enough to override it.
-
-  The folder rules apply to that fallback: `daily/`, `journal/` or `diary/`
-  gives `platform: journal`; a folder starting `essay`, or `writing/`, gives
-  `platform: essay`. Verified in one run over a parent folder:
+  One run over a parent folder with two notes in it:
 
   ```console
   $ creek ingest --type markdown --input ./src --vault ~/Creek-Vault --yes
@@ -203,9 +186,18 @@ each one puts a fragment somewhere you did not ask for:
   01-Fragments/Notes/2026-08-21-Plain-note.md:  platform: markdown
   ```
 
-  The platform picks the vault subfolder — `Journal/`, `Writing/`,
-  `Notes/` — and feeds audience scoring, so a note filed under `writing/`
-  for unrelated reasons is treated as public-facing prose from then on.
+  The platform picks the vault subfolder (`Journal/`, `Writing/` or `Notes/`)
+  and part of the note's weight in the voice fingerprint: an essay counts
+  double, a journal entry a tenth, and a plain note its full weight. Once a
+  model has classified the note, its answer to who the note was written for
+  (`audience`) raises or lowers that. See
+  [`voice_audience_weighting`](./configuration.md#voice_audience_weighting--graduated-voice-authority).
+
+  Before [#2606](https://github.com/Geoffe-Ga/Creek-Vault/issues/2606) Creek
+  guessed from the words in a note, so a note that said "today I" and
+  "reflecting" became a journal entry in any folder. A note filed that way
+  stays where it is, under the platform it was given. Importing it again
+  updates it in place.
 
 - **`--type document` splits its own inputs in two.** `.docx` and `.rtf`
   are stamped `platform: document` and filed under `Documents/`; `.txt`,

@@ -4327,7 +4327,7 @@ def test_fragment_purge_finds_fragment_with_undecodable_body(
 ) -> None:
     """``purge_fragment`` locates a fragment whose body is undecodable (#910).
 
-    Pins ``_find_fragment_by_id``: an unreadable load there makes the
+    Pins ``_notes_matching``: an unreadable load there makes the
     targeted single-fragment purge report "not found".
     """
     vault = _make_vault(tmp_path)

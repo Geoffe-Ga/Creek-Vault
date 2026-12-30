@@ -1,7 +1,7 @@
 """Tests for creek.ingest.markdown — Markdown file ingestor.
 
 Covers discovery, parsing (with and without frontmatter), content normalization,
-frontmatter generation with merge strategy, document type detection,
+frontmatter generation with merge strategy,
 platform inference, edge cases (empty files, merge conflicts), and
 INGESTOR_REGISTRY registration.
 """
@@ -23,7 +23,6 @@ from creek.ingest.base import (
 )
 from creek.ingest.markdown import (
     MarkdownIngestor,
-    _detect_document_type,
     _infer_platform,
     _merge_frontmatter,
 )
@@ -331,15 +330,6 @@ class TestMarkdownIngestorParse:
         assert len(fragments) == 1
         assert fragments[0].content == ""
 
-    def test_parse_detects_document_type(
-        self, md_ingestor: MarkdownIngestor, tmp_md_dir: Path
-    ) -> None:
-        """Should detect document type from content patterns."""
-        docs = md_ingestor.discover(tmp_md_dir)
-        doc = next(d for d in docs if d.path.name == "without_frontmatter.md")
-        fragments = md_ingestor.parse(doc)
-        assert "document_type" in fragments[0].metadata
-
     def test_parse_returns_parsed_fragments(
         self, md_ingestor: MarkdownIngestor, tmp_md_dir: Path
     ) -> None:
@@ -349,100 +339,82 @@ class TestMarkdownIngestorParse:
         assert all(isinstance(f, ParsedFragment) for f in fragments)
 
 
-# ---- Document Type Detection Tests ----
+# ---- Platform Tests: only what the owner said (#2606) ----
+
+_PROSE_THE_OLD_PATTERNS_CAUGHT = {
+    "journal": "Today I cooked, reflecting on salt.\n",
+    "dated journal": "2024-01-15\n\nDear diary, things are going well.\n",
+    "essay": (
+        "## Introduction\n\nIn this essay my thesis is that rivers remember.\n\n"
+        "## Conclusion\n\nThey do.\n"
+    ),
+    "technical": "The function of grief is an api to the soul.\n",
+    "code block": (
+        "```python\ndef foo() -> None:\n    pass\n```\n\nIts configuration.\n"
+    ),
+    "none": "I woke up crying and wrote until the light came.\n",
+    "empty": "",
+}
+"""Bodies the deleted regexes sorted by their words, and one they could not."""
 
 
-class TestDocumentTypeDetection:
-    """Tests for _detect_document_type helper function."""
-
-    def test_detects_journal(self) -> None:
-        """Should detect journal-style content."""
-        content = (
-            "# 2024-01-15\n\nToday I reflected on my progress.\n"
-            "Dear diary, things are going well.\n"
-        )
-        assert _detect_document_type(content) == "journal"
-
-    def test_detects_essay(self) -> None:
-        """Should detect essay-style content with multiple sections."""
-        content = (
-            "# The Nature of Knowledge\n\n"
-            "## Introduction\n\n"
-            "In this essay, I argue that knowledge is interconnected.\n\n"
-            "## Thesis\n\n"
-            "My thesis is that systematic organization leads to insights.\n\n"
-            "## Conclusion\n\n"
-            "Therefore, we should embrace structured thinking.\n"
-        )
-        assert _detect_document_type(content) == "essay"
-
-    def test_detects_technical(self) -> None:
-        """Should detect technical content with code blocks."""
-        content = (
-            "# API Reference\n\n"
-            "```python\ndef foo() -> None:\n    pass\n```\n\n"
-            "## Configuration\n\n"
-            "```yaml\nkey: value\n```\n"
-        )
-        assert _detect_document_type(content) == "technical"
-
-    def test_detects_notes_as_default(self) -> None:
-        """Should default to 'notes' for unclassifiable content."""
-        content = "# My Notes\n\nSome plain markdown content.\n"
-        assert _detect_document_type(content) == "notes"
-
-    def test_empty_content(self) -> None:
-        """Should return 'notes' for empty content."""
-        assert _detect_document_type("") == "notes"
+def _platform_of(ingestor: MarkdownIngestor, path: Path, text: str) -> str:
+    """Run one note through the ingestor and return the platform it is given."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    parsed = ingestor.parse(ingestor.discover(path)[0])[0]
+    return str(ingestor.generate_frontmatter(parsed)["source"]["platform"])
 
 
-# ---- Platform Inference Tests ----
+class TestPlatformIsWhatTheOwnerSaid:
+    """A note's words never pick its platform; its folder and header do."""
 
+    @pytest.mark.parametrize("body", _PROSE_THE_OLD_PATTERNS_CAUGHT.values())
+    def test_words_never_pick_the_platform(
+        self, md_ingestor: MarkdownIngestor, tmp_path: Path, body: str
+    ) -> None:
+        """Outside a named folder, every body makes a plain note."""
+        platform = _platform_of(md_ingestor, tmp_path / "misc" / "note.md", body)
+        assert platform == SourcePlatform.MARKDOWN
 
-class TestPlatformInference:
-    """Tests for _infer_platform helper function."""
+    @pytest.mark.parametrize("body", _PROSE_THE_OLD_PATTERNS_CAUGHT.values())
+    def test_words_never_override_the_folder(
+        self, md_ingestor: MarkdownIngestor, tmp_path: Path, body: str
+    ) -> None:
+        """In a journal folder every body is a journal entry."""
+        platform = _platform_of(md_ingestor, tmp_path / "journal" / "note.md", body)
+        assert platform == SourcePlatform.JOURNAL
 
-    def test_infers_journal_platform(self) -> None:
-        """Should infer JOURNAL platform for journal-type documents."""
-        assert _infer_platform("journal", Path("/notes/daily/2024-01-15.md")) == (
-            SourcePlatform.JOURNAL
-        )
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("/notes/daily/2024-01-15.md", SourcePlatform.JOURNAL),
+            ("/journal/entry.md", SourcePlatform.JOURNAL),
+            ("journal/entry.md", SourcePlatform.JOURNAL),
+            ("/Diary/2024/entry.md", SourcePlatform.JOURNAL),
+            ("/essays/rivers.md", SourcePlatform.ESSAY),
+            ("/writing/rivers.md", SourcePlatform.ESSAY),
+            ("/notes/misc.md", SourcePlatform.MARKDOWN),
+            ("/docs/api.md", SourcePlatform.MARKDOWN),
+        ],
+    )
+    def test_folder_names(self, path: str, expected: SourcePlatform) -> None:
+        """The owner's folder names are read, and nothing else is guessed."""
+        assert _infer_platform(Path(path)) == expected
 
-    def test_infers_essay_platform(self) -> None:
-        """Should infer ESSAY platform for essay-type documents."""
-        assert _infer_platform("essay", Path("/writing/my-essay.md")) == (
-            SourcePlatform.ESSAY
-        )
+    @pytest.mark.parametrize("name", ["essay-marking-rota.md", "journal.md"])
+    def test_a_file_name_is_not_a_folder(self, name: str) -> None:
+        """A file name that starts like a genre folder says nothing."""
+        assert _infer_platform(Path("/notes") / name) == SourcePlatform.MARKDOWN
 
-    def test_infers_code_platform(self) -> None:
-        """Should infer CODE platform for technical-type documents."""
-        assert _infer_platform("technical", Path("/docs/api.md")) == (
-            SourcePlatform.CODE
-        )
-
-    def test_infers_markdown_platform_for_notes(self) -> None:
-        """Should infer MARKDOWN platform for unclassified note-type documents."""
-        assert _infer_platform("notes", Path("/notes/misc.md")) == (
-            SourcePlatform.MARKDOWN
-        )
-
-    def test_infers_journal_from_path(self) -> None:
-        """Should infer JOURNAL platform from directory path patterns."""
-        assert _infer_platform("notes", Path("/daily/2024-01-15.md")) == (
-            SourcePlatform.JOURNAL
-        )
-
-    def test_infers_journal_from_journal_dir(self) -> None:
-        """Should infer JOURNAL from 'journal' in path."""
-        assert _infer_platform("notes", Path("/journal/entry.md")) == (
-            SourcePlatform.JOURNAL
-        )
-
-    def test_infers_essay_from_path(self) -> None:
-        """Should infer ESSAY platform from 'essays' in directory path."""
-        assert _infer_platform("notes", Path("/essays/my-essay.md")) == (
-            SourcePlatform.ESSAY
-        )
+    @pytest.mark.parametrize("platform", ["journal", "essay", "code"])
+    def test_front_matter_wins(
+        self, md_ingestor: MarkdownIngestor, tmp_path: Path, platform: str
+    ) -> None:
+        """A platform the owner wrote in the header beats the folder."""
+        text = f"---\nsource:\n  platform: {platform}\n---\nPlain words.\n"
+        path = tmp_path / "writing" / "note.md"
+        assert _platform_of(md_ingestor, path, text) == platform
 
 
 # ---- Frontmatter Merge Tests ----
@@ -538,7 +510,7 @@ class TestMarkdownIngestorGenerateFrontmatter:
         """Should include 'type: fragment' in generated frontmatter."""
         fragment = ParsedFragment(
             content="# Hello\n\nWorld.\n",
-            metadata={"document_type": "notes", "existing_frontmatter": {}},
+            metadata={"existing_frontmatter": {}},
             source_path="/fake/test.md",
             timestamp=datetime(2024, 1, 15, tzinfo=LA_TZ),
         )
@@ -549,7 +521,7 @@ class TestMarkdownIngestorGenerateFrontmatter:
         """Should include source.platform in generated frontmatter."""
         fragment = ParsedFragment(
             content="# Hello\n\nWorld.\n",
-            metadata={"document_type": "notes", "existing_frontmatter": {}},
+            metadata={"existing_frontmatter": {}},
             source_path="/fake/test.md",
             timestamp=datetime(2024, 1, 15, tzinfo=LA_TZ),
         )
@@ -561,7 +533,7 @@ class TestMarkdownIngestorGenerateFrontmatter:
         """Should include source.original_file in generated frontmatter."""
         fragment = ParsedFragment(
             content="# Hello\n\nWorld.\n",
-            metadata={"document_type": "notes", "existing_frontmatter": {}},
+            metadata={"existing_frontmatter": {}},
             source_path="/fake/test.md",
             timestamp=datetime(2024, 1, 15, tzinfo=LA_TZ),
         )
@@ -575,7 +547,6 @@ class TestMarkdownIngestorGenerateFrontmatter:
         fragment = ParsedFragment(
             content="# Hello\n\nWorld.\n",
             metadata={
-                "document_type": "notes",
                 "existing_frontmatter": {"title": "My Custom Title", "tags": ["foo"]},
             },
             source_path="/fake/test.md",
@@ -593,7 +564,7 @@ class TestMarkdownIngestorGenerateFrontmatter:
         """Should include a 'created' timestamp."""
         fragment = ParsedFragment(
             content="# Hello\n\nWorld.\n",
-            metadata={"document_type": "notes", "existing_frontmatter": {}},
+            metadata={"existing_frontmatter": {}},
             source_path="/fake/test.md",
             timestamp=datetime(2024, 1, 15, 10, 0, 0, tzinfo=LA_TZ),
         )
@@ -607,7 +578,6 @@ class TestMarkdownIngestorGenerateFrontmatter:
         fragment = ParsedFragment(
             content="# Hello\n\nWorld.\n",
             metadata={
-                "document_type": "notes",
                 "existing_frontmatter": {
                     "type": "custom_type",
                     "source": {"platform": "journal"},
@@ -619,19 +589,6 @@ class TestMarkdownIngestorGenerateFrontmatter:
         fm = md_ingestor.generate_frontmatter(fragment)
         assert fm["type"] == "custom_type"
         assert fm["source"] == {"platform": "journal"}
-
-    def test_journal_type_gets_journal_platform(
-        self, md_ingestor: MarkdownIngestor
-    ) -> None:
-        """Journal document type should get JOURNAL platform."""
-        fragment = ParsedFragment(
-            content="Today I reflected on my progress.\n",
-            metadata={"document_type": "journal", "existing_frontmatter": {}},
-            source_path="/fake/journal.md",
-            timestamp=datetime(2024, 1, 15, tzinfo=LA_TZ),
-        )
-        fm = md_ingestor.generate_frontmatter(fragment)
-        assert fm["source"]["platform"] == SourcePlatform.JOURNAL
 
 
 class TestMarkdownIngestorAuthoredAtExtraction:

@@ -1,5 +1,7 @@
 ---
 date: $authored
+source:
+  platform: essay
 ---
 # Strategy essay
 

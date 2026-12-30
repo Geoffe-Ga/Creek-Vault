@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from creek.config import LLMConfig
+from tests.helpers import MOCK_VECTOR_DIMENSIONS, save_note_vectors
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -80,6 +81,8 @@ def test_each_specialist_returns_structured_evidence(
     """Each specialist returns structured evidence, never free prose."""
     _seed_fragment(tmp_path, "frag-a", "Alpha note about q")
     _seed_fragment(tmp_path, "frag-b", "Beta note")
+
+    save_note_vectors(tmp_path, {}, default=MOCK_VECTOR_DIMENSIONS)
 
     bundle = specialist.gather("q", tmp_path)
 

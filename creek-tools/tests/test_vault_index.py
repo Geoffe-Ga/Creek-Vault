@@ -306,7 +306,7 @@ def test_a_version_three_index_is_rebuilt_with_body_hashes(vault: Path) -> None:
     with open_index(vault) as index:
         row = index.get("frag-idx000014")
 
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
     assert row is not None
     assert row.body_text_hash == _hashes_of(path)[1]
 

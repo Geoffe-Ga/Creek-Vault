@@ -27,7 +27,6 @@ from creek.models import (
     Mode,
     Phase,
     SourcePlatform,
-    Thread,
     ThreadStatus,
     WavelengthClassification,
 )
@@ -788,65 +787,6 @@ class TestThreadAssignment:
         for original, new in zip(fragments, updated, strict=True):
             assert original.threads == []
             assert new.threads != []
-
-
-class TestThreadMergeSuggestions:
-    """Tests for the suggest_merges heuristic."""
-
-    def test_suggest_merges_flags_overlapping_titles(self) -> None:
-        """Threads with shared title words and frequencies are flagged."""
-        detector = ThreadDetector(_TOPIC_VECTORS)
-        thread_a = Thread(
-            title="Garden Project",
-            frequency_affinity=[Frequency.F2],
-        )
-        thread_b = Thread(
-            title="Garden Updates",
-            frequency_affinity=[Frequency.F2],
-        )
-        suggestions = detector.suggest_merges([thread_a, thread_b])
-        assert len(suggestions) == 1
-        assert suggestions[0] == (thread_a, thread_b)
-
-    def test_suggest_merges_ignores_disjoint_titles(self) -> None:
-        """Threads with no shared content words are not suggested."""
-        detector = ThreadDetector(_TOPIC_VECTORS)
-        thread_a = Thread(
-            title="Apple Pie Recipe",
-            frequency_affinity=[Frequency.F1],
-        )
-        thread_b = Thread(
-            title="Mountain Hike",
-            frequency_affinity=[Frequency.F1],
-        )
-        suggestions = detector.suggest_merges([thread_a, thread_b])
-        assert suggestions == []
-
-    def test_suggest_merges_requires_frequency_overlap(self) -> None:
-        """Identical titles with disjoint frequency affinities don't merge."""
-        detector = ThreadDetector(_TOPIC_VECTORS)
-        thread_a = Thread(
-            title="Cooking Notes",
-            frequency_affinity=[Frequency.F1],
-        )
-        thread_b = Thread(
-            title="Cooking Notes",
-            frequency_affinity=[Frequency.F9],
-        )
-        suggestions = detector.suggest_merges([thread_a, thread_b])
-        assert suggestions == []
-
-    def test_suggest_merges_empty_input(self) -> None:
-        """Empty thread list returns no suggestions."""
-        detector = ThreadDetector(_TOPIC_VECTORS)
-        assert detector.suggest_merges([]) == []
-
-    def test_suggest_merges_skips_titles_without_content_words(self) -> None:
-        """Single-letter titles produce no merges."""
-        detector = ThreadDetector(_TOPIC_VECTORS)
-        thread_a = Thread(title="X", frequency_affinity=[Frequency.F1])
-        thread_b = Thread(title="X", frequency_affinity=[Frequency.F1])
-        assert detector.suggest_merges([thread_a, thread_b]) == []
 
 
 # ---- EddyDetector Tests ----

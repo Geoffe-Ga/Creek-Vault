@@ -7,8 +7,8 @@ already written.
 CrawDad does the following for you:
 
 - Answers your Discord messages in your own voice, drawing on what's
-  already in your vault. When something you say holds a paradox, it
-  files that under `10-Liminal/Paradoxes/` so it isn't lost.
+  already in your vault. When Creek's paradox check or report has found a
+  paradox, it files that under `10-Liminal/Paradoxes/` so it isn't lost.
 - Runs the `/crawdad` commands: `reflect`, `checkin`, `surface`,
   `draft`, `ask`, `save`, `register`, `workflow`. Each one asks your
   vault a question for you and answers in your voice.
@@ -86,11 +86,19 @@ the bot captures **only messages it would also respond to**: the same
 user + channel allowlists as the command path, never another bot or
 webhook, and never its own replies.
 
-It also **never** captures a channel declared `intimate` or `all` in
-`attachments.channel_privacy_tiers` — those channels still get normal
-`/crawdad` and free-text replies, they are just never logged to the
-vault, because a captured message does not carry its channel's privacy tier
-with it.
+Each captured message carries the privacy tier you declared for its channel in
+`attachments.channel_privacy_tiers`, and the note made from it is filed at that
+tier: a channel declared `intimate` gives `intimate` notes, one declared `open`
+gives `open` notes, and one you never listed gives `personal` notes. Changing
+the declaration affects messages captured from then on. A note already in your
+vault keeps the tier it has.
+Update creek-tools together with the bot: an older creek-tools ignores the tier
+and files every captured message as `personal`.
+
+It **never** captures a channel declared `all`. That word says how much a reader
+may see, not how private the channel's messages are, so there is no tier to file
+them at. Declare the channel `intimate` to have it captured. Until then it still
+gets normal `/crawdad` and free-text replies.
 
 A **thread inherits its parent channel's declared tier** (#1265):
 declaring channel `555` as `intimate` covers every thread inside it,
@@ -104,7 +112,7 @@ already wrote. If you ever ran with `capture_enabled: true` before that fix,
 `<vault>/discord-capture/` may hold records from non-allowlisted users, other
 bots, or a channel you declared `intimate` — the old capture path bypassed all
 three gates, and those records are **still ingestible**, landing as
-`unclassified`, which ranks with `personal`. Run the audit before your next
+`personal`. Run the audit before your next
 `creek sync`:
 
 ```bash
@@ -128,7 +136,7 @@ your live allowlist and tier table.
 | Verdict | Meaning | Purged? |
 |---|---|---|
 | `admitted` | An allowlisted channel at an admitted tier — the gate would write it today. | **Never**, even if you name it. Delete it by hand if you want it gone. |
-| `refused` | A numeric-labelled dir whose id is not in `allowed_channel_ids`, or is declared `intimate`/`all`. | Yes, by default. |
+| `refused` | A numeric-labelled dir whose id is not in `allowed_channel_ids`, or is declared `all`, or is declared `intimate` while none of its records says so. | Yes, by default. |
 | `unresolved` | The dir is named after the channel (`general`), not its id, so it cannot be matched against `allowed_channel_ids`. | Only when you name it: `crawdad capture purge --channel general --apply`. |
 
 Most directories will be `unresolved`: CrawDad names each capture directory
@@ -150,9 +158,9 @@ file, or a symlink — is skipped and listed at the end of the audit, so the
 report never quietly under-states what is on disk. Purge never follows a
 symlink.
 
-**Purge removes whole channel directories, never individual records.** A capture
-record stores the author's display name but no user id and no channel id, so
-`allowed_user_ids` cannot be re-evaluated from disk. An `admitted` directory may
+**Purge removes whole channel directories, never individual records.** A record
+written by an older build stores the author's display name but no user id and no
+channel id, so `allowed_user_ids` is not re-evaluated. An `admitted` directory may
 therefore still contain messages from users who were never allowlisted; the
 audit's authors column is how you spot them, and removing them means removing
 the whole directory. Filtering on a display name instead would match on a

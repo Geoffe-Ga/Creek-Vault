@@ -1053,7 +1053,7 @@ class TestDigestExcerptRendering:
     """Excerpt behaviour the #1321 refactor must preserve byte-for-byte.
 
     ``_excerpt_from_file`` is about to lose its file-reading half and become a
-    pure ``_excerpt_from_body(body: str) -> str``. These three pin the
+    pure ``excerpt_from_body(body: str) -> str``. These three pin the
     formatting contract at the *digest output* level rather than by calling the
     helper, so they keep holding under whatever the helper ends up being named.
     All three are expected to PASS at HEAD: they are the equivalence net around
@@ -1257,7 +1257,7 @@ class TestUnnamedRecordsStepOverBadNotes:
 
     Issue #871 asked for coverage of ``_excerpt_from_file`` and
     ``_find_fragment_file``. **Both are gone.** The #1321 one-pass
-    refactor replaced them with ``_excerpt_from_body`` (which cuts the
+    refactor replaced them with ``excerpt_from_body`` (which cuts the
     excerpt from the body already in hand rather than reopening the file)
     and ``_iter_unnamed_records`` (a lazy generator carrying the
     ``Digests/`` skip). Both replacements are already covered, so those

@@ -182,20 +182,14 @@ embeddings-cache = [
     # `purge_fragment_ids_from_cache` rewrites it after filtering, and
     # `delete_embeddings_cache` reads the row count from its footer.
     # At `>=17.0.0` a relock was free to cross a parquet major against
-    # caches already written under the old one. Bounding it is what let
-    # 25.0.1 be *read* rather than merely resolved — and reading it is
-    # what found the reason not to take it yet: pyarrow 25.0.1 ships no
-    # `py.typed` marker, which 24.0.0 does (verified against both
-    # wheels). Under mypy strict that turns every `pa.` and `pq.` call
-    # in creek/link/embeddings.py into `Any`, on the one module that
-    # writes persistent binary data. The only ways to take 25.x are an
-    # `ignore_missing_imports` override — which silently drops type
-    # checking this project has today — or adopting the third-party
-    # `pyarrow-stubs`, whose line still tracks pyarrow 20. Neither
-    # belongs in a lock-refresh lane, so the ceiling is `<25.0.0`: the
-    # floor records what the lock resolves and has always run, and
-    # #1594 owns the adoption once typing is restored (#1001).
-    "pyarrow>=24.0.0,<25.0.0",
+    # caches already written under the old one, so the band holds one
+    # major at a time (#1001). pyarrow ships no types from 25.0.1 on;
+    # mypy reads them from `pyarrow-stubs` in [dev], and the ceiling is
+    # the major those stubs describe. Move the two together. Read a new
+    # major's defaults before taking it: 25 turned `pre_buffer` on for
+    # `ParquetFile`, which loaded the whole vector column at once until
+    # creek/link/vector_matrix.py turned it off (#1594).
+    "pyarrow>=26.0.1,<27.0.0",
 ]
 ocr = [
     "pytesseract>=0.3",
@@ -290,6 +284,10 @@ dev = [
     "types-tqdm>=4.70.0.20260805",
     "types-docutils>=0.22.3.20260724",
     "lxml-stubs>=0.5.1",
+    # The types for pyarrow, which ships none. The version names the
+    # pyarrow it describes, so the band is held to the major the
+    # [embeddings-cache] extra declares (#1594).
+    "pyarrow-stubs>=26.0.1.20261230,<27",
 ]
 
 # This list is a SECOND, independent setuptools declaration surface,

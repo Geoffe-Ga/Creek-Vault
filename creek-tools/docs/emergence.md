@@ -29,6 +29,8 @@ The audit below maps each §10 criterion to its code path and test, so a future 
 
 CLI: `creek report --type unnamed --period weekly --vault <vault>`.
 
+Each entry keeps its note's id beside the link, as a comment Obsidian does not show. When a note is purged, every digest that lists it is deleted ([Cleaning and purge](cleaning-and-purge.md#purge-right-to-be-forgotten)).
+
 History persists to `00-Creek-Meta/Processing-Log/unnamed-history.json` so each run reports growth deltas. Each entry records the `tier_ceiling` it was taken under, and growth is only compared between entries at the same ceiling; an entry without one reads as `all`.
 
 ---

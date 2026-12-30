@@ -32,7 +32,7 @@ from creek.models import Dosage, Fragment, Frequency, Mode, Phase
 from creek.time import effective_authored_date
 from creek.vault.dataview import DATAVIEW_NOTE
 from creek.vault.links import link_safe_name
-from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
+from creek.vault.reader import FRONTMATTER_LOAD_ERRORS, at_tier, tiers_from_above
 
 if TYPE_CHECKING:
     from enum import StrEnum
@@ -235,7 +235,7 @@ def load_fragments_from_vault(
     Returns:
         Every admitted fragment, in sorted on-disk order.
     """
-    fragments: list[Fragment] = []
+    found: list[tuple[Fragment, dict[str, object]]] = []
     for md_file in contained_markdown(vault_path / "01-Fragments"):
         post = _safe_post(md_file)
         if post is None:
@@ -243,13 +243,13 @@ def load_fragments_from_vault(
         metadata = dict(post.metadata)
         if metadata.get("type") != "fragment":
             continue
-        if not within_ceiling(metadata, override):
-            continue
         try:
-            fragments.append(Fragment.model_validate(metadata))
+            found.append((Fragment.model_validate(metadata), metadata))
         except ValidationError:
             continue
-    return fragments
+    tiers = tiers_from_above(fragment for fragment, _raw in found)
+    marked = [at_tier(fragment, raw, tiers.get(fragment.id)) for fragment, raw in found]
+    return [fragment for fragment, raw in marked if within_ceiling(raw, override)]
 
 
 @dataclass

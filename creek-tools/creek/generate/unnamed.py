@@ -54,8 +54,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_UNNAMED_SUBPATH = ("10-Liminal", "Unnamed")
-_DIGESTS_SUBFOLDER = "Digests"
+UNNAMED_SUBPATH = ("10-Liminal", "Unnamed")
+"""The folder whose fragment notes a digest quotes, and that holds the digests."""
+DIGESTS_SUBFOLDER = "Digests"
+"""The folder beneath it that is written to, and so never read."""
+DIGEST_TYPE = "unnamed-digest"
+"""The ``type`` in a digest's front matter."""
 _HISTORY_SUBPATH = ("00-Creek-Meta", "Processing-Log", "unnamed-history.json")
 _DEFAULT_SIMILARITY_THRESHOLD = 0.7
 _EXCERPT_MAX_CHARS = 200
@@ -405,16 +409,17 @@ class UnnamedDigestGenerator:
         Returns:
             Path to the written digest file.
         """
-        digests_dir = vault_path.joinpath(*_UNNAMED_SUBPATH, _DIGESTS_SUBFOLDER)
+        digests_dir = vault_path.joinpath(*UNNAMED_SUBPATH, DIGESTS_SUBFOLDER)
         digests_dir.mkdir(parents=True, exist_ok=True)
         iso_year, iso_week, _ = week_start.isocalendar()
         filename = f"{iso_year}-W{iso_week:02d}.md"
         week_end = week_start + timedelta(days=_WEEK_LENGTH_DAYS - 1)
         digest_path = digests_dir / filename
-        body = open_note_links(body, vault_path)
+        # The ids stay in it so that a purge can tell which notes it quotes.
+        body = open_note_links(body, vault_path, keep_ids=True)
         post = frontmatter.Post(
             content=body,
-            type="unnamed-digest",
+            type=DIGEST_TYPE,
             week_start=week_start.isoformat(),
             week_end=week_end.isoformat(),
             # Reuse the prior stamp when nothing else changed so a re-run is
@@ -656,7 +661,7 @@ def _connected_components(
     return [buckets[root] for root in sorted(buckets)]
 
 
-def _excerpt_from_body(body: str) -> str:
+def excerpt_from_body(body: str) -> str:
     """Cut a short, single-line excerpt from a fragment's markdown body.
 
     Newlines collapse to spaces because the excerpt is rendered as a markdown
@@ -710,11 +715,11 @@ def _iter_unnamed_records(
         ``(fragment, body)`` per markdown file that validates as a
         :class:`Fragment`, in sorted path order.
     """
-    unnamed_dir = vault_path.joinpath(*_UNNAMED_SUBPATH)
+    unnamed_dir = vault_path.joinpath(*UNNAMED_SUBPATH)
     if not unnamed_dir.is_dir():
         return
     for md_file in vault_markdown(vault_path, unnamed_dir):
-        if _DIGESTS_SUBFOLDER in md_file.relative_to(unnamed_dir).parts:
+        if DIGESTS_SUBFOLDER in md_file.relative_to(unnamed_dir).parts:
             continue
         record = _load_fragment(md_file, override=override)
         if record is not None:
@@ -753,8 +758,35 @@ def _load_unnamed_with_excerpts(
         # sorted-first file's excerpt — the deterministic successor to the old
         # "first unsorted rglob match wins". Plain assignment would be
         # last-wins: the same arbitrary pick, pointed the other way.
-        excerpts.setdefault(fragment.id, _excerpt_from_body(body))
+        excerpts.setdefault(fragment.id, excerpt_from_body(body))
     return fragments, excerpts
+
+
+def heading_line(title: str) -> str:
+    """Return the line a digest opens a fragment's entry with.
+
+    Shared, as :func:`excerpt_line` is, with the purge, which finds a digest
+    from before #2369 by what it quotes.
+
+    Args:
+        title: The fragment's title.
+
+    Returns:
+        A markdown heading.
+    """
+    return f"### {title}"
+
+
+def excerpt_line(excerpt: str) -> str:
+    """Return the line a digest quotes a fragment's words on.
+
+    Args:
+        excerpt: What :func:`excerpt_from_body` cut from the fragment's body.
+
+    Returns:
+        A markdown list item.
+    """
+    return f"- Excerpt: {excerpt}"
 
 
 def _render_fragments_section(
@@ -778,14 +810,14 @@ def _render_fragments_section(
         created = effective_authored_at(frag).date().isoformat()
         lines.extend(
             (
-                f"### {frag.title}\n",
+                f"{heading_line(frag.title)}\n",
                 f"- Link: [[{frag.id}]]",
                 f"- Created: {created}",
             )
         )
         excerpt = excerpts.get(frag.id, "")
         if excerpt:
-            lines.append(f"- Excerpt: {excerpt}")
+            lines.append(excerpt_line(excerpt))
         lines.append("")
     return "\n".join(lines) + "\n"
 

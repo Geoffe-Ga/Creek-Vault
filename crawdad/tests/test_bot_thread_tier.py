@@ -199,15 +199,15 @@ async def test_staged_batch_ceiling_inherits_intimate_parent(
     assert batch.privacy_tier_ceiling == "intimate"
 
 
-async def test_capture_gate_refuses_thread_inside_intimate_parent(
+async def test_capture_gate_refuses_thread_inside_all_parent(
     tmp_path: Path,
 ) -> None:
-    """Call site 3: bot-capture refuses a thread whose parent is ``intimate``.
+    """Call site 3: bot-capture refuses a thread whose parent is ``all``.
 
-    ``intimate`` is not in ``CAPTURE_ADMITTED_TIERS``; before #1265 the thread
+    ``all`` is not in ``CAPTURE_ADMITTED_TIERS``; before #1265 the thread
     resolved to ``personal`` and capture wrote the message anyway.
     """
-    config = _config(tmp_path, {_PARENT_ID: "intimate"})
+    config = _config(tmp_path, {_PARENT_ID: "all"})
     message: Any = _FakeMessage(
         author=_FakeAuthor(id=_USER_ID),
         channel=_FakeThread(id=_THREAD_ID, parent_id=_PARENT_ID),

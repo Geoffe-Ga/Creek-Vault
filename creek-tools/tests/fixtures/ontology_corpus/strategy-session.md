@@ -1,5 +1,7 @@
 ---
 date: $authored
+source:
+  platform: journal
 ---
 # Strategy session $label
 
