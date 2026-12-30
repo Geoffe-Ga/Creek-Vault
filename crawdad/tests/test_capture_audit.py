@@ -210,6 +210,37 @@ def test_audit_refuses_an_intimate_channel(
     assert "intimate" in audit.reason
 
 
+@pytest.mark.parametrize(
+    ("carried", "verdict"),
+    [
+        (None, CaptureVerdict.REFUSED),
+        ("personal", CaptureVerdict.REFUSED),
+        ("intimate", CaptureVerdict.ADMITTED),
+    ],
+)
+def test_audit_admits_an_intimate_channel_only_when_its_records_say_so(
+    config: CrawDadConfig,
+    tmp_path: Path,
+    carried: str | None,
+    verdict: CaptureVerdict,
+) -> None:
+    """#1262: widening the gate must not bless what an older build wrote.
+
+    The gate admits ``intimate`` now, but only because a record can carry it.
+    A directory whose records do not would still be filed as ``personal``, so
+    it stays refused, as it was before the gate widened.
+    """
+    record = _record("9", "2026-06-01T09:00:00+00:00", "ada")
+    if carried is not None:
+        record["privacy_tier"] = carried
+    root = tmp_path / "tree"
+    _write_channel(root, str(INTIMATE_ID), [record], date="2026-06-01")
+
+    audit = _by_label(config, root)[str(INTIMATE_ID)]
+
+    assert audit.verdict is verdict
+
+
 def test_audit_refuses_a_channel_declared_all(
     config: CrawDadConfig, capture_dir: Path
 ) -> None:

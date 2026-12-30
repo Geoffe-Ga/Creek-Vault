@@ -37,6 +37,7 @@ from creek.link.embeddings import (
     fragment_embedding_text,
 )
 from creek.link.vector_matrix import (
+    CACHE_ROW_GROUP_ROWS,
     CacheRowMeta,
     EmbeddingMatrix,
     GrowingMatrix,
@@ -299,6 +300,56 @@ class TestCacheFormatIsUnchanged:
         result = _pass(fragments, cache)
 
         assert result.computed == 2
+
+    def test_a_cache_whose_vectors_are_not_lists_is_recomputed(
+        self, tmp_path: Path
+    ) -> None:
+        """An ``embedding`` column of plain text is malformed, never a crash."""
+        fragments = _fragments(2)
+        cache = tmp_path / "embeddings.parquet"
+        linker = EmbeddingLinker(config=CreekConfig().embeddings)
+        linker.save_cache(_legacy_entries(linker, fragments), cache)
+        table = pq.read_table(cache)
+        text = pa.array(["not", "vectors"], type=pa.string())
+        column = table.schema.get_field_index("embedding")
+        pq.write_table(table.set_column(column, "embedding", text), cache)
+
+        with pytest.raises(ValueError, match="no vector"):
+            list(iter_cache_vectors(cache))
+        result = _pass(fragments, cache)
+
+        assert result.computed == 2
+
+    def test_streaming_the_vectors_never_holds_the_whole_column(
+        self, tmp_path: Path
+    ) -> None:
+        """Arrow's own buffers stay at a few row groups, not the file (#1594).
+
+        pyarrow 25 began fetching every row group before the first batch
+        unless told not to. ``tracemalloc`` cannot see that memory, so this
+        reads Arrow's pool.
+        """
+        rows = CACHE_ROW_GROUP_ROWS * 16
+        matrix = np.random.default_rng(1594).random((rows, _DIMS), dtype=np.float32)
+        metas = [
+            CacheRowMeta(
+                fragment_id=f"frag-1594stream{index:05d}",
+                content_hash="h",
+                model_name="m",
+                computed_at=datetime(2026, 12, 30, tzinfo=UTC),
+                route="local",
+            )
+            for index in range(rows)
+        ]
+        cache = tmp_path / "embeddings.parquet"
+        linker = EmbeddingLinker(config=CreekConfig().embeddings)
+        linker.save_cache_matrix(metas, matrix, cache)
+
+        base = pa.total_allocated_bytes()
+        held = [pa.total_allocated_bytes() - base for _ in iter_cache_vectors(cache)]
+
+        assert len(held) == 16
+        assert max(held) < matrix.nbytes / 2
 
 
 class TestEmbeddingMatrix:

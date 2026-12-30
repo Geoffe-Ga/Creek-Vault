@@ -304,6 +304,14 @@ to locate the originating commit for any reference below.
   an attachment, a link or an emoji, or are very short, are left out by default,
   and the run now says how many of each. The `cleaning.discord` settings that
   govern it were read by nothing, and now work (#2496).
+- **A captured Discord channel keeps the privacy level you declared for it.**
+  The CrawDad bot now writes the level from `channel_privacy_tiers` on each
+  message it captures, with the channel's and the author's Discord ids, and
+  Creek files the note at that level. So the bot captures channels declared
+  `intimate`, which it used to refuse because their notes would have become
+  `personal`. Notes from a channel declared `open` are now `open`; they used to
+  be `personal`. A channel declared `all` is still not captured. A note already
+  in your vault keeps its level (#1262).
 - **An unzipped Substack export's subscriber lists are never imported.** Read
   as a folder by `creek process`, or by the spreadsheet and plain-text readers,
   the export's `email_list*.csv`, `*.delivers.csv` and `*.opens.csv` each became
@@ -548,6 +556,12 @@ to locate the originating commit for any reference below.
   Every import also masks keys, passwords, card and Social Security numbers in
   the note (`masked:`) and names the emails, phone numbers and IP addresses it
   leaves (`contains:`). The imported file is unchanged.
+- **The decisions report gives the right reason for holding a note back
+  (#2380).** It still said that a note with no `privacy_tier` counts as
+  `intimate`, and to re-run `creek classify`. Neither is true since a note's
+  privacy level became yours. It now says that the note is marked `intimate`
+  and that you let it in by changing `privacy_tier` on the note. The `notice`
+  of `creek.report` over MCP carries the same words.
 - **A reflection that cannot be grounded no longer reads the whole vault.**
   The managed vault image has no local embedding model, and a reflection paid
   by the writer's own key takes the local route. Every such reflection, and
@@ -2689,6 +2703,13 @@ to locate the originating commit for any reference below.
   IPv4 and IPv6 literals are still refused. `1.0x1:443` was accepted before
   this change and is refused now.
 
+- **pyarrow moves from 24 to 26, and the embeddings cache is type-checked for the
+  first time.** pyarrow ships no types of its own any more, so `pyarrow-stubs` joins
+  the `dev` extra, held to the same major. pyarrow 24 only claimed to have types:
+  nearly every call was `Any`. A cache written by 24 loads and purges as before. 25
+  also began reading ahead by default, which would have loaded every vector at once in
+  a link pass, so Creek turns that off. A cache whose `embedding` column holds no
+  lists is now recomputed like any other malformed cache, not a crash (#1594).
 - Ship `numpy` and `pyarrow` in the managed vault image so the pool-route bulk
   link pass behind `POST /v1/links` can compute resonances and persist
   `00-Creek-Meta/embeddings.parquet` (#1904). Their pins (unchanged:

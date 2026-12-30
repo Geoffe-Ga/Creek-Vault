@@ -161,38 +161,44 @@ later Tier-A ingest. A message is captured only when **both** hold:
    other bots, and channels the operator never allowlisted.
 2. The channel's declared privacy tier (`_channel_tier`, reading
    `attachments.channel_privacy_tiers`) is in `CAPTURE_ADMITTED_TIERS`
-   = `{"open", "personal"}`:
+   = `{"open", "personal", "intimate"}`:
 
    | Declared tier | Captured? |
    |---|---|
-   | `open` | yes (narrower than needed once landed) |
-   | `personal` | yes (exact match) |
+   | `open` | yes, filed as `open` |
+   | `personal` | yes, filed as `personal` |
+   | `intimate` | yes, filed as `intimate` (#1262) |
    | unset (no `channel_privacy_tiers` entry, and no parent with one) | yes — `_channel_tier` falls back to `personal` |
-   | `intimate` | **no** |
-   | `all` | **no** — admits intimate content by definition |
+   | `all` | **no** — a reader's ceiling, not a tier a note can have |
 
    "Declared tier" is the **resolved** tier, not the raw entry for
    `message.channel.id`. Inside a thread, `message.channel.id` is the
    *thread's* id, so `_channel_tier` also looks up
    `discord.Thread.parent_id` and takes the most restrictive of the two
    by `crawdad.intents.CEILING_RANK` — the one tier-ordering table
-   (#1265). A thread in an `intimate` parent is therefore refused even
-   when the thread itself is unlisted, and a thread may declare itself
-   stricter than an `open` parent. A parent that cannot be determined
+   (#1265). A thread in an `intimate` parent is therefore captured as
+   `intimate` even when the thread itself is unlisted, and a thread may
+   declare itself stricter than an `open` parent. A parent that cannot be determined
    contributes nothing, so the fail-closed `personal` default stands.
 
-   A capture record carries no tier field, and the creek-tools side
-   that stages the capture dir drops channel metadata, so a captured
-   message lands downstream as `unclassified`, which ranks *with*
-   `personal` (`creek_mcp/tier_ceiling.py`, #961). Writing an
-   `intimate` channel into capture would be a silent privacy
-   de-escalation — capture must not carry content whose ceiling it
-   cannot represent.
+   The record carries that resolved tier as `privacy_tier` (#1262), and
+   `creek/ingest/discord.py` files the note at it. That is the only
+   reason `intimate` is admitted, so `MessageCapture` takes the tier as a
+   required argument: a record written without it would be filed as
+   `personal`, a silent privacy de-escalation. On the creek side:
+
+   - a note takes the strictest tier of its messages and of any message
+     a reply in it quotes;
+   - a record with no tier (an older build's) takes the strictest tier
+     its channel's other records name, and never less than `personal`;
+   - a tier creek cannot read, `all` included, is filed as `intimate`;
+   - a note already in the vault keeps the tier it has, because the tier
+     there is the owner's (creek-tools ADR-0021).
 
 The tier gate is **capture-scoped only**. `channel_privacy_tiers` has
 never gated whether the bot *replies* in a channel and still does not
-— an `intimate` channel still gets `/crawdad` and free-text replies;
-it is just never written to the capture log.
+— an `all` channel still gets `/crawdad` and free-text replies; it is
+just never written to the capture log.
 
 The gate (`_capture_allowed`) is evaluated *inside*
 `CrawDadClient._capture_message`'s `try`, so a gate that raises (a
@@ -207,10 +213,9 @@ not once per channel — a channel's history contains messages from
 non-allowlisted users and other bots that a channel-level check would
 wave through.
 
-`CAPTURE_ADMITTED_TIERS` may only widen once #1262 lands: carrying the
-tier end-to-end from the capture record through staging into fragment
-frontmatter, so an `intimate` channel can be captured faithfully
-instead of refused outright.
+`CAPTURE_ADMITTED_TIERS` may only hold tiers creek-tools can file a note
+at. Widen it again only together with the creek side, and with a test
+that reads the note that was written, not just the JSONL.
 
 **Remediating a pre-#1052 tree (#1264).** The gate above is
 write-time-only; it never re-examines what an older build already
@@ -222,13 +227,17 @@ audit read-only by default, purge dry-run unless `--apply`. It
 re-derives the gate's verdict from `crawdad.yaml`, so it must never
 grow a second copy of the gate's rules: `_verdict_for` reads
 `allowed_channel_ids` and `CAPTURE_ADMITTED_TIERS` directly, in the
-same order `_capture_allowed` does.
+same order `_capture_allowed` does. It adds one check of the records
+themselves: an `intimate` channel's directory in which no record says
+`intimate` was not written by today's gate and would be filed as
+`personal`, so it stays `REFUSED` (#1262).
 
-Two limits are structural, not provisional. **Only channel-level
-conditions are re-derivable**: `_record_for` writes no user id and no
-channel id, so `allowed_user_ids` cannot be re-evaluated from disk and
-purge therefore operates on whole channel directories, never on
-individual records. **Only id-labelled directories get a verdict**:
+Two limits hold for what an older build wrote. **Only channel-level
+conditions are re-derivable**: records from before #1262 have no user id
+and no channel id, so `allowed_user_ids` cannot be re-evaluated from disk
+and purge therefore operates on whole channel directories, never on
+individual records. (Newer records carry `author.id`, `author.isBot` and
+`channelId`; purge does not use them yet.) **Only id-labelled directories get a verdict**:
 `_channel_label` prefers the channel *name*, and a name cannot be
 mapped back to an id offline, so name-labelled dirs are reported
 `UNRESOLVED` and left alone until the operator names one with

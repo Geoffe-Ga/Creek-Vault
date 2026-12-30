@@ -1,14 +1,14 @@
 """Audit and purge a pre-#1052 bot-capture tree (#1264).
 
 #1052 moved the capture write behind the allowlist + tier gate, so no *new*
-record can name a non-allowlisted user or channel, and no ``intimate``/``all``
-channel is written at all. It did nothing about what a pre-fix build already
-wrote. An operator who ran with ``capture_enabled: true`` before that fix has a
-``<vault>/<capture_subpath>/`` tree holding messages from strangers, other
-bots, and channels they declared ``intimate`` — all of it untiered, and all of
-it still ingestible, because ``creek.ingest.discord.stage_capture_as_data_package``
-iterates every channel dir with no allowlist or tier filter and the result lands
-as ``unclassified``, which ranks *with* ``personal``.
+record can name a non-allowlisted user or channel, and a channel's declared
+tier is either carried on the record (#1262) or the channel is refused. It did
+nothing about what a pre-fix build already wrote. An operator who ran with
+``capture_enabled: true`` before that fix has a ``<vault>/<capture_subpath>/``
+tree holding messages from strangers, other bots, and channels they declared
+``intimate`` — all of it untiered, and all of it still ingestible, because
+``creek.ingest.discord.stage_capture_as_data_package`` iterates every channel dir
+with no allowlist or tier filter and an untiered record is filed as ``personal``.
 
 This module is the remediation helper. Two design rules bound it:
 
@@ -24,18 +24,27 @@ and the operator deletes it by hand, which is the status quo.
 The purge unit
 --------------
 
-**A whole channel directory, never an individual record.** A capture record
-carries only ``author.name`` — a mutable display name, not a user id — and no
-channel id at all (:func:`crawdad.capture._record_for`). So of the three things
-the gate checks, only the channel-level ones are re-derivable from disk:
+**A whole channel directory, never an individual record.** A record written
+before #1262 carries only ``author.name`` — a mutable display name, not a user
+id — and no channel id at all. So of the three things the gate checks, only the
+channel-level ones are re-derivable from such a tree:
 
 ===========================  ====================================
-Gate condition               Re-derivable from a capture record?
+Gate condition               Re-derivable from an old record?
 ===========================  ====================================
 channel in allowlist         only when the dir is id-labelled
 channel tier admitted        only when the dir is id-labelled
-author in ``allowed_user_ids``  **no** — no user id is stored
+author in ``allowed_user_ids``  **no** — no user id was stored
 ===========================  ====================================
+
+Records written since #1262 do carry ``author.id`` and ``channelId``
+(:func:`crawdad.capture._record_for`). This module does not use them yet, and
+the old ones it exists for will never have them.
+
+They also carry the channel's ``privacy_tier``, which is why the gate now admits
+``intimate``. An older directory of an ``intimate`` channel does not, and would
+still be filed as ``personal``, so it stays ``REFUSED`` (see
+:func:`_verdict_for`).
 
 Selectively deleting the records of a non-allowlisted *user* would therefore
 mean matching on a spoofable display name and either destroying legitimate
@@ -63,8 +72,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from crawdad.capture import iter_channel_records
+from crawdad.capture import PRIVACY_TIER_KEY, iter_channel_records
 from crawdad.config import CAPTURE_ADMITTED_TIERS, DEFAULT_CHANNEL_TIER
+from crawdad.intents import PrivacyTierCeiling
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -92,8 +102,8 @@ _MIN_SNOWFLAKE_DIGITS: int = 15
 
 _LIMITATION_NOTE: str = (
     "Note: purge removes whole channel directories, never individual records. A\n"
-    "capture record stores the author's display name but no user id and no\n"
-    "channel id, so allowed_user_ids cannot be re-evaluated from disk: an\n"
+    "record written by an older build stores the author's display name but no\n"
+    "user id and no channel id, so allowed_user_ids is not re-evaluated: an\n"
     "admitted directory may still hold messages from users who were never\n"
     "allowlisted. The authors column is how you spot them; removing them means\n"
     "removing the whole directory."
@@ -189,8 +199,23 @@ def _resolve_channel_id(label: str) -> int | None:
     return int(label)
 
 
+def _lands_too_low(tier: str | None, carried: frozenset[str]) -> bool:
+    """Whether a channel's records would be filed as less private than *tier*.
+
+    A record without a ``privacy_tier`` is filed as ``personal``. That is right
+    for every channel but an ``intimate`` one, whose records are only safe to
+    ingest once at least one of them says so: creek files the unmarked rest of a
+    directory at the strictest tier its other records name.
+    """
+    return tier == PrivacyTierCeiling.INTIMATE and tier not in carried
+
+
 def _verdict_for(
-    channel_id: int | None, tier: str | None, *, config: CrawDadConfig
+    channel_id: int | None,
+    tier: str | None,
+    carried: frozenset[str],
+    *,
+    config: CrawDadConfig,
 ) -> tuple[CaptureVerdict, str]:
     """Apply the current capture gate to a resolved channel, returning why.
 
@@ -198,6 +223,10 @@ def _verdict_for(
     the same order — allowlist first, then tier membership in
     :data:`~crawdad.config.CAPTURE_ADMITTED_TIERS`. The user-level condition is
     deliberately absent; see the module docstring.
+
+    *carried* is the tiers the directory's records name. The gate admits an
+    ``intimate`` channel because the record it writes says so (#1262), so a
+    directory whose records do not is not one the gate would write.
     """
     if channel_id is None:
         return (
@@ -214,7 +243,13 @@ def _verdict_for(
         return (
             CaptureVerdict.REFUSED,
             f"channel {channel_id} is declared {tier!r}, which capture refuses "
-            "because a capture record cannot carry that ceiling",
+            "because it is not a tier a note can be filed at",
+        )
+    if _lands_too_low(tier, carried):
+        return (
+            CaptureVerdict.REFUSED,
+            f"channel {channel_id} is declared {tier!r}, but no record here says "
+            "so, and ingest would file them as less private than that",
         )
     return (
         CaptureVerdict.ADMITTED,
@@ -244,6 +279,12 @@ def _record_timestamp(record: dict[str, object]) -> str | None:
     return raw if isinstance(raw, str) else None
 
 
+def _record_tier(record: dict[str, object]) -> str | None:
+    """The record's ``privacy_tier`` when it is a string, else ``None``."""
+    raw = record.get(PRIVACY_TIER_KEY)
+    return raw if isinstance(raw, str) else None
+
+
 def _record_author(record: dict[str, object]) -> str | None:
     """The record's ``author.name`` when present and non-empty, else ``None``."""
     author = record.get("author")
@@ -261,13 +302,15 @@ class _Summary:
     first_timestamp: str | None
     last_timestamp: str | None
     authors: tuple[str, ...]
+    tiers: frozenset[str]
 
 
 def _summarise(channel_dir: Path) -> _Summary:
-    """Count records and collect the timestamp range + distinct authors."""
+    """Count records and collect the timestamp range, authors and tiers named."""
     count = 0
     timestamps: list[str] = []
     authors: set[str] = set()
+    tiers: set[str] = set()
     for record in iter_channel_records(channel_dir):
         count += 1
         stamp = _record_timestamp(record)
@@ -276,11 +319,15 @@ def _summarise(channel_dir: Path) -> _Summary:
         author = _record_author(record)
         if author is not None:
             authors.add(author)
+        tier = _record_tier(record)
+        if tier is not None:
+            tiers.add(tier)
     return _Summary(
         record_count=count,
         first_timestamp=min(timestamps, default=None),
         last_timestamp=max(timestamps, default=None),
         authors=tuple(sorted(authors)),
+        tiers=frozenset(tiers),
     )
 
 
@@ -295,8 +342,8 @@ def _audit_channel_dir(channel_dir: Path, config: CrawDadConfig) -> ChannelAudit
             channel_id, DEFAULT_CHANNEL_TIER
         )
     )
-    verdict, reason = _verdict_for(channel_id, tier, config=config)
     summary = _summarise(channel_dir)
+    verdict, reason = _verdict_for(channel_id, tier, summary.tiers, config=config)
     return ChannelAudit(
         label=label,
         verdict=verdict,

@@ -19,6 +19,9 @@ Each message object::
         "author": {"name": "..."},
         "reference": {"messageId": "..."}
     }
+
+A message the CrawDad bot captured also says how private its channel was declared
+(``privacy_tier``), and the note lands at that level (#1262).
 """
 
 from __future__ import annotations
@@ -29,12 +32,14 @@ import re
 import shutil
 from collections import Counter
 from datetime import datetime, timedelta
+from functools import reduce
 from operator import itemgetter
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
 from rich.console import Console
@@ -57,6 +62,13 @@ from creek.ingest.discord_exporter import (
     read_exporter_file,
 )
 from creek.ingest.export_source import ExportIngestor, export_directories
+from creek.models import PrivacyTier
+from creek.vault.tier_reading import (
+    DEFAULT_TIER,
+    UNREADABLE_TIER,
+    declares_tier,
+    parse_tier,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +87,9 @@ _SAVED_CHANNEL = "saved_channel"
 
 _CHANNEL_INDEX = "index.json"
 """The package's own list of its channels, by id, beside their folders."""
+
+_TIER_KEY: Final[str] = "privacy_tier"
+"""Where a captured message, its channel and its note each say how private they are."""
 
 _LEFT_OUT_REASONS: Final[dict[str, str]] = {
     "media_only": "only an attachment",
@@ -141,6 +156,68 @@ def _channel_index(messages_dir: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return index if isinstance(index, dict) else {}
+
+
+# ---- How private a message is (#1262) ----
+
+
+def _tier_on(record: dict[str, Any]) -> PrivacyTier:
+    """Return the level a message or a channel declares.
+
+    Args:
+        record: A message, or a channel's metadata.
+
+    Returns:
+        The level; ``unclassified`` when it declares none, and ``intimate`` for
+        a word that is not a level, as for any other mark (ADR-0021).
+    """
+    if not declares_tier(record):
+        return PrivacyTier.UNCLASSIFIED
+    return parse_tier(record[_TIER_KEY]) or UNREADABLE_TIER
+
+
+def _strictest(tiers: Iterable[PrivacyTier]) -> PrivacyTier:
+    """Return the most private of *tiers*, ``unclassified`` when none is declared."""
+    # Deferred import: creek.classify pulls heavy deps; keep import light.
+    from creek.classify.privacy_pass import escalate
+
+    return reduce(escalate, tiers, PrivacyTier.UNCLASSIFIED)
+
+
+def _tier_of_group(
+    group: list[dict[str, Any]],
+    msg_index: dict[str, dict[str, Any]],
+    channel_tier: PrivacyTier,
+) -> PrivacyTier:
+    """Return the level the note made of *group* is filed at.
+
+    A note is as private as the most private words in it, and those include the
+    message a reply quotes. Each message counts at the level it declares. One
+    that declares none, written by a bot from before #1262, counts at its
+    channel's, but never below ``personal``: only a message that says ``open``
+    is ``open``.
+
+    Args:
+        group: The messages of the note.
+        msg_index: Every message of the channel, to find the quoted ones in.
+        channel_tier: The strictest level any message of the channel declares.
+
+    Returns:
+        The level, or ``unclassified`` when nothing here declares one, which is
+        every export that did not come from the bot.
+    """
+    quoted = [
+        msg_index[number]
+        for number in map(_get_reference_id, group)
+        if number is not None and number in msg_index
+    ]
+    declared = [_tier_on(message) for message in (*group, *quoted)]
+    if _strictest((channel_tier, *declared)) is PrivacyTier.UNCLASSIFIED:
+        return PrivacyTier.UNCLASSIFIED
+    unmarked = _strictest((channel_tier, DEFAULT_TIER))
+    return _strictest(
+        unmarked if tier is PrivacyTier.UNCLASSIFIED else tier for tier in declared
+    )
 
 
 # ---- Attachments ----
@@ -702,6 +779,7 @@ class DiscordIngestor(ExportIngestor):
             "channel_id": channel_id,
             "channel_name": str(data.get("name") or channel_dir.name),
             "channel_type": str(data.get("type", "text" if data else "unknown")),
+            _TIER_KEY: _tier_on(data).value,
         }
         if data.get("name") or not index:
             return channel
@@ -738,6 +816,7 @@ class DiscordIngestor(ExportIngestor):
         filed_before = _EarlierGroups(messages)
         name = _name_of(channel)
         channel_id = channel.get("channel_id", "unknown")
+        channel_tier = _tier_on(channel)
 
         fragments: list[ParsedFragment] = []
         for group in _group_messages(_oldest_first(messages)):
@@ -750,6 +829,9 @@ class DiscordIngestor(ExportIngestor):
             )
             if fragment is None:
                 continue
+            fragment.metadata[_TIER_KEY] = _tier_of_group(
+                group, msg_index, channel_tier
+            )
             earlier = self._earlier_form(
                 filed_before.claim(group), msg_index, name.former
             )
@@ -1043,7 +1125,9 @@ class DiscordIngestor(ExportIngestor):
         Produces frontmatter with a title, source platform, channel,
         timestamps, and participant information. FEAT-031: the message's
         source-side ``timestamp`` (preserved with its native offset) lands
-        on ``authored_at``.
+        on ``authored_at``. A level its messages declared lands on
+        ``privacy_tier`` (#1262); without one the key is left out, and the
+        import settles it (:func:`creek.ingest.intake.settle_tier`).
 
         Issue #880: the ``title`` key is emitted here rather than left to
         :func:`creek.ingest.base.assemble_ingested_fragment`'s filename-stem
@@ -1084,6 +1168,9 @@ class DiscordIngestor(ExportIngestor):
         }
         if authored_at is not None:
             frontmatter_dict["authored_at"] = authored_at.isoformat()
+        tier = _tier_on(fragment.metadata)
+        if tier is not PrivacyTier.UNCLASSIFIED:
+            frontmatter_dict[_TIER_KEY] = tier.value
         return frontmatter_dict
 
 
@@ -1092,7 +1179,8 @@ class DiscordIngestor(ExportIngestor):
 # The CrawDad bot-capture path logs each message to
 # ``<capture_dir>/<channel>/<date>.jsonl`` — one JSON object per line in the
 # lowercase message schema this ingestor already reads (``id`` / ``timestamp`` /
-# ``content`` / ``author`` / optional ``reference``). To consume it without a
+# ``content`` / ``author`` / optional ``reference``), and since #1262 with the
+# channel's id and declared ``privacy_tier`` on each. To consume it without a
 # parser rewrite, the helpers below reshape the capture dir into the
 # Data-Package layout (``messages/<channel>/messages.json`` + ``channel.json``)
 # that :meth:`DiscordIngestor.discover` expects.
@@ -1126,8 +1214,9 @@ def _read_capture_messages(channel_dir: Path) -> list[dict[str, Any]]:
     """Read every JSONL line under one capture channel dir, deduped and sorted.
 
     Discord message ids are stable, so a line repeated across the live stream
-    and a backfill collapses to one message (keyed by id). Returns the messages
-    sorted chronologically by ``timestamp`` so reply/time grouping stays correct.
+    and a backfill collapses to one message (keyed by id), at the strictest
+    level any of its lines declares. Returns the messages sorted chronologically
+    by ``timestamp`` so reply/time grouping stays correct.
 
     Args:
         channel_dir: A ``<capture_dir>/<channel>/`` directory of ``*.jsonl``.
@@ -1147,8 +1236,34 @@ def _read_capture_messages(channel_dir: Path) -> list[dict[str, Any]]:
                 logger.warning("Skipping malformed capture line in %s", jsonl)
                 continue
             if isinstance(obj, dict) and obj.get("id"):
-                by_id[str(obj["id"])] = obj
+                number = str(obj["id"])
+                if number in by_id:
+                    obj[_TIER_KEY] = _strictest(map(_tier_on, (by_id[number], obj)))
+                by_id[number] = obj
     return sorted(by_id.values(), key=_capture_sort_key)
+
+
+def _staged_channel(name: str, messages: list[dict[str, Any]]) -> dict[str, str]:
+    """Return the ``channel.json`` for one captured channel (#1262).
+
+    Args:
+        name: The capture folder, which the bot names after the channel.
+        messages: Every message captured there.
+
+    Returns:
+        The channel's name, its Discord id and the strictest level any message
+        declares. The id is the folder's name when no message carries one, or
+        when two channels of one name share the folder. The level is left out
+        when no message declares any.
+    """
+    numbers = {
+        str(message["channelId"]) for message in messages if "channelId" in message
+    }
+    channel = {"id": numbers.pop() if len(numbers) == 1 else name, "name": name}
+    tier = _strictest(map(_tier_on, messages))
+    if tier is PrivacyTier.UNCLASSIFIED:
+        return channel
+    return channel | {_TIER_KEY: tier.value}
 
 
 def stage_capture_as_data_package(capture_dir: Path, staging_dir: Path) -> None:
@@ -1157,6 +1272,7 @@ def stage_capture_as_data_package(capture_dir: Path, staging_dir: Path) -> None:
     Writes ``staging_dir/messages/<channel>/messages.json`` (deduped by stable
     message id, chronologically sorted) plus a ``channel.json`` so the existing
     :class:`DiscordIngestor` reads the captured messages with no parser rewrite.
+    Both keep the level the operator declared for the channel (#1262).
 
     Args:
         capture_dir: The ``<vault>/discord-capture`` root the bot appends to.
@@ -1175,7 +1291,7 @@ def stage_capture_as_data_package(capture_dir: Path, staging_dir: Path) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "messages.json").write_text(json.dumps(messages), encoding="utf-8")
         (out_dir / "channel.json").write_text(
-            json.dumps({"id": channel, "name": channel}), encoding="utf-8"
+            json.dumps(_staged_channel(channel, messages)), encoding="utf-8"
         )
 
 

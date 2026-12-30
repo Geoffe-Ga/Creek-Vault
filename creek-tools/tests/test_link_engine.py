@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -19,7 +21,10 @@ from tests.helpers import write_fragment_file as _write_fragment
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
+
+_PYARROW_24_CACHE = (
+    Path(__file__).parent / "fixtures" / "embeddings_cache" / "pyarrow-24.parquet"
+)
 
 
 def test_run_link_zero_for_empty_vault(tmp_path: Path) -> None:
@@ -1515,3 +1520,33 @@ class TestEmbeddingsCacheParquetFormat:
         assert cache_path.exists()
         assert delete_embeddings_cache(cache_path) == 3
         assert not cache_path.exists()
+
+    def test_a_cache_written_by_pyarrow_24_is_still_read_and_purged(
+        self, tmp_path: Path
+    ) -> None:
+        """A vault's cache from before the pyarrow 26 move needs no re-embedding.
+
+        ``embeddings_cache/pyarrow-24.parquet`` is :meth:`_entries` saved by
+        ``save_cache`` under pyarrow 24.0.0, the release every earlier vault
+        ran (#1594). Both readers and the purge rewrite are run on it.
+        """
+        import pyarrow.parquet as pq
+
+        from creek.link.embeddings import purge_fragment_ids_from_cache
+        from creek.link.vector_matrix import iter_cache_vectors, read_cache_meta
+
+        cache_path = tmp_path / "embeddings.parquet"
+        shutil.copyfile(_PYARROW_24_CACHE, cache_path)
+        linker = EmbeddingLinker(config=EmbeddingsConfig(model="all-MiniLM-L6-v2"))
+        entries = self._entries()
+
+        written_by = pq.read_metadata(cache_path).created_by
+        assert written_by == "parquet-cpp-arrow version 24.0.0"
+        assert linker.load_cache(cache_path) == entries
+        assert [row["fragment_id"] for row in read_cache_meta(cache_path)] == [*entries]
+        blocks = [block.tolist() for _, block in iter_cache_vectors(cache_path)]
+        assert blocks == [[entry.vector for entry in entries.values()]]
+
+        assert purge_fragment_ids_from_cache(cache_path, ["frag-1"]) == 1
+        del entries["frag-1"]
+        assert linker.load_cache(cache_path) == entries
