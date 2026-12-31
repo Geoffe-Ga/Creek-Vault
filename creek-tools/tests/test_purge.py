@@ -15,7 +15,7 @@ import re
 import shutil
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import frontmatter
 import pytest
@@ -31,9 +31,6 @@ from creek.purge.engine import (
     _str_list,
 )
 from creek.vault import writer as vault_writer
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 runner = CliRunner()
 
@@ -5099,7 +5096,7 @@ def test_the_deleted_files_table_is_capped_and_says_how_many_it_hid(
         fragments_affected=len(paths),
     )
 
-    _render_purge_result(result)
+    _render_purge_result(result, Path("/v"))
 
     out = capsys.readouterr().out
     assert paths[0] in out
@@ -5710,6 +5707,7 @@ def test_the_cli_reports_both_erasure_counters(
             ledger_rows_removed=3,
             meta_artifacts_removed=7,
         ),
+        Path("/v"),
     )
 
     out = capsys.readouterr().out

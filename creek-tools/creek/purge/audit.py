@@ -62,13 +62,27 @@ PurgeOutcomeStatus = Literal["complete", "partial"]
 """``outcome`` entries set this to record whether the body ran to completion."""
 
 
+class ReportMention(BaseModel):
+    """One kept report that names an erased note.
+
+    Attributes:
+        path: The report, relative to the vault.
+        lines: Its lines that do, as ``--lines`` takes them: ``14,32,40-52``.
+    """
+
+    path: str
+    lines: str
+
+
 class PurgeAuditEntry(BaseModel):
     """A single purge audit log entry.
 
     Attributes:
         timestamp: UTC ISO-format datetime of the purge.
         operation: Operation name (``fragment``, ``source``,
-            ``classifications``, ``daterange``, ``vault``).
+            ``classifications``, ``daterange``, ``vault``), or
+            ``redact-report`` when the owner blanked lines of a kept report,
+            whose ``criteria`` hold its path and the line numbers (#2631).
         criteria: Structured input that drove the purge (e.g. fragment
             ID, source platform, date range).
         affected_fragments: Fragment IDs touched by the operation.
@@ -140,6 +154,11 @@ class PurgeAuditEntry(BaseModel):
             the outcome line reported a completed erasure while the
             source-path → fragment-id → content-hash mapping survived
             in the vault.
+        report_mentions: Where the reports the owner keeps still name an
+            erased note (#2631): a path and line numbers, and never the words,
+            because this log outlives every purge.
+        reports_unread: The kept reports, or folders of them, that could not
+            be read in full.
         operator: Who performed the purge.
         dry_run: Whether the purge was a dry-run preview.
         phase: GAP-002 discriminator. ``"intent"`` is written before
@@ -181,6 +200,8 @@ class PurgeAuditEntry(BaseModel):
     pair_notes_erased: int = 0
     ledger_rows_removed: int = 0
     meta_artifacts_removed: int = 0
+    report_mentions: list[ReportMention] = Field(default_factory=list)
+    reports_unread: list[str] = Field(default_factory=list)
     operator: str = _DEFAULT_OPERATOR
     dry_run: bool = False
 

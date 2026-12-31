@@ -1158,7 +1158,12 @@ Operational rules:
   `praxis_pages_removed` (#2122): `04-Praxis/` pages deleted because the
   purged fragment was their only source. Since contract 0.64 it also carries
   `pair_notes_erased` (#2366): paradox and synchronicity notes erased because
-  the purged fragment was one of the two they were written from.
+  the purged fragment was one of the two they were written from. Since contract
+  0.69 it also carries `report_mentions` (#2631): the state, lint and review
+  reports that still name an erased note, each as its `path` and `lines`
+  (`14,32,40-52`), never the words, and `reports_unread`, those it could not
+  read in full. No MCP tool changes a kept report. The owner redacts a line
+  with `creek purge redact-report`.
 
 Example `.mcp.json` for a Claude Code instance configured for
 destructive ops (replace the token with a freshly generated one — the

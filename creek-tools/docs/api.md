@@ -668,6 +668,9 @@ now carry it. Additive: a caller declaring `0.44` is neither told about nor
 served the route, every body it can reach is byte-identical, and `0.44` stays
 in the window.
 
+`0.69.0` (#2631) changes no `/v1` shape: the MCP purge tools now say which kept
+reports name an erased note. `0.68` stays in the window.
+
 `0.68.0` (#2611, #2607) says two things that were left out. A folder row on `GET
 /v1/pipeline/status` may carry `command_line_only`, and `POST
 /v1/stand-ins/reset` clears and counts `voice-profiles`. Additive: a caller

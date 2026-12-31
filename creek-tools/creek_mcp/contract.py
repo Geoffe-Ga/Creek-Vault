@@ -20,8 +20,16 @@ from __future__ import annotations
 
 from typing import Final
 
-CONTRACT_VERSION: Final[str] = "0.68.0"
+CONTRACT_VERSION: Final[str] = "0.69.0"
 """Semantic version of the Adepthood ↔ Creek MCP contract (draft).
+
+0.69.0 (#2631), additive: ``creek.purge.*`` says where an erased note is still
+named. The owner keeps past state, lint and review reports, so a scoped purge now
+leaves them byte for byte as they are and lists the places in ``report_mentions``:
+each report's vault path and its line numbers (``14,32,40-52``), never the words.
+``reports_unread`` lists the reports it could not read in full. No ``/v1`` route,
+wire model, status or error code moves, and a ``/v1`` journal withdrawal still
+takes the entry's id out of those reports. ``0.68`` stays served.
 
 0.68.0 (#2611, #2607), additive: two answers stop leaving something out. A folder
 row on ``GET /v1/pipeline/status`` may carry ``command_line_only``

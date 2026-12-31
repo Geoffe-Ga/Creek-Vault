@@ -622,6 +622,14 @@ to locate the originating commit for any reference below.
   among the deleted files. One made from several loses what came from the note. A
   draft is never deleted: it loses its prompt, and new drafts keep only a hash of
   it, `prompt_sha256`. The next purge also cleans what an earlier one left.
+- **A purge says which of your past reports still name the note (#2631).** State,
+  lint and review-queue reports kept an erased note's title, and nothing said so.
+  You keep them, so a scoped purge now changes none of them, and it prints each one
+  with the lines that name the note and a command to look at them, in a dry run
+  too. The new `creek purge redact-report REPORT --lines 14,32` shows the lines, and
+  with `--apply` replaces them with `[redacted by owner]`. The audit log and the
+  `creek.purge.*` tools carry the paths and line numbers, never the words
+  (contract 0.69).
 - **A phase map never names an intimate note (#2615).** It left out the link and
   still wrote the title. The note is now counted and shown by its id.
 - **An empty `privacy_tier:` counts as none (#2643).** A Markdown file with the line in
