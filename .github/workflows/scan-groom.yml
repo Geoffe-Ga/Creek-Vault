@@ -7,8 +7,14 @@ name: "Scan: Backlog grooming"
 # skill. It therefore has its own thin workflow rather than the producer core,
 # but mirrors the same plumbing (auth, SHA-pinned actions, permissions).
 #
-# Runs daily at 04:00 UTC — BEFORE the day's producer scans (05:00+), so the
-# queue is deduped and trued-up against HEAD before new findings land.
+# PAUSED 2026-12-31, manual runs only. It was built to true up the queue at
+# 04:00 UTC, before the day's producer scans (05:00+), and those have been
+# paused since 2026-08-26. Alone, it asked one agent to re-check the whole
+# backlog against HEAD in 40 turns, and that no longer fits: 98 of its last
+# 100 scheduled runs failed. The five newest each stopped at the turn limit
+# partway through, after about $3 of model use.
+# Before turning the schedule back on, give each run a bounded slice of the
+# backlog that it can finish; a higher turn limit alone only spends more.
 #
 # DELIBERATELY NOT BACKLOG-GATED (issue #1516). Every producer scan now stands
 # down above the shared agent-ready ceiling in scripts/ralph/backlog-gate.sh.
@@ -26,8 +32,9 @@ name: "Scan: Backlog grooming"
 #   secret  CLAUDE_CODE_OAUTH_TOKEN  - same token the other Claude workflows use.
 
 on:
-  schedule:
-    - cron: "0 4 * * *"        # daily 04:00 UTC, before producer scans
+  # PAUSED 2026-12-31: see the header.
+  # schedule:
+  # - cron: "0 4 * * *"        # daily 04:00 UTC, before producer scans
   workflow_dispatch:
 
 # issues: write covers close / comment / edit. No contents write: groom never
