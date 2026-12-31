@@ -15,27 +15,33 @@ module owns both halves of that:
   policy-owned field.
 - **The launch.** :func:`start_pool_sidecar` runs inside the root replay
   bootstrap, before the privilege drop. It refuses to start a binary whose
-  digest is not the pinned one, hands the vendor key to the sidecar process
-  only (the key file is made root-owned ``0400``, so the vault's own user can
-  never read it), discards the sidecar's output (Creek cannot vouch that a
-  vendor log line is content-free), and never stops the vault: a sidecar that
-  cannot start leaves the pool failing closed, not the vault down.
+  digest is not the pinned one, gives the vendor key to the sidecar process
+  only (the key file belongs to the sidecar's own user, mode ``0400``, so the
+  vault's user can never read it), discards the sidecar's output (Creek cannot
+  vouch that a vendor log line is content-free), and never stops the vault: a
+  sidecar that cannot start leaves the pool failing closed, not the vault down.
 
-**Vendor-interface assumptions, stated so nobody mistakes them for checks.**
-Creek could not reach ``docs.privatemode.ai`` when this was written. Three
-facts about the pinned proxy are therefore the operator's to verify against
-that image before :class:`PoolSidecarPolicy` is set anywhere, each recorded in
-``docs/pool-measurement-pin.md``: the listen-port flag
-(:data:`SIDECAR_PORT_FLAG`), the environment variable the proxy reads its key
-from (:data:`SIDECAR_KEY_ENV`), and that it binds loopback only. Each wrong
-guess fails closed — a proxy that cannot start, or one with no key that the
-vendor answers 401 — except the last, which is why it is a precondition and
-not a default.
+**The vendor's flags.** They follow the proxy's configuration page as read on
+2026-12-31 (``docs.privatemode.ai/api/proxy-configuration``), and nobody has run
+the pinned binary with them yet:
+
+- Since v1.65 the proxy does not start without ``--api-key``, and it reads no
+  environment variable for it. ``@`` and a path name a file, so the key stays
+  off the command line.
+- It listens on ``0.0.0.0`` unless ``--listen-address`` says otherwise.
+- It adds its own key to a request only with ``--api-key-fallback=always``. The
+  vault holds no key, so it sends none.
+- It writes its manifest log under ``--workspace``.
+
+The operator still checks them against the pinned image before
+:class:`PoolSidecarPolicy` is set anywhere (``docs/pool-measurement-pin.md``).
+A flag it doesn't know stops the proxy, and the pool then fails closed.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -77,15 +83,14 @@ SIDECAR_GID: Final[int] = 10002
 """The sidecar's own group."""
 
 SIDECAR_PORT_FLAG: Final[str] = "--port"
-"""The proxy's listen-port flag. **Vendor assumption; operator-verified.**"""
+"""The proxy's listen-port flag."""
 
-SIDECAR_KEY_ENV: Final[str] = "PRIVATEMODE_API_KEY"
-"""Variable the proxy reads its key from. **Vendor assumption; operator-verified.**
+SIDECAR_LISTEN_ADDRESS: Final[str] = "127.0.0.1"
+"""The only address the proxy listens on. Its own default is every one, which
+would let other Machines on the private network spend the key."""
 
-An environment variable, never an argument: ``/proc/<pid>/cmdline`` is
-readable by every user on the Machine, ``/proc/<pid>/environ`` only by the
-process's own user and root.
-"""
+SIDECAR_WORKSPACE: Final[Path] = Path("/run/creek-pool-sidecar")
+"""Where the proxy logs the manifests it checked. It belongs to its user."""
 
 DEFAULT_SIDECAR_PORT: Final[int] = 8085
 """Default loopback port; distinct from the vault's own 8823."""
@@ -195,18 +200,13 @@ def _file_sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
-def _read_key(path: Path) -> str | None:
-    """Return the vendor key from its root-owned file, or ``None``."""
+def _holds_a_key(path: Path) -> bool:
+    """Report whether *path* holds something the proxy can read as a key."""
     try:
         raw = path.read_bytes()
-    except OSError:
-        return None
-    if not raw or len(raw) > _MAX_KEY_BYTES:
-        return None
-    try:
-        return raw.decode("utf-8").strip() or None
-    except UnicodeError:
-        return None
+        return len(raw) <= _MAX_KEY_BYTES and bool(raw.decode("utf-8").strip())
+    except (OSError, UnicodeError):
+        return False
 
 
 def _refuse(reason: str) -> bool:
@@ -215,20 +215,36 @@ def _refuse(reason: str) -> bool:
     return False
 
 
-def sidecar_argv(environ: Mapping[str, str], binary: Path) -> list[str] | None:
+def sidecar_argv(
+    environ: Mapping[str, str],
+    binary: Path,
+    *,
+    key_file: Path = Path(POOL_VENDOR_KEY_GUEST_PATH),
+    workspace: Path = SIDECAR_WORKSPACE,
+) -> list[str] | None:
     """Return the sidecar's argument vector, or ``None`` on a bad port.
 
     Args:
         environ: The Machine environment.
         binary: The pinned binary.
+        key_file: The vendor key's file.
+        workspace: The proxy's own folder.
 
     Returns:
-        The vector; it never carries the key.
+        The vector. It names the key's file and never holds the key, because
+        every user on the Machine can read a command line.
     """
     port = environ.get(POOL_SIDECAR_PORT_ENV, "").strip()
     if not port.isdigit() or not _PRIVILEGED_PORTS < int(port) <= _MAX_PORT:
         return None
-    return [str(binary), SIDECAR_PORT_FLAG, port]
+    return [
+        str(binary),
+        *(SIDECAR_PORT_FLAG, port),
+        f"--listen-address={SIDECAR_LISTEN_ADDRESS}",
+        f"--api-key=@{key_file}",
+        "--api-key-fallback=always",
+        f"--workspace={workspace}",
+    ]
 
 
 def start_pool_sidecar(
@@ -236,19 +252,21 @@ def start_pool_sidecar(
     *,
     binary: Path = SIDECAR_BINARY,
     key_file: Path = Path(POOL_VENDOR_KEY_GUEST_PATH),
+    workspace: Path = SIDECAR_WORKSPACE,
     spawn: Callable[..., object] = subprocess.Popen,
 ) -> bool:
     """Start the pinned sidecar as its own user, or record why not.
 
-    Must run as root, before the vault drops privileges: it reads the
-    root-owned key file. Every refusal is a closed, content-free reason on
+    Must run as root, before the vault drops privileges: it starts the proxy as
+    another user. Every refusal is a closed, content-free reason on
     stderr and returns ``False``; none raises, because a missing sidecar
     must leave the pool failing closed rather than the vault down.
 
     Args:
         environ: The Machine environment.
         binary: The proxy binary to execute.
-        key_file: The root-owned vendor key file.
+        key_file: The vendor key's file, which the proxy's user can read.
+        workspace: The proxy's own folder, made here.
         spawn: Process launcher, injectable for tests.
 
     Returns:
@@ -259,16 +277,17 @@ def start_pool_sidecar(
     pinned = environ.get(POOL_SIDECAR_SHA256_ENV, "").strip().lower()
     if _SHA256_HEX.fullmatch(pinned) is None or _file_sha256(binary) != pinned:
         return _refuse("binary_unpinned")
-    argv = sidecar_argv(environ, binary)
+    argv = sidecar_argv(environ, binary, key_file=key_file, workspace=workspace)
     if argv is None:
         return _refuse("port_invalid")
-    key = _read_key(key_file)
-    if key is None:
+    if not _holds_a_key(key_file):
         return _refuse("key_unavailable")
     try:
+        workspace.mkdir(mode=0o700, exist_ok=True)
+        os.chown(workspace, SIDECAR_UID, SIDECAR_GID, follow_symlinks=False)
         spawn(
             argv,
-            env={SIDECAR_KEY_ENV: key},
+            env={},
             user=SIDECAR_UID,
             group=SIDECAR_GID,
             extra_groups=[],
@@ -290,8 +309,7 @@ def key_file_owner(environ: Mapping[str, str]) -> tuple[int, int] | None:
         environ: The Machine environment.
 
     Returns:
-        ``(0, 0)`` in sidecar mode — root only, so the vault's user cannot
-        read the key and only the bootstrap hands it to the sidecar — and
-        ``None`` otherwise.
+        The sidecar's own user in sidecar mode, since the proxy reads the file
+        itself and the vault's user must not. ``None`` otherwise.
     """
-    return (0, 0) if sidecar_declared(environ) else None
+    return (SIDECAR_UID, SIDECAR_GID) if sidecar_declared(environ) else None

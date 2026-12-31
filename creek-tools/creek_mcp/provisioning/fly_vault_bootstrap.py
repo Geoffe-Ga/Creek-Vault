@@ -65,9 +65,9 @@ def prepare_runtime_paths(
 ) -> None:
     """Validate and narrowly normalize the encrypted mount and injected files.
 
-    In sidecar mode (#1896) *vendor_key_file* is normalized to root rather
-    than to the service user, so the vault process can never read the key the
-    sidecar holds.
+    In sidecar mode (#1896) *vendor_key_file* is normalized to the sidecar's
+    user rather than to the service user, so the vault process can never read
+    the key.
     """
     if os.geteuid() != 0:
         raise ContainerConfigurationError("Fly vault bootstrap requires root")
@@ -87,8 +87,8 @@ def prepare_runtime_paths(
     sidecar_key = key_file_owner(os.environ)
     for path in expected:
         if sidecar_key is not None and path == vendor_key_file:
-            # Sidecar mode (#1896): the vendor key is the sidecar's, so it
-            # stays root-owned and the vault's own user can never read it.
+            # Sidecar mode (#1896): the proxy reads its key from this file, so
+            # it belongs to the proxy's user, and the vault's can't read it.
             _normalize_secret(path, uid=sidecar_key[0], gid=sidecar_key[1])
             continue
         _normalize_secret(path, uid=uid, gid=gid)
@@ -159,7 +159,7 @@ def main() -> None:
     """Prepare exact Fly paths and enter the replay runtime unprivileged."""
     try:
         prepare_runtime_paths()
-        # Before the drop: only root can read the sidecar's key. A sidecar that
+        # Before the drop: only root can start the proxy as its own user. One that
         # cannot start is recorded and leaves the pool failing closed (#1896).
         start_pool_sidecar(os.environ)
         drop_privileges_and_run()

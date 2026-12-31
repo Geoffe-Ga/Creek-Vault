@@ -31,12 +31,12 @@ from creek_mcp.provisioning import fly_vault_bootstrap, pool_sidecar
 from creek_mcp.provisioning.driver import ProviderError
 from creek_mcp.provisioning.fly import FlyProviderPolicy
 from creek_mcp.provisioning.models import FailureReason, RoutableAllocation
+from creek_mcp.provisioning.pool_bundle import POOL_VENDOR_KEY_GUEST_PATH
 from creek_mcp.provisioning.pool_sidecar import (
     POOL_SIDECAR_IMAGE_ENV,
     POOL_SIDECAR_PORT_ENV,
     POOL_SIDECAR_SHA256_ENV,
     SIDECAR_GID,
-    SIDECAR_KEY_ENV,
     SIDECAR_UID,
     PoolSidecarPolicy,
     key_file_owner,
@@ -281,15 +281,15 @@ def _bootstrap_paths(tmp_path: Path) -> tuple[Path, Path, Path, tuple[Path, ...]
 
 @pytest.mark.parametrize(
     ("vendor", "key_owner"),
-    [("privatemode", (0, 0)), ("", (10001, 10001))],
+    [("privatemode", (10002, 10002)), ("", (10001, 10001))],
 )
-def test_the_key_file_is_root_owned_only_in_sidecar_mode(
+def test_the_key_file_is_the_proxys_only_in_sidecar_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     vendor: str,
     key_owner: tuple[int, int],
 ) -> None:
-    """Sidecar mode: root ``0400``, so ``10001`` can never read the key."""
+    """Sidecar mode: the proxy reads it itself, and ``10001`` never can."""
     vault, mountinfo, key, secrets = _bootstrap_paths(tmp_path)
     owners: dict[int, tuple[int, int]] = {}
     monkeypatch.setenv(POOL_VENDOR_ENV, vendor)
@@ -315,16 +315,16 @@ def test_the_key_file_is_root_owned_only_in_sidecar_mode(
     assert (key.stat().st_mode & 0o777) == 0o400
 
 
-def test_key_file_owner_is_root_only_in_sidecar_mode() -> None:
+def test_key_file_owner_is_the_proxys_user_only_in_sidecar_mode() -> None:
     """The rule in one place."""
-    assert key_file_owner({POOL_VENDOR_ENV: "privatemode"}) == (0, 0)
+    assert key_file_owner({POOL_VENDOR_ENV: "privatemode"}) == (10002, 10002)
     assert key_file_owner({}) is None
 
 
 def test_main_starts_the_sidecar_before_the_privilege_drop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only root can read the key, so the launch precedes the drop."""
+    """Only root can start a process as another user."""
     order: list[str] = []
     monkeypatch.setattr(
         fly_vault_bootstrap, "prepare_runtime_paths", lambda: order.append("paths")
@@ -342,7 +342,7 @@ def test_main_starts_the_sidecar_before_the_privilege_drop(
 
 
 # --------------------------------------------------------------------------
-# Launch: only the pinned binary, key in the child's env only, never fatal.
+# Launch: only the pinned binary, key in its own file only, never fatal.
 # --------------------------------------------------------------------------
 
 
@@ -383,24 +383,80 @@ def _key(tmp_path: Path, content: str = KEY_CANARY) -> Path:
     return path
 
 
-def test_the_pinned_binary_starts_as_its_own_user_with_the_key_in_env(
-    tmp_path: Path,
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return the proxy's folder, not made yet. Giving it away needs no root."""
+    monkeypatch.setattr(pool_sidecar.os, "chown", lambda *_args, **_kwargs: None)
+    return tmp_path / "workspace"
+
+
+def test_the_pinned_binary_starts_as_its_own_user_and_reads_its_key_file(
+    tmp_path: Path, workspace: Path
 ) -> None:
-    """The key is in the child's environment and nowhere on its command line."""
+    """The proxy gets the key's file, and the key itself nowhere (v1.65 and on)."""
     spawn = _Spawn()
     binary = _binary(tmp_path)
+    key_file = _key(tmp_path)
     started = start_pool_sidecar(
-        _sidecar_env(), binary=binary, key_file=_key(tmp_path), spawn=spawn
+        _sidecar_env(),
+        binary=binary,
+        key_file=key_file,
+        workspace=workspace,
+        spawn=spawn,
     )
     assert started
     ((argv, kwargs),) = spawn.calls
-    assert argv == [str(binary), "--port", "8085"]
+    assert argv == [
+        str(binary),
+        "--port",
+        "8085",
+        "--listen-address=127.0.0.1",
+        f"--api-key=@{key_file}",
+        "--api-key-fallback=always",
+        f"--workspace={workspace}",
+    ]
     assert KEY_CANARY not in " ".join(argv)
-    assert kwargs["env"] == {SIDECAR_KEY_ENV: KEY_CANARY}
+    assert kwargs["env"] == {}
     assert (kwargs["user"], kwargs["group"]) == (SIDECAR_UID, SIDECAR_GID)
     assert kwargs["extra_groups"] == []
     assert kwargs["stdout"] is subprocess.DEVNULL
     assert kwargs["stderr"] is subprocess.DEVNULL
+
+
+def test_the_proxys_folder_is_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It logs the manifests it checked there, and nobody else needs to look."""
+    owners: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        pool_sidecar.os, "chown", lambda *args, **_kwargs: owners.append(args)
+    )
+    folder = tmp_path / "workspace"
+    assert start_pool_sidecar(
+        _sidecar_env(),
+        binary=_binary(tmp_path),
+        key_file=_key(tmp_path),
+        workspace=folder,
+        spawn=_Spawn(),
+    )
+    assert owners == [(folder, SIDECAR_UID, SIDECAR_GID)]
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_folder_that_cannot_be_made_starts_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The vault keeps running; the pool fails closed."""
+    spawn = _Spawn()
+    assert not start_pool_sidecar(
+        _sidecar_env(),
+        binary=_binary(tmp_path),
+        key_file=_key(tmp_path),
+        workspace=tmp_path / "absent" / "workspace",
+        spawn=spawn,
+    )
+    assert spawn.calls == []
+    assert "spawn_failed" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -420,6 +476,7 @@ def test_the_pinned_binary_starts_as_its_own_user_with_the_key_in_env(
             "port_invalid",
         ),
         (_sidecar_env(), BINARY_BYTES, "", "key_unavailable"),
+        (_sidecar_env(), BINARY_BYTES, " \n", "key_unavailable"),
     ],
 )
 def test_an_unpinned_or_incomplete_sidecar_is_not_started(
@@ -461,13 +518,14 @@ def test_a_missing_binary_or_key_file_is_not_started(tmp_path: Path) -> None:
 
 
 def test_a_failed_spawn_is_recorded_not_raised(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, workspace: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The vault keeps running; the pool fails closed."""
     assert not start_pool_sidecar(
         _sidecar_env(),
         binary=_binary(tmp_path),
         key_file=_key(tmp_path),
+        workspace=workspace,
         spawn=_Spawn(fails=True),
     )
     assert "spawn_failed" in capsys.readouterr().err
@@ -482,11 +540,11 @@ def test_no_sidecar_is_started_when_none_is_declared(tmp_path: Path) -> None:
     assert spawn.calls == []
 
 
-def test_the_argv_never_carries_a_key(tmp_path: Path) -> None:
-    """``/proc/<pid>/cmdline`` is world-readable; the key is never in it."""
+def test_the_proxy_reads_the_file_the_key_is_injected_to(tmp_path: Path) -> None:
+    """By default it is the one the bootstrap gives to the proxy's user."""
     argv = sidecar_argv(_sidecar_env(), tmp_path / "bin")
     assert argv is not None
-    assert all(KEY_CANARY not in part for part in argv)
+    assert f"--api-key=@{POOL_VENDOR_KEY_GUEST_PATH}" in argv
 
 
 def test_the_policy_is_a_frozen_value() -> None:

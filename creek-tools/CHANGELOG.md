@@ -2836,6 +2836,13 @@ to locate the originating commit for any reference below.
   client under `creek_mcp/provisioning/` or `creek_mcp/httpapi/` that carries
   user content: the Fly Machines API, handoff callback and fleet-alert clients
   carry credentials or metadata only.
+- **Creek starts Privatemode's connector the way it now has to be started.** Since
+  v1.65 the proxy needs `--api-key` and reads no environment variable for it, so
+  Creek's launch would have failed. It now gets the path of its key file, which
+  belongs to the proxy's own user, listens on `127.0.0.1` only (its default is every
+  address), uses its own key for requests that carry none, and logs manifests in a
+  folder of its own. Not tried against the real proxy yet: that needs a key.
+  `docs/bench.md` has the new command (#2041, #1896).
 - Pool sidecar egress pins are case-insensitive and detect IP literals
   properly (#2042). `PoolSidecarPolicy` now lowercases the egress host instead
   of refusing `Api.Example:443` with a confusing error. `valid_egress` now uses

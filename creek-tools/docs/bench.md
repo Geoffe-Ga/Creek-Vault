@@ -755,12 +755,16 @@ variable is set.
 
 ```bash
 # On your own machine, from creek-tools/, with your vault at ~/Creek.
-# Start Privatemode's attesting proxy, published on loopback only. No key is
-# given to it: the harness sends the key on each request.
+# The key stands alone in ~/.privatemode-key, a file only you can read.
+# Start Privatemode's attesting proxy, published on loopback only. Since v1.65
+# it needs the key to start; naming the file keeps the key off the command line.
+# The harness still sends the key on each request.
 docker run -d --rm --name privatemode-proxy -p 127.0.0.1:8080:8080 \
-    ghcr.io/edgelesssys/privatemode/privatemode-proxy:latest
+    -v "$HOME/.privatemode-key:/run/secrets/privatemode-api-key:ro" \
+    ghcr.io/edgelesssys/privatemode/privatemode-proxy:latest \
+    --api-key=@/run/secrets/privatemode-api-key
 export CREEK_CLOUD_CONSENT=1
-export PRIVATEMODE_KEY=...          # the key, held only in the environment
+export PRIVATEMODE_KEY="$(cat ~/.privatemode-key)"
 ./scripts/bench.sh eval --models gpt-oss-120b,glm-5.3,glm-5.3-flash \
     --mode live --provider openai --api-base http://127.0.0.1:8080/v1 \
     --api-key-env PRIVATEMODE_KEY --reasoning-effort low \
