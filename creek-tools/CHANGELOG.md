@@ -9,6 +9,14 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A model that Ollama runs on its own servers counts as a cloud model.** Ollama has
+  models whose names end in `cloud`, such as `gpt-oss:120b-cloud`. The call goes to your
+  computer, which forwards the text. Creek took any Ollama model for a local one, so with
+  such a model in your settings an `intimate` note left the computer, and nothing asked
+  for your consent. Now it never gets an `intimate` note, and it needs
+  `CREEK_CLOUD_CONSENT=1` like every other cloud model. If you use one today, Creek stops
+  and says so until you set that. A `voice_model` of that kind can't carry an `intimate`
+  note off either (#2667).
 - **A model on your own computer reads your personal notes in full.** `creek compile` and
   `creek draft` gave every model only the titles of `personal` notes, so a page made from
   them said nothing. Now an Ollama model that runs on this computer reads them whole. A

@@ -162,6 +162,7 @@ class TestProviderEgresses:
             pytest.param("openai", True, id="openai"),
             pytest.param("gemini", True, id="gemini"),
             pytest.param("enclave", True, id="enclave"),
+            pytest.param("ollama-cloud", True, id="ollama-cloud"),
             pytest.param("pool", True, id="pool"),
         ],
     )
@@ -178,7 +179,7 @@ class TestProviderEgresses:
     def test_the_table_above_covers_the_whole_registry(self) -> None:
         """The parametrize list is the registry, not a sample of it."""
         covered = {"ollama", "anthropic", "openai", "gemini", "enclave", "pool"}
-        assert set(known_providers()) == covered
+        assert set(known_providers()) == covered | {"ollama-cloud"}
 
     def test_an_unregistered_provider_is_assumed_to_egress(self) -> None:
         """Fail closed, unlike ``is_cloud``.

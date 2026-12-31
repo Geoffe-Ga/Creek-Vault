@@ -16,7 +16,7 @@ import re
 from contextlib import suppress
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, TypeAlias
+from typing import TYPE_CHECKING, Final, Literal, Self, TypeAlias
 
 import yaml
 from pydantic import (
@@ -316,6 +316,38 @@ class LLMConfig(BaseModel):
             msg = f"unknown LLM provider {value!r}; expected one of: {joined}"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _ollamas_cloud_is_its_own_provider(self) -> Self:
+        """Name the route that runs a model on Ollama's own servers (#2667).
+
+        ``provider: ollama`` with a model called ``…-cloud`` or ``…:cloud`` dials
+        this computer, and the daemon here forwards the text. Every privacy rule
+        goes by the provider's name, so such a config gets the name of a cloud
+        provider, and each rule holds for it without a case of its own.
+
+        Returns:
+            The config itself.
+        """
+        from creek.classify.llm.local_boundary import CLOUD_TAG, OLLAMA_CLOUD
+
+        if self.provider == "ollama" and CLOUD_TAG.search(self.model or ""):
+            self.provider = OLLAMA_CLOUD
+        return self
+
+    def with_model(self, model: str) -> Self:
+        """Return this config with another *model*, checked like any other.
+
+        ``model_copy`` checks nothing, so a model that Ollama runs on its own
+        servers would keep the name of the local provider.
+
+        Args:
+            model: The model's name.
+
+        Returns:
+            A new config.
+        """
+        return self.model_validate(self.model_dump() | {"model": model})
 
     @field_validator("api_key_env")
     @classmethod
