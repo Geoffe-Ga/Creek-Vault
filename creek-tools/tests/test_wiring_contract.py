@@ -1542,6 +1542,25 @@ CLI_CONTRACT: Final[Mapping[str, Surface]] = {
         argv=("2000-01-01", "2100-01-01", "--vault", "{vault}", "--yes"),
         effect=Effect(removes=("01-Fragments/Notes/frag-*.md",)),
     ),
+    "purge redact-report": Surface(
+        shape=Shape.REPORTS,
+        why="#2631: a redaction wired to nothing leaves the words and exits 0",
+        derived_from=("creek.purge.report_redaction:redact_report",),
+        argv=(
+            "00-Creek-Meta/State/latest.md",
+            *("--lines", "7", "--vault", "{vault}", "--apply"),
+        ),
+        prepare=(("state", "--vault", "{vault}"),),
+        effect=Effect(prints=("Redacted 1 line(s)",)),
+        contrast=Contrast(
+            why="without --apply it must only show the line",
+            argv=(
+                "00-Creek-Meta/State/latest.md",
+                *("--lines", "7", "--vault", "{vault}"),
+            ),
+            seeded=True,
+        ),
+    ),
     "purge vault": Surface(
         shape=Shape.REMOVES,
         why=(

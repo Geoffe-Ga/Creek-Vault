@@ -1425,6 +1425,7 @@ def _make_child_fragment(
         created=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         ingested=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         level=level,  # type: ignore[arg-type]
+        privacy_tier=PrivacyTier.OPEN,
         parent_id=parent_id,
     )
 
@@ -1464,6 +1465,7 @@ def test_compile_filters_to_leaves_by_default() -> None:
         created=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         ingested=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         level="document",
+        privacy_tier=PrivacyTier.OPEN,
         child_ids=["frag-child-1", "frag-child-2"],
     )
     child1 = _make_child_fragment(frag_id="frag-child-1", parent_id="frag-parent")
@@ -1514,6 +1516,7 @@ def test_compile_surfaces_parent_as_structural_path_context() -> None:
         created=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         ingested=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         level="document",
+        privacy_tier=PrivacyTier.OPEN,
         child_ids=["frag-child"],
     )
     child = _make_child_fragment(
@@ -1556,6 +1559,7 @@ def test_compile_level_policy_all_keeps_pre_feat025_behaviour() -> None:
         created=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         ingested=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         level="document",
+        privacy_tier=PrivacyTier.OPEN,
         child_ids=["frag-child"],
     )
     child = _make_child_fragment(frag_id="frag-child", parent_id="frag-parent")

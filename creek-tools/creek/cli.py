@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -122,7 +123,8 @@ condition in the same words; it carries no path and no holder identity.
 _INCLUDE_TIER_HELP = (
     "Privacy-tier override: open, personal, intimate, or all. "
     "Default policy excludes intimate fragments and replaces personal "
-    "bodies with title-only summaries. Elevated values are recorded in "
+    "bodies with title-only summaries, unless a model on this computer writes "
+    "the draft. Elevated values are recorded in "
     "<vault>/00-Creek-Meta/audit/privacy.jsonl."
 )
 
@@ -4310,6 +4312,9 @@ def compile_(
     The privacy tier of the fragments being rolled up decides where the
     synthesis runs: an intimate source is forced onto the local model, and
     refused outright when no local model is configured to fall back to.
+
+    A model that runs on this computer reads personal notes in full. Any other
+    model gets their titles, and an intimate note is only ever a title.
     """
     from creek.classify.llm.router import IntimateRoutingError
     from creek.compile.engine import TARGET_KINDS, compile_to_vault, default_llm
@@ -6202,6 +6207,19 @@ def _build_seed_spec(
     )
 
 
+def _own_computer_tier(config: CreekConfig) -> PrivacyTierOverride | None:
+    """Return the tier a draft reads in full when its caller names none.
+
+    The owner lets a model on their own computer read ``personal`` notes in
+    full (#2550). Any other model gets their titles, as before.
+    """
+    from creek.classify.llm.local_boundary import runs_on_this_computer
+    from creek.classify.llm.router import NON_INTIMATE_ROUTE
+
+    stage = config.model_router.resolve("generation", NON_INTIMATE_ROUTE)
+    return PrivacyTierOverride.PERSONAL if runs_on_this_computer(stage) else None
+
+
 def _build_draft_llm_factory(
     config: CreekConfig,
     max_tokens: int | None = None,
@@ -6661,6 +6679,9 @@ def draft(
     Pass ``--max-tokens`` to raise the draft LLM's output ceiling for
     longer essays; a draft cut off at the ceiling is flagged
     ``truncated`` in frontmatter and warned about on stderr.
+
+    Without ``--include-tier``, a model that runs on this computer reads your
+    personal notes in full, and any other model gets their titles.
     """
     from creek.generate.ai_style.fingerprint import load_fingerprint
     from creek.generate.ai_style.preamble import build_style_preamble
@@ -6677,7 +6698,7 @@ def draft(
     cohesion_enabled = cohesion or vault_config.draft.cohesion
     fingerprint = load_fingerprint(vault_path, ai_style)
     style_preamble = build_style_preamble(fingerprint, ai_style)
-    override = _parse_include_tier(include_tier)
+    override = _parse_include_tier(include_tier) or _own_computer_tier(vault_config)
     seed_spec = _build_seed_spec(
         seed_fragment=seed_fragment,
         seed_topic=seed_topic,
@@ -7913,11 +7934,59 @@ def _render_voice_purge_notes(result: PurgeResult) -> None:
         )
 
 
-def _render_purge_result(result: PurgeResult) -> None:
+def _render_report_mentions(result: PurgeResult, vault_path: Path) -> None:
+    """Say where the reports the owner keeps still name an erased note (#2631).
+
+    One line per report, unwrapped, so the command on it can be copied.
+
+    Args:
+        result: The completed purge result.
+        vault_path: The vault it ran on, for the command.
+    """
+    erased = "the notes this would erase" if result.dry_run else "the erased notes"
+    if result.report_mentions:
+        console.print(
+            f"Kept reports that name {erased}. No report was changed. "
+            "Each command shows the lines, and with --apply it redacts them:",
+            soft_wrap=True,
+        )
+    for mention in result.report_mentions:
+        noun = "lines" if re.search(r"\D", mention.lines) else "line"
+        command = shlex.join(
+            (
+                *("creek", "purge", "redact-report", mention.path),
+                *("--lines", mention.lines, "--vault", str(vault_path)),
+            )
+        )
+        _print_plain(
+            f"  {mention.path}, {noun} {mention.lines.replace(',', ', ')}: {command}"
+        )
+    for relpath in result.reports_unread:
+        _print_plain(
+            f"  Creek could not read all of {relpath}, so look there yourself."
+        )
+    searched = result.fragments_affected and result.operation in _SCOPED_PURGES
+    if searched and not (result.report_mentions or result.reports_unread):
+        console.print(f"No kept report names {erased}.")
+
+
+_SCOPED_PURGES: frozenset[str] = frozenset(
+    {"fragment", "source", "source-path", "daterange"}
+)
+"""The purges that search the kept reports. ``vault`` deletes them instead."""
+
+
+def _print_plain(line: str) -> None:
+    """Print vault text or a command as it is: no markup, color or wrapping."""
+    console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+def _render_purge_result(result: PurgeResult, vault_path: Path) -> None:
     """Render a purge result as a rich table.
 
     Args:
         result: The completed purge result.
+        vault_path: The vault the purge ran on.
     """
     mode = "[yellow]DRY-RUN[/yellow]" if result.dry_run else "[red]APPLY[/red]"
     console.print(f"\n[bold]Purge {result.operation}[/bold] ({mode})")
@@ -7954,6 +8023,7 @@ def _render_purge_result(result: PurgeResult) -> None:
     _render_voice_purge_notes(result)
     _render_embeddings_purge_shortfall(result)
     _render_deleted_files(result.deleted_files)
+    _render_report_mentions(result, vault_path)
 
 
 def _render_deleted_files(paths: list[str]) -> None:
@@ -8167,7 +8237,7 @@ def purge_fragment(
         return
     with _hold_content_or_exit_1(engine.vault_path):
         result = engine.purge_fragment(fragment_id)
-    _render_purge_result(result)
+    _render_purge_result(result, engine.vault_path)
 
 
 def _purge_source_match_modes() -> tuple[str, ...]:
@@ -8280,7 +8350,7 @@ def purge_source(
                 "XOR guard failed: source_type required when source_path is None"
             )
             result = engine.purge_source(source_type)
-    _render_purge_result(result)
+    _render_purge_result(result, engine.vault_path)
 
 
 @purge_app.command(name="classifications")
@@ -8304,7 +8374,7 @@ def purge_classifications(
         return
     with _hold_content_or_exit_1(engine.vault_path):
         result = engine.purge_classifications()
-    _render_purge_result(result)
+    _render_purge_result(result, engine.vault_path)
 
 
 @purge_app.command(name="daterange")
@@ -8344,7 +8414,7 @@ def purge_daterange(
         return
     with _hold_content_or_exit_1(engine.vault_path):
         result = engine.purge_daterange(start_date, end_date)
-    _render_purge_result(result)
+    _render_purge_result(result, engine.vault_path)
 
 
 @purge_app.command(name="vault")
@@ -8388,7 +8458,7 @@ def purge_vault(
         except ValueError as exc:
             console.print(f"[red]Aborted: {exc}[/red]")
             raise typer.Exit(code=1) from exc
-        _render_purge_result(result)
+        _render_purge_result(result, engine.vault_path)
         return
 
     interactive = _is_interactive()
@@ -8422,7 +8492,65 @@ def purge_vault(
     except ValueError as exc:
         console.print(f"[red]Aborted: {exc}[/red]")
         raise typer.Exit(code=1) from exc
-    _render_purge_result(result)
+    _render_purge_result(result, engine.vault_path)
+
+
+@purge_app.command(name="redact-report")
+def purge_redact_report(
+    report: str = typer.Argument(
+        ..., help="Report to redact, relative to the vault, as a purge prints it"
+    ),
+    lines: str = typer.Option(
+        ..., "--lines", help="Lines to redact, such as 14,32,40-52"
+    ),
+    vault: Path | None = typer.Option(None, help="Obsidian vault path"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Redact the lines; without it, only show them"
+    ),
+) -> None:
+    """Show or redact lines of a state, lint or review report (#2631).
+
+    A purge keeps past reports and says which of their lines name an erased
+    note. This shows those lines and what they would become. With ``--apply``
+    each one is replaced whole by ``[redacted by owner]``. That can't be undone.
+    """
+    from creek.purge import report_redaction
+
+    vault_path = _build_engine(vault, dry_run=not apply).vault_path
+    hold = _hold_content_or_exit_1(vault_path) if apply else contextlib.nullcontext()
+    try:
+        with hold:
+            done = report_redaction.redact_report(
+                vault_path, report, lines, apply=apply
+            )
+    except ValueError as exc:
+        _print_plain(f"Nothing was changed. {exc}")
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        _print_plain(
+            f"Creek could not redact {report} ({type(exc).__name__}). "
+            "Look at it before you try again."
+        )
+        raise typer.Exit(code=1) from exc
+    changed = [change for change in done.changes if change.after != change.before]
+    if apply:
+        _print_plain(f"Redacted {len(changed)} line(s) of {done.path}.")
+        return
+    _print_plain(done.path)
+    for change in done.changes:
+        _print_plain(f"{change.number}: {_shown(change.before)}")
+        after = _shown(change.after) if change in changed else "(nothing to redact)"
+        _print_plain(f"{' ' * len(str(change.number))}  becomes: {after}")
+    if changed:
+        _print_plain("Nothing was changed. Run it again with --apply to redact.")
+
+
+def _shown(line: str) -> str:
+    """Return a line of a file with nothing in it that a terminal would act on."""
+    return "".join(
+        char if char.isprintable() else "\N{REPLACEMENT CHARACTER}"
+        for char in line.rstrip().expandtabs()
+    )
 
 
 def _require_purge_vault_marker(vault_path: Path) -> None:

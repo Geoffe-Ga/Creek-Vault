@@ -222,7 +222,7 @@ The Anthropic path is **not** the default — opt in deliberately. Cost on a 10k
 | `personal` | All                 | + named entities, locations, financial detail | Everything you haven't marked. |
 | `intimate` | Title + tags only   | + body                  | What you marked intimate. |
 
-Generation flows (`mine`, `draft`, `report`, `skills`) honour the tier via the shared filter in `creek/classify/privacy_filter.py`: `intimate` fragments are excluded by default; `personal` fragments are included with their body replaced by a title-only summary; `open` (or `public`) fragments pass through unredacted. Override with `--include-tier {open,personal,intimate,all}` if you genuinely want a richer scope; any value above the default writes an audit entry to `<vault>/00-Creek-Meta/audit/privacy.jsonl`.
+Generation flows (`mine`, `draft`, `report`, `skills`) honour the tier via the shared filter in `creek/classify/privacy_filter.py`: `intimate` fragments are excluded by default; `personal` fragments are included with their body replaced by a title-only summary, except in a draft written by a model on this computer, which reads them in full ([Local-first ergonomics](generation.md#local-first-ergonomics)); `open` (or `public`) fragments pass through unredacted. Override with `--include-tier {open,personal,intimate,all}` if you genuinely want a richer scope; any value above the default writes an audit entry to `<vault>/00-Creek-Meta/audit/privacy.jsonl`.
 
 ### Setting a tier
 

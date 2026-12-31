@@ -15,6 +15,13 @@ to locate the originating commit for any reference below.
   counts how often each agrees with you. It sends nothing until you add
   `--send-published-posts`, and before that it says what would go where and the most it
   can cost. Only posts that anyone can already read are ever sent (#2666).
+- **A model on your own computer reads your personal notes in full.** `creek compile` and
+  `creek draft` gave every model only the titles of `personal` notes, so a page made from
+  them said nothing. Now an Ollama model that runs on this computer reads them whole. A
+  cloud model, an Ollama on another computer and an Ollama model tagged `cloud` still get
+  titles, and `intimate` notes stay title-only on a page and out of a draft. For a draft,
+  `--include-tier` still decides when you give it. A note nobody has marked counts as
+  personal on a compiled page too: before, any model got it whole (#2550).
 - **A new practice page explains the practice.** It opens with one or two plain
   sentences on what the practice is and when to do it, written by the model in the same
   answer that sorts the note, so no extra call is made. The note keeps them as
@@ -644,6 +651,14 @@ to locate the originating commit for any reference below.
   among the deleted files. One made from several loses what came from the note. A
   draft is never deleted: it loses its prompt, and new drafts keep only a hash of
   it, `prompt_sha256`. The next purge also cleans what an earlier one left.
+- **A purge says which of your past reports still name the note (#2631).** State,
+  lint and review-queue reports kept an erased note's title, and nothing said so.
+  You keep them, so a scoped purge now changes none of them, and it prints each one
+  with the lines that name the note and a command to look at them, in a dry run
+  too. The new `creek purge redact-report REPORT --lines 14,32` shows the lines, and
+  with `--apply` replaces them with `[redacted by owner]`. The audit log and the
+  `creek.purge.*` tools carry the paths and line numbers, never the words
+  (contract 0.69).
 - **A phase map never names an intimate note (#2615).** It left out the link and
   still wrote the title. The note is now counted and shown by its id.
 - **An empty `privacy_tier:` counts as none (#2643).** A Markdown file with the line in
@@ -2858,6 +2873,13 @@ to locate the originating commit for any reference below.
   client under `creek_mcp/provisioning/` or `creek_mcp/httpapi/` that carries
   user content: the Fly Machines API, handoff callback and fleet-alert clients
   carry credentials or metadata only.
+- **Creek starts Privatemode's connector the way it now has to be started.** Since
+  v1.65 the proxy needs `--api-key` and reads no environment variable for it, so
+  Creek's launch would have failed. It now gets the path of its key file, which
+  belongs to the proxy's own user, listens on `127.0.0.1` only (its default is every
+  address), uses its own key for requests that carry none, and logs manifests in a
+  folder of its own. Not tried against the real proxy yet: that needs a key.
+  `docs/bench.md` has the new command (#2041, #1896).
 - Pool sidecar egress pins are case-insensitive and detect IP literals
   properly (#2042). `PoolSidecarPolicy` now lowercases the egress host instead
   of refusing `Api.Example:443` with a confusing error. `valid_egress` now uses

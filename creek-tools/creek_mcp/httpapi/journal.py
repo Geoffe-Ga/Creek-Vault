@@ -756,13 +756,20 @@ def _audit_withdrawal(
 
 
 def _purge_ids(vault: Path, fragment_ids: list[str]) -> bool:
-    """Purge all ids, returning false on any dry-run or apply shortfall."""
+    """Purge all ids, returning false on any dry-run or apply shortfall.
+
+    Past reports lose the ids like every other page (``keep_reports=False``),
+    because :func:`_verified_absent` confirms a withdrawal only once no page
+    holds one (#2631).
+    """
     for fragment_id in fragment_ids:
-        preview = PurgeEngine(vault, dry_run=True).purge_fragment(fragment_id)
+        preview = PurgeEngine(vault, dry_run=True, keep_reports=False).purge_fragment(
+            fragment_id
+        )
         if preview.outcome_status != "complete":
             return False
     for fragment_id in fragment_ids:
-        applied = PurgeEngine(vault).purge_fragment(fragment_id)
+        applied = PurgeEngine(vault, keep_reports=False).purge_fragment(fragment_id)
         if applied.outcome_status != "complete":
             return False
     forget_fragment_ids(vault, fragment_ids)
