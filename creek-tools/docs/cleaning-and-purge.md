@@ -4,7 +4,7 @@ Two adjacent command groups and one command handle vault hygiene:
 
 - **`creek clean`** — non-destructive maintenance: orphans, stale reviews, broken links, duplicates.
 - **`creek archive-superseded`** — moves the thread and eddy pages a later link pass replaced out of the way. Deletes nothing.
-- **`creek purge`** — destructive deletion (right-to-be-forgotten): fragments, sources, classifications, date ranges, the whole vault.
+- **`creek purge`** — destructive deletion (right-to-be-forgotten): fragments, sources, classifications, date ranges, the whole vault, and lines of a kept report.
 
 `clean` finds problems and reports them. `purge` deletes things. They're separate tools because mistaking one for the other would be expensive.
 
@@ -99,7 +99,7 @@ A page is moved only when all of this holds:
 
 1. **Refuses without confirmation** unless you pass `--yes`.
 2. **Records an audit entry** by appending one JSONL line to `<vault>/00-Creek-Meta/audit/purge.jsonl` with the criteria, the affected fragment IDs, and the operator. The file is hash-chained — see [Audit trail](#audit-trail) for the integrity guarantees.
-3. **Scrubs every reference** — wiki-links **and markdown links** pointing at the deleted fragment(s) are removed from every other `.md` file in the vault, and every word-boundary mention of the deleted fragment ID is replaced with the `[purged]` placeholder across YAML frontmatter (e.g. `source_fragments: […]` in drafts and mining ideas) and body text. The walk covers all `.md` files in the vault, including `04-Praxis/`, `05-Wavelength/`, `06-Frequencies/`, `07-Voice/Drafts/`, `08-Decisions/`, `09-Reference/`, `10-Liminal/`, and `00-Creek-Meta/Skills/` (deployed skill tree) — treat this list as illustrative, not exhaustive, when doing a post-purge audit. The compliance audit log itself (`00-Creek-Meta/audit/purge.jsonl`) is JSONL, not Markdown, and is intentionally excluded — `affected_fragments` in audit entries keeps the real ID for forensic reconstruction (GAP-004).
+3. **Scrubs every reference** — wiki-links **and markdown links** pointing at the deleted fragment(s) are removed from every other `.md` file in the vault, and every word-boundary mention of the deleted fragment ID is replaced with the `[purged]` placeholder across YAML frontmatter (e.g. `source_fragments: […]` in drafts and mining ideas) and body text. The walk covers all `.md` files in the vault, including `04-Praxis/`, `05-Wavelength/`, `06-Frequencies/`, `07-Voice/Drafts/`, `08-Decisions/`, `09-Reference/`, `10-Liminal/`, and `00-Creek-Meta/Skills/` (deployed skill tree) — treat this list as illustrative, not exhaustive, when doing a post-purge audit. The reports you keep are the exception: see step 13. The compliance audit log itself (`00-Creek-Meta/audit/purge.jsonl`) is JSONL, not Markdown, and is intentionally excluded — `affected_fragments` in audit entries keeps the real ID for forensic reconstruction (GAP-004).
 
    A wiki-link is matched **the way Obsidian resolves one**, not by string equality against the title (#903). `[[secret title]]`, `[[SECRET TITLE#Heading]]` and `[[Secret Title#h|display]]` all reach `Secret Title.md`, and all three used to survive the purge with the private title intact. The scrub now finds every link with one bracket regex, strips the `#heading` and `|alias` suffixes exactly as `LinkIndex.resolve` documents its caller doing, and compares `casefold()` to `casefold()` — the same relation the link index falls back to. Two names are scrubbed, not one: the declared `title` **and** the filename stem, because this vault's paths are title-derived and `01-Fragments/Journal/2026-03-11 therapy session.md` is itself the private string.
 
@@ -168,9 +168,22 @@ A page is moved only when all of this holds:
 
     The pages come back without the fragment when their command next runs: `creek skills generate`, `creek compile`, `creek report --type wavelength`. A page an earlier purge left with `[purged]` where the id was, and the words still there, is cleaned by the next scoped purge.
 
-    **Not covered.** Reports that `creek lint` and `creek state` wrote before the purge can still name the note: `Processing-Log/lint-<date>.md` and `State/*.md` under `00-Creek-Meta/`. Delete the old ones by hand, and run `creek state` again for a new `latest.md`.
+    **Not covered.** A draft you started from a mined idea can carry a note's title as its own title and file name, and the essay may tell what the note said. Creek leaves both, because the draft is yours. To erase them, delete or rename the draft.
 
-    A draft you started from a mined idea can carry a note's title as its own title and file name, and the essay may tell what the note said. Creek leaves both, because the draft is yours. To erase them, delete or rename the draft.
+13. **Says which kept reports still name the note, and changes none of them** ([#2631](https://github.com/Geoffe-Ga/Creek-Vault/issues/2631)). Past reports are yours to keep, so a scoped purge leaves every byte of them, ids and links included. These are `State/*.md`, `Processing-Log/lint-<date>.md` and `Processing-Log/review-queue-<time>.md` under `00-Creek-Meta/`. For each one that names an erased note, the purge and its `--dry-run` print the lines and the command that opens them:
+
+    ```
+    Kept reports that name the erased notes. No report was changed. Each command shows the lines, and with --apply it redacts them:
+      00-Creek-Meta/State/2026-W07.md, lines 14, 32: creek purge redact-report 00-Creek-Meta/State/2026-W07.md --lines 14,32 --vault /Users/you/Creek-Vault
+    ```
+
+    The audit log and the `creek.purge.*` tools carry the same places as `report_mentions`. They hold paths and line numbers, never the words. A report Creek could not read in full is named too, in `reports_unread`, so an unread report is never taken for a clean one.
+
+    **What it looks for.** The id, title, aliases and file name the note has now, and the names of a decision, compost note or practice page that went with it. A title counts as a whole phrase in any case. A name that is one word, very short or only a date counts where it stands alone: in a link, quotes, code or bold, as a file name, or as a whole list item. So a line can be about another note with the same name, and a line that tells what the note said without naming it is not found. Look before you redact.
+
+    **A purge leaves `latest.md` as it is too.** An assistant that reads it still sees the old names until you redact it or `creek state` writes the next one. `creek state` copies the last lint report into it, so run `creek lint` first.
+
+    A journal entry withdrawn over `/v1` is different: its id and links are taken out of these reports, as before, and no places are listed.
 
 ### Concurrent writers
 
@@ -234,6 +247,21 @@ Delete every fragment created within a date range. The range is inclusive on bot
 ```bash
 creek purge daterange 2025-01-01 2025-01-31 --vault ~/Obsidian/Creek-Vault
 ```
+
+### `creek purge redact-report`
+
+Show lines of a report that a purge kept, and blank them if you want to. A purge prints the whole command:
+
+```bash
+creek purge redact-report 00-Creek-Meta/State/2026-W07.md --lines 14,32,40-52 --vault ~/Obsidian/Creek-Vault
+creek purge redact-report 00-Creek-Meta/State/2026-W07.md --lines 14,32,40-52 --vault ~/Obsidian/Creek-Vault --apply
+```
+
+The first shows each line and what it would become, and changes nothing. The second replaces all the words of each line with `[redacted by owner]`. This can't be undone. A list item stays a list item and a table row keeps its cells, and no other line changes, so the other line numbers a purge gave you stay right. If `creek state` or `creek lint` has written the report again since, the numbers are old: run the first command again before the second.
+
+It opens only the reports named in step 13, and refuses any other file, a link that leads out of those folders, a line the report does not have, and a line of the header, which Creek reads. `--apply` takes the same lock as every purge and records the path and line numbers in `audit/purge.jsonl` as `redact-report`.
+
+A later purge does not list a line you redacted.
 
 ### `creek purge vault`
 
@@ -476,6 +504,11 @@ It also carries `pair_notes_erased` (#2366): the number of paradox and
 synchronicity notes erased because they were written from the purged
 fragment and one other. A note kept for what the owner wrote in it counts
 too, since everything else in it is gone.
+
+It also carries `report_mentions` (#2631): each kept report that names an
+erased note, as its vault path and line numbers, and `reports_unread`, the
+reports that could not be read in full. Neither holds a word of a report. A
+`redact-report` pair names the report and the lines in `criteria`.
 
 It also carries `voice_artifacts_removed` (#1211): the number of
 derived `07-Voice/` notes deleted because they held the purged

@@ -1,19 +1,19 @@
 {
   "bundle": "adepthood-v1",
-  "contract_version": "0.68.0",
+  "contract_version": "0.69.0",
   "files": [
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-ready.json",
-      "sha256": "3b24d6b0c0faa96c0bd4a8fd3ead387f05e45714cc65ce212fbe50f057b1ff69",
+      "sha256": "9de4b40dd87785145159e13ec0382412e1d07c182e5b56bed5d7d63df2ee78d7",
       "state": null
     },
     {
       "capability": null,
       "model": "CapabilitiesResponse",
       "path": "discovery/agent-mcp-unavailable.json",
-      "sha256": "78cdf08e0525b6962f36ff5fbc98525f22191f269e65b1d480a5b546b103020d",
+      "sha256": "352f5f2fb5ab2d7dbb214538445ab0341516a87d63877f818141d5c3a1d854e2",
       "state": null
     },
     {
@@ -125,7 +125,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/empty.json",
-      "sha256": "87dc39ea09ed96fb83b128203fc020760353c62f4985398639b1483dd04d3241",
+      "sha256": "0efac2386e4df1114a9d96edd7e5ed688ffee374b21b959e98cd3ffcc49df377",
       "state": "empty"
     },
     {
@@ -153,7 +153,7 @@
       "capability": "capabilities",
       "model": "CapabilitiesResponse",
       "path": "examples/capabilities/success.json",
-      "sha256": "3b24d6b0c0faa96c0bd4a8fd3ead387f05e45714cc65ce212fbe50f057b1ff69",
+      "sha256": "9de4b40dd87785145159e13ec0382412e1d07c182e5b56bed5d7d63df2ee78d7",
       "state": "success"
     },
     {
