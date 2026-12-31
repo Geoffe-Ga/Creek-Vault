@@ -601,7 +601,9 @@ def _apply_praxis_type(
 _PRAXIS_EXPLANATION_FIELD: str = "praxis_explanation"
 """The :class:`~creek.models.Fragment` field ``praxis.explanation`` writes."""
 
-_NOTHING_SAID: frozenset[str] = frozenset({"", "none", "null", "empty", "n/a"})
+_NOTHING_SAID: frozenset[str] = frozenset(
+    {"", "none", "nothing", "null", "empty", "n/a"}
+)
 """What a model writes in place of an explanation it doesn't have."""
 
 
