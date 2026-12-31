@@ -423,6 +423,7 @@ def _of_its_own(part: IngestedFragment, note: IngestedFragment) -> IngestedFragm
         update={
             "emotional_texture": [],
             "praxis_potential": PraxisPotential.NONE.value,
+            "praxis_explanation": None,
             "tags": [tag for tag in part.fragment.tags if tag not in theirs],
         }
     )
