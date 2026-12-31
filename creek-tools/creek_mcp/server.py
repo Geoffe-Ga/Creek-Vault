@@ -734,7 +734,7 @@ def _build_compile_llm(vault: Path, tier: PrivacyTier) -> CompileLLM:
             subclass — when intimate content has no local backend to fall
             back to. ``compile_tool`` turns either into a refusal.
     """
-    from creek.compile.engine import ask_for_claims
+    from creek.compile.engine import ask_for_claims, reader_for
 
     router = load_vault_config(vault).model_router
     provider = _generation_provider(router, tier, "compile")
@@ -743,7 +743,7 @@ def _build_compile_llm(vault: Path, tier: PrivacyTier) -> CompileLLM:
         with declared_pool_request(tier):
             return ask_for_claims(provider, prompt)
 
-    return _compile
+    return reader_for(_compile, router.resolve("generation", tier))
 
 
 def _build_reflect_llm_factory(

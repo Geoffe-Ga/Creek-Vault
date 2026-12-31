@@ -27,6 +27,7 @@ proxy-free.
 from __future__ import annotations
 
 import os
+import re
 import ssl
 from functools import lru_cache
 from ipaddress import ip_address
@@ -54,6 +55,13 @@ _REFUSAL: Final[str] = (
     "Ollama endpoint is not a loopback address; "
     "refusing to dial it in loopback-only mode"
 )
+
+
+CLOUD_TAG: Final[re.Pattern[str]] = re.compile(r"[:-]cloud$")
+"""The end of an Ollama model's name when Ollama runs it on its own servers.
+
+The daemon on this computer takes the call and forwards the text.
+"""
 
 
 class NonLoopbackOllamaError(httpx.TransportError):
@@ -98,6 +106,26 @@ def _split(url: str) -> SplitResult | None:
     except ValueError:
         return None
     return parts
+
+
+def runs_on_this_computer(config: LLMConfig) -> bool:
+    """Return whether the model that *config* names runs on this computer.
+
+    The owner lets such a model read their personal notes in full (#2550), so
+    this asks for more than "not a cloud provider". An Ollama on another
+    computer isn't this one, and a model tagged ``cloud`` isn't here at all.
+
+    Args:
+        config: The stage's LLM configuration.
+
+    Returns:
+        ``True`` only for an Ollama model served from a loopback address.
+    """
+    return (
+        config.provider == "ollama"
+        and is_loopback_url(config.ollama_url)
+        and CLOUD_TAG.search(config.model or "") is None
+    )
 
 
 def _is_loopback_host(hostname: str) -> bool:
