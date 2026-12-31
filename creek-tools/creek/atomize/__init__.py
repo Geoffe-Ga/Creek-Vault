@@ -10,8 +10,8 @@ This package once held a second, zoom-out operator that stitched chat
 one-liners into coarser parents (FEAT-022). Issue #1342 retired it: no
 production path ever called it, so its config knobs, its CLI value and
 three of its orchestrator stop reasons were promises the pipeline could
-not keep. ADR-0011 records the decision, and #1457 tracks the coarsening
-work should it ever be wanted for real.
+not keep. ADR-0011 records the decision. Short messages are joined
+before they are sorted instead (ADR-0023, :mod:`creek.classify.join_pass`).
 """
 
 from creek.atomize.split import (

@@ -58,6 +58,7 @@ from creek.classify.praxis_writer import write_praxis_pages
 from creek.classify.privacy_filter import tier_of
 from creek.classify.privacy_pass import PRIVACY_TIER_KEY, assign_tier
 from creek.classify.review import ReviewQueueGenerator
+from creek.classify.short_chats import ChatNote, join, runs_to_join
 from creek.config import CreekConfig
 from creek.consent import ConsentManager
 from creek.generate.indexes import IndexGenerator
@@ -371,6 +372,10 @@ class PipelineResult(BaseModel):
             because a newer Creek reads their export better (#2494).
         already_filed: Fragments of this source the vault already held, which
             were neither classified nor written again (#2417).
+        messages_joined: Short chat messages this run joined with others
+            before it classified them (ADR-0023). :attr:`fragments_created`
+            counts the notes they became.
+        notes_joined: How many notes they became.
         classifications_made: Number of fragments the model classified;
             the same count as :attr:`model_classified`.
         links_found: Link artefacts this run **persisted to the vault**:
@@ -430,6 +435,8 @@ class PipelineResult(BaseModel):
     fragments_created: int = 0
     updated: int = 0
     already_filed: int = 0
+    messages_joined: int = 0
+    notes_joined: int = 0
     classifications_made: int = 0
     links_found: int = 0
     link_summaries: list[LinkSummary] = Field(default_factory=list)
@@ -547,6 +554,38 @@ def _sort_incoming(
         memory.remember(item)
         incoming.filed.append(item)
     return incoming
+
+
+def _join_chats(incoming: _Incoming, result: PipelineResult) -> None:
+    """Join the short chat messages a source brings before they are sorted.
+
+    ``creek classify`` does this in the vault (ADR-0023). Here the messages have
+    no files yet, so nothing has to be removed.
+
+    Args:
+        incoming: What the source brings. Its new notes are joined in place; the
+            ones the vault holds already only keep apart what they stand between.
+        result: Pipeline result; mutated with what was joined.
+    """
+    by_id = {item.fragment.id: item for item in incoming.new}
+    held = [
+        ChatNote(item.fragment, item.body, item.extra_frontmatter, held=True)
+        for item in (*incoming.edited, *incoming.filed)
+    ]
+    new = [
+        ChatNote(item.fragment, item.body, item.extra_frontmatter)
+        for item in incoming.new
+    ]
+    for run in runs_to_join([*new, *held]):
+        for note in run[1:]:
+            del by_id[note.fragment.id]
+        fragment, body, extra = join(run)
+        by_id[run[0].fragment.id] = IngestedFragment(
+            fragment=fragment, body=body, extra_frontmatter=extra
+        )
+        result.messages_joined += len(run)
+        result.notes_joined += 1
+    incoming.new = list(by_id.values())
 
 
 class Pipeline:
@@ -724,6 +763,8 @@ class Pipeline:
             readers = FileReaders(writer, vault_path) if writer is not None else None
             ingested = self._run_ingestion(source_path, result, memory, readers, writer)
             incoming = _sort_incoming(ingested, memory, writer, vault_path)
+            if self.config.classification.join_short_chats:
+                _join_chats(incoming, result)
             result.fragments_created = len(incoming.new)
             result.updated += incoming.put_right
             result.already_filed = len(incoming.filed) - incoming.put_right

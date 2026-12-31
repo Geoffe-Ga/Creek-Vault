@@ -18,20 +18,26 @@ path to keep in step. ``creek purge vault`` sweeps the directory whole.
 
 Append-only, one object per line, never rewritten except by that erasure. A
 damaged line is skipped on read and costs only itself.
+
+**A message that was joined into another note** (ADR-0023) gets a second kind of
+line, ``{"fragment_id": <message>, "joined_into": <note>}``. The receipts of the
+message then read as receipts of that note, so its document isn't taken for one
+whose note is gone. The line names the message like any other, so the erasure
+that forgets the message's receipt forgets this as well.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final
 
 from creek.ingest.ledger import ledger_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Mapping, Sequence
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -50,6 +56,10 @@ _TEXT_FIELDS: Final[tuple[str, ...]] = (
     "fragment_id",
 )
 """The receipt fields that must each be a non-empty string."""
+
+
+_JOINED_INTO: Final[str] = "joined_into"
+"""The field naming the note that holds a joined message now."""
 
 
 @dataclass(frozen=True)
@@ -180,6 +190,45 @@ def _parsed_receipt(line: str) -> UploadReceipt | None:
     )
 
 
+def record_joined_receipts(vault_path: Path, became: Mapping[str, str]) -> None:
+    """Point the receipts of joined messages at the note that holds them.
+
+    Args:
+        vault_path: Vault root.
+        became: The id of the joined note, by the id of each of its messages.
+            Those that no upload brought are passed over.
+
+    Raises:
+        OSError: When the receipts can't be written.
+    """
+    uploaded = {receipt.fragment_id for receipt in read_upload_receipts(vault_path)}
+    lines = "".join(
+        json.dumps({"fragment_id": message, _JOINED_INTO: note}, separators=(",", ":"))
+        + "\n"
+        for message, note in became.items()
+        if message in uploaded
+    )
+    if lines:
+        with receipts_path(vault_path).open("a", encoding="utf-8") as handle:
+            handle.write(lines)
+
+
+def _joined_messages(lines: Sequence[str]) -> dict[str, str]:
+    """Return the note each joined message is in, by the message's id."""
+    became: dict[str, str] = {}
+    for line in lines:
+        if _JOINED_INTO not in line:
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        message, note = data.get("fragment_id"), data.get(_JOINED_INTO)
+        if isinstance(message, str) and isinstance(note, str):
+            became[message] = note
+    return became
+
+
 def read_upload_receipts(vault_path: Path) -> list[UploadReceipt]:
     """Return every readable receipt, in append order.
 
@@ -187,11 +236,22 @@ def read_upload_receipts(vault_path: Path) -> list[UploadReceipt]:
         vault_path: Vault root.
 
     Returns:
-        The receipts; ``[]`` when the file is absent or unreadable.
+        The receipts; ``[]`` when the file is absent or unreadable. The messages
+        of one upload that were joined into one note share a receipt.
     """
     try:
         text = receipts_path(vault_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    receipts = (_parsed_receipt(line) for line in text.splitlines() if line.strip())
-    return [receipt for receipt in receipts if receipt is not None]
+    lines = [line for line in text.splitlines() if line.strip()]
+    return list(dict.fromkeys(_receipts_in(lines)))
+
+
+def _receipts_in(lines: Sequence[str]) -> Iterator[UploadReceipt]:
+    """Yield the receipts among *lines*, each naming the note that is there now."""
+    became = _joined_messages(lines)
+    for line in lines:
+        receipt = _parsed_receipt(line)
+        if receipt is not None:
+            held = became.get(receipt.fragment_id, receipt.fragment_id)
+            yield replace(receipt, fragment_id=held)

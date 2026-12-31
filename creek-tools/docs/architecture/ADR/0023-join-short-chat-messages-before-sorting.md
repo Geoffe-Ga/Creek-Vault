@@ -36,9 +36,12 @@ ends the run: a longer message, a message by another author, a note that may not
 be joined.
 
 **What never joins.** A note that says anything beyond what an import writes:
-one that is sorted, tagged, in a thread or an eddy, split or part of a split,
-flagged by the secret scan, known to a ledger, of a level other than `document`,
-moved to another folder, or joined already. Nor one whose header has a key Creek
+one that is sorted, in a thread or an eddy, split or part of a split, flagged by
+the secret scan, known to a ledger, of a level other than `document`, moved to
+another folder, or joined already. A tag counts unless it is a `#word` of the
+note's own text, which the import turns into one: a Discord note opens with
+`# #garden`, so nearly all of them have the tag `garden`. The joined note keeps
+every tag. Nor one whose header has a key Creek
 does not know, whose file is more than two minutes newer than its import (so
 somebody edited it), that has no date, that shares its moment with another by
 the same author (so the order is a guess), or that a page outside `01-Fragments`
@@ -72,6 +75,9 @@ dry run says so. The members' ids count as erased wherever an id is cited.
 
 **Cost.** The sidecar index picks the candidates. Only those are opened, and
 beside them the pages outside `01-Fragments`, once, to see what they name.
+Joining 43,750 made-up messages of a 50,000-note vault into 6,250 notes took
+114 s of one CPU (170 s in all) and 150 MB. The next pass, with nothing to join,
+took 3 s. The lock is let go after about every 100 messages.
 
 ## How ADR-0011's conditions are met
 
@@ -85,8 +91,9 @@ beside them the pages outside `01-Fragments`, once, to see what they name.
 
 - In a Claude or ChatGPT conversation the answer stands between two questions,
   so little joins there. This is for Discord and for questions left unanswered.
-- A Discord note says its channel's name and not its server. Two channels of one
-  name read as one conversation.
+- A Discord note says its channel's name and not its server. In a data package
+  the file tells two channels of one name apart. Messages that Creek's own bot
+  captured have no file, so there two channels of one name read as one.
 - Notes sorted before this change stay as they are.
 - The numbers (60 words, 60 minutes, 300 words) are constants with one switch,
   not settings. They are a judgment and can be changed here.

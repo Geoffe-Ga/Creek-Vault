@@ -191,6 +191,7 @@ from creek.classify.constants import (
     LLM_METHOD,
     MANUAL_METHOD,
 )
+from creek.classify.join_pass import JoinOutcome, join_short_chats
 from creek.classify.llm import LLMClassifier
 from creek.classify.llm.pool_boundary import declared_pool_request, pool_wire_tier
 from creek.classify.llm.providers import provider_intimate_eligible
@@ -459,6 +460,9 @@ class ClassifySummary:
             classifier is off the device (#1748). Not a failure and not a
             verdict: each keeps the classification it had. Always ``0`` for a
             caller that declares no ceiling.
+        messages_joined: Short chat messages that were joined with others
+            before anything was sorted (ADR-0023).
+        notes_joined: How many notes they became.
     """
 
     total: int
@@ -477,6 +481,8 @@ class ClassifySummary:
     split_route: bool = False
     withheld_above_ceiling: int = 0
     llm_failure_reason: str = ""
+    messages_joined: int = 0
+    notes_joined: int = 0
 
 
 @dataclass
@@ -920,11 +926,16 @@ def _run_classify_with_content_lock_held(
     scope = _pass_scope(vault_path, fragment_ids, widen=force)
     files = scope.files
     _require_classifiers(tier_classifiers, files, pacer=pacer, hold=hold)
+    joined = JoinOutcome()
+    if fragment_ids is None and config.classification.join_short_chats:
+        joined = _join_chats(vault_path, pacer=pacer, hold=hold)
+        files = sorted((set(files) - joined.gone) | joined.added)
     counts = _RunCounts(
         total=scope.settled_llm + scope.settled_manual,
         preserved_llm=scope.settled_llm,
         preserved_manual=scope.settled_manual,
     )
+    counts.errors.extend(joined.errors)
     progress_dir = vault_path.joinpath(*_PROCESSING_LOG_SUBDIR)
     # Create the directory once, not per fragment — a 10k-fragment
     # vault would otherwise issue 10k redundant ``mkdir`` syscalls
@@ -1006,7 +1017,30 @@ def _run_classify_with_content_lock_held(
         praxis_written=praxis.written,
         split_route=tier_classifiers.split(),
         withheld_above_ceiling=counts.withheld_above_ceiling,
+        messages_joined=joined.messages,
+        notes_joined=joined.notes,
     )
+
+
+def _join_chats(
+    vault_path: Path, *, pacer: CpuPacer | None, hold: ContentMutationHold
+) -> JoinOutcome:
+    """Join the vault's short chat messages, letting the lock go between batches.
+
+    Args:
+        vault_path: Vault root.
+        pacer: The run's pacer, or ``None``.
+        hold: The pass's content-lock hold, held on entry and on return.
+
+    Returns:
+        What was joined.
+    """
+
+    def let_go(files: int) -> None:
+        with hold.released():
+            _pace(pacer, files)
+
+    return join_short_chats(vault_path, between_batches=let_go)
 
 
 def _settle(vault_path: Path, scope: PassScope, counts: _RunCounts) -> None:

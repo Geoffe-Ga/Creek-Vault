@@ -246,6 +246,7 @@ Every fragment that is not from a `stream_platforms` platform lands in one share
 classification:
   auto_classify_sources: [claude, chatgpt, discord]
   human_review_sources: [journal]
+  join_short_chats: true   # false: sort every chat message by itself
   reatomize: false   # true: cut a note where its phase changes (see classification.md)
 ```
 
@@ -253,6 +254,7 @@ classification:
 |-------------------------|----------------------------------|-------|
 | `auto_classify_sources` | `[claude, chatgpt, discord]`     | Sources whose fragments pass through without review. |
 | `human_review_sources`  | `[journal]`                      | Sources whose fragments **always** require review. |
+| `join_short_chats`      | `true`                           | Short messages of one conversation are [joined into one note](classification.md#short-chat-messages-are-joined-first) before they are sorted. `false` sorts each by itself. Notes that were joined already stay joined. |
 
 ## `context` — non-user content
 

@@ -136,6 +136,18 @@ model stamp as keyword-derived.
 """
 
 
+def platform_folder(platform: str) -> str:
+    """Return the folder under ``01-Fragments`` a platform's notes are filed in.
+
+    Args:
+        platform: A :class:`~creek.models.SourcePlatform` value.
+
+    Returns:
+        The folder's name, with its parent for a nested one.
+    """
+    return _PLATFORM_SUBFOLDER[platform]
+
+
 def praxis_subfolder(praxis_type: str) -> str:
     """Return the ``04-Praxis`` subfolder a praxis type files under.
 
@@ -1753,6 +1765,22 @@ class VaultWriter:
             self.tomb_fragment(part_id)
         else:
             self._drop_parts(below, folder, before)
+
+    def remove_fragment(self, note: Path) -> None:
+        """Delete a note whose words another note holds now (ADR-0023).
+
+        The id index keeps its line, as it does for any file that goes: a
+        lookup that finds the file gone answers that there is no such note.
+
+        Args:
+            note: The note's file.
+
+        Raises:
+            OSError: When the file can't be deleted.
+        """
+        with vault_lock(self._index_lock_path(note.parent)), self._lock:
+            note.unlink(missing_ok=True)
+            index_fragment_removed(note)
 
     @staticmethod
     def _fragment_search_dirs(fragments_root: Path) -> list[Path]:

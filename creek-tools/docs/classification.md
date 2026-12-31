@@ -138,6 +138,20 @@ These are starter values calibrated for the v1.0 prompt + few-shot set against S
 - **PR-time (CI):** the calibration code is exercised by `tests/test_calibration.py` against a deterministic stub so the scoring mechanism itself can never silently regress. Real-LLM calibration is operator-run because CI does not carry API keys.
 - **Operator-run (`--calibrate`):** run after every prompt edit, every fixture addition, every model swap. Compare the new per-dimension rates against the prior run committed in the fixture.
 
+## Short chat messages are joined first
+
+"ok, tomorrow then" says too little to be sorted. So `creek classify`, `creek sync` and `creek process` first join short messages that belong together into one note, and sort that ([ADR-0023](architecture/ADR/0023-join-short-chat-messages-before-sorting.md)). The run says `Joined 12 short messages into 4 notes.`
+
+**What is joined.** Messages of at most 60 words that follow each other in one Discord, Claude or ChatGPT conversation, no more than 60 minutes apart, on one day, from one file, at one privacy level. A joined note has at most 300 words. A longer message or somebody else's stands between its neighbours and keeps them apart. In a chat with an assistant the answer does that, so little is joined there.
+
+**What you get.** The messages word for word, in order, under one heading, at the privacy level they had. `joined_from` in the front matter lists each message's id, time and a hash of its text, and `aliases` its old file name, so links still work. The messages' own files are removed once the joined note was written and read back.
+
+**What is left alone.** A message that is sorted, in a thread, linked from a page outside `01-Fragments`, moved, or that you have edited, tagged or given a line of your own. So is one the secret scan flagged. Where Creek can't tell, it doesn't join. A file more than two minutes newer than its import counts as edited, so notes from a restored backup may be left alone too.
+
+Joining happens once. A joined note is never joined again, and later messages become a new note. Importing the same chats again adds nothing. Erasing one message [erases the whole joined note](cleaning-and-purge.md#creek-purge-fragment).
+
+To sort every message by itself, set `classification.join_short_chats: false`.
+
 ## A note that changes phase
 
 A note gets one phase. An essay that starts in a burnout and ends in recovery has two, and either one alone is wrong for half of it. With `classification.reatomize: true` in the config, or `creek classify --reatomize` for one run, Creek looks for that:
