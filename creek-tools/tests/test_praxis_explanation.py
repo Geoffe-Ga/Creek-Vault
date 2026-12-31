@@ -93,7 +93,19 @@ def test_a_page_opens_with_the_explanation_from_the_one_sorting_call(
 
 @pytest.mark.parametrize(
     "written",
-    [None, "", " ''", " none", " None.", " n/a", " 7", " [a, b]", " <plain sentences>"],
+    [
+        None,
+        "",
+        " ''",
+        " none",
+        " None.",
+        " nothing",
+        " Nothing.",
+        " n/a",
+        " 7",
+        " [a, b]",
+        " <plain sentences>",
+    ],
 )
 def test_without_an_explanation_the_page_opens_with_the_notes_own_words(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str | None
