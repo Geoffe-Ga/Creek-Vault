@@ -205,6 +205,8 @@ creek purge fragment frag-9c1f3a2b8e02 --vault ~/Obsidian/Creek-Vault
 
 Use this when you've already identified the unwanted fragment (e.g. via `creek clean orphans`). It deletes every note under `01-Fragments/` and `10-Liminal/Unnamed/` that holds the ID, not only the first one it finds.
 
+A short chat message may have been [joined with others](classification.md#short-chat-messages-are-joined-first) into one note. Asked for the message's old ID, Creek erases that note **whole, with every message in it**, because it can't tell for certain which of the words belong to the one you named. `--dry-run` says so first: `Joined chat messages erased: 3.` To keep the others, copy them out of the note before you purge. The IDs of all its messages count as erased, wherever a page, a log or a list names one. An erasure by source or by date matches a joined note exactly when it would have matched its messages.
+
 ### `creek purge source`
 
 Delete every fragment ingested from a given source. Two complementary modes (INC-008):
@@ -313,6 +315,7 @@ Inverting the default is the point. An enumerated wipe-list stops being correct 
 | `Processing-Log/tag-history.json` | wipe | Tag history derived from fragment content. |
 | `Processing-Log/unnamed-history.json` | wipe | Naming history derived from fragment content. |
 | `Processing-Log/compile-gaps.jsonl` | wipe | Compile diagnostics quoting fragment material. |
+| `Processing-Log/joining-chats.jsonl` | wipe | Ids of the joined notes a killed pass was making (ADR-0023). It is there only until the next pass. |
 | `Processing-Log/llm-progress.jsonl` | wipe | Per-fragment LLM progress, keyed by fragment id. |
 | `Processing-Log/paradoxes-during-compile.jsonl` | wipe | Quotes fragment content. |
 | `Processing-Log/.gitkeep` | wipe | Scaffold marker under a non-kept prefix; `creek init` redeploys it. |

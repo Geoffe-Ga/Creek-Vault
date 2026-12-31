@@ -740,6 +740,15 @@ class ClassificationConfig(BaseModel):
     )
     """Sources that require human review after classification."""
 
+    join_short_chats: bool = True
+    """Whether short chat messages are joined before they are sorted (ADR-0023).
+
+    Messages of at most 60 words that follow each other in one conversation
+    become one note of at most 300 words, as private as the most private of
+    them. ``False`` sorts every message by itself. Notes that were joined
+    already stay joined.
+    """
+
     reatomize: bool = False
     """Opt-in switch for FEAT-023 verdict-driven re-atomization.
 
@@ -814,8 +823,8 @@ class ClassificationConfig(BaseModel):
                 "ADR-0011) — it selected an operator no production code path "
                 "ever invoked, so the setting did nothing. Use 'auto' or "
                 "'split'. Note that 'auto' is not a drop-in replacement: it "
-                "splits fragments this value left untouched. Coarsening work "
-                "is tracked in issue #1457."
+                "splits fragments this value left untouched. Short chat "
+                "messages are joined by classification.join_short_chats."
             )
             raise ValueError(msg)
         return v

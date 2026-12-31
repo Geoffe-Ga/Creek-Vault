@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 import frontmatter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from creek._containment import escaping_child
 from creek._fsio import atomic_rewrite_bytes, atomic_rewrite_text
@@ -98,6 +98,7 @@ from creek.vault.index import (
     index_fragment_scrubbed,
     index_fragment_written,
 )
+from creek.vault.joined_notes import member_ids
 from creek.vault.links import (
     ARCHIVE_RELPARTS,
     as_yaml_reads_it,
@@ -109,7 +110,7 @@ from creek.vault.page_digest import restamp
 from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from contextlib import AbstractContextManager
 
 logger = logging.getLogger(__name__)
@@ -1319,6 +1320,28 @@ class PurgeResult(BaseModel):
     embeddings_cache_undeleted: bool = False
     report_mentions: list[ReportMention] = Field(default_factory=list)
     reports_unread: list[str] = Field(default_factory=list)
+    _joined_messages: int = PrivateAttr(default=0)
+
+    @property
+    def joined_messages_erased(self) -> int:
+        """How many chat messages went because the note that holds them did.
+
+        A joined note goes whole, also when only one of its messages was asked
+        for (ADR-0023). Their ids are among :attr:`affected_fragment_ids`, and
+        :attr:`fragments_affected` counts the notes. Counted in a dry run too.
+
+        Not a field: the MCP payload is made of every field, and a new one
+        would change that contract.
+        """
+        return self._joined_messages
+
+    def count_joined_messages(self, count: int) -> None:
+        """Add *count* to :attr:`joined_messages_erased`.
+
+        Args:
+            count: How many messages one joined note holds.
+        """
+        self._joined_messages += count
 
     @property
     def outcome_status(self) -> PurgeOutcomeStatus:
@@ -1422,8 +1445,13 @@ class PurgeEngine:
         every markdown file in the vault, and the ``fragment_count`` on any
         thread/eddy listed in its frontmatter is decremented.
 
+        A chat message that was joined with others (ADR-0023) goes with the
+        note that holds it, and so do the messages beside it: which of the words
+        are whose is not something an erasure may guess at.
+
         Args:
-            fragment_id: The fragment's unique ID (e.g. ``frag-abc123``).
+            fragment_id: The fragment's unique ID (e.g. ``frag-abc123``), or
+                the one a joined message had.
 
         Returns:
             A :class:`PurgeResult` describing the deletion.
@@ -1437,7 +1465,12 @@ class PurgeEngine:
 
         def body() -> None:
             """Run the per-fragment destructive ops, mutating ``result``."""
-            matches = self._notes_matching(lambda post: post.get("id") == fragment_id)
+            matches = self._notes_matching(
+                lambda post: (
+                    post.get("id") == fragment_id
+                    or fragment_id in member_ids(post.metadata)
+                )
+            )
             if not matches:
                 return
             self._purge_each(matches, result)
@@ -2049,9 +2082,10 @@ class PurgeEngine:
         matches = _links_first([*matches, *self._parts_of(matches)])
         files: defaultdict[str, set[Path]] = defaultdict(set)
         for frag_file, post in matches:
-            files[_note_id(post)].add(frag_file)
+            for note_id in _ids_held(post):
+                files[note_id].add(frag_file)
         derived = self._clean_derived_pages(frozenset(files) - {""})
-        if len(matches) + len(derived) > 1:
+        if len(files) > 1 or len(matches) + len(derived) > 1:
             self._references = PageReferences(
                 self._list_vault_md_files(),
                 ids=[note_id for note_id in files if note_id],
@@ -2063,17 +2097,25 @@ class PurgeEngine:
             for page in derived:
                 self._delete_derived_page(page, result)
             for frag_file, post in matches:
-                note_id = _note_id(post)
-                copies = files[note_id] - {frag_file} if note_id else ()
-                self._purge_single(frag_file, post, result, frozenset(copies))
+                held = filter(None, _ids_held(post))
+                copies = frozenset[Path]().union(*(files[each] for each in held))
+                self._purge_single(frag_file, post, result, copies - {frag_file})
         finally:
             self._references = None
             self._counted_pages.clear()
             # Here, so that a purge that breaks off still logs the places.
-            if self.keep_reports:
-                result.report_mentions, result.reports_unread = find_mentions(
-                    self.vault_path, self._names
-                )
+            self._search_reports(result)
+
+    def _search_reports(self, result: PurgeResult) -> None:
+        """Say where the reports the owner keeps name what was erased (#2631).
+
+        Args:
+            result: Accumulator; ``report_mentions`` and ``reports_unread``.
+        """
+        if self.keep_reports:
+            result.report_mentions, result.reports_unread = find_mentions(
+                self.vault_path, self._names
+            )
 
     def _clean_derived_pages(self, erased: frozenset[str]) -> list[Path]:
         """Take some notes' words out of the pages Creek wrote from them (#2614).
@@ -2165,7 +2207,8 @@ class PurgeEngine:
             copies: The fragment's other files, erased in the same operation.
         """
         # Before the scrub, which takes this fragment's id out of a letter.
-        self._purge_letters(_note_id(post), result)
+        for note_id in _ids_held(post):
+            self._purge_letters(note_id, result)
         self._purge_page(frag_file, post, result, copies)
 
     def _parts_of(
@@ -2250,6 +2293,8 @@ class PurgeEngine:
         if frag_id and first_file:
             result.affected_fragment_ids.append(frag_id)
         result.fragments_affected += 1
+        if messages := member_ids(post.metadata):
+            self._forget_messages(messages, frag_file, copies, result)
         # All strictly before the scrub: the lexicon's only link back to this
         # fragment is a ``[[<id>]]`` wikilink, and the scrub rewrites it to
         # ``[[[purged]]]``. Swept afterwards, each of these would be blind to
@@ -2286,6 +2331,38 @@ class PurgeEngine:
         else:
             frag_file.unlink()
             index_fragment_removed(frag_file)
+
+    def _forget_messages(
+        self,
+        messages: list[str],
+        joined: Path,
+        copies: frozenset[Path],
+        result: PurgeResult,
+    ) -> None:
+        """Erase what cites the messages a joined note is made of (ADR-0023).
+
+        They were notes of their own once, so a page can still name one.
+
+        Args:
+            messages: The ids they had.
+            joined: The joined note's file, about to be deleted.
+            copies: Its other files, erased in the same operation.
+            result: Accumulator; the ids count as erased from here on.
+        """
+        result.count_joined_messages(len(messages))
+        for note_id in messages:
+            self._names.add((), note_id=note_id)
+            if note_id not in self._erased.ids:
+                result.affected_fragment_ids.append(note_id)
+            self._purge_praxis_pages(note_id, result)
+            self._purge_pair_notes(note_id, result)
+            links, md_links, cited = self._scrub_references(
+                title="", fragment_id=note_id, exclude=joined, copies=copies
+            )
+            result.wikilinks_removed += links
+            result.markdown_links_removed += md_links
+            result.provenance_scrubbed += cited
+        self._erased.ids.update(messages)
 
     def _resolve_pointer_in_vault(self, pointer: str, *, field: str) -> Path | None:
         """Resolve a frontmatter-supplied path pointer inside the vault.
@@ -3226,7 +3303,9 @@ class PurgeEngine:
 
         A fragment is its id. Another file that holds the id of a wanted note
         is a copy of what is being erased, so it is returned too, even where an
-        edit to it has taken it out of the purge's scope.
+        edit to it has taken it out of the purge's scope. So is the file of a
+        message that a joined note holds, which a pass killed at the wrong
+        moment leaves beside it.
 
         Args:
             wanted: Whether a note is in the purge's scope.
@@ -3247,11 +3326,10 @@ class PurgeEngine:
                 others[note_id].append(path)
         # Read again rather than kept: in a purge of a few, the rest of the
         # vault's notes would all be held in memory for nothing.
-        for note_id in {_note_id(post) for _path, post in found}:
-            for path in others.get(note_id, ()):
-                post = self._load_frontmatter_for_match(path)
-                if post is not None:
-                    found.append((path, post))
+        for path in _copies_of(found, others):
+            post = self._load_frontmatter_for_match(path)
+            if post is not None:
+                found.append((path, post))
         return _links_first(found)
 
     def _list_fragment_note_files(self) -> list[Path]:
@@ -4315,6 +4393,34 @@ def _note_id(post: frontmatter.Post) -> str:
     """
     note_id = post.get("id")
     return note_id if isinstance(note_id, str) and note_id.strip() else ""
+
+
+def _ids_held(post: frontmatter.Post) -> list[str]:
+    """Return a note's id, and those of the messages joined into it (ADR-0023).
+
+    Args:
+        post: The parsed note.
+
+    Returns:
+        :func:`_note_id`, which may be ``""``, then the messages' ids.
+    """
+    return [_note_id(post), *member_ids(post.metadata)]
+
+
+def _copies_of(
+    found: list[tuple[Path, frontmatter.Post]], others: Mapping[str, list[Path]]
+) -> set[Path]:
+    """Return the other files that hold a note, or a message joined into it.
+
+    Args:
+        found: Each note with its parsed front matter.
+        others: Every other note's files, by the note's id.
+
+    Returns:
+        The files.
+    """
+    ids = {held for _path, post in found for held in _ids_held(post)}
+    return {path for note_id in ids for path in others.get(note_id, ())}
 
 
 def _links_first(

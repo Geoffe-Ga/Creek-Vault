@@ -77,6 +77,7 @@ if TYPE_CHECKING:
 
     from creek.author.conductor import VoiceClientFactory
     from creek.author.models import AuthoredDraft
+    from creek.classify.classify_engine import ClassifySummary
     from creek.classify.prompt import PromptOntology
     from creek.config import CreekConfig, OCRConfig
     from creek.generate.ai_style.model import ScanReport, VoiceFingerprint
@@ -2470,6 +2471,7 @@ def process(
         console.print(f"[bold]Updated:[/bold] {result.updated}")
     if result.already_filed:
         console.print(f"[bold]Already in your vault:[/bold] {result.already_filed}")
+    _print_joined(result)
     console.print(f"[bold]Classifications made:[/bold] {result.classifications_made}")
     _print_link_summaries(result)
     console.print(f"[bold]Indexes generated:[/bold] {result.indexes_generated}")
@@ -2492,6 +2494,18 @@ def process(
         classified=result.model_classified,
         reason=result.model_failure_reason,
     )
+
+
+def _print_joined(result: ClassifySummary | PipelineResult) -> None:
+    """Say how many short chat messages were joined, if any were (ADR-0023).
+
+    Args:
+        result: What a sorting run counted.
+    """
+    from creek.classify.short_chats import joined_line
+
+    if result.notes_joined:
+        console.print(joined_line(result.messages_joined, result.notes_joined))
 
 
 def _report_model_failures(*, failed: int, classified: int, reason: str = "") -> None:
@@ -3431,6 +3445,7 @@ def classify(
         console.print(f"[red]Classification aborted: {exc}.[/red]")
         raise typer.Exit(code=1) from exc
 
+    _print_joined(summary)
     # Issue #321: report manual-preserved and prior-LLM-preserved as
     # distinct counts so the operator can tell genuine hand-curation
     # ("a person tagged these") apart from the OPS-001 resume path
@@ -8012,6 +8027,7 @@ def _render_purge_result(result: PurgeResult, vault_path: Path) -> None:
         console.print(
             f"Paradox and synchronicity notes erased: {result.pair_notes_erased}",
         )
+    _render_joined_messages(result)
     if result.ledger_rows_removed:
         console.print(
             f"Ledger rows removed: {result.ledger_rows_removed}",
@@ -8024,6 +8040,21 @@ def _render_purge_result(result: PurgeResult, vault_path: Path) -> None:
     _render_embeddings_purge_shortfall(result)
     _render_deleted_files(result.deleted_files)
     _render_report_mentions(result, vault_path)
+
+
+def _render_joined_messages(result: PurgeResult) -> None:
+    """Say that a joined note goes whole, with every message in it (ADR-0023).
+
+    Args:
+        result: The completed purge result.
+    """
+    if result.joined_messages_erased:
+        console.print(
+            f"Joined chat messages erased: {result.joined_messages_erased}. "
+            "A note made of several messages goes whole, also when you asked "
+            "for one of them.",
+            soft_wrap=True,
+        )
 
 
 def _render_deleted_files(paths: list[str]) -> None:

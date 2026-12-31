@@ -160,6 +160,13 @@ to locate the originating commit for any reference below.
 - **Thread and eddy pages list their notes.** Each said how many notes it held
   and named none. A list on the page now shows them, through Dataview, and stays
   right as notes come and go. A page you already have stays as it is (#2551).
+- **Short chat messages are sorted together.** "ok, tomorrow then" is no note to sort by
+  itself. Before it sorts, Creek now joins short messages that follow each other in one
+  conversation into one note, word for word, as private as the most private of them.
+  `creek classify` says how many. Messages you edited, tagged or linked are left alone,
+  and importing the chats again adds nothing. Erasing one message erases the note it is
+  in, and the dry run says so. `classification.join_short_chats: false` turns it off
+  (#1457).
 - **A stopped sort keeps its work.** `creek classify` wrote sorted notes 25 at a
   time, so with a model that takes a minute a note, a killed run could lose 25
   minutes of answers. It now saves at least once a minute (#2543).

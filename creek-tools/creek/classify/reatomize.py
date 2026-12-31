@@ -12,8 +12,8 @@ That last case is what the zoom-out twin left behind. Chat messages at
 message/exchange grain were once meant to be stitched into coarser
 parents by FEAT-022; issue #1342 retired that operator (ADR-0011)
 because no production path ever invoked it, so those fragments now stop
-with ``no_operator`` — see :data:`StopReason`. Issue #1457 tracks
-bringing coarsening back together with a caller that uses it.
+with ``no_operator`` — see :data:`StopReason`. Short messages are joined
+before any of this, by :mod:`creek.classify.join_pass` (ADR-0023).
 
 Every unit is classified by the model or left unclassified (#2157). The
 keyword classifier's confidence score that used to decide acceptance, and the

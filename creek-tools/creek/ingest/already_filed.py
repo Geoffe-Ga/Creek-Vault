@@ -13,20 +13,25 @@ What this Creek reads better than the last one says something else, though it is
 the same exchange. An ingestor hands over the older wording with the new
 (:class:`~creek.ingest.base.EarlierForm`), and :meth:`FiledNotes.put_right`
 corrects the filed note in place instead of filing it twice (#2494).
+
+Short chat messages are joined before they are sorted (ADR-0023). A joined note
+lists its messages by id and by words, so each of them is filed already.
 """
 
 from __future__ import annotations
 
-import hashlib
 from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from creek.ingest.intake import findings_of
 from creek.models import SourcePlatform
+from creek.vault.joined_notes import digest_of, members_of
 from creek.vault.reader import iter_vault_fragments
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from creek.ingest.base import IngestedFragment
     from creek.models import Fragment
     from creek.vault.writer import VaultWriter
@@ -61,6 +66,9 @@ class FiledNotes:
         self._writer = writer
         self._fragments_root = vault_path / "01-Fragments"
         self._by_words: dict[_Words, str] | None = None
+        self._joined: dict[str, str] = {}
+        """The joined note each of its messages is in, by the message's id."""
+        self._joined_notes: set[str] = set()
 
     def find(self, fragment: Fragment, body: str) -> str | None:
         """Return the id *fragment* is filed under, or ``None`` when it is new.
@@ -74,14 +82,18 @@ class FiledNotes:
 
         Returns:
             Its own id when that is filed, the id of the note saying the same
-            thing when an earlier export brought it, or ``None``.
+            thing when an earlier export brought it, the id of the joined note
+            it is a part of, or ``None``.
         """
         if self._writer.find_fragment(fragment.id) is not None:
             return fragment.id
         words = _words_of(fragment, body)
         if words is None:
             return None
-        held = self._words().setdefault(words, fragment.id)
+        filed = self._words()
+        if fragment.id in self._joined:
+            return self._joined[fragment.id]
+        held = filed.setdefault(words, fragment.id)
         return None if held == fragment.id else held
 
     def put_right(self, item: IngestedFragment) -> str | None:
@@ -90,7 +102,9 @@ class FiledNotes:
         Asked before :meth:`find`, because a note may have the id *item* has
         and still say what the older Creek said. The note keeps its id, its
         file name and everything learnt about it since. One the owner has
-        edited says something else by now, and is left as it is.
+        edited says something else by now, and is left as it is. So is a joined
+        note: *item* is only a part of it, and the rest would be lost. The part
+        counts as filed all the same, so that :meth:`find` doesn't add it again.
 
         Args:
             item: The incoming note, as it would be written.
@@ -111,6 +125,10 @@ class FiledNotes:
         words = _words_of(before, item.earlier.body)
         held = None if words is None else self._words().pop(words, None)
         if words is None or held is None:
+            return None
+        if held in self._joined_notes:
+            self._words()[words] = held
+            self._joined[item.fragment.id] = held
             return None
         fragment = item.fragment.model_copy(update={"id": held})
         if (
@@ -137,23 +155,36 @@ class FiledNotes:
         """Return the id of every filed note that came from an export.
 
         Returns:
-            ``{what the note says: its id}``.
+            ``{what the note says: its id}``. A joined note is there once for
+            each of its messages, and as a whole.
         """
-        return {
-            words: fragment.id
-            for _path, fragment, body, _raw in iter_vault_fragments(
-                self._fragments_root
-            )
-            if (words := _words_of(fragment, body)) is not None
-        }
+        found: dict[_Words, str] = {}
+        for _path, fragment, body, raw in iter_vault_fragments(self._fragments_root):
+            for member in members_of(raw):
+                self._joined[member.note_id] = fragment.id
+                self._joined_notes.add(fragment.id)
+                words = _words_said(fragment, member.said_at, member.digest)
+                if words is not None:
+                    found[words] = fragment.id
+            if (words := _words_of(fragment, body)) is not None:
+                found[words] = fragment.id
+        return found
 
 
 def _words_of(fragment: Fragment, body: str) -> _Words | None:
+    """Return :func:`_words_said` of one whole note."""
+    return _words_said(fragment, fragment.authored_at, digest_of(body))
+
+
+def _words_said(
+    fragment: Fragment, said_at: datetime | None, digest: str
+) -> _Words | None:
     """Return what makes an exported note the same note in any download.
 
     Args:
         fragment: A fragment, incoming or filed.
-        body: Its body.
+        said_at: When it was written, or one of the messages in it.
+        digest: The digest of its text, or of that message's.
 
     Returns:
         The platform, conversation, channel, moment (or post) and a digest of the body.
@@ -167,8 +198,8 @@ def _words_of(fragment: Fragment, body: str) -> _Words | None:
         return None
     if fragment.source.platform == SourcePlatform.SUBSTACK:
         moment = Path(fragment.source.original_file or "").name
-    elif fragment.authored_at is not None:
-        moment = fragment.authored_at.astimezone(UTC).isoformat()
+    elif said_at is not None:
+        moment = said_at.astimezone(UTC).isoformat()
     else:
         return None
     return (
@@ -176,7 +207,7 @@ def _words_of(fragment: Fragment, body: str) -> _Words | None:
         fragment.source.conversation_id,
         fragment.source.channel,
         moment,
-        hashlib.sha256(body.strip().encode()).hexdigest(),
+        digest,
     )
 
 
