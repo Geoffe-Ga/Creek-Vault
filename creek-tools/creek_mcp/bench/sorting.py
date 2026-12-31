@@ -96,7 +96,8 @@ _FRAGMENTS_ROOT: Final[str] = "01-Fragments"
 _BYTES_PER_TOKEN: Final[int] = 3
 _MILLION: Final[int] = 1_000_000
 _JEV_TIMEOUT: Final[float] = 60.0
-_REFUSED: Final[frozenset[int]] = frozenset({400, 401, 402, 403, 404, 422})
+_TOO_MANY_REQUESTS: Final[int] = 429
+_LEAST_SHOWN: Final[float] = 0.01
 _MEANING: Final[re.Pattern[str]] = re.compile(
     r"^   - (\w+): (.+(?:\n     .+)*)", re.MULTILINE
 )
@@ -465,7 +466,7 @@ class JevSorter:
             )
         except httpx.HTTPError:
             return Answer(answered=False)
-        if response.status_code in _REFUSED:
+        if response.is_client_error and response.status_code != _TOO_MANY_REQUESTS:
             response.raise_for_status()
         return self._read_reply(response)
 
@@ -723,7 +724,7 @@ def _plan(posts: Sequence[Labelled], abroad: Iterable[Sorter]) -> str:
     lines = ["Nothing was sent. With --send-published-posts this would send:"]
     lines += [
         f"  {len(posts)} published posts to {sorter.name}, "
-        f"for at most ${sorter.most_it_can_cost(posts):.2f}"
+        f"for at most ${max(sorter.most_it_can_cost(posts), _LEAST_SHOWN):.2f}"
         for sorter in abroad
     ]
     return "\n".join(lines)

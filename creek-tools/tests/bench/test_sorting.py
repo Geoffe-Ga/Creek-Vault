@@ -276,6 +276,7 @@ def test_jevs_answer_and_cost_are_read() -> None:
         (_reply(phase="soaring"), 200),
         (_reply(dosage="lots"), 200),
         (_reply(), 529),
+        (_reply(), 429),
     ],
 )
 def test_an_answer_that_cannot_be_used_is_no_answer(reply: object, status: int) -> None:
@@ -296,9 +297,10 @@ def test_a_dropped_connection_is_no_answer() -> None:
     assert jev.sort(_post()) == Answer(answered=False)
 
 
-def test_a_refused_key_ends_the_run() -> None:
-    """Every other post would be refused too."""
-    jev, _seen = _jev({"detail": "no"}, 401)
+@pytest.mark.parametrize("status", [400, 401, 402, 422])
+def test_a_refusal_ends_the_run(status: int) -> None:
+    """A bad key or an empty account would refuse every other post too."""
+    jev, _seen = _jev({"detail": "no"}, status)
 
     with pytest.raises(httpx.HTTPStatusError):
         jev.sort(_post())
@@ -597,7 +599,7 @@ def test_the_real_sorters_are_built_without_a_call(
     assert _run(*ready, "--local", "q", "--jev", "--claude", CLAUDE) == EXIT_OK
 
     said = capsys.readouterr().out
-    assert f"to {sorting.JEV_MODEL}, for at most $0.00" in said
+    assert f"to {sorting.JEV_MODEL}, for at most $0.01" in said
     assert f"to {CLAUDE}, for at most $0.0" in said
 
 
