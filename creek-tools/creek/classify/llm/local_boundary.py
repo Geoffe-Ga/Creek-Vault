@@ -57,7 +57,10 @@ _REFUSAL: Final[str] = (
 )
 
 
-CLOUD_TAG: Final[re.Pattern[str]] = re.compile(r"[:-]cloud$")
+OLLAMA_CLOUD: Final[str] = "ollama-cloud"
+"""The provider's name for a model that Ollama runs on its own servers."""
+
+CLOUD_TAG: Final[re.Pattern[str]] = re.compile(r"[:-]cloud\s*$", re.IGNORECASE)
 """The end of an Ollama model's name when Ollama runs it on its own servers.
 
 The daemon on this computer takes the call and forwards the text.

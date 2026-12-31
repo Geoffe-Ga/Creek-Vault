@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from creek.classify.llm.providers import Completion, build_provider
-from creek.classify.llm.router import NON_INTIMATE_ROUTE
+from creek.classify.llm.router import NON_INTIMATE_ROUTE, refuses_off_device
 from creek.classify.structured import JSONProvider, complete_json
 
 if TYPE_CHECKING:
@@ -89,9 +89,7 @@ class AuthorLLMClient:
         Returns:
             An :class:`AuthorLLMClient` wrapping a configured provider.
         """
-        effective = (
-            config if model is None else config.model_copy(update={"model": model})
-        )
+        effective = config if model is None else config.with_model(model)
         return cls(build_provider(effective))
 
     @classmethod
@@ -144,7 +142,11 @@ class AuthorLLMClient:
             and role not in router.routing.writing_desk
             and author.voice_model is not None
         ):
-            cfg = cfg.model_copy(update={"model": author.voice_model})
+            voiced = cfg.with_model(author.voice_model)
+            # A voice model can sit on Ollama's servers while the role's own model
+            # is here (#2667), and the gate above only saw the role's.
+            if not refuses_off_device(tier, voiced.provider):
+                cfg = voiced
         return cls(build_provider(cfg))
 
     @classmethod

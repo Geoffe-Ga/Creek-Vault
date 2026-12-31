@@ -80,6 +80,8 @@ llm:
 
 When `provider: anthropic`, set `ANTHROPIC_API_KEY` in the environment. Local Ollama models require nothing in the environment beyond the server being running.
 
+Some of Ollama's models run on its own servers. Their names end in `cloud`, as `gpt-oss:120b-cloud` does, and the Ollama on your computer forwards the text. Creek treats such a model as a cloud one, under the provider name `ollama-cloud`, which you needn't write yourself. It never gets an `intimate` note, and it needs `CREEK_CLOUD_CONSENT=1` ([#2667](https://github.com/Geoffe-Ga/Creek-Vault/issues/2667)).
+
 The flat block above is the `default` stage. The `llm` block also accepts **per-stage routing** — a `default` plus optional `classification` / `generation` / `frontend` overrides and a `writing_desk` role map — so classification can run locally while generation uses a cloud model, with `Intimate`-tier fragments guaranteed never to reach a cloud provider. The flat block keeps working unchanged. See [Per-stage model routing](../README.md#per-stage-model-routing) for the full shape, the privacy guarantee, and migration notes.
 
 ## `embeddings` — semantic similarity
