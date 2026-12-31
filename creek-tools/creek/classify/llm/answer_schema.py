@@ -37,6 +37,17 @@ if TYPE_CHECKING:
 REASONING_KEY: Final[str] = "reasoning"
 """Where the model reasons before it answers. It is no part of the verdict."""
 
+EXPLANATION_KEY: Final[str] = "explanation"
+"""Where the model says, in plain words, what a stated practice is."""
+
+EXPLANATION_MAX_CHARS: Final[int] = 240
+"""The most of an explanation that is kept: two short sentences.
+
+What a page's excerpt holds, so a reader of one gets all of it.
+The schema allows more, so that a longer one is cut on a word here and not
+in the middle of one there.
+"""
+
 SHOWN_KEY: Final[str] = "shown"
 """Where the model copies the writer's words about themselves, before a phase.
 
@@ -108,6 +119,7 @@ CLASSIFICATION_SCHEMA: Final[JSONSchema] = object_schema(
             {
                 "type": _one_of((*NO_PRACTICE, *_PRACTICES)),
                 "potential": _one_of(PraxisPotential),
+                EXPLANATION_KEY: text_schema(400),
             }
         ),
         "texture": object_schema({"emotional": _up_to(3, text_schema(60))}),
@@ -123,4 +135,11 @@ cut there and the answers follow; nobody is shown it.
 """
 
 
-__all__ = ["CLASSIFICATION_SCHEMA", "NO_PRACTICE", "REASONING_KEY", "SHOWN_KEY"]
+__all__ = [
+    "CLASSIFICATION_SCHEMA",
+    "EXPLANATION_KEY",
+    "EXPLANATION_MAX_CHARS",
+    "NO_PRACTICE",
+    "REASONING_KEY",
+    "SHOWN_KEY",
+]

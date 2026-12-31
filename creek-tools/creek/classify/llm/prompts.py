@@ -303,15 +303,17 @@ __FREQUENCY_COLOR_BLOCK__
     event, not a pledge). Then its **potential**: ``none`` for an event, a
     feeling or an idea; ``explicit`` when the fragment itself states the
     practice, the pledge or the realisation; ``latent`` when one is implied
-    but never stated outright.
+    but never stated outright. For an ``explicit`` one only, an
+    **explanation**: one or two short, everyday sentences telling the author,
+    as "you", what to do and when, from the fragment alone.
 
 12. **Emotional Texture**: up to three short tags naming how this fragment
     *feels*, not what it is about. Prefer this seed vocabulary, so that tags
-    recur across fragments instead of being unique to each one: \
-__TEXTURE_BLOCK__. A free-form tag is allowed when none of these fit, but
-    reach for the seed list first. Where the fragment holds an unresolved
-    contradiction, do NOT resolve it — tag it ``paradox``. Emit an empty
-    list rather than inventing a tag for a fragment with no clear texture.
+    recur across fragments: \
+__TEXTURE_BLOCK__. Use a free-form tag only when none of these fit. Where the
+    fragment holds an unresolved contradiction, do NOT resolve it — tag it
+    ``paradox``. Emit an empty list rather than inventing a tag for a fragment
+    with no clear texture.
 
 A few labelled examples (not part of your answer):
 
@@ -322,9 +324,8 @@ Two steps:
 Step 1 — Reason briefly. Walk through which frequency this most resonates
 with and why, then which phase, then which mode, orientation, and dosage,
 which color and descriptor follow from those, then the voice register and
-audience, then whether the fragment carries any praxis potential and of
-what type, and finally how it feels — its emotional texture. Two to four
-short sentences total.
+audience, then the praxis, and finally how it feels. Two to four short
+sentences total.
 
 Step 2 — Emit your classification as valid YAML inside a fenced
 ```yaml ... ``` block, with every key below, all seven under
@@ -354,6 +355,8 @@ confidence_scores:
 praxis:
   type: <type>
   potential: <potential>
+  explanation: >-
+    <explanation, or nothing>
 texture:
   emotional: [<up to three tags>]
 ```
@@ -425,6 +428,11 @@ Issue #2186: ``praxis.type`` (``habit`` | ``commitment`` | ``insight``) is the
 only producer of the fragment's ``praxis_type``, which picks the
 ``04-Praxis`` folder (Daily, Seasonal, Situational). The keyword map that read
 it off the body is gone.
+
+``praxis.explanation`` is what a practice's page opens with. It is asked for in
+this call, after the judgment, so a page costs no call of its own. It is a
+folded block (``>-``) because a sentence with a colon in it would otherwise
+make the whole answer unreadable YAML.
 """
 
 

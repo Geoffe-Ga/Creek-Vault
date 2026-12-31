@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A new practice page explains the practice.** It opens with one or two plain
+  sentences on what the practice is and when to do it, written by the model in the same
+  answer that sorts the note, so no extra call is made. The note keeps them as
+  `praxis_explanation`. When the model gives none, the page opens with the note's first
+  words as before. Pages already in your vault stay as they are, and a page from an
+  `intimate` note still only links to it (Geoffe-Ga/adepthood#4210).
 - **Your older practice pages say something.** A page in `04-Praxis` written before
   #2549 held one sentence made from its own header, such as "Praxis `Rest first` is a
   insight (proposed); review as_needed." Listed, opened or named beside an entry, it now

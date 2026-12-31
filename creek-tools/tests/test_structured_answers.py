@@ -195,7 +195,7 @@ def _texts(schema: Any) -> list[Any]:
 @pytest.mark.parametrize(
     ("schema", "texts", "longest"),
     [
-        (CLASSIFICATION_SCHEMA, 4, LONGEST_LIMIT),
+        (CLASSIFICATION_SCHEMA, 5, LONGEST_LIMIT),
         (EXTRACT_SCHEMA, 12, MAX_QUOTE_CHARS),
         (COMPILE_SCHEMA, 5, 600),
         (_DECISION.schema(1), 2, MAX_REASON_CHARS),

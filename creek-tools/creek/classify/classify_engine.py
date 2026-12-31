@@ -2059,6 +2059,7 @@ def _still_cut(sorted_again: Fragment, note: Fragment) -> Fragment:
     kept = {
         "praxis_potential": note.praxis_potential,
         "praxis_type": note.praxis_type,
+        "praxis_explanation": note.praxis_explanation,
         "weighted": note.weighted or sorted_again.weighted,
     }
     return without_own_phase(sorted_again).model_copy(update=kept)

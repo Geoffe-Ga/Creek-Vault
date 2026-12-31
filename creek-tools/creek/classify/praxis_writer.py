@@ -27,6 +27,9 @@ Rules this pass keeps:
   given a type read off its body.
 * **Proposed, never promoted.** Every page is written ``status: proposed``.
   Only the owner moves it on.
+* **In plain words.** The page opens with the model's ``praxis.explanation``,
+  asked for in the same call as the verdict, or with the note's own first
+  words when there is none (:func:`page_words`).
 * **Never a second page, never a rewrite.** Dedupe is by ``derived_from``
   across the whole of ``04-Praxis/``, whatever a page's status or subfolder.
   A fragment that already has a page — written by an earlier run, moved by
@@ -176,10 +179,12 @@ def praxis_from_fragment(fragment: Fragment, body: str) -> Praxis:
 
 
 def page_words(fragment: Fragment, body: str, source: Path, tier: PrivacyTier) -> str:
-    """Say what a praxis is: its source's own words, and a link to them.
+    """Say what a praxis is in plain words, and link the note it came from.
 
-    An intimate source is only linked. Its words stay in its own file, as an
-    intimate paradox's do (#1506).
+    The words are the model's explanation, written in the answer that sorted
+    the note. A note sorted before there was one, or a model that gave none,
+    leaves the note's own first words. An intimate source is only linked:
+    what it says stays in its own file, as an intimate paradox's does (#1506).
 
     Args:
         fragment: The source fragment.
@@ -194,7 +199,7 @@ def page_words(fragment: Fragment, body: str, source: Path, tier: PrivacyTier) -
     link = f"From [[{source.stem}|{shown}]].\n"
     if tier is PrivacyTier.INTIMATE:
         return link
-    words = opening_words(body, _WORDS_MAX_CHARS)
+    words = fragment.praxis_explanation or opening_words(body, _WORDS_MAX_CHARS)
     return f"{words}\n\n{link}" if words else link
 
 
