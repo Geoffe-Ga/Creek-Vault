@@ -31,8 +31,10 @@ from creek.classify.llm.consent import (
     cloud_warning,
     consent_error_message,
     has_cloud_consent,
+    require_cloud_consent,
 )
 from creek.classify.llm.local_boundary import (
+    OLLAMA_CLOUD,
     NonLoopbackOllamaError,
     environment_ca_trust,
     is_loopback_url,
@@ -560,6 +562,7 @@ DEFAULT_MODELS: dict[str, str] = {
     "enclave": "llama-3.3-70b",
     "gemini": "gemini-3.5-flash",
     "ollama": "mistral",
+    OLLAMA_CLOUD: "gpt-oss:120b-cloud",
     "openai": "gpt-5.4",
     "pool": "gpt-oss-120b",
 }
@@ -995,6 +998,12 @@ def _ollama_context(
     return _CONTEXT_STEPS[-1]
 
 
+def _ollama_model(config: LLMConfig) -> str:
+    """Return the model to ask Ollama for, or the default of the route."""
+    route = config.provider if config.provider == OLLAMA_CLOUD else "ollama"
+    return _resolve_configured_model(config.model, DEFAULT_MODELS[route])
+
+
 def call_ollama(
     config: LLMConfig,
     prompt: str,
@@ -1025,7 +1034,7 @@ def call_ollama(
             when loopback-only mode refuses a remote ``ollama_url``.
     """
     payload: dict[str, object] = {
-        "model": _resolve_configured_model(config.model, DEFAULT_MODELS["ollama"]),
+        "model": _ollama_model(config),
         "prompt": prompt,
         "stream": False,
     }
@@ -1086,7 +1095,7 @@ def check_ollama_available(
         pinned; ``False`` otherwise. Ollama treats an omitted tag as
         ``latest``, so those two spellings are equivalent.
     """
-    model = _resolve_configured_model(config.model, DEFAULT_MODELS["ollama"])
+    model = _ollama_model(config)
     payload = _fetch_ollama_inventory(config, timeout=timeout)
     if payload is _UNREADABLE_OLLAMA_INVENTORY:
         return False
@@ -1387,6 +1396,60 @@ class OllamaProvider:
                 "smaller model"
             )
             raise httpx.ReadTimeout(message) from exc
+
+
+class OllamaCloudProvider(OllamaProvider):
+    """A model that Ollama runs on its own servers (#2667).
+
+    The Ollama on this computer takes the call and forwards the text, so the
+    address says ``localhost`` while the words leave. Nobody has to pick this
+    provider: :class:`~creek.config.LLMConfig` gives its name to ``ollama`` with
+    a model called ``…-cloud`` or ``…:cloud``.
+    """
+
+    is_cloud: bool = True
+    """The text goes to Ollama's servers; gated by consent."""
+
+    intimate_eligible: bool = False
+    """A readable cloud vendor may never be shown INTIMATE content."""
+
+    egresses: bool = True
+    """The daemon here sends the prompt on."""
+
+    PROVIDER_NAME: str = "Ollama Cloud"
+    """Display name woven into consent and cloud-egress messages."""
+
+    DEFAULT_MODEL: str = DEFAULT_MODELS[OLLAMA_CLOUD]
+    """Default model when the config does not override it."""
+
+    def __init__(self, config: LLMConfig) -> None:
+        """Store the configuration, once the owner agreed to send content away.
+
+        Args:
+            config: LLM provider configuration (Ollama URL + model name).
+
+        Raises:
+            RuntimeError: Without cloud consent. The key is Ollama's own, held
+                by its daemon, so there is none to look for here.
+        """
+        require_cloud_consent(self.PROVIDER_NAME)
+        super().__init__(config)
+
+    @property
+    def available(self) -> bool:
+        """Whether consent still stands and the daemon lists the model."""
+        return has_cloud_consent() and super().available
+
+    def _call(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int | None,
+        schema: JSONSchema | None = None,
+    ) -> Completion:
+        """Call Ollama, if consent still stands at the moment of sending."""
+        require_cloud_consent(self.PROVIDER_NAME)
+        return super()._call(prompt, max_tokens=max_tokens, schema=schema)
 
 
 #: Endpoint paths on the attested GPU-CC enclave (#760).
@@ -2846,6 +2909,7 @@ _PROVIDER_REGISTRY: dict[
     type[
         AnthropicProvider
         | OllamaProvider
+        | OllamaCloudProvider
         | OpenAIProvider
         | GeminiProvider
         | EnclaveProvider
@@ -2854,6 +2918,7 @@ _PROVIDER_REGISTRY: dict[
 ] = {
     "anthropic": AnthropicProvider,
     "ollama": OllamaProvider,
+    OLLAMA_CLOUD: OllamaCloudProvider,
     "openai": OpenAIProvider,
     "gemini": GeminiProvider,
     "enclave": EnclaveProvider,
