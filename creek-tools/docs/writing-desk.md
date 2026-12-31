@@ -21,7 +21,9 @@ The desk is a `Conductor` that orchestrates four kinds of collaborator:
   `creek link --method embeddings` to save them. `retrieval` ranks by embedding similarity (computed from fragment
   titles) fused with a keyword (BM25) score over each fragment's title and
   body, so fragments sharing a generic title such as `messages` are told apart
-  by what they say. `ontology` aggregates the classification `creek classify`
+  by what they say. The keyword score only reorders notes that the
+  embedding has scored; it never brings in one of its own. The owner decided to keep it (2026-12-31, #2609).
+  `ontology` aggregates the classification `creek classify`
   wrote and surfaces paradoxes a model found: the vault's `classification`
   route reads the closest cached-vector pairs (at most twelve per run) under
   the paradox report's routes, per-tier admission and strict-JSON verdicts.
