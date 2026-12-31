@@ -2104,10 +2104,18 @@ class PurgeEngine:
             self._references = None
             self._counted_pages.clear()
             # Here, so that a purge that breaks off still logs the places.
-            if self.keep_reports:
-                result.report_mentions, result.reports_unread = find_mentions(
-                    self.vault_path, self._names
-                )
+            self._search_reports(result)
+
+    def _search_reports(self, result: PurgeResult) -> None:
+        """Say where the reports the owner keeps name what was erased (#2631).
+
+        Args:
+            result: Accumulator; ``report_mentions`` and ``reports_unread``.
+        """
+        if self.keep_reports:
+            result.report_mentions, result.reports_unread = find_mentions(
+                self.vault_path, self._names
+            )
 
     def _clean_derived_pages(self, erased: frozenset[str]) -> list[Path]:
         """Take some notes' words out of the pages Creek wrote from them (#2614).
