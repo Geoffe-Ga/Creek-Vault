@@ -804,6 +804,22 @@ def test_a_dry_run_says_that_the_note_goes_whole(
     assert _everything(vault) == held
 
 
+def test_a_past_report_that_names_a_joined_message_is_pointed_out(
+    vault: Path, joined: list[str]
+) -> None:
+    """It was written when the message was a note of its own (#2631)."""
+    report = vault / "00-Creek-Meta" / "State" / "2026-W10.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    said = f"# Week 10\n\n- `{joined[1]}` has no links yet\n"
+    report.write_text(said, "utf-8")
+
+    result = PurgeEngine(vault).purge_fragment(joined[0])
+
+    (mention,) = result.report_mentions
+    assert (mention.path, mention.lines) == ("00-Creek-Meta/State/2026-W10.md", "3")
+    assert report.read_text("utf-8") == said
+
+
 @pytest.mark.parametrize("scope", ["source", "daterange", "joined id"])
 def test_every_other_scope_finds_a_joined_note(
     vault: Path, joined: list[str], scope: str

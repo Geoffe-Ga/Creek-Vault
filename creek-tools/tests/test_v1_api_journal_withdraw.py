@@ -278,6 +278,25 @@ def test_withdrawal_reaches_an_entry_moved_to_unnamed_and_its_digest(
     )
 
 
+def test_withdrawal_still_takes_the_id_out_of_a_past_report(tmp_path: Path) -> None:
+    """``creek purge`` leaves a past report as it is; a withdrawal can't (#2631).
+
+    It answers only once no page holds the id, so it would never succeed.
+    """
+    vault = _vault(tmp_path)
+    report = vault / "00-Creek-Meta/State/2026-W07.md"
+    with client(vault_path=vault) as test_client:
+        fragment_id = str(envelope(_put(test_client))["fragment_id"])
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(f"- `{fragment_id}`\n- kept\n", encoding="utf-8")
+
+        withdrawn = _delete(test_client)
+
+    assert withdrawn.status_code == _OK
+    assert envelope(withdrawn) == _EXPECTED_SUCCESS
+    assert report.read_text(encoding="utf-8") == "- `[purged]`\n- kept\n"
+
+
 def test_repeated_and_absent_withdrawals_have_the_same_stable_success(
     tmp_path: Path,
 ) -> None:

@@ -63,7 +63,12 @@ from creek.ingest.staged_uploads import (
     purge_staged,
     staged_record_path,
 )
-from creek.purge.audit import PurgeAuditEntry, PurgeAuditLog, PurgeOutcomeStatus
+from creek.purge.audit import (
+    PurgeAuditEntry,
+    PurgeAuditLog,
+    PurgeOutcomeStatus,
+    ReportMention,
+)
 from creek.purge.derived_pages import NOT_WALKED, without_the_erased
 from creek.purge.dryrun import DryRunLedger
 from creek.purge.letters import LETTER_RELDIR, letter_was_shown
@@ -76,6 +81,11 @@ from creek.purge.meta import (
 from creek.purge.page_records import ErasedPages, forget_page_records
 from creek.purge.pair_notes import PAIR_NOTE_RELDIR, erase_from_pair_note
 from creek.purge.references import PageReferences
+from creek.purge.report_mentions import (
+    ErasedNames,
+    find_mentions,
+    is_report,
+)
 from creek.purge.unnamed_notes import (
     UNNAMED_RELDIR,
     QuotedNote,
@@ -1278,6 +1288,11 @@ class PurgeResult(BaseModel):
             operation's audit ``outcome`` line is downgraded to
             ``status="partial"`` accordingly, and the CLI says so. Ids
             only — never a path and never body text.
+        report_mentions: Where the reports the owner keeps still name an
+            erased note (#2631): each report's path and line numbers, never
+            the words. The same in a dry run, as a purge changes no report.
+        reports_unread: The kept reports, or folders of them, that could not
+            be read in full, so an erased note may be named there unseen.
     """
 
     operation: str
@@ -1303,6 +1318,8 @@ class PurgeResult(BaseModel):
     meta_artifacts_removed: int = 0
     voice_body_undecodable: list[str] = Field(default_factory=list)
     embeddings_cache_undeleted: bool = False
+    report_mentions: list[ReportMention] = Field(default_factory=list)
+    reports_unread: list[str] = Field(default_factory=list)
     _joined_messages: int = PrivateAttr(default=0)
 
     @property
@@ -1384,23 +1401,33 @@ class PurgeEngine:
         vault_path: Path to the Obsidian vault root.
         dry_run: When ``True``, no filesystem writes occur; results
             describe the hypothetical outcome.
+        keep_reports: Leave past state, lint and review reports byte for byte
+            as they are, and say where they name an erased note (#2631). With
+            ``False`` they are scrubbed of ids and links like any other page,
+            and not searched: the ``/v1`` journal withdrawal confirms that no
+            page holds the entry's id.
     """
 
-    def __init__(self, vault_path: Path, *, dry_run: bool = False) -> None:
+    def __init__(
+        self, vault_path: Path, *, dry_run: bool = False, keep_reports: bool = True
+    ) -> None:
         """Initialise the engine with the target vault path.
 
         Args:
             vault_path: Path to the Obsidian vault root.
             dry_run: If ``True``, preview changes without applying them.
+            keep_reports: If ``False``, scrub past reports too.
         """
         self.vault_path = vault_path
         self.dry_run = dry_run
+        self.keep_reports = keep_reports
         self.audit_log = PurgeAuditLog(vault_path)
         # Re-created per operation by :meth:`_run_audited`; built here so
         # the attribute always exists, including for the direct callers
         # of the private helpers.
         self._ledger = DryRunLedger()
         self._erased = ErasedPages()
+        self._names = ErasedNames()
         # Set while many notes are erased in one operation, and only then.
         self._references: PageReferences | None = None
         self._counted_pages: dict[str, dict[str, list[Path]]] = {}
@@ -2076,6 +2103,11 @@ class PurgeEngine:
         finally:
             self._references = None
             self._counted_pages.clear()
+            # Here, so that a purge that breaks off still logs the places.
+            if self.keep_reports:
+                result.report_mentions, result.reports_unread = find_mentions(
+                    self.vault_path, self._names
+                )
 
     def _clean_derived_pages(self, erased: frozenset[str]) -> list[Path]:
         """Take some notes' words out of the pages Creek wrote from them (#2614).
@@ -2117,7 +2149,11 @@ class PurgeEngine:
             page: The page.
             result: Accumulator; ``deleted_files`` names the page.
         """
-        title = str(read_header_meta(page).get("title") or page.stem)
+        header = read_header_meta(page)
+        title = str(header.get("title") or page.stem)
+        # A compiled page is named after a thread or a topic, which stays.
+        if header.get("type") != "compiled_page":
+            self._names.add(page_names(page))
         wiki_count, md_count, _ids = self._scrub_references(
             title=title, fragment_id="", exclude=page
         )
@@ -2242,6 +2278,9 @@ class PurgeEngine:
 
         result.deleted_files.append(str(frag_file))
         frag_id = _note_id(post)
+        self._names.add(
+            (frag_file.stem, *declared_names(post.metadata)), note_id=frag_id
+        )
         first_file = not frag_id or frag_id not in self._erased.ids
         if frag_id and first_file:
             result.affected_fragment_ids.append(frag_id)
@@ -2304,6 +2343,7 @@ class PurgeEngine:
         """
         result.count_joined_messages(len(messages))
         for note_id in messages:
+            self._names.add((), note_id=note_id)
             if note_id not in self._erased.ids:
                 result.affected_fragment_ids.append(note_id)
             self._purge_praxis_pages(note_id, result)
@@ -2798,6 +2838,7 @@ class PurgeEngine:
             if self._skip_as_removed(page):
                 continue
             result.praxis_pages_removed += 1
+            self._names.add(page_names(page))
             self._erased.add(self.vault_path, page)
             if self.dry_run:
                 self._ledger.mark_removed(page)
@@ -3798,7 +3839,8 @@ class PurgeEngine:
         Returns:
             A ``(wikilinks_removed, markdown_links_removed,
             provenance_scrubbed)`` count triple for this file. All zeros
-            when the file cannot be read at all.
+            when the file cannot be read at all, and for a report the owner
+            keeps (#2631).
         """
         data = self._scrub_input_bytes(md_file)
         if data is None:
@@ -3808,8 +3850,11 @@ class PurgeEngine:
             wiki_scrub,
             prov_pattern,
         )
-        if wiki_count or md_count or prov_count:
-            self._persist_scrub(md_file, restamp(data, scrubbed))
+        if not (wiki_count or md_count or prov_count):
+            return 0, 0, 0
+        if self.keep_reports and is_report(self.vault_path, md_file):
+            return 0, 0, 0
+        self._persist_scrub(md_file, restamp(data, scrubbed))
         return wiki_count, md_count, prov_count
 
     def _scrub_input_bytes(self, md_file: Path) -> bytes | None:
@@ -4143,6 +4188,7 @@ class PurgeEngine:
         # further from the truth with every call (#1340).
         self._ledger = DryRunLedger()
         self._erased = ErasedPages()
+        self._names = ErasedNames()
         self._digests = None
         self._write_intent_audit(result, operation_id)
         try:
@@ -4248,6 +4294,8 @@ class PurgeEngine:
             pair_notes_erased=result.pair_notes_erased,
             ledger_rows_removed=result.ledger_rows_removed,
             meta_artifacts_removed=result.meta_artifacts_removed,
+            report_mentions=result.report_mentions.copy(),
+            reports_unread=result.reports_unread.copy(),
             dry_run=result.dry_run,
             phase="outcome",
             operation_id=operation_id,

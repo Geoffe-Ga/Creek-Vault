@@ -111,6 +111,7 @@ Running Creek on a server, for yourself or for other people? See
 | `creek purge source`    | Delete every fragment ingested from a given source. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
 | `creek purge classifications` | Reset every fragment's classification fields to `unclassified`. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
 | `creek purge daterange` | Delete fragments created within a date range. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
+| `creek purge redact-report` | Show lines of a kept state, lint or review report that name an erased note; `--apply` redacts them. | [cleaning-and-purge](docs/cleaning-and-purge.md#creek-purge-redact-report) |
 | `creek purge vault`     | Nuclear option: destroy every fragment, thread, and eddy. Refuses non-interactive use unless `--force-non-interactive`; otherwise prompts for the absolute vault path. | [cleaning-and-purge](docs/cleaning-and-purge.md) |
 | `creek gdrive --revoke` | Revoke the cached Google Drive OAuth token (best-effort remote revoke + secure local erase). | [configuration](docs/configuration.md#google_drive) |
 
