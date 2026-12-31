@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **You can check which model sorts your writing as you would.** `./scripts/bench.sh
+  sorting` takes your own phase and dosage for some of your published posts and asks a
+  local model, Claude and TypeSafe's Jev the same question about the same words. It
+  counts how often each agrees with you. It sends nothing until you add
+  `--send-published-posts`, and before that it says what would go where and the most it
+  can cost. Only posts that anyone can already read are ever sent (#2666).
 - **A model that Ollama runs on its own servers counts as a cloud model.** Ollama has
   models whose names end in `cloud`, such as `gpt-oss:120b-cloud`. The call goes to your
   computer, which forwards the text. Creek took any Ollama model for a local one, so with

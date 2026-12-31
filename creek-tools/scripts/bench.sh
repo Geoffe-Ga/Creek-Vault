@@ -9,6 +9,9 @@
 #            [--tokens-spent-input N] [--tokens-spent-output N] --out COST.json
 #        ./scripts/bench.sh eval --models MODEL[,MODEL...] [--mode fake|live] \
 #            [--judge hermetic|routed] [--seed N] [--entries N] --out EVAL.json
+#        ./scripts/bench.sh sorting --vault VAULT --labels LABELS.json \
+#            [--local MODEL] [--claude MODEL] [--jev] \
+#            [--send-published-posts] --out ANSWERS.json
 #        ./scripts/bench.sh pipeline --fragments N [--dims D] \
 #            [--shape spread|bunched] [--words W] [--duty F] \
 #            [--stage-cpu-limit S] [--envelope] --out REPORT.json
@@ -27,6 +30,9 @@
 # `eval` ranks models on the voice-fidelity eval (#1989); fake/hermetic by
 # default, and a provider is reached only with --mode live or --judge routed
 # plus named credentials.
+# `sorting` asks models for the phase and dosage of your published posts and
+# counts how often each agrees with you (#2666). It sends nothing to a cloud
+# model without --send-published-posts.
 # `pipeline` measures CPU and peak memory per classify/link stage over a
 # synthetic vault, each stage in a fresh process, with fake models (#2205);
 # like a live run, its report must name the commit it measured, so the

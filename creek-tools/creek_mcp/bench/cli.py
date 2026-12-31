@@ -1,6 +1,6 @@
 """Command line for the capacity harness: ``python -m creek_mcp.bench``.
 
-Five subcommands:
+Six subcommands:
 
 - ``reflect`` runs the capacity sweeps and writes a :class:`BenchReport`.
   ``--mode fake`` (the default) is hermetic; ``--mode live`` drives an
@@ -18,6 +18,10 @@ Five subcommands:
 - ``letters`` writes the letter prompt used before #2530 and the one used now,
   side by side, for a set of invented pages (#2532). ``--mode live`` writes the
   letters themselves, on ``eval``'s terms. See :mod:`creek_mcp.bench.letters`.
+- ``sorting`` asks up to three models for the phase and dosage of the owner's
+  published posts and counts how often each agrees with the owner. It sends
+  nothing to a cloud model without ``--send-published-posts``. See
+  :mod:`creek_mcp.bench.sorting`.
 - ``pipeline`` measures the classify pass and the link stages over a synthetic
   vault of ``--fragments`` fragments, each stage in a fresh process, and
   writes a :class:`~creek_mcp.bench.pipeline.report.PipelineReport` (#2205).
@@ -81,6 +85,7 @@ from creek_mcp.bench.pipeline.run import FreshProcessRunner, run_pipeline_bench
 from creek_mcp.bench.pool_client import BenchPoolClient
 from creek_mcp.bench.report import load_report, write_report
 from creek_mcp.bench.runner import Backend, BenchPlan, Workload, run_bench
+from creek_mcp.bench.sorting import add_sorting_arguments, run_sorting_command
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -331,6 +336,9 @@ def _parser() -> argparse.ArgumentParser:
     _add_eval(subparsers)
     add_letters_arguments(
         subparsers.add_parser("letters", help="read letters before and now, in pairs")
+    )
+    add_sorting_arguments(
+        subparsers.add_parser("sorting", help="compare models with your own sorting")
     )
     _add_pipeline(subparsers)
     return parser
@@ -734,6 +742,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cost": _run_cost,
         "eval": run_eval_command,
         "letters": run_letters_command,
+        "sorting": run_sorting_command,
         "pipeline": _run_pipeline,
     }[args.command]
     try:

@@ -900,6 +900,50 @@ page, each capped at a letter's own output limit. It needs `--provider`,
 `--model` and `--api-key-env`, and the provider's own consent gate applies, as
 for `bench eval`.
 
+## Sorting, beside your own answers
+
+[#2666](https://github.com/Geoffe-Ga/Creek-Vault/issues/2666). Whether a model gave
+a post the right phase and dosage is for its writer to say. This takes your own
+answers for some of your published posts, asks up to three models the same question,
+and counts how often each agrees with you.
+
+```bash
+./scripts/bench.sh sorting --vault ~/Creek --labels mine.json --out answers.json \
+    --local qwen3:8b --jev --claude claude-sonnet-5-6
+```
+
+As written, that sends nothing. It prints which posts would go to whom, and the
+most it can cost. Add `--send-published-posts` to run it. A run also needs
+`CREEK_CLOUD_CONSENT=1`, `ANTHROPIC_API_KEY` for `--claude` and `TYPESAFE_API_KEY` for
+`--jev`. With `--local` alone nothing leaves the computer, so there is no flag to add.
+
+`mine.json` is a list, one entry for each post you answered for:
+
+```json
+[{"title": "Pond days", "phase": "rising", "dosage": "medicine"}]
+```
+
+A phase is one of `rising`, `peaking`, `withdrawal`, `diminishing`, `bottoming_out` and
+`restoration`, and a dosage one of `medicine`, `toxic` and `ambiguous`. Either may be
+`unclassified`, for a post that doesn't show it.
+
+| Flag | The model | What it is asked |
+| --- | --- | --- |
+| `--local` | one that Ollama serves on this computer | Creek's own prompt |
+| `--claude` | Claude, with your key | Creek's own prompt, with room for a longer answer |
+| `--jev` | [Jev](https://docs.typesafe.ai/), TypeSafe's hosted classifier | the same words, and each answer with the meaning Creek's prompt gives it |
+
+**What may be sent.** Only a whole Substack post that its export marks published and
+open to everyone, and that your vault doesn't hold as `intimate`. A label for anything
+else is counted and left out.
+
+**What you get.** For phase and for dosage, how many answers were right, wrong, left
+open, or never came. The last line of each table is what one answer for every post
+would score, which a useful model has to beat. `--out` names each post with your answer
+and each model's, never the post's words, and only you can read it.
+
+With about 20 posts, a difference of one or two is chance.
+
 ## Pipeline capacity
 
 Issue [#2205](https://github.com/Geoffe-Ga/Creek-Vault/issues/2205), the
