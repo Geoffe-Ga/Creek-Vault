@@ -181,6 +181,7 @@ def test_a_cluster_with_an_intimate_note_isnt_named_there() -> None:
 def test_a_voice_model_cant_carry_an_intimate_note_off(
     consent: Callable[[bool], None],
     sent: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
     tier: PrivacyTier,
     model: str,
 ) -> None:
@@ -195,6 +196,8 @@ def test_a_voice_model_cant_carry_an_intimate_note_off(
     client.complete("Hello")
 
     assert sent[0]["model"] == model
+    said = "voice_drafter role keeps its own model" in caplog.text
+    assert said is (tier is PrivacyTier.INTIMATE)
 
 
 def test_another_model_is_checked_like_the_first(
