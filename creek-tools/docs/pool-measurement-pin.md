@@ -458,7 +458,9 @@ destination, `localhost` included), and the sidecar alone dials the vendor.
 |---|---|---|
 | The proxy binary | `/opt/creek-pool-sidecar/privatemode-proxy` in the vault image | The replay bootstrap hashes it and starts it only when its SHA-256 equals `CREEK_POOL_SIDECAR_SHA256`; otherwise it records `binary_unpinned` and the pool fails closed |
 | The proxy's user | uid/gid `10002`, neither root nor the vault's `10001` | `start_pool_sidecar` |
-| The vendor key | `/run/secrets/creek_pool_key`, normalized to root `0400` in sidecar mode | The bootstrap reads it as root and hands it to the proxy in its environment only — never on its command line, which every user on the Machine can list. The vault's own user has no read access to the file |
+| The vendor key | `/run/secrets/creek_pool_key`, normalized to the proxy's user, mode `0400`, in sidecar mode | The proxy is told the file's path (`--api-key=@…`) and reads it itself. The key is never on a command line, which every user on the Machine can list, nor in an environment. The vault's own user has no read access to the file |
+| What the proxy listens on | `127.0.0.1` only (`--listen-address`); its own default is every address | `sidecar_argv` |
+| The proxy's manifest log | `/run/creek-pool-sidecar`, the proxy user's own, mode `0700` | `start_pool_sidecar` |
 | The proxy's output | Discarded | Creek does not vouch that a vendor log line is content-free |
 | The pin | Machine `env`, from the fleet policy's `PoolSidecarPolicy` | `_verify_machine` compares `env` exactly, so a Machine missing the sidecar or pinned otherwise is held for the operator's converge |
 
@@ -513,7 +515,7 @@ Nothing below has been done; each is a human step with Geoff as the named owner
 | Step | Why it is a human step |
 |---|---|
 | Choose the proxy image and record its digest (`image`), then build the vault image with the binary at the path above and record its SHA-256 (`binary_sha256`) | The vendor's registry and documentation were not reachable from the agent's container |
-| Confirm against that image: the listen-port flag (`--port` assumed), the key environment variable (`PRIVATEMODE_API_KEY` assumed), and that it listens on loopback only | Same. A wrong flag or variable fails closed; a proxy listening beyond loopback would let other machines on the organization's private network spend the key, so **loopback-only is a precondition, not a default** |
+| Start that image once and confirm its flags: `--port`, `--listen-address`, `--api-key=@<file>`, `--api-key-fallback=always` and `--workspace`, and that it listens on loopback only | The flags follow the vendor's configuration page as of 2026-12-31 (since v1.65 the proxy does not start without `--api-key`). Nobody has started the proxy with them, because that needs a key. An unknown flag stops it and the pool fails closed; a proxy listening beyond loopback would let other machines on the organization's private network spend the key, so **loopback-only is a precondition** |
 | Serve the attestation report contract above from the proxy's verification result, natively or through a thin adapter | The proxy's own status surface is not documented here; until a sidecar answers `/creek/v1/attestation`, every pool request is refused |
 | Create one key per activation in the Privatemode portal (€10/month cost cap, 1-year expiry, per R4-1 and R4-3) and hand it to the control plane | Privatemode documents no key-management API. Activation status while the key is pending: the vault runs pool-free, so a reflection is refused, never routed elsewhere |
 | Delete that key in the portal at deletion | Same. The deletion receipt must not claim revocation until the owner confirms it |

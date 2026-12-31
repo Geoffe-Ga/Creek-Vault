@@ -9,6 +9,22 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A new practice page explains the practice.** It opens with one or two plain
+  sentences on what the practice is and when to do it, written by the model in the same
+  answer that sorts the note, so no extra call is made. The note keeps them as
+  `praxis_explanation`. When the model gives none, the page opens with the note's first
+  words as before. Pages already in your vault stay as they are, and a page from an
+  `intimate` note still only links to it (Geoffe-Ga/adepthood#4210).
+- **Your older practice pages say something.** A page in `04-Praxis` written before
+  #2549 held one sentence made from its own header, such as "Praxis `Rest first` is a
+  insight (proposed); review as_needed." Listed, opened or named beside an entry, it now
+  reads as a new page does: the first words of the note it came from, and a link. The
+  file stays as it is, and a page you wrote in is never touched. The short excerpt of
+  any practice page leaves the link out.
+- **Listing your practices no longer reads the whole vault.** It looks up only the notes
+  the pages came from. In a vault of 13,000 notes and 100 pages that is about 50 ms of
+  work instead of 800, so a small machine answers before Adepthood stops waiting
+  (Geoffe-Ga/adepthood#4210).
 - **An edited source keeps the mark you gave a part.** When the source of a note that
   `--reatomize` had cut was edited, its parts went, and an `intimate` mark on one of them
   went too. The new text could then go to a cloud model with the same words in it. Now the
@@ -2851,6 +2867,13 @@ to locate the originating commit for any reference below.
   client under `creek_mcp/provisioning/` or `creek_mcp/httpapi/` that carries
   user content: the Fly Machines API, handoff callback and fleet-alert clients
   carry credentials or metadata only.
+- **Creek starts Privatemode's connector the way it now has to be started.** Since
+  v1.65 the proxy needs `--api-key` and reads no environment variable for it, so
+  Creek's launch would have failed. It now gets the path of its key file, which
+  belongs to the proxy's own user, listens on `127.0.0.1` only (its default is every
+  address), uses its own key for requests that carry none, and logs manifests in a
+  folder of its own. Not tried against the real proxy yet: that needs a key.
+  `docs/bench.md` has the new command (#2041, #1896).
 - Pool sidecar egress pins are case-insensitive and detect IP literals
   properly (#2042). `PoolSidecarPolicy` now lowercases the egress host instead
   of refusing `Api.Example:443` with a confusing error. `valid_egress` now uses

@@ -20,7 +20,12 @@ from typing import TypeVar, get_args
 import yaml
 
 from creek.classify.evidence import layer_determined_over
-from creek.classify.llm.answer_schema import NO_PRACTICE, REASONING_KEY
+from creek.classify.llm.answer_schema import (
+    EXPLANATION_KEY,
+    EXPLANATION_MAX_CHARS,
+    NO_PRACTICE,
+    REASONING_KEY,
+)
 from creek.classify.praxis_pass import PRAXIS_POTENTIAL_KEY, escalate
 from creek.ingest.turns import CONVERSATION_PLATFORMS
 from creek.models import (
@@ -34,6 +39,7 @@ from creek.models import (
     VoiceClassification,
     VoiceRegister,
 )
+from creek.opening_words import opening_words
 
 _EnumT = TypeVar("_EnumT", bound=StrEnum)
 
@@ -590,6 +596,40 @@ def _apply_praxis_type(
     kind = _praxis_kind(section)
     if kind in MODEL_PRAXIS_TYPES and kind != current:
         updates[_PRAXIS_TYPE_KEY] = kind
+
+
+_PRAXIS_EXPLANATION_FIELD: str = "praxis_explanation"
+"""The :class:`~creek.models.Fragment` field ``praxis.explanation`` writes."""
+
+_NOTHING_SAID: frozenset[str] = frozenset({"", "none", "null", "empty", "n/a"})
+"""What a model writes in place of an explanation it doesn't have."""
+
+
+def _apply_praxis_explanation(
+    data: dict[str, object], updates: dict[str, object]
+) -> None:
+    """Take the plain sentences a stated practice's page opens with.
+
+    Kept only beside a verdict that gets a page: ``explicit``, of one of the
+    :data:`MODEL_PRAXIS_TYPES`. Links, pictures and bold go, so no link of a
+    model's making lands in the vault. An answer that says nothing writes no
+    key, and what an earlier answer said stands.
+
+    Args:
+        data: Parsed LLM response.
+        updates: Dict to populate with the ``praxis_explanation`` update.
+    """
+    section = data.get("praxis")
+    if not isinstance(section, dict) or _praxis_kind(section) not in MODEL_PRAXIS_TYPES:
+        return
+    potential = _parse_optional_enum(section.get("potential"), PraxisPotential)
+    written = section.get(EXPLANATION_KEY)
+    if potential is not PraxisPotential.EXPLICIT or not isinstance(written, str):
+        return
+    words = opening_words(written, EXPLANATION_MAX_CHARS)
+    blank = words.startswith("<") and words.endswith(">")
+    if not blank and words.rstrip(".").lower() not in _NOTHING_SAID:
+        updates[_PRAXIS_EXPLANATION_FIELD] = words
 
 
 _AUDIENCE_KEY: str = "audience"

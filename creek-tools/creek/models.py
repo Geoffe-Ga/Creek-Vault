@@ -897,6 +897,10 @@ class Fragment(TieredModel):
     # ``None`` until a model answers; a corrupt value fails closed to ``None``
     # so it never files a page.
     praxis_type: PraxisType | None = None
+    # The model's one or two plain sentences on that practice, which its page
+    # opens with. ``None`` until a model writes them; the page then opens with
+    # the fragment's own first words.
+    praxis_explanation: str | None = None
     privacy_tier: PrivacyTier = PrivacyTier.UNCLASSIFIED
     context: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
@@ -953,6 +957,15 @@ class Fragment(TieredModel):
         if value is None or (isinstance(value, str) and value in _PRAXIS_TYPES):
             return value
         _warn_fail_closed("Fragment praxis_type", value, "None")
+        return None
+
+    @field_validator("praxis_explanation", mode="before")
+    @classmethod
+    def _coerce_praxis_explanation(cls, value: object) -> str | None:
+        """Fail closed to none (``None``) for a value that isn't words."""
+        if value is None or isinstance(value, str):
+            return value
+        _warn_fail_closed("Fragment praxis_explanation", value, "None")
         return None
 
     @field_validator("created", "ingested", "authored_at", mode="after")
