@@ -9,6 +9,13 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **A model on your own computer reads your personal notes in full.** `creek compile` and
+  `creek draft` gave every model only the titles of `personal` notes, so a page made from
+  them said nothing. Now an Ollama model that runs on this computer reads them whole. A
+  cloud model, an Ollama on another computer and an Ollama model tagged `cloud` still get
+  titles, and `intimate` notes stay title-only on a page and out of a draft. For a draft,
+  `--include-tier` still decides when you give it. A note nobody has marked counts as
+  personal on a compiled page too: before, any model got it whole (#2550).
 - **A new practice page explains the practice.** It opens with one or two plain
   sentences on what the practice is and when to do it, written by the model in the same
   answer that sorts the note, so no extra call is made. The note keeps them as

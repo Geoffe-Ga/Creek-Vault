@@ -3,7 +3,8 @@
 The engine orchestrates one compile run:
 
 1. Build a wavelength-aware prompt from the source fragments,
-   honouring privacy tiers (intimate / personal contribute title-only).
+   honouring privacy tiers (intimate contributes title-only, and so does
+   personal unless the model runs on this computer).
 2. Call the injected :data:`CompileLLM` and parse its JSON response into
    ``claims`` and ``paradoxes``.
 3. Materialise a :class:`~creek.models.CompiledPage` carrying one
@@ -34,6 +35,7 @@ from creek._fsio import atomic_write_text
 from creek._schema import coerce_optional_list
 from creek.audit import AuditLog
 from creek.care.guardrail import CARE_POLICY
+from creek.classify.llm.local_boundary import runs_on_this_computer
 from creek.classify.privacy_filter import (
     AncestorIndex,
     build_ancestor_index,
@@ -70,6 +72,26 @@ logger = logging.getLogger(__name__)
 
 CompileLLM = Callable[[str], str]
 """Signature for compile LLM clients: takes a prompt, returns JSON text."""
+
+
+@dataclass(frozen=True)
+class OwnComputerLLM:
+    """A :data:`CompileLLM` whose model runs on the owner's computer.
+
+    It may read ``personal`` notes in full (#2550). The type says so, because
+    the engine sees a callable and can't ask it where the prompt goes. Any
+    other client gets their titles only.
+
+    Attributes:
+        ask: The client.
+    """
+
+    ask: CompileLLM
+
+    def __call__(self, prompt: str) -> str:
+        """Return the model's answer to *prompt*."""
+        return self.ask(prompt)
+
 
 CompileLLMFactory = Callable[[PrivacyTier], CompileLLM]
 """Tier-keyed builder for a :data:`CompileLLM`.
@@ -250,6 +272,7 @@ def compile_fragments(
         target_kind=target_kind,
         target_title=target_title,
         by_id=by_id,
+        own_computer=isinstance(llm, OwnComputerLLM),
     )
     payload = _parse_llm_payload(llm(prompt))
     valid_claims = _filter_valid_claims(payload["claims"])
@@ -665,23 +688,25 @@ def _str_list(raw: object) -> list[str]:
     return [str(item) for item in raw]
 
 
-def _fragment_excerpt_for_prompt(fragment: Fragment, body: str) -> str:
+def _fragment_excerpt_for_prompt(
+    fragment: Fragment, body: str, *, own_computer: bool
+) -> str:
     """Honour privacy tiers when handing fragment content to the LLM.
 
-    ``intimate`` fragments contribute title-only — their bodies must
-    never reach the LLM (FEAT-003 acceptance criterion). ``personal``
-    is also reduced to a title-only summary, matching the default
-    contract in :mod:`creek.classify.privacy_filter`. The tier comes from
-    that module's :func:`~creek.classify.privacy_filter.tier_of`, so one it
+    ``intimate`` fragments contribute title-only, whatever the model: their
+    bodies must never reach it (FEAT-003 acceptance criterion). ``personal``
+    ones, and those nobody has marked (#876), are read in full by a model on
+    the owner's computer (#2550) and contribute their title to any other. The
+    tier comes from :func:`~creek.classify.privacy_filter.tier_of`, so one it
     does not recognise is summarised as ``intimate``, not sent whole (#1742).
     """
     title = fragment.title.strip() or fragment.id
     tier = tier_of(fragment)
     if tier is PrivacyTier.INTIMATE:
         return f"[Intimate-tier summary: {title}]"
-    if tier is PrivacyTier.PERSONAL:
-        return f"[Personal-tier summary: {title}]"
-    return body
+    if tier is PrivacyTier.OPEN or own_computer:
+        return body
+    return f"[Personal-tier summary: {title}]"
 
 
 def _build_prompt(
@@ -690,6 +715,7 @@ def _build_prompt(
     target_kind: str,
     target_title: str,
     by_id: dict[str, Fragment] | None = None,
+    own_computer: bool = False,
 ) -> str:
     """Assemble the compile prompt for the LLM.
 
@@ -711,7 +737,9 @@ def _build_prompt(
         "Source fragments:",
     ]
     for fragment, body in pairs:
-        excerpt = _fragment_excerpt_for_prompt(fragment, body)
+        excerpt = _fragment_excerpt_for_prompt(
+            fragment, body, own_computer=own_computer
+        )
         breadcrumb = structural_path_context(fragment, lookup)
         sections.extend(
             (
@@ -1071,7 +1099,12 @@ def default_llm(config: LLMConfig) -> CompileLLM:
     def _complete(prompt: str) -> str:
         return ask_for_claims(provider, prompt)
 
-    return _complete
+    return reader_for(_complete, config)
+
+
+def reader_for(ask: CompileLLM, config: LLMConfig) -> CompileLLM:
+    """Return *ask*, marked when the model of *config* runs on this computer."""
+    return OwnComputerLLM(ask) if runs_on_this_computer(config) else ask
 
 
 def _load_existing_metadata(target_path: Path) -> dict[str, object] | None:

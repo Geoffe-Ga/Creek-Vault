@@ -41,11 +41,11 @@ refusal, and the refusal of an unflagged remote dial all still apply.
 from __future__ import annotations
 
 import ipaddress
-import re
 import socket
 from typing import TYPE_CHECKING, Final, Literal
 from urllib.parse import urlsplit
 
+from creek.classify.llm.local_boundary import CLOUD_TAG
 from creek.classify.llm.providers import provider_is_cloud
 from creek.models import PrivacyTier
 
@@ -58,9 +58,6 @@ _CLOUD_REFUSED: Final[str] = "the benchmark refuses a cloud provider"
 _PREFLIGHT_MAX_TOKENS: Final[int] = 1
 """Output ceiling for the preflight build; nothing is generated with it."""
 
-
-_CLOUD_TAG: Final[re.Pattern[str]] = re.compile(r"[:-]cloud$")
-"""Ollama's cloud-offload tag suffix: a local daemon forwards these off-host."""
 
 _CLOUD_TAG_REFUSED: Final[str] = (
     "the benchmark refuses a cloud-offload model tag (*-cloud, *:cloud)"
@@ -133,7 +130,7 @@ def refuse_cloud_tag(model_tag: str) -> None:
     Raises:
         CloudProviderRefusedError: When *model_tag* is a cloud-offload tag.
     """
-    if _CLOUD_TAG.search(model_tag):
+    if CLOUD_TAG.search(model_tag):
         raise CloudProviderRefusedError(_CLOUD_TAG_REFUSED)
 
 

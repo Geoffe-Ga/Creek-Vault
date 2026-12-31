@@ -122,7 +122,8 @@ condition in the same words; it carries no path and no holder identity.
 _INCLUDE_TIER_HELP = (
     "Privacy-tier override: open, personal, intimate, or all. "
     "Default policy excludes intimate fragments and replaces personal "
-    "bodies with title-only summaries. Elevated values are recorded in "
+    "bodies with title-only summaries, unless a model on this computer writes "
+    "the draft. Elevated values are recorded in "
     "<vault>/00-Creek-Meta/audit/privacy.jsonl."
 )
 
@@ -4310,6 +4311,9 @@ def compile_(
     The privacy tier of the fragments being rolled up decides where the
     synthesis runs: an intimate source is forced onto the local model, and
     refused outright when no local model is configured to fall back to.
+
+    A model that runs on this computer reads personal notes in full. Any other
+    model gets their titles, and an intimate note is only ever a title.
     """
     from creek.classify.llm.router import IntimateRoutingError
     from creek.compile.engine import TARGET_KINDS, compile_to_vault, default_llm
@@ -6202,6 +6206,19 @@ def _build_seed_spec(
     )
 
 
+def _own_computer_tier(config: CreekConfig) -> PrivacyTierOverride | None:
+    """Return the tier a draft reads in full when its caller names none.
+
+    The owner lets a model on their own computer read ``personal`` notes in
+    full (#2550). Any other model gets their titles, as before.
+    """
+    from creek.classify.llm.local_boundary import runs_on_this_computer
+    from creek.classify.llm.router import NON_INTIMATE_ROUTE
+
+    stage = config.model_router.resolve("generation", NON_INTIMATE_ROUTE)
+    return PrivacyTierOverride.PERSONAL if runs_on_this_computer(stage) else None
+
+
 def _build_draft_llm_factory(
     config: CreekConfig,
     max_tokens: int | None = None,
@@ -6661,6 +6678,9 @@ def draft(
     Pass ``--max-tokens`` to raise the draft LLM's output ceiling for
     longer essays; a draft cut off at the ceiling is flagged
     ``truncated`` in frontmatter and warned about on stderr.
+
+    Without ``--include-tier``, a model that runs on this computer reads your
+    personal notes in full, and any other model gets their titles.
     """
     from creek.generate.ai_style.fingerprint import load_fingerprint
     from creek.generate.ai_style.preamble import build_style_preamble
@@ -6677,7 +6697,7 @@ def draft(
     cohesion_enabled = cohesion or vault_config.draft.cohesion
     fingerprint = load_fingerprint(vault_path, ai_style)
     style_preamble = build_style_preamble(fingerprint, ai_style)
-    override = _parse_include_tier(include_tier)
+    override = _parse_include_tier(include_tier) or _own_computer_tier(vault_config)
     seed_spec = _build_seed_spec(
         seed_fragment=seed_fragment,
         seed_topic=seed_topic,

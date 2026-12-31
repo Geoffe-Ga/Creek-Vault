@@ -679,7 +679,7 @@ def test_the_derived_exports_are_the_real_destination_helpers() -> None:
         )
         == _POOL.exports
     )
-    assert frozenset({_URL_BUILDER}) == _OLLAMA.exports
+    assert frozenset({_URL_BUILDER, "runs_on_this_computer"}) == _OLLAMA.exports
 
 
 def test_a_newly_added_destination_helper_is_covered_without_an_edit() -> None:

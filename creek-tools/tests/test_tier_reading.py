@@ -178,7 +178,9 @@ def test_the_compile_prompt_summarises_a_tier_it_cannot_vouch_for(
     tier: str, marker: str
 ) -> None:
     """An unrecognised tier contributes its title only, as ``intimate`` does (#1742)."""
-    excerpt = _fragment_excerpt_for_prompt(_unvalidated(tier), _BODY)
+    excerpt = _fragment_excerpt_for_prompt(
+        _unvalidated(tier), _BODY, own_computer=False
+    )
 
     assert _BODY not in excerpt
     assert excerpt.startswith(f"[{marker}-tier summary: ")
@@ -186,7 +188,8 @@ def test_the_compile_prompt_summarises_a_tier_it_cannot_vouch_for(
 
 def test_the_compile_prompt_still_carries_an_open_body() -> None:
     """The guard is not a blanket refusal."""
-    assert _fragment_excerpt_for_prompt(_fragment(), _BODY) == _BODY
+    excerpt = _fragment_excerpt_for_prompt(_fragment(), _BODY, own_computer=False)
+    assert excerpt == _BODY
 
 
 def test_the_voice_corpus_refuses_a_tier_it_does_not_recognise() -> None:
