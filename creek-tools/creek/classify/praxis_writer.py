@@ -175,7 +175,7 @@ def praxis_from_fragment(fragment: Fragment, body: str) -> Praxis:
     )
 
 
-def praxis_body(fragment: Fragment, body: str, source: Path, tier: PrivacyTier) -> str:
+def page_words(fragment: Fragment, body: str, source: Path, tier: PrivacyTier) -> str:
     """Say what a praxis is: its source's own words, and a link to them.
 
     An intimate source is only linked. Its words stay in its own file, as an
@@ -302,7 +302,7 @@ def _write_one(
         praxis_from_fragment(fragment, body),
         privacy_tier=tier,
         derived_by=PRAXIS_DERIVED_BY_MODEL,
-        body=praxis_body(fragment, body, path, tier),
+        body=page_words(fragment, body, path, tier),
     )
     done.add(fragment.id)
     return fragment.id

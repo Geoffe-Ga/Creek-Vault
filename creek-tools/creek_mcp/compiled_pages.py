@@ -72,6 +72,11 @@ from creek.models import PraxisStatus, PraxisType, PrivacyTier, ThreadStatus
 from creek.vault.index import LinkKind, link_targets
 from creek.vault.links import read_header_meta
 from creek.vault.reader import iter_vault_fragments
+from creek_mcp.praxis_words import (
+    says_nothing,
+    without_source_line,
+    words_of_sources,
+)
 from creek_mcp.tier_ceiling import frontmatter_tier, tier_allowed, tier_sensitivity
 from creek_mcp.vault_index import in_subtree, read_through_index, walk_order
 
@@ -351,6 +356,52 @@ def _seeded_corpus(
     )
 
 
+def sources_corpus(vault_path: Path, ids: Iterable[str]) -> CompiledCorpus:
+    """Index only the fragments *ids* names: the sources a listing is made from.
+
+    What :func:`read_corpus` would say of them, at the cost of the pages and not
+    of the vault: a listing of a few dozen pages in a vault of thousands of
+    notes took a second of CPU to load every row (adepthood#4209). Each row is
+    checked against its own file. Two rows can't tell by themselves, and are
+    read again after a refresh: an id with none, which may be a note written
+    outside Creek, and a part, which is as private as the note it was cut from
+    (#2620) and whose own file doesn't say when that note's mark changed.
+
+    Args:
+        vault_path: Vault root.
+        ids: The ``derived_from`` ids of the pages being admitted.
+
+    Returns:
+        The tiers, titles and origins of those fragments that exist.
+    """
+    wanted = set(ids)
+    return _corpus_of(
+        read_through_index(
+            vault_path,
+            lambda index: _source_contributors(index, wanted),
+            lambda: _walked_contributors(vault_path),
+            refresh=False,
+        )
+    )
+
+
+def _source_contributors(index: VaultIndex, ids: set[str]) -> list[_Contributor]:
+    """Return what every fragment in *ids* says, refreshing where a row can't tell."""
+    rows = _rows_of(index, ids)
+    if ids - {row.id for row in rows} or any(row.parent_id for row in rows):
+        index.refresh()
+        rows = _rows_of(index, ids)
+    return [_from_row(row) for row in rows]
+
+
+def _rows_of(index: VaultIndex, ids: Iterable[str]) -> list[IndexedFragment]:
+    """Return the row of every ``01-Fragments`` file carrying one of *ids*."""
+    rows = {
+        row.path: row for fragment_id in sorted(ids) for row in index.find(fragment_id)
+    }
+    return in_subtree(rows.values(), _FRAGMENTS_SUBDIR)
+
+
 def _seeded_contributors(
     index: VaultIndex, seeds: set[str], sources: set[str]
 ) -> list[_Contributor]:
@@ -361,9 +412,7 @@ def _seeded_contributors(
         *((LinkKind.EDDY, page) for r in seeded for page in link_targets(r.eddies)),
     }
     members = {row.id for page in sorted(pages) for row in index.members(*page)}
-    ids = sorted(seeds | sources | members)
-    rows = {row.path: row for fragment_id in ids for row in index.find(fragment_id)}
-    return [_from_row(row) for row in in_subtree(rows.values(), _FRAGMENTS_SUBDIR)]
+    return [_from_row(row) for row in _rows_of(index, seeds | sources | members)]
 
 
 def _praxis_pages_naming(vault_path: Path, seeds: set[str]) -> list[PraxisPage]:
@@ -505,7 +554,22 @@ def page_excerpt(text: str) -> str:
     Returns:
         At most :data:`EXCERPT_CHARS` characters of its body.
     """
-    return " ".join(_body_of(text).split())[:EXCERPT_CHARS]
+    return bounded_excerpt(_body_of(text))
+
+
+def bounded_excerpt(body: str) -> str:
+    """Return *body* whitespace-collapsed and bounded, as every excerpt is.
+
+    The link a page ends on is left out: an excerpt is shown as plain words,
+    and the page's sources are published beside it.
+
+    Args:
+        body: A page's body, without its front matter.
+
+    Returns:
+        At most :data:`EXCERPT_CHARS` characters of it.
+    """
+    return " ".join(without_source_line(body).split())[:EXCERPT_CHARS]
 
 
 def _eddy_page(path: Path) -> _EddyPage | None:
@@ -823,6 +887,7 @@ def _select_praxis(
     seeds: set[str],
     corpus: CompiledCorpus,
     pages: Sequence[PraxisPage],
+    vault_path: Path,
     ceiling: TierCeiling,
 ) -> list[dict[str, Any]]:
     """Return the admitted praxis pages derived from the seed fragments.
@@ -831,6 +896,7 @@ def _select_praxis(
         seeds: Seed fragment ids.
         corpus: The indexed corpus walk.
         pages: The well-formed praxis pages naming a seed.
+        vault_path: Vault root, for the words of an older page's source.
         ceiling: The caller's declared ceiling.
 
     Returns:
@@ -844,14 +910,21 @@ def _select_praxis(
             continue
         ranked.append((-overlap, page.title, page))
     ranked.sort(key=itemgetter(0, 1))
+    shown = [page for _overlap, _title, page in ranked[:MAX_RELATED_PRAXIS]]
+    silent = {page.derived_from[0] for page in shown if says_nothing(page.excerpt)}
+    words = words_of_sources(vault_path, silent)
     return [
         {
             "title": page.title,
             "praxis_type": page.praxis_type,
             "status": page.status,
-            "excerpt": page.excerpt,
+            "excerpt": (
+                bounded_excerpt(words.get(page.derived_from[0], ""))
+                if says_nothing(page.excerpt)
+                else page.excerpt
+            ),
         }
-        for _overlap, _title, page in ranked[:MAX_RELATED_PRAXIS]
+        for page in shown
     ]
 
 
@@ -886,7 +959,7 @@ def related_compiled(
     pages = _praxis_pages_naming(vault_path, seeds)
     corpus = _seeded_corpus(vault_path, seeds, pages)
     return RelatedCompiled(
-        praxis=_select_praxis(seeds, corpus, pages, ceiling),
+        praxis=_select_praxis(seeds, corpus, pages, vault_path, ceiling),
         eddies=_select_eddies(seeds, corpus, vault_path, ceiling),
         threads=_select_threads(seeds, corpus, vault_path, ceiling),
     )

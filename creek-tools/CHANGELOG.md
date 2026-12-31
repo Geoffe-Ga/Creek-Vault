@@ -9,6 +9,16 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **Your older practice pages say something.** A page in `04-Praxis` written before
+  #2549 held one sentence made from its own header, such as "Praxis `Rest first` is a
+  insight (proposed); review as_needed." Listed, opened or named beside an entry, it now
+  reads as a new page does: the first words of the note it came from, and a link. The
+  file stays as it is, and a page you wrote in is never touched. The short excerpt of
+  any practice page leaves the link out.
+- **Listing your practices no longer reads the whole vault.** It looks up only the notes
+  the pages came from. In a vault of 13,000 notes and 100 pages that is about 50 ms of
+  work instead of 800, so a small machine answers before Adepthood stops waiting
+  (Geoffe-Ga/adepthood#4210).
 - **An edited source keeps the mark you gave a part.** When the source of a note that
   `--reatomize` had cut was edited, its parts went, and an `intimate` mark on one of them
   went too. The new text could then go to a cloud model with the same words in it. Now the

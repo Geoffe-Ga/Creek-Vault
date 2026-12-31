@@ -31,13 +31,18 @@ moved, or retyped off the model's vocabulary, no longer has the model's
 cadence.
 
 **What comes back.** The page's own fields and body, and each source's id and
-title. Never a source body, never a tier, never provenance beyond the admitted
-ids and titles.
+title. Never a tier, never provenance beyond the admitted ids and titles. A page
+from before #2549, whose body is only a sentence made from its own header, is
+read as it would be written today: its source's first words, and a link
+(:mod:`creek_mcp.praxis_words`). The file is never touched.
+
+**What it costs.** Only the pages' own source fragments are looked up, never the
+whole index, so a listing's cost follows its pages (adepthood#4209).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
@@ -50,11 +55,13 @@ from creek.vault.reader import FRONTMATTER_LOAD_ERRORS
 from creek.vault.writer import PRAXIS_DERIVED_BY_KEY, praxis_subfolder
 from creek_mcp.api.models import PRAXIS_MAX_LISTED, PraxisDerivationSource
 from creek_mcp.compiled_pages import (
+    bounded_excerpt,
     page_excerpt,
     praxis_page_from_meta,
     provenance_admitted,
-    read_corpus,
+    sources_corpus,
 )
+from creek_mcp.praxis_words import says_nothing, words_of_sources
 from creek_mcp.tier_ceiling import tier_allowed
 
 if TYPE_CHECKING:
@@ -204,16 +211,11 @@ def list_admitted(vault_path: Path, ceiling: TierCeiling) -> list[AdmittedPraxis
     ]
     if not files:
         return []
-    corpus = read_corpus(vault_path)
-    admitted = [
-        page
-        for page in (admit_praxis_page(file, corpus, ceiling) for file in files)
-        if page is not None
-    ]
+    admitted = _admitted(vault_path, files, ceiling)
     admitted.sort(
         key=lambda page: (CADENCES.index(page.cadence), page.title, page.path)
     )
-    return admitted[:MAX_LISTED]
+    return _worded(vault_path, admitted[:MAX_LISTED])
 
 
 def read_admitted_path(
@@ -236,7 +238,7 @@ def read_admitted_path(
     file = _confined(vault_path, cadence, name)
     if file is None:
         return None
-    return admit_praxis_page(file, read_corpus(vault_path), ceiling)
+    return _only(_worded(vault_path, _admitted(vault_path, [file], ceiling)))
 
 
 def read_admitted_id(
@@ -262,7 +264,48 @@ def read_admitted_id(
     ]
     if len(matches) != 1:
         return None
-    return admit_praxis_page(matches[0], read_corpus(vault_path), ceiling)
+    return _only(_worded(vault_path, _admitted(vault_path, matches, ceiling)))
+
+
+def _only(pages: list[AdmittedPraxis]) -> AdmittedPraxis | None:
+    """Return the one page of *pages*, or ``None`` when it was not admitted."""
+    return pages[0] if pages else None
+
+
+def _admitted(
+    vault_path: Path, files: list[PageFile], ceiling: TierCeiling
+) -> list[AdmittedPraxis]:
+    """Return the pages of *files* the ceiling admits, looking up only their sources."""
+    sources = {source for file in files for source in _sources_of(file)}
+    corpus = sources_corpus(vault_path, sources)
+    pages = (admit_praxis_page(file, corpus, ceiling) for file in files)
+    return [page for page in pages if page is not None]
+
+
+def _sources_of(file: PageFile) -> tuple[str, ...]:
+    """Return the fragment ids a page file says it was derived from, or none."""
+    try:
+        meta = frontmatter.loads(file.text).metadata
+    except FRONTMATTER_LOAD_ERRORS:
+        return ()
+    page = praxis_page_from_meta(meta, "")
+    return () if page is None else page.derived_from
+
+
+def _worded(vault_path: Path, pages: list[AdmittedPraxis]) -> list[AdmittedPraxis]:
+    """Return *pages*, each older one that says nothing read in its source's words."""
+    silent = {page.sources[0].id for page in pages if says_nothing(page.body)}
+    words = words_of_sources(vault_path, silent)
+    return [
+        replace(
+            page,
+            body=words[page.sources[0].id].strip(),
+            excerpt=bounded_excerpt(words[page.sources[0].id]),
+        )
+        if says_nothing(page.body) and page.sources[0].id in words
+        else page
+        for page in pages
+    ]
 
 
 def admit_praxis_page(
