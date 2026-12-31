@@ -10,6 +10,7 @@ specialists and the reflection node are deterministic and do not use it.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Final
 
 from creek.classify.llm.providers import Completion, build_provider
@@ -24,6 +25,8 @@ if TYPE_CHECKING:
     from creek.classify.llm.router import ModelRouter
     from creek.config import AuthorConfig, LLMConfig
     from creek.models import PrivacyTier
+
+logger = logging.getLogger(__name__)
 
 VOICE_DRAFTER_ROLE: Final[str] = "voice_drafter"
 """The Writing Desk role :meth:`AuthorLLMClient.for_voice_or_none` resolves."""
@@ -145,7 +148,13 @@ class AuthorLLMClient:
             voiced = cfg.with_model(author.voice_model)
             # A voice model can sit on Ollama's servers while the role's own model
             # is here (#2667), and the gate above only saw the role's.
-            if not refuses_off_device(tier, voiced.provider):
+            if refuses_off_device(tier, voiced.provider):
+                logger.warning(
+                    "Intimate content: the %s role keeps its own model, because "
+                    "author.voice_model runs off this computer.",
+                    role,
+                )
+            else:
                 cfg = voiced
         return cls(build_provider(cfg))
 
