@@ -9,6 +9,12 @@ to locate the originating commit for any reference below.
 
 ## Unreleased
 
+- **You can check which model sorts your writing as you would.** `./scripts/bench.sh
+  sorting` takes your own phase and dosage for some of your published posts and asks a
+  local model, Claude and TypeSafe's Jev the same question about the same words. It
+  counts how often each agrees with you. It sends nothing until you add
+  `--send-published-posts`, and before that it says what would go where and the most it
+  can cost. Only posts that anyone can already read are ever sent (#2666).
 - **A new practice page explains the practice.** It opens with one or two plain
   sentences on what the practice is and when to do it, written by the model in the same
   answer that sorts the note, so no extra call is made. The note keeps them as
