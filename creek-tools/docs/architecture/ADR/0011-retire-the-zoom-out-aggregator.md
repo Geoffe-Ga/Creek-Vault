@@ -3,6 +3,9 @@
 - **Status**: Accepted
 - **Date**: 2026-08-12
 - **Driving issue**: #1342. Successor work tracked in #1457.
+- **Followed by**: [ADR-0023](0023-join-short-chat-messages-before-sorting.md),
+  which joins short chat messages before they are sorted and meets the reopening
+  criteria below. The operator retired here stays retired.
 
 ## Context
 
